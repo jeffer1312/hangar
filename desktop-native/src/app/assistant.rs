@@ -1399,7 +1399,8 @@ impl Hangar {
 
     fn render_assistant_settings(&self, cx: &mut Context<Self>) -> Div {
         let notes = self.assistant_owner().and_then(|m| m.status.ready()).map(|s| s.settings.notes.as_slice()).unwrap_or_default();
-        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some());
+        // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
+        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some_and(|s| s.settings.beta));
         let busy = &self.assistant.busy;
         let Some(form) = self.assistant.form.as_ref() else { return div() };
         let enabled = Switch::new("assistant-enabled").checked(form.enabled).disabled(form.saving).accessibility_label(tr("assistant_enabled"))

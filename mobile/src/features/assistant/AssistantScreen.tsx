@@ -186,7 +186,8 @@ export function AssistantScreen() {
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : view === 'settings' ? <AssistantSettingsView server={phase.server} status={phase.status}
-            onSaved={(status) => { if (status.settings.enabled) setPhase({ ...phase, status }); else void discover(); }} />
+            onSaved={(status) => { if (status.settings.enabled) setPhase({ ...phase, status }); else void discover(); }}
+            onMoved={() => { setView('chat'); void discover(); }} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>

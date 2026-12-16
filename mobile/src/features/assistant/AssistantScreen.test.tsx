@@ -65,7 +65,9 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMu
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../machines/parts', () => ({ Notice: ({ text }: { text: string }) => (text ? createElement('p', { role: 'alert' }, text) : null) }));
-vi.mock('../create/SettingRow', () => ({ SettingRow: () => null }));
+vi.mock('../create/SettingRow', () => ({ SettingRow: ({ label, actions, onAction }: { label: string; actions?: { id: string; title: string }[]; onAction?: (id: string) => void }) =>
+  actions ? createElement('div', null, ...actions.map((a) => createElement('button', { key: a.id, 'aria-label': `${label}: ${a.title}`, onClick: () => onAction?.(a.id) })))
+    : null }));
 vi.mock('../scheduledTasks/TaskRow', () => ({ taskWeekdays: () => ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'] }));
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ retain: () => () => {} }) } }));
 vi.mock('../../stores/servers', async () => {
@@ -124,11 +126,14 @@ beforeEach(() => {
     'GET /api/assistant/rounds/r-velha': () => json({ detail: { code: 'assistant_not_found', msg: 'A rodada não existe.' } }, 404),
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    const route = routes[`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`];
+    // `MÉTODO host/caminho` responde só por aquela máquina; sem host, por todas.
+    const method = init?.method ?? 'GET';
+    const target = new URL(String(url));
+    const route = routes[`${method} ${target.host}${target.pathname}`] ?? routes[`${method} ${target.pathname}`];
     // O tempo do ditado vai para o diário da máquina; aqui não importa.
-    if (!route && new URL(String(url)).pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
-    if (!route) throw new Error(`Rota inesperada: ${init?.method ?? 'GET'} ${String(url)}`);
-    return route(init, new URL(String(url)));
+    if (!route && target.pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
+    if (!route) throw new Error(`Rota inesperada: ${method} ${String(url)}`);
+    return route(init, target);
   });
   host = document.createElement('div'); root = createRoot(host);
 });
@@ -321,6 +326,53 @@ it('salvar as configurações relê o estado da máquina', async () => {
   const reads = calls('/api/assistant').length;
   await act(async () => button(m.assistant_settings_save())!.click());
   await until(() => expect(calls('/api/assistant').length).toBeGreaterThan(reads));
+});
+
+it('trocar a máquina nas configurações desliga a dona e liga a escolhida; máquina fora do Beta não aparece', async () => {
+  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
+  const velha = { id: 'velha', label: 'Velha', baseUrl: 'https://velha.test', token: 'owner' };
+  useServers.setState({ servers: [casa, note, velha], activeId: 'casa' });
+  let noteStatus = { ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } };
+  routes['GET note.test/api/assistant'] = () => json(noteStatus);
+  routes['GET velha.test/api/assistant'] = () => json({ ...status, machine: 'velha', settings: { ...settings, enabled: false, beta: false } });
+  routes['PUT casa.test/api/assistant/settings'] = (init) => {
+    status = { ...status, settings: { ...status.settings, ...JSON.parse(String(init?.body)) } };
+    return json(status.settings);
+  };
+  routes['PUT note.test/api/assistant/settings'] = (init) => {
+    noteStatus = { ...noteStatus, settings: { ...noteStatus.settings, ...JSON.parse(String(init?.body)), enabled_at: at } };
+    return json(noteStatus.settings);
+  };
+  await mount(); await opened();
+  await act(async () => button(m.assistant_settings())!.click());
+  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
+  expect(button(`${m.assistant_settings_machine()}: velha`)).toBeUndefined();
+  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
+  await act(async () => button(m.assistant_settings_save())!.click());
+  await until(() => expect(host.textContent).toContain('notebook-jefferson'));
+  expect(status.settings.enabled).toBe(false);
+  expect(noteStatus.settings.enabled).toBe(true);
+  await opened();
+});
+
+it('a máquina escolhida recusar religa a dona e o erro fica nas configurações', async () => {
+  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  routes['GET note.test/api/assistant'] = () => json({ ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } });
+  const casaPuts: { enabled: boolean }[] = [];
+  routes['PUT casa.test/api/assistant/settings'] = (init) => {
+    casaPuts.push(JSON.parse(String(init?.body)));
+    return json({ ...settings, ...casaPuts.at(-1) });
+  };
+  routes['PUT note.test/api/assistant/settings'] = () => json({ detail: { code: 'boom', msg: 'Falhou no notebook.' } }, 500);
+  await mount(); await opened();
+  await act(async () => button(m.assistant_settings())!.click());
+  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
+  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
+  await act(async () => button(m.assistant_settings_save())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+  expect(casaPuts.map((x) => x.enabled)).toEqual([false, true]);
+  expect(button(m.assistant_settings_save())).toBeTruthy();
 });
 
 it('desligado pelas configurações, religar abre a conversa e não as configurações', async () => {
