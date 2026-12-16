@@ -387,8 +387,6 @@ impl Store {
             let other_life = matches!((entry["life"].as_str(), life), (Some(a), Some(b)) if a != b);
             !other_life && guests.iter().any(|g| entry["guest"] == g.id.as_str())
         });
-        // A sessão do próprio convidado fica fora da memória do dono mesmo se nasceu com ela desligada.
-        if owned { self.protect_memory(name, life)?; }
         Ok(owned || guests.iter().any(|g| g.sees_owner))
     }
     pub(crate) fn bind_memory(&self, home:PathBuf) {
@@ -402,7 +400,7 @@ impl Store {
             (None, None) => true,
             (None, Some(owner)) => owner.owner_sees,
             (Some(viewer), None) => viewer.sees_owner,
-            (Some(viewer), Some(owner)) => viewer.id == owner.id && self.protect_memory(name, life).is_ok(),
+            (Some(viewer), Some(owner)) => viewer.id == owner.id,
         }
     }
 }
