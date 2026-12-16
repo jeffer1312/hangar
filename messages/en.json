@@ -11139,6 +11139,7 @@
   "session_transfer_invalid_source_schema": "The source history contains an invalid context record.",
   "session_transfer_source_partial_line": "The source history ends with an incomplete record.",
   "session_transfer_source_unreadable": "The source history could not be read.",
+  "session_transfer_destination_diverged": "The destination account already has a different version of this conversation; nothing was overwritten.",
   "session_transfer_no_source_context": "There is no source context available to transfer.",
   "session_transfer_no_source_leaf": "The active conversation could not be identified in the source history.",
   "session_transfer_source_leaf_invalid": "The source reference to the active conversation is invalid.",

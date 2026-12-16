@@ -48,7 +48,8 @@ impl Hangar {
         if self.login_expiring_redraw.is_some() { return; }
         self.login_expiring_redraw = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REDRAW_EVERY).await;
-            if this.update(cx, |this, cx| this.redraw(panes::Area::Nav, cx)).is_err() { break; }
+            // A raiz também: a bandeja das máquinas é desenhada nela, fora da área da lista.
+            if this.update(cx, |this, cx| this.notify_areas(panes::AreaSet::NAV, cx)).is_err() { break; }
         }));
     }
 
@@ -90,7 +91,11 @@ impl Hangar {
         let id = SharedString::from(format!("login-expiring-{key}"));
         Some(if compact {
             let text = machine.into_iter().chain([lines.join(" · ")]).collect::<Vec<_>>().join(" · ");
-            div().id(id).flex_shrink_0().flex().items_center().gap_1().max_w(px(420.))
+            // Encolhe com a janela: a frase corta (inteira na dica) e o botão fica sempre à vista.
+            let tip = text.clone();
+            div().id(id).flex_shrink(1.).flex().items_center().gap_1().max_w(px(420.))
+                .role(Role::Group).aria_label(text.clone())
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
                 .child(button)
                 .into_any_element()

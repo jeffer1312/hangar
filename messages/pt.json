@@ -11139,6 +11139,7 @@
   "session_transfer_invalid_source_schema": "O histórico da origem contém um registro de contexto inválido.",
   "session_transfer_source_partial_line": "O histórico da origem termina com um registro incompleto.",
   "session_transfer_source_unreadable": "Não foi possível ler o histórico da origem.",
+  "session_transfer_destination_diverged": "A conta de destino já tem uma versão diferente desta conversa; nada foi sobrescrito.",
   "session_transfer_no_source_context": "Não há contexto disponível na origem para transferir.",
   "session_transfer_no_source_leaf": "Não foi possível identificar a conversa ativa no histórico da origem.",
   "session_transfer_source_leaf_invalid": "A referência à conversa ativa na origem é inválida.",

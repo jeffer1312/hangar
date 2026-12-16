@@ -521,8 +521,8 @@ fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8
     }
     for line in rows.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         let mut row: Value = serde_json::from_slice(line)?;
+        // O já gravado fica onde está; o novo segue a última mensagem do arquivo, como na primeira gravação.
         if row["uuid"].as_str().is_some_and(|uuid| present.contains(uuid)) {
-            parent = row["uuid"].clone();
             continue;
         }
         row["parentUuid"] = parent;
@@ -2540,6 +2540,10 @@ impl RuntimeRegistry {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                         Err(_) => return Err(error("session_transfer_source_unreadable")),
                     };
+                    // A conta de destino só pode ter a original ou uma cópia antiga dela: turnos que só ela tem não se perdem.
+                    if before.as_ref().is_some_and(|before| !raw.starts_with(before)) {
+                        return Err(error("session_transfer_destination_diverged"));
+                    }
                     &replaced.insert((before,raw)).1
                 } else { &raw };
                 super::super::queue::atomic_write(&destination,written).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;

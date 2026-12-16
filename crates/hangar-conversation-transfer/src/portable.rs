@@ -299,13 +299,18 @@ pub fn claude_history(
 ) -> Result<Vec<u8>, TransferError> {
     let mut raw = Vec::new();
     let mut parent = Value::Null;
+    let mut keys = std::collections::HashSet::new();
     for (index, item) in context.items.iter().enumerate() {
         let role = item["role"]
             .as_str()
             .filter(|role| matches!(*role, "user" | "assistant"))
             .ok_or_else(|| TransferError::new("session_transfer_invalid_source_schema"))?;
         // Pela identidade do item, não pela posição: outra seleção da mesma fonte gera o mesmo uuid.
-        let key = item["id"].as_str().map_or_else(|| index.to_string(), str::to_owned);
+        let mut key = item["id"].as_str().map_or_else(|| index.to_string(), str::to_owned);
+        // Uma mensagem de origem com o mesmo id do cabeçalho não pode repetir o uuid dele.
+        if !keys.insert(key.clone()) {
+            key = format!("{key}#{index}");
+        }
         let hash = digest(format!("{session}:{key}").as_bytes());
         let uuid = format!(
             "{}-{}-4{}-8{}-{}",
