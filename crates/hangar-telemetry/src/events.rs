@@ -254,7 +254,7 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
     "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
-    "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
+    "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",

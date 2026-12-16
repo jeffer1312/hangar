@@ -478,6 +478,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/memory/place", "memory.place"),
     ("/api/memory/stats", "memory.stats"), ("/api/memory/activity", "memory.activity"),
     ("/api/memory/team", "memory.team"),
+    ("/api/memory/claude/import", "memory.claude.import"), ("/api/memory/claude/sources", "memory.claude.sources"),
     ("/api/dream/runs", "dream.runs"), ("/api/dream/status", "dream.status"), ("/api/dream/stop", "dream.stop"),
     ("/api/dream/suggestions/dismiss", "dream.suggestions.dismiss"), ("/api/engines", "engines"),
     ("/api/engines/cliproxy", "engines.cliproxy"), ("/api/engines/cliproxy/adopt", "engines.cliproxy.adopt"),
