@@ -11,7 +11,7 @@ export const useMemoryVideoSeen = create<{ seen: boolean; markSeen: () => void }
   markSeen() {
     if (get().seen) return;
     // Sem armazenamento, vale até fechar o app.
-    try { prefs.set(KEY, true); } catch { /* fica só na tela */ }
+    try { prefs.set(KEY, true); } catch (e) { console.warn('memory video seen not saved', e); }
     set({ seen: true });
   },
 }));

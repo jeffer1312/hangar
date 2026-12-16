@@ -123,12 +123,18 @@ impl Hangar {
     fn load_memory_video_thumb(&mut self, cx: &mut Context<Self>) {
         self.settings_ui.memory_page.video_thumb = Some(None);
         let task = self.runtime.spawn(async move {
-            let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(15)).build().ok()?;
-            let reply = client.get(VIDEO_THUMBNAIL).send().await.ok()?.error_for_status().ok()?;
-            reply.bytes().await.ok().map(|bytes| bytes.to_vec())
+            let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(15)).build()
+                .map_err(|e| e.to_string())?;
+            let reply = client.get(VIDEO_THUMBNAIL).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+            reply.bytes().await.map(|bytes| bytes.to_vec()).map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
-            let bytes = task.await.ok().flatten();
+            // Sem a miniatura o cartão mostra o degradê; o motivo fica no log para quem investigar.
+            let bytes = match task.await {
+                Ok(Ok(bytes)) => Some(bytes),
+                Ok(Err(e)) => { crate::log_line(&format!("[memoria] miniatura do video nao veio de {VIDEO_THUMBNAIL}: {e}")); None }
+                Err(e) => { crate::log_line(&format!("[memoria] miniatura do video: {e}")); None }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.settings_ui.memory_page.video_thumb = Some(bytes.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))));
                 cx.notify();
