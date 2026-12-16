@@ -48,6 +48,9 @@ const CODEX_CATALOG_KEYS: [&str; 10] = [
 
 /// Identidade da conta, não o arquivo inteiro: a renovação de token reescreve `auth.json` e
 /// `.credentials.json` durante a consulta e não pode passar por troca de conta.
+/// Posição de `.claude.json` em `signature`: a conta logada, sem as demais condições da lista.
+const CLAUDE_ACCOUNT: usize = 4;
+
 fn signature(home: &Path) -> Vec<Option<Vec<u8>>> {
     [
         "auth.json",
@@ -303,14 +306,16 @@ impl Models {
         }
         // O CLI renova o token vencido ao subir, e o catálogo o encerra logo depois da resposta: encerrado no meio
         // da renovação, o token novo se perde e a conta desloga. A última lista da conta, mesmo de outra assinatura,
-        // vale mais que arriscar o login. Sem nenhuma, o CLI abre como antes: quem usa o catálogo não pode ficar sem
+        // vale mais que arriscar o login, desde que seja da mesma conta. Sem nenhuma, o CLI abre como antes: quem usa o catálogo não pode ficar sem
         // ele, e o encerramento espera a trava da renovação. Conta com chave de API não depende do token.
         let api_auth = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|name| context.env.contains_key(*name))
             || !context.settings["apiKeyHelper"].is_null();
         if durable
             && !api_auth
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
-            && let Some(row) = stored.filter(|row| row.durable)
+            && let Some(row) = stored.filter(|row| {
+                row.durable && row.signature.get(CLAUDE_ACCOUNT) == sig.get(CLAUDE_ACCOUNT)
+            })
         {
             tracing::info!(code = "model_catalog_kept_for_token", fresh, "catálogo de modelos: token perto de vencer, devolvida a última lista da conta");
             return Ok((row.models, row.raw));
@@ -404,9 +409,11 @@ impl Models {
             return Err("dictation_target_changed");
         }
         let mut cache = self.cache.lock().unwrap();
-        if cache.len() >= 64 {
+        // As listas do Claude não entram no limite: a proteção do login de uma conta não pode depender de outras.
+        if cache.len() - durable_count(&cache) >= 64 {
             let oldest = cache
                 .iter()
+                .filter(|(_, value)| !value.durable)
                 .min_by_key(|(_, value)| value.at)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
@@ -1257,6 +1264,18 @@ mod token_tests {
         let service = service(root.path());
         let context = claude_account(&service, root.path(), EXPIRED_MS);
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
+        assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[tokio::test]
+    async fn expired_token_does_not_serve_the_list_of_another_account() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        std::fs::write(context.home.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"anterior"}}).to_string()).unwrap();
+        saved(&service, &context, "anterior");
+        std::fs::write(context.home.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"nova"}}).to_string()).unwrap();
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
         assert_eq!(answer, Err("dictation_cli_missing"));
     }
 

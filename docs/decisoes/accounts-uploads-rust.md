@@ -76,7 +76,10 @@ achou o token de renovação inválido (o arquivo anterior foi sobrescrito, sem 
 
 Correção: com uma lista da conta já guardada, o catálogo não abre o Claude com o token a menos de 10 min
 de vencer (folga maior que a do CLI para renovar ao subir); sem lista, abre como antes, porque transferência
-de sessão, resumo e ditado dependem dele. A lista fica em disco sem prazo. A identidade de `.credentials.json` passa a ser só
+de sessão, resumo e ditado dependem dele. A lista fica em disco sem prazo. A proteção não vale no macOS (o login
+fica no chaveiro e o arquivo não diz o prazo) nem em conta com chave de API (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` ou `apiKeyHelper`), que não depende do token. A lista guardada só serve à mesma conta
+(`accountUuid` de `.claude.json`), e as listas do Claude ficam fora do limite de 64 entradas do cache. A identidade de `.credentials.json` passa a ser só
 `claudeAiOauth` sem os tokens: o CLI regrava `mcpOAuth` no mesmo arquivo, e isso apagava o cache.
 
 ### Renovação do Claude só na margem do CLI (02/12/2026)
