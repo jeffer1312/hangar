@@ -240,8 +240,15 @@ fn summarize(week: &Week, runs: Option<&[RunSummary]>, month: Option<&MonthSpend
         }
         json!({"runs": count, "notes_changed": changed, "daily": daily})
     });
+    // Gasto por dia das rodadas; a soma do mês vem pronta da máquina que sonha.
+    let mut spent_daily = vec![0f64; width];
+    for run in runs.unwrap_or_default() {
+        if let Some(i) = DateTime::from_timestamp(run.at, 0).and_then(slot) {
+            spent_daily[i] += run.cost_usd;
+        }
+    }
     let month = month.map(|m| {
-        let mut value = json!({"key_usd": m.key_usd, "account_usd": m.account_usd, "cap_known": m.cap_known});
+        let mut value = json!({"key_usd": m.key_usd, "account_usd": m.account_usd, "cap_known": m.cap_known, "daily": spent_daily});
         if let Some(cap) = m.cap_usd.filter(|_| m.cap_known) {
             value["cap_usd"] = json!(cap);
         }

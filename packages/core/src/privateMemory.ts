@@ -218,9 +218,14 @@ export interface MemoryProject {
   paused: boolean;
   last_at: string | null;
 }
+/** A busca por significado de todos os projetos: o pior estado entre eles e as notas somadas. */
+export interface MemorySemanticOverview { state: MemorySemantic['state']; indexed: number; total: number }
+/** Um vínculo com a memória de uma empresa; `org_name` = o identificador quando o Connect não responde. */
+export interface MemoryTeamOrg { org: string; org_name: string; name: string }
 export interface MemoryPlaces {
   layers: { id: MemoryLayerId; count: number }[];
-  team: { drafts: number };
+  team: { drafts: number; orgs: MemoryTeamOrg[] };
+  semantic: MemorySemanticOverview;
   /** Do movimento mais novo para o mais velho. */
   projects: MemoryProject[];
   storage_dir: string;
@@ -257,7 +262,9 @@ export interface MemoryStats {
   /** `null` = a máquina que sonha não respondeu. */
   dreams: { runs: number; notes_changed: number; daily: number[] } | null;
   /** `cap_known: false` = máquina que sonha de versão anterior: o teto é desconhecido, não ausente. */
-  month: { key_usd: number; account_usd: number; cap_known: boolean; cap_usd?: number } | null;
+  month: { key_usd: number; account_usd: number; cap_known: boolean; cap_usd?: number;
+    /** US$ das rodadas por dia local, do mais velho para hoje. */
+    daily: number[] } | null;
 }
 export type MemoryActivityKind = 'dream' | 'agent_read' | 'agent_search' | 'agent_save' | 'agent_forget' | 'agent_recall'
   | 'owner_taught' | 'owner_imported' | 'owner_forgot';
@@ -280,6 +287,50 @@ export const memoryStats = (server: Server, days = 7) =>
   apiFetchForServer<MemoryStats>(server, `/api/memory/stats?days=${days}`);
 export const memoryActivity = (server: Server, limit = 20) =>
   apiFetchForServer<MemoryActivity>(server, `/api/memory/activity?limit=${limit}`);
+
+export interface MemoryClaudeSource {
+  /** `<conta>/<pasta>`, ex.: `.claude/-home-user-app`. */
+  source_id: string;
+  account: string;
+  folder: string;
+  label: string;
+  project_label: string;
+  resolved_cwd?: string;
+  note_count: number;
+  matches_current: boolean;
+}
+export interface MemoryClaudeGroup {
+  project_id: string;
+  project_label: string;
+  resolved_cwd?: string;
+  total_notes: number;
+  existing_notes: number;
+  sources: MemoryClaudeSource[];
+}
+export interface MemoryClaudeImportedProject {
+  /** Vazio quando a pasta do projeto não pôde ser resolvida; `error` diz por quê. */
+  project_id: string;
+  project_label: string;
+  imported: number;
+  skipped: number;
+  batch: string;
+  failed_sources?: string[];
+  error?: string;
+}
+export interface MemoryClaudeImport {
+  imported_notes: number;
+  projects: MemoryClaudeImportedProject[];
+  /** Origens escolhidas que sumiram do disco; nada delas entrou. */
+  missing_sources?: string[];
+}
+
+/** Pastas de memória do Claude Code em todas as contas, agrupadas pelo projeto de destino. */
+export const memoryClaudeSources = (server: Server) =>
+  apiFetchForServer<{ groups: MemoryClaudeGroup[] }>(server, '/api/memory/claude/sources');
+/** Sem `sources`, importa todas as origens. */
+export const memoryClaudeImport = (server: Server, sources?: string[]) =>
+  apiFetchForServer<MemoryClaudeImport>(server, '/api/memory/claude/import',
+    ownerJson(sources ? { sources } : { all: true }), 120_000);
 
 type PlacePost = <T>(action: string, params?: object, timeoutMs?: number) => Promise<T>;
 

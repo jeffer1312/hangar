@@ -3,7 +3,7 @@ mod exchange;
 mod local;
 pub(crate) mod transport;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -372,6 +372,31 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: HttpRequest) -> 
         Ok(data) => json_response(StatusCode::OK, data),
         Err(error) => super::failure(error),
     }
+}
+
+/// Empresa e memória de cada vínculo desta máquina, sem repetir; arquivo ilegível fica de fora.
+pub(super) fn bound(root: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
+    let (saved, _) = local::saved(root)?;
+    let pairs: BTreeSet<_> = saved
+        .into_iter()
+        .filter_map(|(_, state)| state.binding)
+        .map(|binding| (binding.card.org, binding.name))
+        .collect();
+    Ok(pairs.into_iter().collect())
+}
+
+/// Os vínculos com o nome da empresa; sem o Connect, a empresa aparece pelo identificador.
+pub(super) async fn bound_orgs(st: &AppState, bound: Vec<(String, String)>) -> Value {
+    let names: BTreeMap<String, String> = if bound.is_empty() {
+        BTreeMap::new()
+    } else {
+        transport::orgs(st).await.unwrap_or_default().into_iter().collect()
+    };
+    let orgs = bound.into_iter().map(|(org, name)| {
+        let org_name = names.get(&org).unwrap_or(&org).clone();
+        json!({"org": org, "org_name": org_name, "name": name})
+    });
+    Value::Array(orgs.collect())
 }
 
 async fn overview(st: &Arc<AppState>, generation: u64, command: Value) -> Result<Value, Error> {

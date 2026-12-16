@@ -1138,11 +1138,22 @@ async fn memory_places_list_projects_layers_and_team_drafts_only_to_the_owner() 
     fs::write(team.join(format!("{beta_id}.json")), r#"{"binding":null,"draft":{"title":"x"},"preview":null}"#).unwrap();
     fs::write(team.join(format!("{old_id}.json")), r#"{"binding":null,"draft":null,"preview":null}"#).unwrap();
     fs::write(team.join(format!("{beta_id}.source.json")), r#"{"draft":{}}"#).unwrap();
+    // Dois projetos na mesma memória da empresa aparecem uma vez só.
+    let alpha_id = project::resolve(&root, &alpha).unwrap();
+    let binding = |name: &str, project: &str| {
+        json!({"binding":{"name":name,"card":{"org":"acme","project":project,"owner":"dono","address":"https://acme.example"},
+            "hosted":false,"account":"dono"},"draft":null,"preview":null})
+        .to_string()
+    };
+    fs::write(team.join(format!("{alpha_id}.json")), binding("wiki", &"a".repeat(64))).unwrap();
+    let other_id = hangar_core::ids::sha256_hex(b"outro");
+    fs::write(team.join(format!("{other_id}.json")), binding("wiki", &"b".repeat(64))).unwrap();
 
     let api = super::router(Arc::new(st));
     let body = places(&api, false, StatusCode::OK).await;
     assert_eq!(body["layers"], json!([{"id":"pessoal","count":1},{"id":"conhecimento","count":0}]));
-    assert_eq!(body["team"], json!({"drafts":1}));
+    assert_eq!(body["team"], json!({"drafts":1,"orgs":[{"org":"acme","org_name":"acme","name":"wiki"}]}));
+    assert_eq!(body["semantic"], json!({"state":"off","indexed":0,"total":0}));
     assert_eq!((&body["team_supported"], &body["sync_supported"]), (&json!(false), &json!(false)));
     assert_eq!(body["storage_dir"], json!(root.join("private").to_string_lossy()));
     let projects = body["projects"].as_array().unwrap();
@@ -1162,6 +1173,11 @@ async fn memory_places_list_projects_layers_and_team_drafts_only_to_the_owner() 
     let again = places(&api, false, StatusCode::OK).await;
     assert_eq!(again["projects"][0]["label"], "alpha");
     assert_eq!(again["projects"][0]["count"], 2);
+
+    // Ligada sem chave: o pior estado entre os projetos, e o pausado não conta notas.
+    settings::set_semantic_all(&hangar_dir, true, false).unwrap();
+    let semantic = places(&api, false, StatusCode::OK).await;
+    assert_eq!(semantic["semantic"], json!({"state":"no_key","indexed":0,"total":0}));
 
     assert_eq!(places(&api, true, StatusCode::FORBIDDEN).await["code"], "memory_private");
     settings::set(&hangar_dir, false).unwrap();
@@ -1205,7 +1221,7 @@ async fn memory_places_rank_a_project_read_by_an_agent_and_skip_a_broken_draft()
 
     let api = super::router(Arc::new(st));
     let body = places(&api, false, StatusCode::OK).await;
-    assert_eq!(body["team"], json!({"drafts":0}));
+    assert_eq!(body["team"], json!({"drafts":0,"orgs":[]}));
     assert_eq!(body["projects"][0]["label"], "alpha", "{body}");
     let at = chrono::DateTime::parse_from_rfc3339(body["projects"][0]["last_at"].as_str().unwrap()).unwrap();
     assert_eq!(at.timestamp(), READ_AT);

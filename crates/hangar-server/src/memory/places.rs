@@ -16,7 +16,7 @@ use hangar_memory::store::Store;
 use hangar_memory::{Error, project, settings, usage};
 use serde_json::{Value, json};
 
-use super::{denied, failure, replication};
+use super::{denied, embedding, failure, replication, team};
 use crate::mcp::identity;
 use crate::routes::AppState;
 
@@ -39,9 +39,11 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
         return denied();
     }
     let owner_device = replication::owner_device(&st, &parts);
-    let hangar_dir = st.hangar_dir.clone();
-    match tokio::task::spawn_blocking(move || places(&hangar_dir)).await {
-        Ok(Ok(mut data)) => {
+    let available = embedding::available(&st).await;
+    let state = st.clone();
+    match tokio::task::spawn_blocking(move || places(&state, available)).await {
+        Ok(Ok((mut data, bound))) => {
+            data["team"]["orgs"] = team::bound_orgs(&st, bound).await;
             data["team_supported"] = json!(owner_device);
             data["sync_supported"] = json!(owner_device);
             json_response(StatusCode::OK, data)
@@ -51,14 +53,16 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
     }
 }
 
-fn places(hangar_dir: &Path) -> Result<Value, Error> {
+/// A resposta sem o nome das empresas, que pede o Connect; os vínculos de equipe vão à parte.
+fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)>), Error> {
+    let hangar_dir = st.hangar_dir.as_path();
     let cfg = settings::read(hangar_dir)?;
     if !cfg.enabled {
         return Err(Error::Disabled);
     }
     let storage_dir = settings::effective_storage_dir(hangar_dir, &cfg);
     // Sob a trava só a lista; ler as notas segura a memória dos agentes, então fica para depois.
-    let (root, layers, projects, drafts) = settings::with_enabled(hangar_dir, cfg.generation, |root| {
+    let (root, layers, projects, drafts, bound) = settings::with_enabled(hangar_dir, cfg.generation, |root| {
         let mut layers = Vec::new();
         for which in Layer::EXTRA {
             layers.push((which, layer::open(root, which)?));
@@ -71,7 +75,7 @@ fn places(hangar_dir: &Path) -> Result<Value, Error> {
             let paused = project_id(&info.id) && settings::paused(root, &info.id);
             projects.push((info, paused));
         }
-        Ok((root.to_path_buf(), layers, projects, team_drafts(root)?))
+        Ok((root.to_path_buf(), layers, projects, team_drafts(root)?, team::bound(root)?))
     })?;
     let mut layer_counts = Vec::new();
     for (which, store) in layers {
@@ -80,6 +84,7 @@ fn places(hangar_dir: &Path) -> Result<Value, Error> {
     // A ordem é só um apoio da tela: um arquivo de uso ilegível não esconde a lista.
     let used = usage::last_used_all(&root).unwrap_or_default();
     let mut listed = Vec::new();
+    let mut stores = Vec::new();
     for (info, paused) in projects {
         let store = Store::with_project(&info.dir, info.id.clone(), Some(info.label.clone()));
         let tally = tally(&store)?;
@@ -96,19 +101,53 @@ fn places(hangar_dir: &Path) -> Result<Value, Error> {
             entry["path"] = json!(path);
         }
         listed.push((last_at, entry));
+        if store.path().is_dir() {
+            stores.push(store);
+        }
     }
+    let semantic = if cfg.semantic_all.is_none() {
+        json!({"state": "off", "indexed": 0, "total": 0})
+    } else {
+        // O índice grava sob a trava do store; a geração impede recriá-lo numa memória desligada.
+        settings::with_enabled(hangar_dir, cfg.generation, |_| Ok(semantic_summary(st, &stores, available)))?
+    };
     listed.sort_by(|(a_at, a), (b_at, b)| {
         b_at.cmp(a_at).then_with(|| {
             let label = |v: &Value| v["label"].as_str().unwrap_or_default().to_lowercase();
             label(a).cmp(&label(b))
         })
     });
-    Ok(json!({
+    let data = json!({
         "layers": layer_counts,
         "team": {"drafts": drafts},
         "projects": listed.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(),
         "storage_dir": storage_dir.to_string_lossy(),
-    }))
+        "semantic": semantic,
+    });
+    Ok((data, bound))
+}
+
+/// Do pior para o melhor: o estado geral é o pior entre os projetos.
+const SEMANTIC_ORDER: [&str; 9] =
+    ["invalid_key", "no_key", "quota", "suspended", "unavailable", "indexing", "ready", "paused", "off"];
+
+/// A busca por significado de todos os projetos numa frase só: o pior estado e as notas somadas.
+fn semantic_summary(st: &AppState, stores: &[Store], available: bool) -> Value {
+    let (mut indexed, mut total, mut worst) = (0u64, 0u64, None::<usize>);
+    for store in stores {
+        let mut status = json!({});
+        embedding::attach_status(st, store, &mut status, available);
+        let status = &status["semantic"];
+        let Some(rank) = status["state"].as_str().and_then(|state| SEMANTIC_ORDER.iter().position(|s| *s == state)) else {
+            continue;
+        };
+        indexed += status["indexed"].as_u64().unwrap_or(0);
+        total += status["total"].as_u64().unwrap_or(0);
+        worst = Some(worst.map_or(rank, |w| w.min(rank)));
+    }
+    // Sem projeto não há o que indexar: só a chave decide.
+    let state = worst.map_or(if available { "ready" } else { "no_key" }, |i| SEMANTIC_ORDER[i]);
+    json!({"state": state, "indexed": indexed, "total": total})
 }
 
 /// O último movimento do projeto: a nota mais nova ou a última ação de agente nele.

@@ -46,6 +46,7 @@ fn the_week_counts_new_notes_searches_and_dreams_on_each_local_day() {
     let runs = [
         run("b", local(15, 3), RunNotes { new: 1, changed: 2, removed: 0 }),
         run("a", local(8, 3), RunNotes { new: 5, changed: 0, removed: 0 }),
+        RunSummary { cost_usd: 0.5, ..run("c", local(16, 4), RunNotes { new: 0, changed: 0, removed: 0 }) },
     ];
     let month = MonthSpend { key_usd: 1.5, account_usd: 0.25, cap_usd: Some(10.0), cap_known: true };
 
@@ -53,11 +54,13 @@ fn the_week_counts_new_notes_searches_and_dreams_on_each_local_day() {
 
     assert_eq!(body["notes"], json!({"total": 5, "new_week": 3, "daily": [0, 0, 1, 0, 0, 0, 2]}));
     assert_eq!(body["uses"], json!({"search": 7, "read": 4, "empty": 4, "daily": [0, 0, 5, 0, 0, 0, 2]}));
-    assert_eq!(body["dreams"], json!({"runs": 1, "notes_changed": 3, "daily": [0, 0, 0, 0, 0, 3, 0]}));
-    assert_eq!(body["month"], json!({"key_usd": 1.5, "account_usd": 0.25, "cap_known": true, "cap_usd": 10.0}));
+    assert_eq!(body["dreams"], json!({"runs": 2, "notes_changed": 3, "daily": [0, 0, 0, 0, 0, 3, 0]}));
+    // O gasto por dia só conta as rodadas da janela; a de antes dela fica de fora.
+    let spent = json!([0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.5]);
+    assert_eq!(body["month"], json!({"key_usd": 1.5, "account_usd": 0.25, "cap_known": true, "cap_usd": 10.0, "daily": spent}));
     // Máquina que sonha de versão anterior: teto desconhecido não aparece como "sem teto".
     let unknown = MonthSpend { cap_usd: None, cap_known: false, ..month };
-    assert_eq!(summarize(&week, Some(&runs), Some(&unknown))["month"], json!({"key_usd": 1.5, "account_usd": 0.25, "cap_known": false}));
+    assert_eq!(summarize(&week, Some(&runs), Some(&unknown))["month"], json!({"key_usd": 1.5, "account_usd": 0.25, "cap_known": false, "daily": spent}));
 
     let offline = summarize(&week, None, None);
     assert_eq!((&offline["dreams"], &offline["month"]), (&Value::Null, &Value::Null));

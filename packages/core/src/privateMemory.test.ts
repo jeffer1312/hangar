@@ -5,7 +5,7 @@ import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
 import { memoryActivity, memoryDayText, memoryListCountText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
-  projectPlace, teamDraftExists } from './privateMemory';
+  projectPlace, teamDraftExists, memoryClaudeImport, memoryClaudeSources, type MemoryPlaces, type MemoryStats } from './privateMemory';
 
 it('só o dono em sessão privada desta máquina pode abrir uma nota', () => {
   const machine = {id:'a'};
@@ -310,4 +310,48 @@ it('diz quantas notas aparecem e em que ordem', () => {
   expect(memoryListCountText(3, 8, 'recent', true)).toBe(m.memory_page_count_relevant({ shown: 3, total: 8 }));
   expect(memoryListCountText(30, 100, 'recent', true, true))
     .toBe(m.memory_page_count_relevant({ shown: 30, total: m.memory_page_at_least({ n: 100 }) }));
+});
+
+it('a página lê a busca geral, os vínculos de equipe e o gasto por dia, e importa do Claude Code', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const sent = () => {
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    return { url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined };
+  };
+  try {
+    const places: MemoryPlaces = { layers: [], projects: [], storage_dir: '/m', team_supported: true, sync_supported: true,
+      team: { drafts: 1, orgs: [{ org: 'acme', org_name: 'Acme', name: 'wiki' }] },
+      semantic: { state: 'indexing', indexed: 3, total: 10 } };
+    fetch.mockResolvedValueOnce(Response.json(places));
+    expect(await memoryPlaces(server)).toEqual(places);
+    const stats: MemoryStats = { notes: { total: 0, new_week: 0, daily: [] }, uses: { search: 0, read: 0, empty: 0, daily: [] },
+      dreams: null, month: { key_usd: 0.6, account_usd: 0, cap_known: true, daily: [0, 0, 0, 0, 0, 0.1, 0.5] } };
+    fetch.mockResolvedValueOnce(Response.json(stats));
+    expect((await memoryStats(server)).month?.daily).toEqual([0, 0, 0, 0, 0, 0.1, 0.5]);
+
+    const groups = [{ project_id: 'p', project_label: 'app', total_notes: 2, existing_notes: 0, sources: [{
+      source_id: '.claude/-home-u-app', account: '.claude', folder: '-home-u-app', label: 'app', project_label: 'app',
+      resolved_cwd: '/home/u/app', note_count: 2, matches_current: true }] }];
+    fetch.mockResolvedValueOnce(Response.json({ groups }));
+    expect(await memoryClaudeSources(server)).toEqual({ groups });
+    expect(sent()).toEqual({ url: 'https://memory.test/api/memory/claude/sources', method: 'GET', body: undefined });
+
+    const report = { imported_notes: 2, projects: [{ project_id: 'p', project_label: 'app', imported: 2, skipped: 0, batch: 'b' }] };
+    fetch.mockResolvedValueOnce(Response.json(report));
+    expect(await memoryClaudeImport(server, ['.claude/-home-u-app'])).toEqual(report);
+    expect(sent()).toEqual({ url: 'https://memory.test/api/memory/claude/import', method: 'POST', body: { sources: ['.claude/-home-u-app'] } });
+    // Muitas pastas levam mais que o prazo padrão das rotas.
+    expect(timeout).toHaveBeenLastCalledWith(120_000);
+    fetch.mockResolvedValueOnce(Response.json({ imported_notes: 0, projects: [], missing_sources: ['x'] }));
+    await memoryClaudeImport(server);
+    expect(sent().body).toEqual({ all: true });
+  } finally {
+    fetch.mockRestore();
+    timeout.mockRestore();
+    _resetApiEnvForTests();
+  }
 });
