@@ -8,6 +8,8 @@ const VALIDITY: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 struct Status {
+    /// Só o caminho com sessão devolve; pela página o projeto vai no pedido.
+    #[serde(default)]
     scope_id: String,
     online: bool,
     organizations: Vec<Organization>,
@@ -94,11 +96,25 @@ struct Confirmation {
     command: Value,
 }
 
-pub(super) struct Panel {
-    parent: WeakEntity<Notebook>,
+/// Quem abriu o painel: o caderno da sessão ou a página Memória, que abre um projeto pelo id, sem sessão.
+enum Host {
+    Notebook { parent: WeakEntity<Notebook>, scope: Scope },
+    Page { close: Rc<dyn Fn(&mut Window, &mut App)> },
+}
+
+/// O que a página Memória quer ver ao abrir o painel de um projeto.
+pub(in crate::app::settings) enum PageOpen {
+    Status,
+    /// Quem pode ler e publicar.
+    Access,
+    /// O rascunho guardado, no formulário.
+    Edit(Value),
+}
+
+pub(in crate::app::settings) struct Panel {
+    host: Host,
     api: Api,
     runtime: Arc<Runtime>,
-    scope: Scope,
     project: String,
     status: Option<Status>,
     epoch: u64,
@@ -115,6 +131,8 @@ pub(super) struct Panel {
     access: bool,
     recoverable: bool,
     selected: Option<String>,
+    /// Abrir direto em "Quem vê" quando a primeira consulta confirmar o vínculo.
+    open_access: bool,
 }
 
 impl Notebook {
@@ -148,31 +166,9 @@ impl Notebook {
         let Some(project) = self.project.clone() else {
             return;
         };
-        let parent = cx.weak_entity();
+        let host = Host::Notebook { parent: cx.weak_entity(), scope: self.scope.clone() };
         self.team = Some(cx.new(|cx: &mut Context<Panel>| {
-            let mut panel = Panel {
-                parent,
-                api: self.api.clone(),
-                runtime: self.runtime.clone(),
-                scope: self.scope.clone(),
-                project,
-                status: None,
-                epoch: 0,
-                busy: false,
-                error: None,
-                notice: None,
-                name: cx.new(|cx| InputState::new(window, cx).placeholder(t("memory_team_name"))),
-                card: cx.new(|cx| InputState::new(window, cx).placeholder(t("memory_team_card"))),
-                query: cx
-                    .new(|cx| InputState::new(window, cx).placeholder(t("memory_team_search"))),
-                search: String::new(),
-                before: None,
-                editor: None,
-                confirm: None,
-                access: false,
-                recoverable: false,
-                selected: None,
-            };
+            let mut panel = Panel::blank(host, self.api.clone(), self.runtime.clone(), project, window, cx);
             if from_note && let Some(note) = &self.current {
                 panel.edit(
                     Draft {
@@ -187,14 +183,6 @@ impl Notebook {
                     cx,
                 );
             }
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
-                    this.epoch += 1;
-                    eprintln!("[memória] Consulta da equipe encerrada ao sair da janela");
-                    this.clear_access(cx)
-                }
-            })
-            .detach();
             panel.send(json!({"op":"status"}), window, cx);
             panel
         }));
@@ -203,6 +191,91 @@ impl Notebook {
 }
 
 impl Panel {
+    fn blank(host: Host, api: Api, runtime: Arc<Runtime>, project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.epoch += 1;
+                eprintln!("[memória] Consulta da equipe encerrada ao sair da janela");
+                this.clear_access(cx)
+            }
+        })
+        .detach();
+        Panel {
+            host,
+            api,
+            runtime,
+            project,
+            status: None,
+            epoch: 0,
+            busy: false,
+            error: None,
+            notice: None,
+            name: cx.new(|cx| InputState::new(window, cx).placeholder(t("memory_team_name"))),
+            card: cx.new(|cx| InputState::new(window, cx).placeholder(t("memory_team_card"))),
+            query: cx.new(|cx| InputState::new(window, cx).placeholder(t("memory_team_search"))),
+            search: String::new(),
+            before: None,
+            editor: None,
+            confirm: None,
+            access: false,
+            recoverable: false,
+            selected: None,
+            open_access: false,
+        }
+    }
+
+    /// O painel da equipe de um projeto pela página Memória, por `/api/memory/team` e sem sessão.
+    pub(in crate::app::settings) fn for_page(
+        api: Api,
+        runtime: Arc<Runtime>,
+        project: String,
+        open: PageOpen,
+        close: Rc<dyn Fn(&mut Window, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Panel::blank(Host::Page { close }, api, runtime, project, window, cx);
+        match open {
+            PageOpen::Status => {}
+            PageOpen::Access => panel.open_access = true,
+            PageOpen::Edit(draft) => {
+                if let Ok(draft) = serde_json::from_value::<Draft>(draft) {
+                    panel.edit(draft, window, cx);
+                }
+            }
+        }
+        panel.send(json!({"op":"status"}), window, cx);
+        panel
+    }
+
+    /// Recusa que encerra o painel: o caderno mostra o aviso no lugar dele; na página, o aviso fica aqui.
+    fn refused(&mut self, key: &str, cx: &mut Context<Self>) {
+        match &self.host {
+            Host::Notebook { parent, .. } => {
+                let _ = parent.update(cx, |owner, cx| {
+                    owner.fail(key);
+                    cx.notify();
+                });
+            }
+            Host::Page { .. } => {
+                self.error = Some(t(key));
+                cx.notify();
+            }
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.host {
+            Host::Notebook { parent, .. } => {
+                let _ = parent.update(cx, |owner, cx| {
+                    owner.team = None;
+                    cx.notify();
+                });
+            }
+            Host::Page { close } => close(window, cx),
+        }
+    }
+
     fn send(&mut self, command: Value, window: &mut Window, cx: &mut Context<Self>) {
         self.request(command, None, window, cx);
     }
@@ -237,13 +310,19 @@ impl Panel {
         self.confirm = None;
         self.busy = true;
         let epoch = self.epoch;
-        let body = json!({"action":"team","command":command,"session":self.scope.name,"lifecycle_id":self.scope.life,"scope_id":self.project});
+        let (path, body): (&'static [&'static str], Value) = match &self.host {
+            Host::Notebook { scope, .. } => (
+                &["memory"],
+                json!({"action":"team","command":command,"session":scope.name,"lifecycle_id":scope.life,"scope_id":self.project}),
+            ),
+            Host::Page { .. } => (&["memory", "team"], json!({"project":self.project,"command":command})),
+        };
         let api = self.api.clone();
         run(
             &self.runtime,
             async move {
                 let data = api
-                    .server_send(reqwest::Method::POST, &["memory"], Some(body), 90)
+                    .server_send(reqwest::Method::POST, path, Some(body), 90)
                     .await?;
                 serde_json::from_value::<Status>(data)
                     .map_err(|_| Failure::local("invalid_response"))
@@ -255,8 +334,9 @@ impl Panel {
                 if this.epoch != epoch || !window.is_window_active() {
                     return;
                 }
+                let by_id = matches!(this.host, Host::Page { .. });
                 match result {
-                    Ok(data) if data.scope_id == this.project => {
+                    Ok(data) if by_id || data.scope_id == this.project => {
                         this.accept(data, &op, cx);
                         // O cursor pertence à lista confirmada. Uma busca recusada deixa a lista anterior.
                         if op != "preview"
@@ -310,10 +390,7 @@ impl Panel {
                             Some("memory_private" | "memory_disabled")
                         ) =>
                     {
-                        let _ = this.parent.update(cx, |owner, cx| {
-                            owner.fail("memory_team_denied");
-                            cx.notify();
-                        });
+                        this.refused("memory_team_denied", cx);
                     }
                     Err(e) if e.code.as_deref() != Some("memory_scope_changed") => {
                         this.epoch += 1;
@@ -336,12 +413,7 @@ impl Panel {
                             }));
                         }
                     }
-                    _ => {
-                        let _ = this.parent.update(cx, |owner, cx| {
-                            owner.fail("memory_beta_scope_changed");
-                            cx.notify();
-                        });
-                    }
+                    _ => this.refused("memory_beta_scope_changed", cx),
                 }
             },
         );
@@ -360,6 +432,10 @@ impl Panel {
             data.membership_tags.clear();
         }
         self.access = matches!(op, "grant" | "recover") && data.registry.is_some();
+        if op == "status" && std::mem::take(&mut self.open_access) {
+            let admin = data.registry.as_ref().is_some_and(|r| r.role == "admin");
+            self.access = admin && data.binding.as_ref().is_some_and(|b| b.hosted);
+        }
         self.recoverable = op == "status" && data.registry.is_none();
         if self.recoverable && !data.online {
             eprintln!("[memória] Consulta do registro da equipe indisponível");

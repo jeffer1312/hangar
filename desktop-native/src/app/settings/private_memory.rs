@@ -1,5 +1,5 @@
 //! A aba Beta e a página Memória leem o estado confirmado da máquina ativa.
-mod notes;
+pub(in crate::app::settings) mod notes;
 mod scope;
 
 use serde::Deserialize;
@@ -97,7 +97,7 @@ struct ClaudeGlobalImportReply {
     missing_sources: Vec<String>,
 }
 
-struct Panel {
+pub(super) struct Panel {
     owner: WeakEntity<Hangar>,
     api: Api,
     runtime: Arc<Runtime>,
@@ -123,20 +123,21 @@ struct Panel {
 }
 
 impl Hangar {
-    pub(super) fn private_memory(
+    /// O painel da memória da máquina ativa; sem ele (sem conexão, convite, outra credencial), o que aparece no lugar.
+    pub(super) fn private_memory_panel(
         &mut self,
         beta: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Result<Entity<Panel>, AnyElement> {
         let news = self.settings_ui.memory_news.take();
         let Some(api) = self.api.clone() else {
-            return muted(tr("settings_offline")).into_any_element();
+            return Err(muted(tr("settings_offline")).into_any_element());
         };
         if self.servers.iter().any(|entry| {
             self.is_active_key(&servers::norm(&entry.address)) && (entry.invite || entry.ephemeral)
         }) {
-            return div().into_any_element();
+            return Err(div().into_any_element());
         }
         let selected = self
             .selected
@@ -198,13 +199,27 @@ impl Hangar {
             panel
         });
         if !panel.read(cx).api.same_credential(&api) {
-            return muted(t("memory_beta_failed")).into_any_element();
+            return Err(muted(t("memory_beta_failed")).into_any_element());
         }
-        panel.into_any_element()
+        Ok(panel)
     }
 }
 
 impl Panel {
+    /// Ligada em todas as máquinas, pelo que o servidor confirmou; `None` antes da leitura ou com ela falhando.
+    pub(super) fn enabled(&self) -> Option<bool> { self.config.as_ref().map(|c| c.enabled) }
+
+    /// Uma leitura ou gravação no ar: o interruptor espera a resposta.
+    pub(super) fn busy(&self) -> bool { self.saving }
+
+    /// O erro da última leitura ou gravação, como o painel mostra.
+    pub(super) fn failure(&self) -> Option<&str> { self.error.as_deref() }
+
+    /// Liga ou desliga em todas as máquinas, pelo mesmo `configure` do painel.
+    pub(super) fn set_enabled(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.configure(Some(json!({"enabled": on})), window, cx);
+    }
+
     fn open_notes(
         &mut self,
         news: Option<NewsTarget>,

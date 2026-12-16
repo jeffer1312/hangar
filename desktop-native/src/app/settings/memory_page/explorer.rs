@@ -1,0 +1,532 @@
+//! "O que ela guardou": de onde ver à esquerda (as camadas, a empresa e os projetos), as notas do lugar no meio e a nota
+//! aberta à direita. Tudo pelas rotas do dono, sem sessão: `/api/memory/places`, `/api/memory/place` e `/api/memory/team`.
+use super::*;
+use super::super::page_kit::grid_columns;
+use super::api::{ListedNote, Note, PlaceList, PlaceRead, Places};
+use super::team::TeamView;
+use serde_json::{Value, json};
+
+/// Uma página de notas por pedido, como o servidor aceita.
+pub(super) const PAGE: u64 = 30;
+
+/// O lugar escolhido à esquerda.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PlaceKey { Personal, Knowledge, Team, Project(String) }
+
+impl PlaceKey {
+    /// Como `/api/memory/place` o recebe; a empresa tem rota própria.
+    pub(super) fn wire(&self) -> Option<String> {
+        match self {
+            PlaceKey::Personal => Some("pessoal".into()),
+            PlaceKey::Knowledge => Some("conhecimento".into()),
+            PlaceKey::Project(id) => Some(format!("projeto:{id}")),
+            PlaceKey::Team => None,
+        }
+    }
+}
+
+/// A ordem da lista.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Sort { #[default] Recent, Used, Never }
+
+impl Sort {
+    pub(super) const ALL: [Sort; 3] = [Sort::Recent, Sort::Used, Sort::Never];
+
+    fn wire(self) -> &'static str {
+        match self { Sort::Recent => "recent", Sort::Used => "used", Sort::Never => "never" }
+    }
+
+    pub(super) fn label(self) -> String {
+        tr(match self { Sort::Recent => "memory_page_sort_recent", Sort::Used => "memory_page_sort_used", Sort::Never => "memory_page_sort_never" })
+    }
+}
+
+/// O filtro por tipo: o valor do servidor (nenhum = todas), o rótulo e a dica.
+pub(super) const KINDS: [(Option<&str>, &str, Option<&str>); 5] = [
+    (None, "memory_page_kind_all", None),
+    (Some("decision"), "memory_page_kind_decisions", Some("memory_page_kind_decisions_tip")),
+    (Some("solution"), "memory_page_kind_solutions", Some("memory_page_kind_solutions_tip")),
+    (Some("note"), "memory_page_kind_notes", Some("memory_page_kind_notes_tip")),
+    (Some("summary"), "memory_page_kind_summaries", Some("memory_page_kind_summaries_tip")),
+];
+
+/// As notas do lugar já lidas, página a página.
+#[derive(Default)]
+pub(super) struct Listing {
+    pub(super) notes: Vec<ListedNote>,
+    pub(super) total: u64,
+    pub(super) capped: bool,
+    pub(super) next: Option<u64>,
+    pub(super) paused: Option<bool>,
+    pub(super) loading: bool,
+    pub(super) more: bool,
+    pub(super) loaded: bool,
+    pub(super) error: Option<String>,
+    seq: u64,
+}
+
+/// Os campos do explorador, criados no primeiro desenho.
+pub(super) struct Inputs {
+    pub(super) filter: Entity<InputState>,
+    pub(super) search: Entity<InputState>,
+    pub(super) teach: Entity<InputState>,
+    pub(super) topic: Entity<InputState>,
+    /// O texto de dica que cada campo mostra agora: o filtro (0) e "Ensinar algo" (1) mudam com o lugar.
+    pub(super) hints: [String; 2],
+    _subs: Vec<Subscription>,
+}
+
+/// A ação da nota esperando o servidor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Busy { Teach, Save, Pin, History, Share, Pause, Forget, Publish, Discard }
+
+/// Segurar para apagar: o que, desde quando, a espera que apaga ao fim e a escuta do foco.
+pub(super) struct Hold { pub(super) key: String, pub(super) since: Instant, _timer: Task<()>, _blur: Subscription }
+
+#[derive(Default)]
+pub(super) struct Explorer {
+    pub(super) places: Remote<Places>,
+    places_for: Option<u64>,
+    pub(super) place: Option<PlaceKey>,
+    pub(super) show_all: bool,
+    pub(super) inputs: Option<Inputs>,
+    pub(super) sort: Sort,
+    pub(super) kind: Option<&'static str>,
+    pub(super) query: String,
+    query_seq: u64,
+    pub(super) list: Listing,
+    pub(super) selected: Option<String>,
+    pub(super) read: Remote<PlaceRead>,
+    pub(super) editor: Option<Entity<TextareaState>>,
+    pub(super) history: Option<Result<Vec<Note>, String>>,
+    pub(super) busy: Option<Busy>,
+    /// O servidor disse que o projeto já tem rascunho: a nota espera "Substituir".
+    pub(super) ask_replace: bool,
+    pub(super) failure: Option<String>,
+    /// O que deu errado ao ensinar: fica embaixo da caixa "Ensinar algo".
+    pub(super) teach_failure: Option<String>,
+    pub(super) hold: Option<Hold>,
+    pub(super) released: Option<(String, Instant, f32)>,
+    /// A linha que sai depois de esquecida e a que acabou de entrar.
+    pub(super) leaving: Option<(String, Instant)>,
+    pub(super) fresh: Option<(String, Instant)>,
+    /// Limpar a caixa "Ensinar algo" no próximo desenho (a resposta chega sem janela).
+    clear_teach: bool,
+    pub(super) team: TeamView,
+}
+
+impl Explorer {
+    pub(super) fn clear_teach_later(&mut self) { self.clear_teach = true; }
+
+    /// O nome, o caminho e a quantidade do lugar escolhido.
+    pub(super) fn project(&self, id: &str) -> Option<&super::api::Project> {
+        self.places.ok()?.projects.iter().find(|p| p.id == id)
+    }
+
+    pub(super) fn layer_count(&self, id: &str) -> Option<u64> {
+        self.places.ok()?.layers.iter().find(|l| l.id == id).map(|l| l.count)
+    }
+
+    pub(super) fn team_supported(&self) -> bool { self.places.ok().is_some_and(|p| p.team_supported) }
+
+    /// A nota aberta: a da lista, com o que a leitura trouxe por cima quando já chegou.
+    pub(super) fn current(&self) -> Option<(&ListedNote, Option<&PlaceRead>)> {
+        let id = self.selected.as_deref()?;
+        let listed = self.list.notes.iter().find(|n| n.note.id == id)?;
+        Some((listed, self.read.ok().filter(|r| r.note.id == id)))
+    }
+}
+
+/// O lugar padrão: o projeto mexido por último; sem projeto, Pessoal.
+fn default_place(places: &Places) -> PlaceKey {
+    places.projects.first().map_or(PlaceKey::Personal, |p| PlaceKey::Project(p.id.clone()))
+}
+
+/// O lugar escolhido ainda existe na resposta nova.
+fn place_exists(places: &Places, key: &PlaceKey) -> bool {
+    match key {
+        PlaceKey::Project(id) => places.projects.iter().any(|p| &p.id == id),
+        PlaceKey::Team => places.team_supported,
+        _ => true,
+    }
+}
+
+impl Hangar {
+    /// Abrir a página relê os lugares; o lugar e a nota escolhidos ficam.
+    pub(super) fn memory_explorer_opened(&mut self) {
+        self.settings_ui.memory_page.explorer.places_for = None;
+    }
+
+    pub(super) fn render_memory_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        // Outra conexão é outro servidor: os projetos, a nota aberta e o que esperava resposta eram do anterior.
+        if ex.places_for.is_some_and(|seen| seen != self.connection) {
+            let inputs = ex.inputs.take();
+            *ex = Explorer { inputs, ..Default::default() };
+        }
+        self.memory_explorer_inputs(window, cx);
+        if self.settings_ui.memory_page.explorer.places_for != Some(self.connection) && self.api.is_some() { self.load_memory_places(cx); }
+        let columns = grid_columns(f32::from(window.viewport_size().width));
+        let places = self.render_memory_places(columns, window, cx);
+        let notes = self.render_memory_notes(window, cx);
+        let detail = self.render_memory_detail(window, cx);
+        let line = theme::settings_card_border();
+        let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el.min_w_0() };
+        let panes = match columns {
+            3 => div().flex()
+                .child(places.w(px(260.)).flex_shrink_0())
+                .child(grow(notes, 1.15).border_l_1().border_color(line))
+                .child(grow(detail, 1.).border_l_1().border_color(line)),
+            2 => div().flex().flex_col()
+                .child(div().flex().child(places.w(px(230.)).flex_shrink_0()).child(notes.flex_1().min_w_0().border_l_1().border_color(line)))
+                .child(detail.border_t_1().border_color(line)),
+            _ => div().flex().flex_col().child(places).child(notes.border_t_1().border_color(line)).child(detail.border_t_1().border_color(line)),
+        };
+        div().flex().flex_col()
+            .child(div().mx(px(2.)).mb(px(12.)).flex().flex_wrap().items_baseline().gap_x(px(12.))
+                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("memory_page_kept_title")))
+                .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("memory_page_kept_hint"))))
+            .child(panes.w_full().min_h(px(560.)).rounded(px(16.)).overflow_hidden().border_1().border_color(line)
+                .bg(theme::settings_card()).shadow(theme::card_shadow()))
+    }
+
+    /// Os campos nascem com a janela; a caixa "Ensinar algo" se limpa aqui depois de guardar.
+    fn memory_explorer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if let Some(inputs) = &ex.inputs {
+            if std::mem::take(&mut ex.clear_teach) {
+                let teach = inputs.teach.clone();
+                teach.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            return;
+        }
+        let filter = cx.new(|cx| InputState::new(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("memory_page_search")));
+        let teach = cx.new(|cx| InputState::new(window, cx));
+        let topic = cx.new(|cx| InputState::new(window, cx).placeholder(tr("memory_page_teach_topic")));
+        let subs = vec![
+            cx.subscribe(&filter, |_: &mut Hangar, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); }),
+            cx.subscribe(&search, |this: &mut Hangar, input, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().trim().to_owned();
+                this.memory_search_changed(text, cx);
+            }),
+            cx.subscribe_in(&teach, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.memory_teach(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe_in(&topic, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) {
+                this.memory_teach(window, cx);
+            }),
+        ];
+        ex.inputs = Some(Inputs { filter, search, teach, topic, hints: Default::default(), _subs: subs });
+    }
+
+    /// Troca a dica de um campo só quando ela mudou: trocar a cada desenho faria o campo se redesenhar sem parar.
+    pub(super) fn memory_hint(&mut self, slot: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = self.settings_ui.memory_page.explorer.inputs.as_mut() else { return };
+        if inputs.hints[slot] == text { return; }
+        inputs.hints[slot] = text.clone();
+        let field = if slot == 0 { inputs.filter.clone() } else { inputs.teach.clone() };
+        field.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }
+
+    /// POST numa rota da memória; a resposta só vale para a conexão que pediu.
+    pub(super) fn memory_post(&mut self, path: &'static [&'static str], body: Value, seconds: u64, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Context<Self>) + 'static) {
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let task = self.runtime.spawn(async move { api.server_send(reqwest::Method::POST, path, Some(body), seconds).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|error| Err(Failure::local(error.to_string())));
+            let _ = this.update(cx, |this, cx| if this.connection == connection { done(this, result, cx) });
+        }).detach();
+    }
+
+    /// O pedido `/api/memory/place` do lugar escolhido.
+    pub(super) fn memory_place_post(&mut self, mut body: Value, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Context<Self>) + 'static) {
+        let Some(wire) = self.settings_ui.memory_page.explorer.place.as_ref().and_then(PlaceKey::wire) else { return };
+        body["place"] = json!(wire);
+        self.memory_post(&["memory", "place"], body, 30, cx, done);
+    }
+
+    pub(super) fn load_memory_places(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection;
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        ex.places_for = Some(connection);
+        let seq = ex.places.start();
+        self.server_get(vec!["memory".into(), "places".into()], vec![], 20, cx, move |this, result, cx| {
+            let result = result.map_err(|e| if e.status == Some(404) { tr("memory_page_stats_old") } else { Hangar::fetch_failure(&e) })
+                .and_then(|value| serde_json::from_value::<Places>(value).map_err(|_| tr("invalid_response")));
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            if !ex.places.finish(seq, result) { return; }
+            let Some(places) = ex.places.ok() else { cx.notify(); return };
+            let keep = ex.place.as_ref().filter(|key| place_exists(places, key)).cloned();
+            if keep.is_none() {
+                let key = default_place(places);
+                this.memory_start_place(key, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Trocar de lugar pela lista: zera a busca e abre a primeira nota do lugar.
+    pub(super) fn memory_choose_place(&mut self, key: PlaceKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_ui.memory_page.explorer.place.as_ref() == Some(&key) { return; }
+        if let Some(inputs) = &self.settings_ui.memory_page.explorer.inputs {
+            let search = inputs.search.clone();
+            search.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.memory_start_place(key, cx);
+    }
+
+    fn memory_start_place(&mut self, key: PlaceKey, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        ex.place = Some(key);
+        ex.query.clear();
+        ex.list = Listing { seq: ex.list.seq + 1, ..Default::default() };
+        ex.selected = None;
+        ex.read.reset();
+        (ex.editor, ex.history, ex.busy, ex.failure, ex.hold, ex.released) = (None, None, None, None, None, None);
+        (ex.ask_replace, ex.teach_failure) = (false, None);
+        ex.team.reset();
+        self.load_memory_list(false, cx);
+        cx.notify();
+    }
+
+    /// A busca relê a lista um instante depois da última tecla.
+    fn memory_search_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.query == text { return; }
+        ex.query = text;
+        ex.query_seq += 1;
+        let seq = ex.query_seq;
+        if ex.place == Some(PlaceKey::Team) { cx.notify(); return; }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |this, cx| if this.settings_ui.memory_page.explorer.query_seq == seq { this.load_memory_list(false, cx) });
+        }).detach();
+    }
+
+    pub(super) fn memory_set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.sort == sort { return; }
+        ex.sort = sort;
+        self.load_memory_list(false, cx);
+    }
+
+    pub(super) fn memory_set_kind(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.kind == kind { return; }
+        ex.kind = kind;
+        self.load_memory_list(false, cx);
+    }
+
+    /// A primeira página do lugar (ou a seguinte, com `more`).
+    pub(super) fn load_memory_list(&mut self, more: bool, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        let Some(place) = ex.place.clone() else { return };
+        if place == PlaceKey::Team { self.load_memory_team(cx); return; }
+        let offset = if more { match ex.list.next { Some(next) => next, None => return } } else { 0 };
+        ex.list.seq += 1;
+        let seq = ex.list.seq;
+        if more { ex.list.more = true; } else { (ex.list.loading, ex.list.error) = (true, None); }
+        let mut body = json!({"action": "list", "sort": ex.sort.wire(), "query": ex.query, "offset": offset, "limit": PAGE});
+        if let Some(kind) = ex.kind { body["kind"] = json!(kind); }
+        cx.notify();
+        self.memory_place_post(body, cx, move |this, result, cx| {
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            if ex.list.seq != seq { return; }
+            (ex.list.loading, ex.list.more) = (false, false);
+            match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<PlaceList>(v).map_err(|_| tr("invalid_response"))) {
+                Ok(page) => {
+                    if more { ex.list.notes.extend(page.notes); } else { ex.list.notes = page.notes; }
+                    (ex.list.total, ex.list.capped, ex.list.next, ex.list.loaded, ex.list.error) = (page.total, page.total_capped, page.next_offset, true, None);
+                    if page.paused.is_some() { ex.list.paused = page.paused; }
+                    if ex.selected.is_none() && let Some(first) = ex.list.notes.first().map(|n| n.note.id.clone()) {
+                        this.load_memory_note(first, cx);
+                    }
+                }
+                Err(error) => ex.list.error = Some(error),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Abre a nota: a lista já mostra o texto; a leitura traz o arquivo, o uso por dia e a revisão atual.
+    pub(super) fn load_memory_note(&mut self, id: String, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        ex.selected = Some(id.clone());
+        (ex.editor, ex.history, ex.failure, ex.hold, ex.released) = (None, None, None, None, None);
+        ex.ask_replace = false;
+        if ex.busy.is_some_and(|b| b != Busy::Teach && b != Busy::Pause) { ex.busy = None; }
+        let seq = ex.read.start();
+        cx.notify();
+        self.memory_place_post(json!({"action": "read", "id": id}), cx, move |this, result, cx| {
+            let result = result.map_err(|e| Hangar::fetch_failure(&e))
+                .and_then(|v| serde_json::from_value::<PlaceRead>(v).map_err(|_| tr("invalid_response")));
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            if let Ok(read) = &result && let Some(listed) = ex.list.notes.iter_mut().find(|n| n.note.id == read.note.id) {
+                listed.note = read.note.clone();
+            }
+            ex.read.finish(seq, result);
+            cx.notify();
+        });
+    }
+
+    /// Depois de ensinar ou esquecer: as contagens à esquerda e os números da semana mudam.
+    pub(super) fn memory_counts_changed(&mut self, cx: &mut Context<Self>) {
+        self.settings_ui.memory_page.stats_for = None;
+        self.load_memory_places(cx);
+    }
+
+    /// Ensinar pelo campo de baixo do título: vira nota do lugar (ou rascunho da equipe).
+    pub(super) fn memory_teach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ex = &self.settings_ui.memory_page.explorer;
+        let Some(inputs) = &ex.inputs else { return };
+        if ex.busy.is_some() { return; }
+        let text = inputs.teach.read(cx).value().trim().to_owned();
+        if text.is_empty() { return; }
+        let Some(place) = ex.place.clone() else { return };
+        if place == PlaceKey::Team { self.memory_team_teach(text, cx); return; }
+        let title = teach_title(&text);
+        let mut note = json!({"title": title, "body": text, "kind": "note"});
+        if place == PlaceKey::Knowledge {
+            let topic = inputs.topic.read(cx).value().trim().to_owned();
+            if topic.is_empty() {
+                let field = inputs.topic.clone();
+                self.settings_ui.memory_page.explorer.teach_failure = Some(tr("memory_page_teach_topic_needed"));
+                field.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            note["topic"] = json!(topic);
+        }
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        (ex.busy, ex.teach_failure) = (Some(Busy::Teach), None);
+        cx.notify();
+        self.memory_place_post(json!({"action": "save", "note": note}), cx, |this, result, cx| {
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            ex.busy = None;
+            match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<Note>(v["note"].clone()).map_err(|_| tr("invalid_response"))) {
+                Ok(note) => {
+                    let id = note.id.clone();
+                    ex.list.notes.insert(0, ListedNote { note, uses: Default::default() });
+                    ex.list.total += 1;
+                    ex.fresh = Some((id.clone(), Instant::now()));
+                    ex.clear_teach = true;
+                    this.load_memory_note(id, cx);
+                    this.memory_page_toast(tr("memory_page_taught"), cx);
+                    this.memory_counts_changed(cx);
+                }
+                Err(error) => ex.teach_failure = Some(tr("memory_page_teach_failed").replace("{erro}", &error)),
+            }
+            cx.notify();
+        });
+    }
+
+    /// "Anotando" do projeto: pausa só a captura deste projeto; o que já guardou fica.
+    pub(super) fn memory_set_paused(&mut self, paused: bool, label: String, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.busy == Some(Busy::Pause) { return; }
+        let before = ex.list.paused;
+        (ex.busy, ex.list.paused) = (Some(Busy::Pause), Some(paused));
+        cx.notify();
+        self.memory_place_post(json!({"action": "pause", "paused": paused}), cx, move |this, result, cx| {
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            ex.busy = None;
+            match result {
+                Ok(value) => {
+                    ex.list.paused = value["paused"].as_bool().or(Some(paused));
+                    let key = if paused { "memory_page_paused_toast" } else { "memory_page_resumed_toast" };
+                    this.memory_page_toast(tr(key).replace("{projeto}", &label), cx);
+                }
+                Err(error) => {
+                    ex.list.paused = before;
+                    this.memory_page_toast(Hangar::fetch_failure(&error), cx);
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Abre a pasta ou o arquivo quando o servidor é esta máquina e o caminho existe aqui; senão, copia o caminho.
+    pub(super) fn memory_open_or_copy(&mut self, path: String, cx: &mut Context<Self>) {
+        match self.memory_local_path(&path) {
+            Some(local) => cx.open_with_system(&local),
+            None => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+                self.memory_page_toast(tr("memory_page_path_copied"), cx);
+            }
+        }
+    }
+
+    pub(super) fn memory_local_path(&self, path: &str) -> Option<std::path::PathBuf> {
+        let local = std::path::PathBuf::from(path);
+        (self.api.as_ref().is_some_and(Api::is_loopback) && local.exists()).then_some(local)
+    }
+
+    /// Segurar para esquecer, descartar ou retirar: ao fim do tempo, `finish` roda com o que estava segurado.
+    pub(super) fn memory_start_hold(&mut self, key: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        // A tecla segurada se repete: a espera que já corre segue.
+        if ex.hold.as_ref().is_some_and(|h| h.key == key) || ex.busy.is_some() { return; }
+        let held = key.clone();
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::PAGE_HOLD).await;
+            let _ = this.update(cx, |this, cx| this.memory_finish_hold(&held, cx));
+        });
+        // O foco saiu do botão: a tecla solta lá fora não chegaria nele, então desiste já.
+        let blur = cx.on_blur(focus, window, |this, _, cx| this.memory_stop_hold(cx));
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        (ex.hold, ex.released) = (Some(Hold { key, since: Instant::now(), _timer: timer, _blur: blur }), None);
+        cx.notify();
+    }
+
+    pub(super) fn memory_stop_hold(&mut self, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        let Some(hold) = ex.hold.take() else { return };
+        let level = (hold.since.elapsed().as_secs_f32() / motion::PAGE_HOLD.as_secs_f32()).min(1.);
+        ex.released = Some((hold.key, Instant::now(), level));
+        cx.notify();
+    }
+
+    fn memory_finish_hold(&mut self, key: &str, cx: &mut Context<Self>) {
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.hold.as_ref().is_none_or(|h| h.key != key) { return; }
+        ex.hold = None;
+        cx.notify();
+        // Fora da página, a nota segurada já não está à vista: não apaga.
+        if self.settings != Some(Page::Memory) { return; }
+        if let Some(id) = key.strip_prefix("note:") { self.memory_forget(id.to_owned(), cx); }
+        else if let Some(team) = key.strip_prefix("team:") { self.memory_team_hold_done(team.to_owned(), cx); }
+    }
+}
+
+/// O título da nota ensinada: o próprio texto, cortado em 70 caracteres.
+pub(super) fn teach_title(text: &str) -> String {
+    let line = text.lines().next().unwrap_or(text).trim();
+    if line.chars().count() > 70 { format!("{}…", line.chars().take(68).collect::<String>().trim_end()) } else { line.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlaceKey, teach_title};
+
+    #[test]
+    fn the_taught_title_is_the_first_line_cut_at_70() {
+        assert_eq!(teach_title("build pesado é um por vez"), "build pesado é um por vez");
+        assert_eq!(teach_title("primeira\nsegunda"), "primeira");
+        let long = "a".repeat(80);
+        assert_eq!(teach_title(&long), format!("{}…", "a".repeat(68)));
+    }
+
+    #[test]
+    fn each_place_goes_to_the_server_by_its_name() {
+        assert_eq!(PlaceKey::Personal.wire().as_deref(), Some("pessoal"));
+        assert_eq!(PlaceKey::Knowledge.wire().as_deref(), Some("conhecimento"));
+        assert_eq!(PlaceKey::Project("ab".into()).wire().as_deref(), Some("projeto:ab"));
+        assert_eq!(PlaceKey::Team.wire(), None);
+    }
+}

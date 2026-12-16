@@ -1,6 +1,6 @@
 mod semantic;
 mod sync;
-mod team;
+pub(in crate::app::settings) mod team;
 mod transfer;
 
 use super::*;

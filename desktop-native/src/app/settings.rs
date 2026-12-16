@@ -15,6 +15,8 @@ mod row_layout_box;
 mod beta_page;
 mod private_memory;
 pub(crate) mod memory_dream;
+mod memory_page;
+pub(super) mod page_kit;
 mod guide;
 pub(super) use guide::markdown_block;
 mod manual_page;
@@ -32,10 +34,10 @@ pub(super) enum Page {
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
-    // O Assistente também: o interruptor dele vale para todas as máquinas.
-    const DEVICE: [Page; 8] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Beta, Page::Updates, Page::Manual, Page::About];
+    // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
+    const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
@@ -123,7 +125,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
         ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
@@ -192,7 +194,8 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("server_jev_aux_endpoint", Some("server_jev_aux_endpoint_help")), ("server_jev_aux_key", Some("server_jev_aux_key_help")),
         ("server_jev_aux_model", Some("server_jev_aux_model_help")), ("server_jev_aux_effort", Some("server_jev_aux_effort_help")),
         ("server_jev_provider", Some("server_jev_provider_help"))]),
-    (Page::Memory, &[("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
+    (Page::Memory, &[("memory_page_master", Some("memory_page_tagline")), ("memory_page_how", Some("memory_page_how_side")),
+        ("memory_page_stats", None), ("memory_beta_title", Some("memory_beta_intro")), ("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
         ("dream_key", Some("dream_key_hint")), ("dream_hour", None), ("dream_project_cap", Some("dream_project_cap_hint")),
         ("dream_month_cap", Some("dream_month_cap_hint")), ("dream_month_spent", None), ("dream_projects", None),
         ("dream_suggestions", Some("dream_suggestions_hint"))]),
@@ -431,6 +434,8 @@ pub(super) struct SettingsUi {
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
     memory_epoch: u64,
     pub(super) memory_news: Option<crate::tour::Note>,
+    /// O estado vivo da página Memória.
+    memory_page: memory_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -592,7 +597,7 @@ impl SettingsUi {
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -1112,7 +1117,7 @@ impl Hangar {
             Page::WhatsApp => self.render_whatsapp(cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
-            Page::Memory => self.render_memory_dream(window, cx),
+            Page::Memory => self.render_memory_page(window, cx),
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
@@ -1135,10 +1140,12 @@ impl Hangar {
         let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
             || (page == Page::Harnesses && self.harness.detail_open());
         let centered = page == Page::Assistant;
+        let full = page == Page::Memory;
         let column = move || match article {
             Some(width) => reading_column(div(), width),
             None if grid => wide_column(div()),
             None if centered => centered_column(div()),
+            None if full => full_column(div()),
             None => page_column(div()),
         };
         let SettingsPage { header, body, footer, sidebar } = view;
@@ -1147,7 +1154,7 @@ impl Hangar {
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().map(|el| if centered { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
+            .child(motion::fade_quick(column().map(|el| if centered || full { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
@@ -1357,6 +1364,14 @@ fn centered_column(el: Div) -> Div {
 /// Largura útil da coluna centralizada para a janela dada, a mesma conta de `centered_column`.
 pub(crate) fn centered_column_width(window: f32) -> f32 {
     panel_width(window).min(CENTERED_WIDTH + 2. * CENTERED_INSET) - 2. * CENTERED_INSET
+}
+
+/// Recuo da página em largura toda (a Memória, o desenho aprovado dela).
+const FULL_INSET: f32 = 40.;
+
+/// A página em largura toda: o painel inteiro, menos o recuo das laterais.
+fn full_column(el: Div) -> Div {
+    el.w_full().px(px(FULL_INSET))
 }
 
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.

@@ -210,7 +210,7 @@ enum Field {
     MonthCap,
 }
 
-struct DreamPage {
+pub(super) struct DreamPage {
     api: Api,
     runtime: Arc<Runtime>,
     owner: WeakEntity<Hangar>,
@@ -277,32 +277,27 @@ struct Changes {
 }
 
 impl Hangar {
-    pub(super) fn render_memory_dream(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
-        let Some(api) = self.api.clone() else {
-            return SettingsPage::new(PageHeader::new(t("dream_title")).lead(t("dream_lead")), muted(tr("settings_offline")));
-        };
+    /// O Sonho da página Memória, vivo enquanto ela é desenhada: reabrir a página relê tudo. Sem conexão, nada.
+    pub(super) fn memory_dream_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<DreamPage>> {
+        let api = self.api.clone()?;
         let (label, runtime, owner) = (self.server_label(cx), self.runtime.clone(), cx.entity().downgrade());
         let this = &*self;
-        // Vive enquanto a página é desenhada: reabrir a página relê tudo.
         let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}-{}", api.identity(), self.settings_ui.memory_epoch)), cx, |window, cx| {
             DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)
         });
-        // O cabeçalho sai da própria página: Sonhar agora e Parar mudam o estado dela.
-        let header = page.update(cx, |page, cx| {
+        page.update(cx, |page, cx| {
             // Outro token no mesmo endereço: o que foi lido com o anterior não vale.
             if !page.api.same_credential(&api) {
                 page.api = api;
                 page.load(window, cx);
             }
-            page.header(cx)
         });
-        let lead = match page.read(cx).status.as_ref() {
-            Some(status) if status.private_memory => "memory_beta_dream_lead",
-            Some(_) => "dream_lead",
-            None => "memory_beta_dream_hint",
-        };
-        SettingsPage::new(header, div().flex().flex_col().gap_3().child(self.private_memory(false, window, cx))
-            .child(section_head(IconName::Moon, t("memory_beta_dream"), Some(t(lead)), None, px(0.))).child(page))
+        Some(page)
+    }
+
+    /// Quantas máquinas da pessoa a memória alcança: as dela, ligadas e sem convite; num servidor só, uma.
+    pub(super) fn memory_machine_count(&self) -> usize {
+        self.servers.iter().filter(|s| !s.invite && !s.disabled && !s.ephemeral).count().max(1)
     }
 
     /// As máquinas da pessoa (sem convite, desligada nem par externo); num servidor só sem lista, a ativa.
@@ -827,27 +822,53 @@ impl DreamPage {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    /// O cabeçalho fixo: a ação principal da rodada, Sonhar agora ou, com o sonho no ar, Parar.
-    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
-        let header = PageHeader::new(t("dream_title"));
-        let (Some(_), Some(status)) = (self.config.as_ref(), self.status.as_ref()) else { return header };
-        let action = match &self.progress {
-            Some(p) => Button::new("dream-stop")
-                .outline()
-                .small()
-                .icon(IconName::Square)
-                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
-                .disabled(p.stopping || self.busy.contains("stop"))
-                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
-            None => {
-                let running = status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
-                run_button("dream-run-all", status.running.is_some())
-                    .primary()
-                    .disabled(running || status.projects.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.run_now(None, window, cx)))
-            }
-        };
-        header.action(action)
+    /// O que o topo da página Memória mostra do Sonho: ligado e o horário, quando a configuração já veio.
+    pub(super) fn schedule(&self) -> Option<(bool, String)> {
+        self.config.as_ref().map(|c| (c.enabled, c.hour.clone()))
+    }
+
+    /// Sonhando agora: rodada no ar ou o pedido do "Sonhar agora" ainda sem resposta.
+    pub(super) fn dreaming(&self) -> bool {
+        self.progress.is_some() || self.status.as_ref().is_some_and(|s| s.running.is_some()) || self.busy.iter().any(|b| b.starts_with("run:"))
+    }
+
+    /// Há projeto para sonhar: sem nenhum, o "Sonhar agora" não tem o que fazer.
+    pub(super) fn has_projects(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| !s.projects.is_empty())
+    }
+
+    /// Já leu o estado da máquina que sonha.
+    pub(super) fn ready(&self) -> bool { self.config.is_some() && self.status.is_some() }
+
+    /// A explicação da seção do Sonho, pelo que a máquina disse da memória privada.
+    pub(super) fn lead_key(&self) -> &'static str {
+        match self.status.as_ref() {
+            Some(status) if status.private_memory => "memory_beta_dream_lead",
+            Some(_) => "dream_lead",
+            None => "memory_beta_dream_hint",
+        }
+    }
+
+    /// O projeto que a rodada no ar está organizando, e quantas conversas novas ele tinha.
+    pub(super) fn organizing(&self) -> Option<(String, Option<u64>)> {
+        let p = self.progress.as_ref()?;
+        let current = p.current.and_then(|i| p.projects.get(i))?;
+        let sessions = self.status.as_ref().and_then(|s| s.projects.iter().find(|x| x.id == current.id)).and_then(|x| x.new_sessions);
+        Some((display_name(current), sessions))
+    }
+
+    /// Sonhar agora em todos os projetos ligados.
+    pub(super) fn run_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_now(None, window, cx);
+    }
+
+    /// A máquina que sonha, com a credencial dela: as rodadas da semana vêm de lá.
+    pub(super) fn dreamer(&self) -> Api { self.dreamer_api() }
+
+    /// Notas novas da rodada que acabou com a página aberta.
+    pub(super) fn finished_new_notes(&self) -> Option<usize> {
+        let f = self.finished.as_ref()?;
+        Some(f.projects.iter().filter_map(|p| p.notes).map(|n| n.new).sum())
     }
 
     /// Dica da linha com o erro do campo logo abaixo, onde a pessoa está olhando.
@@ -925,8 +946,14 @@ impl DreamPage {
                 .bg(theme::hover())
                 .overflow_hidden()
                 .child(div().h_full().w(relative(fraction(p))).rounded(px(3.)).bg(theme::accent()));
-            // O Parar mora no cabeçalho fixo (`header`), à vista com a página rolada.
-            let card = card_head(pulse_dot("card", 10.), title, sub, div().into_any_element())
+            let stop = Button::new("dream-stop")
+                .outline()
+                .small()
+                .icon(IconName::Square)
+                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
+                .disabled(p.stopping || self.busy.contains("stop"))
+                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)));
+            let card = card_head(pulse_dot("card", 10.), title, sub, stop.into_any_element())
                 .child(bar)
                 .child(div().text_xs().text_color(theme::muted()).child(foot));
             return Some(card.id("dream-progress").role(Role::Status).into_any_element());
