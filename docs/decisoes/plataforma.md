@@ -556,6 +556,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
+- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
+  `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
+  (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
+  Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
+  [Medição](#conta-pro-fora-da-escolha-automática-16122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
@@ -1075,6 +1080,28 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Conta Pro fora da escolha automática (16/12/2026)
+
+**Medição.** Somando cada resposta das conversas pela organização gravada nelas, a preço de API: em 11 dias,
+a conta Pro do dono estourou a janela de 5 h 15 vezes, sempre entre US$ 12 e 33 (mediana perto de 22),
+enquanto nenhuma Max 20x passou de US$ 218 em 5 h seguidas. Em 16/12, a Pro tinha 49% da semana livre e o
+reset semanal no mesmo dia, e a folga semanal por hora a pôs em primeiro: `1017-gerador-casos-bench`,
+`switch-controle-companion` e outras nasceram ou foram trocadas para ela, e a janela acabou às 12:35 com
+US$ 17 de uso, com a sessão do Switch parada no meio da primeira tarefa. Pelo medidor da própria Anthropic
+(`/api/oauth/usage`, lido a cada minuto), a janela seguinte da Pro foi de 0% a 4% entre 15:10 e 15:14 sem
+nenhuma resposta de conversa nela: no mesmo intervalo a memória gravou 13 vezes e os resumos
+(`claude -p --model sonnet`) rodavam com a credencial da Pro, escolhida pela mesma folga por hora.
+
+- **Decisão.** Abaixo de 95%, a Pro fica atrás de qualquer outra conta (`Priority` ganha o plano,
+  comparado logo depois de estar abaixo do limite); a 95% ou mais, vale só a folga, como antes. Os
+  pontos sem `Priority` (sonho, `claude -p` do laço e do Assistente, destino do "Liberar conta" e a lista
+  de destinos da troca manual) põem a Pro depois das maiores; o sonho a tira só enquanto houver uma maior abaixo do teto semanal dele,
+  e a Pro que entra no meio da rodada segue presa ao teto da noite.
+- Conta pedida pelo nome, `--forcar-conta` e conversa retomada na dona continuam onde estão. Quem só
+  tem a Pro segue nela. O plano vem do `subscriptionType` da credencial ou, sem ele (macOS guarda a
+  credencial no Keychain), do `organizationRateLimitTier` do `.claude.json` da conta; desconhecido conta
+  como conta maior.
 
 ## Login recusado não troca de agente (15/12/2026)
 

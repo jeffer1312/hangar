@@ -794,9 +794,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   59 min desde a última chamada à API (não desde o último evento), com cache de 1 h, `usage` desta
   vida do processo e contexto acima do mínimo do Claude (`idleCompaction`,
   `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, lidos do `settings.json` principal), o vigia manda o
-  `/compact` com a porta fechada e a fila entregue, e o motor reconfere a parada. Compactada, a
-  sessão estaciona após 1 min parada. Ver
-  [compactação da sessão parada](#compactação-da-sessão-parada-sem-terminal-08112026).
+  `/compact` com a porta fechada e a fila entregue, e o motor reconfere a parada. Comando de shell ao
+  fundo não impede o resumo, só o estacionamento; subagente ou outra tarefa ao fundo impede os dois.
+  Compactada, a sessão estaciona após 1 min parada. Ver
+  [compactação da sessão parada](#compactação-da-sessão-parada-sem-terminal-08112026) e
+  [com comando ao fundo](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
+- **No Claude, a lista de sessões vivas do `nav-hook` vai inteira uma vez por conversa; depois, só o que mudou.**
+  O que já foi mandado fica em `~/.hangar/roster/<session_id>.json`, fora da pasta da conta (a conversa troca de
+  conta no limite e volta), e o `SessionStart` que não é `resume` (compactação, `/clear`, abertura) o apaga. Os outros agentes recebem a lista inteira em todo
+  prompt, porque não avisam a compactação a esse hook. Ver
+  [gasto de tokens](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
 - **A recarga completa de configuração do Claude sem terminal relança o processo.**
   Recarregar = `_encerrar` + `acordar` (sobe com `--resume`), só ociosa. O
   motivo vai no `state` (`recarregar_motivo`: a marca do `mcpServers` + `settings.json` gravada
@@ -1641,6 +1648,26 @@ Nenhum arquivo do usuário foi editado nem copiado.
   `token_count` dos dois rollouts: 52.367 tokens de entrada (12.672 em cache) e 2.383 de saída; o `gpt-6-luna` não está
   na tabela local de preços; mesmo a US$ 1,25 / US$ 10 por milhão, sem desconto de cache, daria US$ 0,09. Antigravity
   sem turno. Total estimado abaixo de US$ 0,11, nas contas de assinatura desta máquina.
+
+## Gasto de tokens: lista de sessões e resumo com comando ao fundo (15/12/2026)
+
+Um usuário no plano Pro bateu o limite de 5 h em 25 min logo depois de instalar o Hangar. Nos transcripts dele o
+peso fixo do Hangar era pequeno; o gasto veio de duas conversas retomadas juntas, com 207 mil e 250 mil tokens e o
+cache vencido. Duas coisas do Hangar, porém, gastavam à toa:
+
+- **A lista de sessões vivas entrava inteira em todo prompt.** Cada cópia fica no contexto e é relida a cada
+  resposta. Nas conversas desta máquina (7 dias, cerca de 25 sessões abertas, preço de API) ela deu 3,4% do
+  gasto: 2.199 cópias de uns 550 tokens. Numa conversa entrou 154 vezes.
+- **Comando ao fundo impedia o resumo antes de o cache vencer.** `idle_compact_age` usava a regra do
+  estacionamento, que exige nada ao fundo. Um servidor de desenvolvimento ligado bastava para a conversa grande
+  ser regravada inteira na volta.
+
+Medido no Claude Code 2.1.347, `claude -p` em stream: com um `local_bash` ao fundo, o `/compact` termina, o
+comando segue vivo e o `task_notification` chega depois, também quando o comando acaba no meio do resumo. Com
+subagente não foi medido, e ele devolve resultado à conversa: segue impedindo.
+
+Limite conhecido: prompt barrado por outro hook, ou desfeito por `/rewind`, leva junto a lista que ia nele; o
+agente ainda a tem por `hangar-send --list` ou pela tool `sessions`.
 
 ## Entrada perdida no turno travado do Codex (14/12/2026)
 

@@ -25,6 +25,9 @@ use std::process::ExitCode;
 
 /// Os subcomandos deste crate, na forma gravada nos `settings.json`/`hooks.json`.
 pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture"];
+/// `~/.hangar/<ROSTER>/<session_id>.json`: a lista de sessões que cada conversa Claude já recebeu. Fica fora
+/// da pasta da conta porque a conversa muda de conta no limite e volta.
+pub const ROSTER: &str = "roster";
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)

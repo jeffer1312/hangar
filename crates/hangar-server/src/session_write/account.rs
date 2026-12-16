@@ -26,23 +26,21 @@ use crate::session_open::{Account,ChangeReason,SessionChange,SessionSpec};
 pub const LOW_PCT:f64 = 95.0;
 pub use hangar_session_open_policy::FULL_PCT;
 
-/// `_account_targets`: as contas Claude, sem a atual, a de mais folga primeiro, sem leitura depois e as
-/// cheias e sem login no fim. `pct` é a janela mais cheia (`None` sem leitura).
+/// `_account_targets`: as contas Claude, sem a atual, a de mais folga primeiro (abaixo dos 95%, a Pro depois
+/// das maiores), sem leitura depois e as cheias e sem login no fim. `pct` é a janela mais cheia (`None` sem leitura).
 pub fn targets(catalog:&Value,quotas:&[Value],current:Option<&str>,login:impl Fn(&str)->bool) -> Vec<Value> {
     let same=|a:&str,b:&str|a==b || real(a)==real(b);
-    let mut out:Vec<Value>=catalog.as_array().into_iter().flatten().filter_map(|row| {
+    let mut out:Vec<(bool,Value)>=catalog.as_array().into_iter().flatten().filter_map(|row| {
         let path=row["path"].as_str()?;
         if current.is_some_and(|current|same(current,path)) {return None;}
         let read=quotas.iter().find(|q|q["estado"]=="lida" && q["id"].as_str().and_then(|id|id.strip_prefix("claude:")).is_some_and(|p|same(p,path)));
         let pct=read.and_then(|q|q["janelas"].as_array()?.iter().filter(|w|w["por_modelo"]!=true).filter_map(|w|w["pct"].as_f64()).reduce(f64::max));
-        Some(json!({"path":path,"label":row["label"],"pct":pct,"low":pct.is_some_and(|p|p>=LOW_PCT),"full":pct.is_some_and(|p|p>=FULL_PCT),"login":login(path)}))
+        let small=read.is_some_and(hangar_quota_priority::is_small_plan_row);
+        Some((small,json!({"path":path,"label":row["label"],"pct":pct,"low":pct.is_some_and(|p|p>=LOW_PCT),"full":pct.is_some_and(|p|p>=FULL_PCT),"login":login(path)})))
     }).collect();
-    out.sort_by(|a,b|{
-        let key=|v:&Value|(v["full"]==true || v["login"]==false,v["pct"].is_null(),v["pct"].as_f64().unwrap_or(0.0));
-        let (ka,kb)=(key(a),key(b));
-        (ka.0,ka.1).cmp(&(kb.0,kb.1)).then(ka.2.total_cmp(&kb.2))
-    });
-    out
+    let key=|(small,v):&(bool,Value)|((v["full"]==true || v["login"]==false,v["pct"].is_null(),v["low"]==true,v["low"]!=true && *small),v["pct"].as_f64().unwrap_or(0.0));
+    out.sort_by(|a,b|{let ((ka,pa),(kb,pb))=(key(a),key(b)); ka.cmp(&kb).then(pa.total_cmp(&pb))});
+    out.into_iter().map(|(_,v)|v).collect()
 }
 
 fn logged_in(path:&str) -> bool { crate::accounts::claude_refresh::has_login(Path::new(path)) }
@@ -354,6 +352,17 @@ mod tests {
         assert_eq!(order,["/b","/c","/d","/a"]);
         assert_eq!((out[1]["low"].as_bool(),out[1]["full"].as_bool()),(Some(true),Some(false)));
         assert_eq!((out[3]["full"].as_bool(),out[2]["pct"].is_null()),(Some(true),true));
+        let mut quotas=quotas;
+        quotas[1]["plano"]=json!("pro");
+        quotas.push(quota("/d",80.0));
+        let out=targets(&catalog,&quotas,Some("/e"),|_|true);
+        let order:Vec<&str>=out.iter().map(|t|t["path"].as_str().unwrap()).collect();
+        assert_eq!(order,["/d","/b","/c","/a"],"abaixo dos 95%, a Pro vai depois da maior mesmo com mais folga");
+        let mut low=vec![quota("/b",96.0),quota("/c",99.0)];
+        low[0]["plano"]=json!("pro");
+        let out=targets(&catalog,&low,Some("/e"),|_|true);
+        let order:Vec<&str>=out.iter().filter(|t|!t["pct"].is_null()).map(|t|t["path"].as_str().unwrap()).collect();
+        assert_eq!(order,["/b","/c"],"a partir dos 95%, vale só a folga");
     }
 
     #[test]

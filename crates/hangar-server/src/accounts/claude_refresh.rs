@@ -245,7 +245,7 @@ fn loop_failure_wait(
     retries.failed(key, credential, at)
 }
 
-fn oauth(path: &Path) -> Value {
+pub(super) fn oauth(path: &Path) -> Value {
     fs::read(path.join(".credentials.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
