@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
-  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, pageExpandable, pageFetchState, pageSandbox, pageUrls, parseHostMessage,
-    reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
+  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, isLocalMachineUrl, localSiteUrl, pageExpandable, pageFetchState, pageSandbox,
+    pageUrls, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
   import { useSessionServer } from '../lib/sessionServer';
   import { desktop } from '../lib/desktop.svelte';
   import { openPageLink, pageGesture, pageVariables, postTheme, readScheme } from '../lib/pageHost';
@@ -34,21 +34,34 @@
     if (!fullscreen) expanded = false;
   });
 
+  function base(): string {
+    const server = sessionServer();
+    return server ? baseOf(server) : getRouteBaseUrl();
+  }
+
+  // O 127.0.0.1 do site é o da máquina da sessão: só abre num navegador que roda nela, com o PWA e o servidor da
+  // sessão também no loopback. No celular abriria o próprio aparelho.
+  function siteReachable(url: string): boolean {
+    if (!localSiteUrl(url)) return true;
+    try {
+      return isLocalMachineUrl(location.href) && isLocalMachineUrl(new URL(base() || location.href, location.href).href);
+    } catch {
+      return false;
+    }
+  }
+
   let seq = 0;
 
   function loadSource(): Promise<string> {
-    const server = sessionServer();
-    return fetchPageSource(pageUrls(server ? baseOf(server) : getRouteBaseUrl(), sessionName, page.id).source, fileAuthHeader(server));
+    return fetchPageSource(pageUrls(base(), sessionName, page.id).source, fileAuthHeader(sessionServer()));
   }
 
   async function load() {
     // Resposta de um pedido antigo (nova tentativa no meio) não sobrescreve a do mais novo.
     const mine = ++seq;
     status = 'loading';
-    const server = sessionServer();
     try {
-      const r = await fetch(pageUrls(server ? baseOf(server) : getRouteBaseUrl(), sessionName, page.id).raw,
-        { headers: fileAuthHeader(server) });
+      const r = await fetch(pageUrls(base(), sessionName, page.id).raw, { headers: fileAuthHeader(sessionServer()) });
       // O 404 da página vencida traz o código; sem ele (convidado, rota ausente) é erro.
       const code = r.status === 404 ? await r.json().then((b) => b?.detail?.code, () => null) : null;
       const next = pageFetchState(r.status, code);
@@ -101,8 +114,12 @@
   <div class="site">
     <span class="site-title">{page.title}</span>
     <span class="site-url">{page.url}</span>
-    <button type="button" class="link" onclick={() => window.open(page.url, '_blank', 'noopener,noreferrer')}>
-      {m.page_open_browser()}</button>
+    {#if siteReachable(page.url)}
+      <button type="button" class="link" onclick={() => window.open(page.url, '_blank', 'noopener,noreferrer')}>
+        {m.page_open_browser()}</button>
+    {:else}
+      <span class="site-url">{m.page_site_local()}</span>
+    {/if}
   </div>
 {:else}
 <!-- A altura reservada só vale para a página (e enquanto ela carrega); aviso de erro fica do tamanho do texto. -->

@@ -6,7 +6,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import type { Edge } from 'react-native-safe-area-context';
-import { useShallow } from 'zustand/react/shallow';
 import { baseOf, openPortPreview, PortNotPageError, type Server } from '@hangar/core';
 import { PortTunnelView, type PortTunnelFailure } from '../../modules/port-tunnel';
 import { Screen } from '../ui/Screen';
@@ -16,7 +15,7 @@ import { haptic } from '../ui/haptics';
 import { toast } from '../ui/Toast';
 import { useServers } from '../stores/servers';
 import { PortTabs } from './PortsPieces';
-import { useSessions } from '../stores/sessions';
+import { useListedPorts } from './portTunnelAccess';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const EDGES: Edge[] = ['bottom', 'left', 'right'];
@@ -45,15 +44,14 @@ function failureText(port: number, f: PortTunnelFailure): string {
 type PageState = { title: string; loading: boolean; failure: string | null; reloads: number };
 const fresh: PageState = { title: '', loading: true, failure: null, reloads: 0 };
 
-/** `port` nulo é número inválido na rota: a tela mostra indisponível. */
-export function PortTunnelScreen({ serverId, name, port }: { serverId: string; name: string; port: number | null }) {
+/** `port` nulo é número inválido na rota: a tela mostra indisponível. `path` (começa com '/') vale só para essa porta. */
+export function PortTunnelScreen({ serverId, name, port, path = '/' }: { serverId: string; name: string; port: number | null; path?: string }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const header = useGlassHeader();
   const headerHeight = useHeaderHeight();
   const server = useServers((s) => s.servers.find((x) => x.id === serverId));
-  const listed = useSessions(useShallow((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.ports?.map((p) => p.port) ?? []));
-  // Só abre porta que a sessão listou: o número da rota vem de link e poderia ser qualquer porta da máquina.
+  const listed = useListedPorts(serverId, name);
   const [opened, setOpened] = useState<number[]>(() => (port !== null && listed.includes(port) ? [port] : []));
   useEffect(() => {
     if (port !== null && listed.includes(port)) setOpened((o) => (o.includes(port) ? o : [...o, port]));
@@ -133,7 +131,7 @@ export function PortTunnelScreen({ serverId, name, port }: { serverId: string; n
             style={styles.flex}
             serverKey={server.id}
             tunnelUrl={url}
-            url={`http://localhost:${p}/`}
+            url={`http://localhost:${p}${p === port ? path : '/'}`}
             ports={tabs}
             onNavigation={(e) => patch(p, { title: e.nativeEvent.title, loading: e.nativeEvent.loading })}
             onFailure={(e) => {

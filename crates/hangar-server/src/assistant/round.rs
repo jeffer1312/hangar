@@ -1,0 +1,471 @@
+//! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
+//! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use futures_util::future::BoxFuture;
+use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_assistant::prompt::{Context, is_morning, prompt};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
+use hangar_dream::run::ModelError;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use super::{blocking, with_store};
+use crate::claude_p::Output;
+use crate::dream::cli::{self, Failure, Login, Spec};
+use crate::routes::AppState;
+
+pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const MESSAGES_IN_PROMPT: usize = 30;
+const FOLDERS_IN_PROMPT: usize = 20;
+/// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
+const MCP_PREFIX: &str = "mcp__assistant__";
+
+/// Uma tentativa numa conta.
+pub struct Attempt<'a> {
+    pub model: &'a str,
+    pub prompt: &'a str,
+    pub budget_usd: f64,
+    /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
+    pub account: Option<&'a str>,
+    pub mcp_config: &'a Path,
+    pub on_line: &'a (dyn Fn(&str) + Sync),
+    /// Muda quando o Assistente pede a parada (`Assistant::stop_round`): a tentativa morre como `Failure::Stopped`.
+    pub stop: watch::Receiver<u64>,
+}
+
+/// O que a rodada sabe da máquina para o cartão sugerir `cwd` e `provider`.
+#[derive(Clone, Debug, Default)]
+pub struct Machine {
+    /// `None` = a leitura falhou: o pedido diz ao modelo que não há a lista.
+    pub folders: Option<Vec<String>>,
+    pub agents: Option<Vec<String>>,
+    /// O nome do dono, para a saudação do resumo da manhã.
+    pub owner: Option<String>,
+}
+
+/// O CLI, as cotas e a máquina; o teste troca os três.
+pub trait Executor: Send + Sync {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>>;
+    /// Linhas de cota Claude; `fresh` relê em vez de usar o cache.
+    fn quotas(&self, fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>>;
+    fn machine(&self) -> BoxFuture<'_, Machine>;
+}
+
+/// O `claude` desta máquina.
+pub struct Cli {
+    pub st: Arc<AppState>,
+}
+
+impl Executor for Cli {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let workdir = attempt.mcp_config.parent().unwrap_or(attempt.mcp_config);
+            let spec = Spec {
+                model: attempt.model,
+                prompt: attempt.prompt,
+                workdir,
+                budget_usd: attempt.budget_usd,
+                login: Login::Account(attempt.account.map(Path::new)),
+                tools: "",
+                mcp_config: Some(attempt.mcp_config),
+                allowed_tools: Some("mcp__assistant"),
+                permission_mode: None,
+                timeout: ROUND_TIMEOUT,
+                // Sem `HANGAR_*` o `hangar-mcp-headers` não acha um pane, e o servidor não toma a rodada por sessão viva.
+                env_prefixes: &["ANTHROPIC_", "CLAUDE_", "CP_", "HANGAR_", "TMUX"],
+                on_line: attempt.on_line,
+            };
+            let mut stop = attempt.stop;
+            cli::run(&self.st.accounts, spec, async move {
+                let _ = stop.changed().await;
+            })
+            .await
+        })
+    }
+
+    fn quotas(&self, fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async move {
+            let bridge = crate::accounts::http::bridge(&self.st).ok();
+            let rows = self.st.accounts.quotas(bridge, false, !fresh).await.map_err(|e| e.code.to_owned())?;
+            Ok(rows.as_array().cloned().unwrap_or_default())
+        })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        let st = self.st.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                let folders = match crate::worktree_context::project_bases(&st) {
+                    Ok(bases) => {
+                        let mut recent = crate::archive_list::worktree_activities(&st, &bases, now);
+                        recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
+                        recent.sort_by(|a, b| b.1.total_cmp(&a.1));
+                        Some(recent.into_iter().take(FOLDERS_IN_PROMPT).map(|(cwd, _)| cwd).collect())
+                    }
+                    Err(code) => {
+                        tracing::warn!(code, "pastas recentes ilegíveis; a rodada do Assistente segue sem elas");
+                        None
+                    }
+                };
+                let agents = crate::placement::facts::AGENTS
+                    .into_iter()
+                    .filter(|(_, cli)| crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some())
+                    .map(|(name, _)| name.to_owned())
+                    .collect();
+                Machine { folders, agents: Some(agents), owner: owner_name() }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!(code = "assistant_machine_failed", "leitura da máquina caiu; a rodada do Assistente segue sem pastas e agentes");
+                Machine::default()
+            })
+        })
+    }
+}
+
+enum Outcome {
+    Done,
+    Limited,
+    Failed(String),
+    Stopped,
+}
+
+/// Fecha o MCP da rodada em qualquer saída de `run_round`, até por pânico: o token não sobrevive à rodada.
+struct EndRound<'a> {
+    assistant: &'a super::Assistant,
+    round_id: &'a str,
+}
+
+impl Drop for EndRound<'_> {
+    fn drop(&mut self) {
+        self.assistant.end_round(self.round_id);
+    }
+}
+
+/// Abre, roda e fecha a rodada no store. `Err` só quando nem a abertura ou o fim dela se gravam; o
+/// resto (falha, limite) volta `Ok` com esse estado e uma mensagem à vista no Assistente.
+///
+/// # Errors
+///
+/// O erro do store ao abrir ou fechar a rodada.
+pub async fn run_round(
+    st: &Arc<AppState>,
+    executor: &dyn Executor,
+    trigger: RoundTrigger,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Round, Error> {
+    let clock = Instant::now();
+    // O relógio pode ter voltado depois da última rodada.
+    let since = since.map(|since| since.min(now));
+    // Antes de abrir: um `stop_round` daqui em diante já para esta rodada.
+    let stop = st.assistant.stop_signal();
+    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round(trigger, since, now)?))).await?;
+    let token = st.assistant.begin_round(&round.id, trigger);
+    // A lista avisa que a rodada começou (`ListEvent::running`).
+    st.assistant.mark_changed();
+    let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
+    let calls = Mutex::new(Vec::new());
+    let mut account = None;
+    let run = Run { store: &store, round: &round, token: &token, calls: &calls, stop: &stop, now };
+    let outcome = attempt(st, executor, &run, &mut account).await;
+    let stopped = matches!(outcome, Outcome::Stopped);
+    let writes = st.assistant.end_round(&round.id).unwrap_or_default();
+    let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
+    let (status, note) = match outcome {
+        Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| unwritten(&writes))),
+        Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
+            "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
+        Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
+        Outcome::Failed(reason) => {
+            let reason = reason.replace(&token, "[token]");
+            tracing::warn!(code = "assistant_round_failed", round = %round.id, %reason, "rodada do Assistente falhou");
+            (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
+        }
+    };
+    let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
+    let round_id = round.id.clone();
+    let finished = blocking(move || {
+        if let Some((kind, text)) = note
+            && let Err(error) = store.add_message(kind, &text, Some(&round_id), None, end)
+        {
+            tracing::warn!(code = error.code, detail = ?error.detail, "mensagem do fim da rodada do Assistente não gravada");
+        }
+        let finished = store.finish_round(&round_id, status, account.as_deref(), calls, end);
+        if let Err(error) = &finished {
+            tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "fim da rodada do Assistente não gravado");
+            // Sem isso ela ficaria `running` até a próxima subida.
+            if let Err(error) = store.fail_running(end) {
+                tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "rodada do Assistente ficou running");
+            }
+        }
+        finished
+    })
+    .await;
+    st.assistant.mark_changed();
+    // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
+    if !stopped && let Some((id, text)) = &writes.notify {
+        match crate::push::send::Sender::from_state(st.clone()) {
+            Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
+            Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
+        }
+    }
+    finished
+}
+
+/// A rodada que terminou sem gravar: "Nada novo.", ou o que ela não conseguiu ler.
+fn unwritten(writes: &super::RoundWrites) -> (MessageKind, String) {
+    let Some((_, reason)) = writes.read_failures.last() else {
+        return (MessageKind::Quiet, "Nada novo.".to_owned());
+    };
+    let names: Vec<&str> = writes.read_failures.iter().map(|(id, _)| id.as_str()).collect();
+    (MessageKind::System, format!("Não consegui ler {}: {reason}", names.join(", ")))
+}
+
+/// O que as tentativas de uma rodada dividem.
+struct Run<'a> {
+    store: &'a Arc<Store>,
+    round: &'a Round,
+    token: &'a str,
+    calls: &'a Mutex<Vec<RoundCall>>,
+    stop: &'a watch::Receiver<u64>,
+    now: DateTime<Utc>,
+}
+
+/// Roda na conta da vez e, no limite, uma segunda vez noutra. `account` fica com a última usada.
+async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
+    let Run { store, round, token, calls, stop, now } = *run;
+    let store = store.clone();
+    // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
+    let read = blocking(move || {
+        Ok((store.settings()?, store.messages(None, MESSAGES_IN_PROMPT)?, store.open_cards()?, store.last_summary()?))
+    });
+    let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
+    let (settings, messages, cards, last_summary) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
+            return Outcome::Failed(error.message);
+        }
+    };
+    let rows = rows.unwrap_or_else(|e| {
+        tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
+        Vec::new()
+    });
+    let since = round.since.as_deref().and_then(parse_stamp);
+    let local_now = now.with_timezone(&local_zone());
+    let text = prompt(&Context {
+        trigger: round.trigger,
+        since,
+        now: local_now,
+        notes: &settings.notes,
+        messages: &messages,
+        cards: &cards,
+        folders: machine.folders.as_deref(),
+        agents: machine.agents.as_deref(),
+        owner: machine.owner.as_deref(),
+        morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
+    });
+    let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
+        Ok(dir) => dir,
+        Err(e) => return Outcome::Failed(format!("pasta temporária da rodada: {}", e.kind())),
+    };
+    let config = match mcp_config(dir.path(), st.cfg.listen.port(), token) {
+        Ok(path) => path,
+        Err(e) => return Outcome::Failed(format!("arquivo do MCP da rodada: {}", e.kind())),
+    };
+    let on_line = |line: &str| {
+        let found = tool_calls(line);
+        if !found.is_empty() {
+            calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        }
+    };
+    let mut current = crate::claude_p::order(&rows).swap_remove(0);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        *account = Some(current.clone());
+        let result = executor
+            .run(Attempt {
+                model: &settings.model,
+                prompt: &text,
+                budget_usd: settings.budget_usd,
+                account: current.as_deref(),
+                mcp_config: &config,
+                on_line: &on_line,
+                stop: stop.clone(),
+            })
+            .await;
+        let outcome = classify(result, settings.budget_usd);
+        if !matches!(outcome, Outcome::Limited) || tries == 2 {
+            return outcome;
+        }
+        if stop.has_changed().unwrap_or(false) {
+            return Outcome::Stopped;
+        }
+        // O que já foi gravado pelo MCP sairia repetido na outra conta.
+        if st.assistant.writes(&round.id).is_some_and(|w| w.messages > 0) {
+            return Outcome::Limited;
+        }
+        // A leitura em cache pode ser velha: relê antes de escolher a outra.
+        let rows = match executor.quotas(true).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(code = "assistant_quotas_failed", round = %round.id, "cotas ilegíveis ({e}) ao trocar de conta");
+                return Outcome::Failed(format!("cotas ilegíveis: {e}"));
+            }
+        };
+        let Some(next) = crate::claude_p::order(&rows).into_iter().find(|a| *a != current) else { return Outcome::Limited };
+        current = next;
+    }
+}
+
+fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
+    match result {
+        Err(Failure::Start(reason)) => Outcome::Failed(reason),
+        Err(Failure::Timeout) => Outcome::Failed(format!("passou de {} min e foi interrompida.", ROUND_TIMEOUT.as_secs() / 60)),
+        Err(Failure::Stopped) => Outcome::Stopped,
+        Ok(out) => match cli::classify(&out) {
+            Ok(_) => Outcome::Done,
+            Err(ModelError::Limited) => Outcome::Limited,
+            Err(ModelError::Budget { .. }) => Outcome::Failed(format!("chegou ao teto de US$ {budget_usd:.2} por rodada.")),
+            Err(ModelError::NoCredit) => Outcome::Failed("a conta está sem crédito.".into()),
+            Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
+                Outcome::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))
+            }
+            Err(ModelError::Other(reason)) => Outcome::Failed(reason),
+            Err(ModelError::Timeout { .. } | ModelError::Stopped { .. }) => Outcome::Failed("foi interrompida.".into()),
+        },
+    }
+}
+
+/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.
+fn tool_calls(line: &str) -> Vec<RoundCall> {
+    if !line.starts_with("{\"type\":\"assistant\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_use")
+        .filter_map(|block| {
+            let name = block["name"].as_str()?;
+            Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
+        })
+        .collect()
+}
+
+/// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.
+fn mcp_config(dir: &Path, port: u16, token: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let path = dir.join("mcp.json");
+    let body = json!({"mcpServers": {"assistant": {
+        "type": "http",
+        "url": format!("http://127.0.0.1:{port}/mcp/assistant/"),
+        "headers": {"Authorization": format!("Bearer {token}")},
+    }}});
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(&path)?.write_all(body.to_string().as_bytes())?;
+    Ok(path)
+}
+
+pub(crate) fn local_zone() -> Tz {
+    hangar_scheduled_tasks::zone_or_utc(iana_time_zone::get_timezone().ok().as_deref())
+}
+
+/// O nome do dono: o campo GECOS do usuário do sistema ou, sem ele, o `user.name` do git global. Lido uma vez
+/// por processo: o git roda como processo filho.
+fn owner_name() -> Option<String> {
+    static OWNER: OnceLock<Option<String>> = OnceLock::new();
+    OWNER.get_or_init(|| gecos_name().or_else(git_name)).clone()
+}
+
+#[cfg(unix)]
+fn gecos_name() -> Option<String> {
+    // SAFETY: sem efeito colateral.
+    let uid = unsafe { libc::getuid() }.to_string();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    let fields: Vec<&str> = passwd.lines().map(|line| line.split(':').collect::<Vec<_>>()).find(|f| f.get(2) == Some(&uid.as_str()))?;
+    // O GECOS é "nome,sala,telefone,...": só o primeiro campo é o nome.
+    let name = fields.get(4)?.split(',').next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(not(unix))]
+fn gecos_name() -> Option<String> {
+    None
+}
+
+fn git_name() -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command.args(["config", "--global", "user.name"]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !name.is_empty()).then_some(name)
+}
+
+struct ServerHost {
+    st: Arc<AppState>,
+    executor: Cli,
+}
+
+impl Host for ServerHost {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    fn timezone(&self) -> Tz {
+        local_zone()
+    }
+
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move { run_round(&self.st, &self.executor, trigger, since, self.now()).await })
+    }
+}
+
+/// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
+const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
+const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// Sobe o despachante. Com o banco que não abre (disco cheio, pasta sem permissão), tenta de novo até abrir.
+pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        // A recuperação da parada anterior é da primeira abertura do banco (`Store::open`), seja daqui ou de uma
+        // rota: as rotas já servem quando esta subida roda.
+        let mut wait = OPEN_RETRY_FIRST;
+        let store = loop {
+            match with_store(&st, |store| Ok(store.clone())).await {
+                Ok(store) => break store,
+                Err(error) => {
+                    tracing::warn!(code = error.code, detail = ?error.detail, retry_secs = wait.as_secs(), "banco do Assistente não abriu; o despachante tenta de novo");
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(OPEN_RETRY_MAX);
+                }
+            }
+        };
+        let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
+        let (handle, dispatcher) = Dispatcher::new(store, host);
+        let _ = st.assistant.dispatch.set(handle);
+        dispatcher.run().await;
+    })
+}

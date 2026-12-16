@@ -2,16 +2,13 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, View, Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { UnistylesThemes } from 'react-native-unistyles';
-import { ImageThumb, type MediaItem } from './ImageThumb';
-import { AudioChip } from './AudioChip';
-import { DocumentViewer, type DocumentItem } from '../features/attachments/DocumentViewer';
-import { FileCard } from './FileCard';
+import { CitedFiles } from './CitedFiles';
 import { openTextLink } from './openTextLink';
 import { toast } from '../ui/Toast';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
 import { useRouter } from 'expo-router';
-import { codeCitation, fileUrlNative, fileAuthHeader, hideAttachmentPaths, lerTabelaMarkdown, letteredComplete, letteredCuts, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths, parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, quoteAffixesInMarkdown, quoteTooLong, type LetteredQuestion } from '@hangar/core';
+import { codeCitation, hideAttachmentPaths, lerTabelaMarkdown, letteredComplete, letteredCuts, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths, parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, quoteAffixesInMarkdown, quoteTooLong, type LetteredQuestion } from '@hangar/core';
 import type { TextContextMenuItem, TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import { MermaidBlock } from './MermaidBlock';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -23,11 +20,8 @@ import { ArquivoChip } from './ArquivoChip';
 import { BubbleActions } from './BubbleActions';
 import { getTableChartPref, setTableChartPref } from './tableChartPref';
 import { superficie } from '../theme/superficie';
-import { Icon, type IconName } from '../ui/Icon';
 import { useAparencia } from '../stores/aparencia';
 import { useServers } from '../stores/servers';
-import { useRouteBase } from '../net/routeBase';
-import { thumbWidthFor } from './thumbs';
 import { LetteredLine, LetteredSend } from './LetteredLine';
 import { useComposerSend } from './composerSend';
 import { pickLetter } from './pickLetter';
@@ -150,30 +144,8 @@ export const AssistantBubble = memo(function AssistantBubble({
     return drawsLocal ? hideAttachmentPaths(d, paths) : d;
   }, [text, drawsLocal, paths]);
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
-  // Anexos: mídia/pdf/html citados por caminho (precisam da sessão) + mídia remota por URL, que o
-  // web desenha igual. Imagem e vídeo da mensagem formam UMA galeria no visor.
-  const routeBase = useRouteBase(server);
-  const atts = useMemo(() => {
-    const local = sessionName && server
-      ? paths.map((r) => {
-        const width = r.kind === 'image' ? thumbWidthFor(r.path) : undefined;
-        return {
-          ...r,
-          uri: fileUrlNative(sessionName, r.path, server),
-          thumbUri: width ? fileUrlNative(sessionName, r.path, server, width) : undefined,
-          headers: fileAuthHeader(server) as Record<string, string> | undefined,
-        };
-      })
-      : [];
-    const remota = parseMediaUrls(text).map((r) => ({ ...r, uri: r.url!, thumbUri: undefined, headers: undefined }));
-    return [...local, ...remota];
-    // `routeBase`: a URL leva o endereço da rota, que muda sem trocar o objeto do servidor.
-  }, [text, sessionName, server, paths, routeBase]);
-  const galeria = useMemo<MediaItem[]>(
-    () => atts.flatMap((a) => (a.kind === 'image' || a.kind === 'video' ? [{ uri: a.uri, thumbUri: a.thumbUri, headers: a.headers, name: a.name, kind: a.kind }] : [])),
-    [atts],
-  );
-  const [doc, setDoc] = useState<DocumentItem | null>(null);
+  // Anexos: mídia/pdf/html citados por caminho (precisam da sessão) + mídia remota por URL, que o web desenha igual.
+  const remote = useMemo(() => parseMediaUrls(text), [text]);
   const abrirArquivo = useCallback(
     (path: string) => router.push(`/s/${serverId}/${sessionName}/files?path=${encodeURIComponent(path)}` as never),
     [router, serverId, sessionName],
@@ -317,39 +289,11 @@ export const AssistantBubble = memo(function AssistantBubble({
             : null}
         </View>
       ) : null}
-      {sessionName && paths.length > 0 && !server ? <Text style={{ color: theme.tokens.status.error }} accessibilityRole="alert">{m.chat_servidor_removido()}</Text> : null}
-      {atts.length > 0 ? (
-        <View style={styles.atts}>
-          {atts.map((r, pos) => {
-            if (r.kind === 'image' || r.kind === 'video') {
-              const i = galeria.findIndex((g) => g.uri === r.uri);
-              // Mesma ordem do `messageAttachments` do core (citados, depois remotos): a chave casa com a galeria da conversa.
-              const galleryKey = eventId && drawsLocal ? `${eventId}#${pos}` : undefined;
-              return <ImageThumb key={r.path} items={galeria} index={i} style={styles.thumb} revealTs={ts ?? null} galleryKey={galleryKey} />;
-            }
-            if (r.kind === 'audio') return <AudioChip key={r.path} uri={r.uri} headers={r.headers} name={r.name} />;
-            const kind = r.kind;
-            if (kind === 'document') return <FileCard key={r.path} uri={r.uri} headers={r.headers} name={r.name} />;
-            const icon: IconName = kind === 'pdf' ? 'FileText' : 'Globe';
-            return (
-              <Pressable
-                key={r.path}
-                onPress={() => setDoc({ uri: r.uri, headers: r.headers, name: r.name, kind })}
-                style={[styles.chip, { backgroundColor: superficie(theme), borderColor: theme.tokens.border.subtle }]}
-                accessibilityRole="button"
-                accessibilityLabel={m.anexos_visualizar({ nome: r.name })}
-              >
-                <Icon name={icon} size={14} color={theme.tokens.text.secondary} />
-                <Text style={[styles.chipName, { color: theme.tokens.text.primary }]} numberOfLines={1}>
-                  {r.name}
-                </Text>
-                <Icon name="ChevronRight" size={14} color={theme.tokens.text.muted} />
-              </Pressable>
-            );
-          })}
-        </View>
+      {paths.length > 0 || remote.length > 0 ? (
+        // Mesma ordem do `messageAttachments` do core (citados, depois remotos): a chave casa com a galeria da conversa.
+        <CitedFiles refs={paths} remote={remote} sessionName={sessionName} serverId={serverId} ts={ts}
+          eventId={drawsLocal ? eventId : undefined} />
       ) : null}
-      <DocumentViewer doc={doc?.headers && !server ? null : doc} onClose={() => setDoc(null)} />
       {hasCodigos ? (
         <View style={styles.atts}>
           {codigos.map((p) => (
@@ -385,26 +329,6 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     gap: theme.base.space[2],
     marginTop: theme.base.space[1],
-  },
-  thumb: {
-    width: 96,
-    height: 96,
-    borderRadius: theme.base.radius.md,
-    backgroundColor: superficie(theme),
-  },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[1],
-    paddingHorizontal: theme.base.space[2],
-    paddingVertical: theme.base.space[1],
-    borderRadius: theme.base.radius.md,
-    borderWidth: 1,
-    maxWidth: 220,
-  },
-  chipName: {
-    fontSize: theme.base.text.xs,
-    flexShrink: 1,
   },
   tableBlock: {
     gap: theme.base.space[2],

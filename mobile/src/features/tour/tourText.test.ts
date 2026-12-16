@@ -105,6 +105,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('new-folder')).toEqual({ title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() });
   });
 
+  it('a do Assistente aponta a marca da barra da inicial e fala do que o número conta', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' });
+    expect(tourText('assistant')).toEqual({ title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

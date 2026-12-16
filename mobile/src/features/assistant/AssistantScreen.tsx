@@ -1,0 +1,503 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import Animated, { useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
+  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant,
+  type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
+} from '@hangar/core';
+import { Screen } from '../../ui/Screen';
+import { Icon } from '../../ui/Icon';
+import { haptic } from '../../ui/haptics';
+import { ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
+import { Pill } from '../config/PageHeader';
+import { Notice } from '../machines/parts';
+import { taskWeekdays } from '../scheduledTasks/TaskRow';
+import { useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
+import { AssistantSettingsView } from './AssistantSettings';
+import { AppsCard } from './AssistantApps';
+import { AssistantIntro, introSeen } from './AssistantIntro';
+import { AssistantMark } from './AssistantMark';
+import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
+import { catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive } from './model';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+const PAGE = 100;
+// Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
+const FIRST_STAGGER = 8;
+type Phase =
+  | { kind: 'loading' }
+  | { kind: 'error'; text: string }
+  | { kind: 'off' | 'on'; server: Server; status: AssistantStatus };
+
+async function turnOnAssistant(server: Server, status: AssistantStatus) {
+  const { times, weekdays, model, budget_usd } = status.settings;
+  await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
+}
+
+/** Horário da próxima rodada, calculado pela máquina dona no fuso dela. */
+function nextRunText(at: string | null | undefined) {
+  if (!at) return '';
+  const next = new Date(at);
+  if (Number.isNaN(next.getTime())) return '';
+  return next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`;
+}
+
+/** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
+export function AssistantScreen() {
+  const router = useRouter();
+  const { server: wanted } = useLocalSearchParams<{ server?: string }>();
+  const servers = useServers((s) => s.servers);
+  const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  const [view, setView] = useState<'chat' | 'settings'>('chat');
+  const [intro, setIntro] = useState(false);
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
+  useEffect(() => useSessions.getState().retain(), []);
+
+  const discover = useCallback(async () => {
+    setPhase({ kind: 'loading' });
+    // Fora do Beta (ou servidor sem o campo) a tela não abre: volta, sem abertura.
+    const leave = () => {
+      useAssistantBeta.setState({ beta: false });
+      const nav = routerRef.current;
+      if (nav.canGoBack()) nav.back(); else nav.replace('/');
+    };
+    const list = serversRef.current;
+    const asked = list.find((s) => s.id === wanted);
+    if (asked) {
+      try {
+        const status = await getAssistant(asked);
+        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); setPhase({ kind: 'on', server: asked, status }); return; }
+      } catch { /* a descoberta abaixo pergunta a todas */ }
+    }
+    const found = await discoverAssistant(list);
+    useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
+    if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
+    if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
+    // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
+    const target = assistantBetaMachine(found, useServers.getState().activeId);
+    if (target?.status.settings.beta !== true) { leave(); return; }
+    setPhase({ kind: 'off', ...target });
+  }, [wanted]);
+  // Com a dona achada a conversa fica montada: trocar a máquina ativa (o Conectar troca) não recomeça a busca.
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  useEffect(() => { if (phaseRef.current.kind !== 'on') void discover(); }, [discover]);
+  // Desligado, religar abre a conversa, não as configurações de antes.
+  useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
+
+  // A abertura aparece uma vez: ao ligar pela primeira vez, ou na primeira visita depois que ele ligou sozinho.
+  const canIntro = phase.kind === 'on' || phase.kind === 'off';
+  useEffect(() => { if (canIntro && !introSeen()) setIntro(true); }, [canIntro]);
+
+  const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const on = phase.kind === 'on' ? phase : null;
+  const off = phase.kind === 'off' ? phase : null;
+  const onStatus = on?.status;
+  const names = useMemo(() => (onStatus ? readingNames(onStatus) : []), [onStatus]);
+  return (
+    <Screen>
+      <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
+        <Header phase={phase} names={names} settings={view === 'settings'} onBack={view === 'settings' ? () => setView('chat') : close}
+          onSettings={() => setView('settings')} onStatus={(status) => on && setPhase({ ...on, status })} />
+        {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
+          : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
+          : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
+          : view === 'settings' ? <AssistantSettingsView server={phase.server} status={phase.status}
+            onSaved={(status) => { if (status.settings.enabled) setPhase({ ...phase, status }); else void discover(); }} />
+          : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
+            onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
+      </KeyboardAvoidingView>
+      {intro && (on || off) ? <AssistantIntro enabled={!!on}
+        onTurnOn={async () => { if (off) await turnOnAssistant(off.server, off.status); }}
+        onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
+    </Screen>
+  );
+}
+
+function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
+  phase: Phase; names: readonly string[]; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+}) {
+  const { theme } = useUnistyles();
+  const focused = useIsFocused();
+  const on = phase.kind === 'on' ? phase : null;
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState('');
+  const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
+  const when = nextRunText(on?.status.next_run_at);
+  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names.join(', ')].filter(Boolean).join(' · ') : '';
+  const run = async () => {
+    if (!on || running) return;
+    setRunning(true); setError('');
+    try { await runAssistant(on.server); haptic.success(); onStatus({ ...on.status, running: true }); }
+    catch (e) { haptic.error(); setError(errorText(e)); }
+    finally { setRunning(false); }
+  };
+  return (
+    <View style={styles.header}>
+      <View style={styles.headerRow}>
+        <Pressable onPress={onBack} hitSlop={8} style={styles.back} accessibilityRole="button" accessibilityLabel={m.comum_voltar()}>
+          <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
+        </Pressable>
+        {!settings ? <View style={styles.avatar}>
+          <AssistantMark size={26} color={theme.tokens.text.primary} running={!!on?.status.running} active={focused} pulse={openCards} />
+        </View> : null}
+        <View style={styles.headerTexts}>
+          <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{settings ? m.assistant_settings() : m.assistant_title()}</Text>
+          {line && !settings ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
+        </View>
+      </View>
+      {on && !settings ? <View style={styles.headerActions}>
+        <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
+        <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
+      </View> : null}
+      {error ? <Notice text={error} error /> : null}
+    </View>
+  );
+}
+
+function Off({ server, status, onDone }: { server: Server; status: AssistantStatus; onDone: () => void }) {
+  const { theme } = useUnistyles();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const turnOn = async () => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try { await turnOnAssistant(server, status); haptic.success(); onDone(); }
+    catch (e) { haptic.error(); setError(errorText(e)); setBusy(false); }
+  };
+  return (
+    <Centered>
+      <AssistantMark size={36} color={theme.tokens.text.secondary} />
+      <Text style={styles.offTitle}>{m.assistant_off_title()}</Text>
+      <Muted>{m.assistant_off_body()}</Muted>
+      <Pill label={m.assistant_turn_on()} icon="Power" onPress={() => void turnOn()} disabled={busy} />
+      {error ? <Notice text={error} error /> : null}
+    </Centered>
+  );
+}
+
+export function Chat({ server, status, names, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatus; names: readonly string[]; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+}) {
+  const router = useRouter();
+  const { theme } = useUnistyles();
+  const reduced = useReducedMotion();
+  const [messages, setMessages] = useState<AssistantMessage[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
+  const [rounds, setRounds] = useState<Record<string, RoundView>>({});
+  const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [unseen, setUnseen] = useState(0);
+  const rms = useSharedValue(0);
+  const listRef = useRef<FlatList<AssistantMessage>>(null);
+  const atEnd = useRef(true);
+  const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
+  const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
+  const running = useAssistantLive((s) => s.byServer[server.id]?.running);
+  const [stale, setStale] = useState(false);
+  // Cada leitura tem o próprio contador: um "só as novas" não descarta a página inteira em voo, nem o contrário.
+  const loadGen = useRef(0);
+  const afterGen = useRef(0);
+  // Lidos pelos callbacks estáveis da lista sem recriá-los a cada mudança.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+  const roundsRef = useRef(rounds);
+  roundsRef.current = rounds;
+  const openRoundsRef = useRef(openRounds);
+  openRoundsRef.current = openRounds;
+  const inFlight = useRef(new Set<string>());
+  // O dono escreveu: a rodada que isso acorda muda o "rodando" do cabeçalho.
+  const roundAsked = useRef(false);
+
+  // A página mais nova; as mais velhas já carregadas ficam na frente dela.
+  // Devolve a página lida, ou `null` quando falhou ou outra leitura passou na frente.
+  const load = useCallback(async (): Promise<AssistantMessage[] | null> => {
+    const mine = ++loadGen.current;
+    try {
+      const latest = (await getAssistantMessages(server, { limit: PAGE })).messages;
+      if (mine !== loadGen.current) return null;
+      setLoadError('');
+      const current = messagesRef.current;
+      const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
+      if (cut < 0) setHasMore(latest.length >= PAGE);
+      setMessages(cut < 0 ? latest : [...current!.slice(0, cut), ...latest]);
+      return latest;
+    } catch (e) {
+      if (mine === loadGen.current) setLoadError(errorText(e));
+      return null;
+    }
+  }, [server]);
+  useEffect(() => { void load(); }, [load]);
+
+  // Só as mensagens depois da última conhecida. Volta vazia é mudança no lugar (estado de cartão) e página cheia pode ter
+  // deixado buraco: nos dois casos a mais nova entra inteira.
+  const loadAfter = useCallback(async () => {
+    const current = messagesRef.current;
+    const last = current?.[current.length - 1];
+    if (!last) { await load(); return; }
+    const mine = ++afterGen.current;
+    try {
+      const fresh = (await getAssistantMessages(server, { after: last.id, limit: PAGE })).messages;
+      if (mine !== afterGen.current) return;
+      setLoadError('');
+      if (!fresh.length || fresh.length >= PAGE) { await load(); return; }
+      setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
+    } catch (e) {
+      if (mine === afterGen.current) setLoadError(errorText(e));
+    }
+  }, [server, load]);
+
+  // Falha ao reler fica à vista: o cabeçalho pode estar mostrando uma rodada que já acabou.
+  const refreshStatus = useCallback(() => getAssistant(server).then(
+    (fresh) => { setStale(false); onStatusRef.current(fresh); },
+    () => setStale(true)), [server]);
+  // Evento da lista: conversa nova traz só o que veio depois; a contagem de cartões mudou, algum cartão já carregado
+  // mudou de estado e a página mais nova volta inteira. O status só é relido quando pode ter mudado.
+  const live = useRef({ changes, openCards, running });
+  useEffect(() => {
+    const before = live.current;
+    live.current = { changes, openCards, running };
+    const cardsMoved = before.openCards !== openCards;
+    const talked = cardsMoved || before.changes !== changes;
+    // A rodada começou ou acabou sem mexer na conversa (rodada sem novidade): só o estado muda.
+    const runMoved = before.running !== running && running !== undefined && running !== statusRef.current.running;
+    if (!talked && !runMoved) return;
+    if (talked) void (cardsMoved ? load() : loadAfter());
+    const { running: wasRunning, next_run_at: next } = statusRef.current;
+    const due = !!next && Date.parse(next) <= Date.now();
+    if (runMoved || cardsMoved || wasRunning || due || roundAsked.current) {
+      roundAsked.current = false;
+      void refreshStatus();
+    }
+  }, [changes, openCards, running, load, loadAfter, refreshStatus]);
+
+  // Entrada das mensagens: decidida no render em que elas chegam, para a linha já montar animada.
+  const seen = useRef<Set<string> | null>(null);
+  const enter = useRef(new Map<string, number>());
+  const counted = useRef<AssistantMessage[] | null>(null);
+  if (messages && messages !== counted.current) {
+    counted.current = messages;
+    if (!seen.current) {
+      seen.current = new Set(messages.map((x) => x.id));
+      messages.slice(-FIRST_STAGGER).forEach((x, i) => enter.current.set(x.id, i * 60));
+    } else {
+      const fresh = messages.filter((x) => !seen.current!.has(x.id));
+      fresh.forEach((x, i) => { seen.current!.add(x.id); enter.current.set(x.id, i * 120); });
+    }
+  }
+  const takeEnter = useCallback((id: string) => {
+    const delay = enter.current.get(id);
+    enter.current.delete(id);
+    return reduced || delay === undefined ? undefined : enterUp(delay);
+  }, [reduced]);
+
+  // Mensagem nova com a conversa rolada para cima vira o "↓ N novidades".
+  const lastId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!messages?.length) return;
+    const last = messages[messages.length - 1].id;
+    const before = lastId.current;
+    lastId.current = last;
+    if (!before || before === last || atEnd.current) return;
+    const at = messages.findIndex((x) => x.id === before);
+    if (at >= 0) setUnseen((n) => n + messages.length - 1 - at);
+  }, [messages]);
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    atEnd.current = e.nativeEvent.contentOffset.y < 48;
+    if (atEnd.current && unseen) setUnseen(0);
+  };
+  const toEnd = () => { listRef.current?.scrollToOffset({ offset: 0, animated: !reduced }); setUnseen(0); };
+
+  const older = async () => {
+    const first = messages?.[0];
+    if (!first) return;
+    try {
+      const page = (await getAssistantMessages(server, { before: first.id, limit: PAGE })).messages;
+      setHasMore(page.length >= PAGE);
+      page.forEach((x) => seen.current?.add(x.id));
+      setMessages((current) => [...page.filter((x) => !current?.some((y) => y.id === x.id)), ...(current ?? [])]);
+    } catch (e) { setNotice(errorText(e)); }
+  };
+
+  const cardAction = useCallback(async (card: AssistantCard, action: (server: Server, id: string) => Promise<AssistantCard>) => {
+    if (inFlight.current.has(card.id)) return;
+    inFlight.current.add(card.id);
+    setBusyCards(new Set(inFlight.current)); setNotice('');
+    try {
+      const next = await action(server, card.id);
+      setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
+      haptic.success();
+    } catch (e) {
+      const code = errorCode(e);
+      // Já não está aberto (outra tela agiu): vale como feito, e a conversa mostra o estado real.
+      if (code === 'assistant_card_not_open') void load();
+      else if (code === 'assistant_card_stale') { setNotice(m.assistant_card_stale()); void load(); }
+      else { haptic.error(); setNotice(errorText(e)); }
+    } finally {
+      inFlight.current.delete(card.id);
+      setBusyCards(new Set(inFlight.current));
+    }
+  }, [server, load]);
+  const handlers = useMemo<CardHandlers>(() => ({
+    busy: busyCards,
+    onHide: (c) => void cardAction(c, hideAssistantCard),
+    onApprove: (c) => void cardAction(c, approveAssistantCard),
+    onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
+  }), [busyCards, cardAction, server.id, router]);
+  const toggleRound = useCallback(async (id: string) => {
+    const opening = !openRoundsRef.current.has(id);
+    setOpenRounds((s) => { const n = new Set(s); if (opening) n.add(id); else n.delete(id); return n; });
+    // Só busca o que ainda não tem, ou o que falhou; a rodada apagada fica como está.
+    const known = roundsRef.current[id];
+    if (!opening || (known !== undefined && !(typeof known === 'object' && 'error' in known))) return;
+    setRounds((r) => ({ ...r, [id]: 'loading' }));
+    try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
+    catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
+  }, [server]);
+  const send = async () => {
+    const body = text.trim();
+    if (!body || sending) return;
+    setSending(true); setNotice('');
+    const known = new Set((messagesRef.current ?? []).map((x) => x.id));
+    const delivered = () => {
+      setText('');
+      atEnd.current = true;
+      listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
+      roundAsked.current = true;
+      haptic.success();
+    };
+    try {
+      const sent = await postAssistantMessage(server, body);
+      setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
+      delivered();
+    } catch (e) {
+      if (errorCode(e) === 'assistant_disabled') { onDisabled(); return; }
+      // Sem resposta (queda, prazo) pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
+      if (typeof errorStatus(e) !== 'number') {
+        const latest = await load();
+        if (latest?.some((x) => x.kind === 'owner' && x.text === body && !known.has(x.id))) { delivered(); return; }
+        haptic.error(); setNotice(m.assistant_send_uncertain()); return;
+      }
+      haptic.error(); setNotice(errorText(e));
+    } finally { setSending(false); }
+  };
+  // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
+  const connect = () => {
+    const servers = useServers.getState();
+    if (servers.activeId !== server.id) servers.setActive(server.id);
+    router.push('/config/integrations' as never);
+  };
+
+  // Cartão citado por link numa mensagem não aparece de novo solto.
+  const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
+  const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
+  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
+  const renderItem = useCallback(({ item }: { item: AssistantMessage }) => <Animated.View entering={takeEnter(item.id)}>
+    <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : undefined}
+      cardCited={!!item.card && cited.has(item.card.id)} handlers={handlers}
+      round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
+  </Animated.View>, [takeEnter, server.id, cards, cited, handlers, rounds, openRounds, toggleRound]);
+  const apps = catalogApps(status);
+  const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
+  const reading = status.running ? <ReadingRow names={names} /> : null;
+  const canSend = !!text.trim() && !sending;
+
+  const body = messages === null
+    ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>
+      : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
+    : !shown.length ? <View style={styles.emptyWrap}>
+      {appsCard}
+      <Centered><AssistantMark size={32} color={theme.tokens.text.secondary} running={status.running} /><Muted>{m.assistant_empty()}</Muted></Centered>
+      {reading}
+    </View>
+    // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
+    : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
+      onScroll={onScroll} scrollEventThrottle={100}
+      ListHeaderComponent={reading}
+      ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>
+        {hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
+        {appsCard}
+      </View> : null}
+      renderItem={renderItem} />;
+  return (
+    <ComposerViewport>
+      {messages !== null && loadError ? <Notice text={loadError} error /> : null}
+      {stale ? <Notice text={m.assistant_status_stale()} /> : null}
+      <View style={styles.fill}>
+        {body}
+        {unseen ? <Pressable onPress={toEnd} accessibilityRole="button" hitSlop={8}
+          style={[styles.newer, { backgroundColor: theme.tokens.text.primary }]}>
+          <Icon name="ArrowDown" size={14} color={theme.tokens.bg.base} />
+          <Text style={[styles.newerText, { color: theme.tokens.bg.base }]}>{unseen === 1 ? m.assistant_new_one() : m.assistant_new_many({ count: unseen })}</Text>
+        </Pressable> : null}
+      </View>
+      {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
+      <ComposerDock style={styles.dock}>
+        <ComposerBox focused={focused}
+          field={<ComposerInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} editable={!sending}
+            accessibilityLabel={m.assistant_placeholder()} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+            recording={false} rms={rms} onCancelRecording={() => {}} />}
+          footer={<View style={styles.actions}>
+            <Pressable onPress={() => void send()} disabled={!canSend} hitSlop={5} accessibilityRole="button" accessibilityLabel={m.assistant_send()}
+              accessibilityState={{ disabled: !canSend, busy: sending }}
+              style={({ pressed }) => [styles.send, { backgroundColor: canSend ? theme.tokens.text.primary : theme.tokens.border.default }, pressed && canSend && styles.pressed]}>
+              {sending ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
+                : <Icon name="ArrowUp" size={18} color={canSend ? theme.tokens.bg.base : theme.tokens.text.muted} />}
+            </Pressable>
+          </View>} />
+      </ComposerDock>
+    </ComposerViewport>
+  );
+}
+
+const messageKey = (x: AssistantMessage) => x.id;
+const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;
+const Muted = ({ children }: { children: React.ReactNode }) => <Text style={styles.muted}>{children}</Text>;
+
+const styles = StyleSheet.create((theme) => ({
+  fill: { flex: 1 },
+  header: { paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[2], gap: theme.base.space[2],
+    borderBottomWidth: 1, borderBottomColor: theme.tokens.border.default },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
+  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -theme.base.space[2] },
+  avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
+  headerTexts: { flex: 1 },
+  title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3], padding: theme.base.space[6] },
+  emptyWrap: { flex: 1, padding: theme.base.space[3], gap: theme.base.space[3] },
+  muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, textAlign: 'center' },
+  offTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, textAlign: 'center' },
+  feed: { padding: theme.base.space[3], gap: theme.base.space[4] },
+  top: { gap: theme.base.space[3] },
+  olderRow: { alignItems: 'center', paddingVertical: theme.base.space[2] },
+  newer: { position: 'absolute', right: theme.base.space[4], bottom: theme.base.space[3], flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1],
+    minHeight: 36, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3],
+    shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  newerText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  noticeRow: { paddingHorizontal: theme.base.space[3] },
+  dock: { paddingBottom: theme.base.space[2] },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  send: { width: 34, height: 34, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
+  pressed: { opacity: 0.8 },
+}));

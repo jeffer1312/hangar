@@ -1,0 +1,27 @@
+//! O Assistente: conversa, cartões, rodadas e configuração guardados em `~/.hangar/assistant/`.
+#![forbid(unsafe_code)]
+
+mod dispatcher;
+mod error;
+pub mod prompt;
+mod schedule;
+mod store;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+
+pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture};
+pub use error::Error;
+pub use schedule::{Next, next_round};
+pub use store::{Store, store_path};
+
+/// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.
+#[must_use]
+pub fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Lê um instante RFC 3339 (o `stamp` ou outro fuso); ilegível é `None`.
+#[must_use]
+pub fn parse_stamp(at: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&Utc))
+}

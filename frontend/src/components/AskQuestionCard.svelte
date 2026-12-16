@@ -12,8 +12,10 @@
     onClose: (payload: AskQuestionPayload) => void;
     /** Repassado ao stepper: ver a prop lá. */
     escapes?: boolean;
+    /** Repassado ao stepper: ver a prop lá. */
+    sessionName?: string;
   }
-  let { open, payload, onSubmit, onClose, escapes = true }: Props = $props();
+  let { open, payload, onSubmit, onClose, escapes = true, sessionName }: Props = $props();
 </script>
 
 {#if open}
@@ -25,7 +27,7 @@
         <span class="ask-status-badge">{m.estado_aguardando()}</span>
       </div>
     {/if}
-    <AskQuestionStepper {open} {payload} {onSubmit} {onClose} {escapes} />
+    <AskQuestionStepper {open} {payload} {onSubmit} {onClose} {escapes} {sessionName} />
   </div>
 {/if}
 
