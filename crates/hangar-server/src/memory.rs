@@ -360,12 +360,6 @@ fn failure(error: Error) -> Response {
     json_response(status, json!({"code":code,"detail":{"code":code}}))
 }
 
-const PRIVATE: crate::mcp::shared_guard::GuardMessages = crate::mcp::shared_guard::GuardMessages {
-    shared_refusal: "memory_private",
-    check_failed_prefix: "memory_private",
-    check_failed_suffix: "",
-};
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveInput {
@@ -582,12 +576,6 @@ async fn resolve_scope(
         .ok_or(Error::UnknownProject)?;
     let fresh = crate::login_guests::gate::fresh_session_life(st, name).await;
     if fresh.as_ref() != Some(&life) || st.login_guests.opening_owner(name).is_some() {
-        return Err(Error::UnknownProject);
-    }
-    let (verified, _) = crate::mcp::shared_guard::ensure_unshared_http(st, name, PRIVATE)
-        .await
-        .map_err(|_| Error::UnknownProject)?;
-    if verified != fresh {
         return Err(Error::UnknownProject);
     }
     let dir = st.hangar_dir.clone();
