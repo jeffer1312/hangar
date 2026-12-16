@@ -65,6 +65,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  Exceção única: Configurações › Assistente segue o desenho aprovado pelo dono, sem cabeçalho fixo
+  (`SettingsPage::bare`, o topo dela mora no corpo) e centralizada em 1040 px (`centered_column`).
   [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
@@ -114,6 +116,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e manutenção entram em telas próprias. Preserve as funções ao reorganizar, sem cartões por
   informação, cabeçalhos duplicados ou botões repetidos em cada item. Ao melhorar outras
   configurações, siga a [direção aprovada em Servidores](#configurações-do-expo-listas-de-ajustes-agrupados-23102026).
+  Exceção: Configurações › Assistente segue, no celular como no desktop, o desenho em cartões aprovado pelo dono.
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours

@@ -38,7 +38,7 @@ use zeroize::Zeroizing;
 
 const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que pede o sim \
 falado do usuário";
-const VOICE_NEEDS_SESSION: &str = "a assistente de voz não é uma sessão: passe `sessao` com o nome da sessão em nome de \
+const VOICE_NEEDS_SESSION: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `sessao` com o nome da sessão em nome de \
 quem agir (tool `sessions`)";
 const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasceu sem ele (abra uma com \
 `hangar-send --new <nome> <cwd> --jev`, ou marque o Jev em \"Mais opções\" ao criar), ou o MCP hangar desta \
@@ -245,7 +245,7 @@ fn move_started(answer: &Value, machine: &str, me: &str) -> Value {
         Falhando, ela volta aqui como estava e o aviso diz a etapa.")})
 }
 
-const VOICE_NEEDS_TARGET: &str = "a assistente de voz não é uma sessão: passe `alvo` com o nome da sessão (tool `sessions`)";
+const VOICE_NEEDS_TARGET: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `alvo` com o nome da sessão (tool `sessions`)";
 
 /// Uma ação sobre `/api/scheduled-tasks`; `task` é o corpo da rota (na edição, só os campos que mudam).
 #[derive(Deserialize)]
@@ -353,7 +353,7 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
         "create" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks create: informe `task` com name, prompt e schedule")?;
             if !task.contains_key("target") {
-                if voice { return Err("scheduled_tasks create: a voz não é sessão; informe `task.target`".into()); }
+                if voice { return Err("scheduled_tasks create: quem chama (a voz ou o Assistente) não é sessão; informe `task.target`".into()); }
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
@@ -404,7 +404,7 @@ struct NewSession {
     service_tier: Option<String>, branch: Option<String>, #[serde(default)] new_branch: bool, base: Option<String>,
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
-    resume: Option<String>, #[serde(default)] link: bool, #[serde(default)] forcar_conta: bool, machine: Option<String>,
+    resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
     bench_env: Option<String>,
 }
 
@@ -415,7 +415,7 @@ impl NewSession {
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
-            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link), ("forcar_conta", self.forcar_conta),
+            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link.is_some()), ("forcar_conta", self.forcar_conta),
             ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
@@ -433,7 +433,7 @@ impl NewSession {
         let optional = [("provider", self.provider.map(Value::from)), ("engine", self.engine.map(Value::from)), ("model", self.model.map(Value::from)),
             ("effort", self.effort.map(Value::from)), ("permission_mode", self.permissao.map(Value::from)), ("headless", self.headless.map(Value::from)),
             ("config_dir", self.conta.map(Value::from)), ("jev", self.jev.map(Value::from)), ("code_mode", self.code_mode.map(Value::from)),
-            ("inherit", self.inherit.map(Value::from)), ("link", self.link.then_some(Value::Bool(true))), ("service_tier", self.service_tier.map(Value::from)),
+            ("inherit", self.inherit.map(Value::from)), ("link", self.link.map(Value::from)), ("service_tier", self.service_tier.map(Value::from)),
             ("branch", self.branch.filter(|b| !b.is_empty()).map(Value::from)), ("base", self.base.filter(|b| !b.is_empty()).map(Value::from)),
             ("codex_account", self.codex_account.map(Value::from)), ("subagent_model", self.subagent_model.map(Value::from)),
             ("initial_prompt", self.initial_prompt.map(Value::from)), ("engine_account", self.engine_account.map(Value::from)),
@@ -466,8 +466,8 @@ fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
     }).map(|(path, _)| path.to_owned())
 }
 
-/// A resposta da criação, igual para esta e para outra máquina.
-fn created(info: &Value, server: Option<&str>) -> Outcome {
+/// A resposta da criação, igual para esta e para outra máquina. `asked`: `link: true`, o único cuja falha é erro.
+fn created(info: &Value, server: Option<&str>, asked: bool) -> Outcome {
     let mut out = json!({"name": info["name"], "cwd": info["cwd"], "provider": info["provider"], "headless": info["headless"],
         // Volta na resposta para que herdar errado nunca passe despercebido.
         "config_dir": info["config_dir"], "account_source": info["account_source"]});
@@ -482,9 +482,10 @@ fn created(info: &Value, server: Option<&str>) -> Outcome {
         (None, None) => json!(name),
     };
     // A sessão abriu: o erro diz isso e leva a resposta inteira, para nada se perder.
-    if let Some(e) = info.get("link_error").filter(|e| !e.is_null()) {
+    if let Some(e) = info.get("link_error").filter(|e| asked && !e.is_null()) {
         fail("link_failed");
-        return Err(format!("sessão '{}' abriu SEM a ligação: {}: {} — {out}",
+        let what = if e["uncertain"] == true { "abriu, mas a ligação não se confirmou (pode estar ligada sem o retorno sozinho)" } else { "abriu SEM a ligação" };
+        return Err(format!("sessão '{}' {what}: {}: {} — {out}",
             info["name"].as_str().unwrap_or_default(), e["code"].as_str().unwrap_or_default(), e["detail"].as_str().unwrap_or_default()));
     }
     Ok(dict(out))
@@ -513,13 +514,14 @@ async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> 
         return Ok(resumed(&info, Some(server)));
     }
     let peers = peers.with_message_source(MessageContext::current().wire_source());
+    let asked = a.link == Some(true);
     let info = crate::placement::forward::open(&peers, server, &a.create_body(cwd), false).await
         .map_err(|e| {
             let text = crate::placement::forward::failure_text(server, &e);
             fail(if crate::placement::forward::certain(&e) { e.code() } else { "placement_uncertain" });
             text
         })?;
-    created(&info, Some(server))
+    created(&info, Some(server), asked)
 }
 
 /// Para quem vai o `close_session`: `(servidor, nome)`, sem servidor quando é desta máquina. O id daqui
@@ -738,7 +740,7 @@ fn verb_refusal(verb: &str) -> Option<String> {
 /// `interrupt`, `child_status` e `child_answer`: a voz não abre filha ligada (nasce sem `creator`), e Esc na própria
 /// sessão mataria o turno de quem chama. `sid`: o id desta máquina, que no `alvo` também quer dizer esta.
 fn interrupt_caller_refusal(me: &str, voice: bool, alvo: &str, sid: &str) -> Option<String> {
-    if voice { fail("voice_has_no_child"); return Some("recusado: a voz não tem filha ligada; só quem abriu a filha com `link` a alcança".into()); }
+    if voice { fail("voice_has_no_child"); return Some("recusado: a voz não tem filha ligada; só a sessão que abriu a filha a alcança".into()); }
     (alvo == me || (!sid.is_empty() && alvo == format!("{sid}::{me}"))).then(|| { fail("self_target"); format!("recusado: '{alvo}' é esta sessão") })
 }
 
@@ -751,7 +753,7 @@ fn child_caller_refusal(me: &str, voice: bool, alvo: &str, sid: &str) -> Option<
 fn link_refusal(me: &str, alvo: &str, sidecar: Option<&Sidecar>, code: &str) -> Option<String> {
     (sidecar.and_then(Sidecar::linked_parent) != Some(me)).then(|| {
         fail("erro_nao_ligada");
-        format!("{code}: '{alvo}' não é filha ligada a você (aberta por você com new_session `link`)")
+        format!("{code}: '{alvo}' não é filha ligada a você (aberta por você com new_session sem `link: false`, ou ligada por `pair`)")
     })
 }
 
@@ -1059,9 +1061,15 @@ impl Tools {
         identity::resolve(headers, &local, &self.st.cfg.internal_secret).await.map_err(|e| { fail("caller_unknown"); format!("sessao_desconhecida: {e}") })
     }
 
-    /// `(nome, é a voz)`.
+    /// `(nome, não é sessão)` (`Origin::is_session`).
     pub(super) async fn caller(&self, headers: &HeaderMap) -> Result<(String, bool), String> {
-        self.resolve(headers).await.map(|(name, origin)| (name, origin == Origin::Voice))
+        self.resolve(headers).await.map(|(name, origin)| (name, !origin.is_session()))
+    }
+
+    /// A tool chamada pela rodada do Assistente, que não é sessão nem manda cabeçalho de identidade.
+    pub(crate) async fn call_as_assistant(&self, name: &str, raw: JsonObject) -> CallToolResult {
+        // Em debug o futuro de todas as tools junto estoura a pilha do worker, como no `/mcp/`.
+        identity::as_assistant(Box::pin(self.call(name, raw, &HeaderMap::new(), None, None))).await
     }
 
     /// A sessão em nome de quem a tool age. A voz não tem grupo, navegador nem conversa: diz qual.
@@ -1155,6 +1163,9 @@ impl Tools {
         let (name, origin) = self.resolve(headers).await?;
         if origin == Origin::Voice {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        if origin == Origin::Assistant {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "assistant", "label": "Assistente do Hangar"})));
         }
         let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
         let can_see_fleet = acting_guest().is_none()
@@ -1490,8 +1501,9 @@ impl Tools {
                 }
                 PeerTarget::Remote(server) => {
                     a.nome = name;
-                    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
-                    if a.link {
+                    // Só o `link: true` passa pelo servidor daqui, onde a criadora existe; sem ele, a sessão em grupo `orq` ou
+                    // convidada seria recusada aqui (`placement_not_here`).
+                    if a.link == Some(true) {
                         a.machine = Some(server);
                     } else {
                         if let Some(cwd) = a.cwd.as_deref()
@@ -1525,6 +1537,7 @@ impl Tools {
         }
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
+        let asked = a.link == Some(true);
         let mut body = a.create_body(cwd);
         // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia. A bancada roda na
         // cópia desta máquina e fica aqui.
@@ -1533,7 +1546,7 @@ impl Tools {
         if !voice { body["creator"] = Value::from(me); }
         // Com o código na frente: `placement_ask` é o sinal de perguntar à pessoa.
         let info = self.answer(None, Method::POST, "/api/sessions", Some(body), coded).await?;
-        created(&info, None)
+        created(&info, None, asked)
     }
 
     /// `resume`: a conversa volta pela rota do Arquivo (`-` = a pasta que a guarda), com nome e superfície.
@@ -1544,8 +1557,8 @@ impl Tools {
     }
 
     async fn close_session(&self, headers: &HeaderMap, alvo: &str) -> Outcome {
-        let (me, voice) = self.caller(headers).await?;
-        if voice { return Err(VOICE_CLOSE_REFUSED.into()); }
+        let (me, origin) = self.resolve(headers).await?;
+        if origin == Origin::Voice { return Err(VOICE_CLOSE_REFUSED.into()); }
         // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
         let own = self.st.current_server_id();
         let (server, alvo) = close_target(alvo, &own)?;
@@ -2796,6 +2809,39 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_rename").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["new_name"]));
+    }
+
+    /// `link` é tri-estado: omitido vai ausente (o servidor liga pelo padrão), `false` e `true` vão como vieram.
+    #[test]
+    fn new_session_sends_the_link_as_asked() {
+        let body = |extra: Value| {
+            let mut raw = json!({"nome": "s", "cwd": "/p"});
+            for (key, value) in extra.as_object().unwrap() { raw[key] = value.clone(); }
+            args::<NewSession>("new_session", raw.as_object().unwrap().clone()).unwrap().create_body("/p".into())
+        };
+        assert!(body(json!({})).get("link").is_none(), "omitido fica com o padrão do servidor");
+        assert_eq!(body(json!({"link": false}))["link"], json!(false));
+        assert_eq!(body(json!({"link": true}))["link"], json!(true));
+        assert!(body(json!({"link": null})).get("link").is_none());
+        // A retomada não liga nem solta: `link` dito, `true` ou `false`, é recusado.
+        let resumed = |link: Value| args::<NewSession>("new_session", json!({"nome": "s", "cwd": "", "resume": "abc", "link": link})
+            .as_object().unwrap().clone()).unwrap().clone_for_resume();
+        for link in [json!(true), json!(false)] {
+            assert_eq!(resumed(link.clone()).unwrap_err(), "link não combina com resume", "{link}");
+        }
+        assert!(resumed(Value::Null).is_ok());
+    }
+
+    /// Só a ligação pedida que falhou é erro.
+    #[test]
+    fn only_the_asked_link_fails_the_creation() {
+        let info = json!({"name": "f", "provider": "claude", "link_error": {"code": "erro_link_grupo", "detail": "erro_link_orq"}});
+        assert!(created(&info, None, true).is_err_and(|e| e.contains("abriu SEM a ligação")));
+        assert!(created(&info, None, false).is_ok());
+        // Ligada sem o registro do retorno: o erro não diz que ficou sem a ligação.
+        let unsure = json!({"name": "f", "provider": "claude",
+            "link_error": {"code": "erro_link_grupo", "detail": "erro_link_registro", "uncertain": true}});
+        assert!(created(&unsure, None, true).is_err_and(|e| e.contains("não se confirmou") && !e.contains("SEM a ligação")));
     }
 
     #[test]

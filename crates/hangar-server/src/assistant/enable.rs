@@ -77,7 +77,9 @@ impl Probe for Machine {
                 tracing::warn!(code = "assistant_registry_unreadable", %reason, "registro de integrações ilegível; o Assistente não liga nem desliga sozinho agora");
                 reason
             })?;
-            let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty());
+            // A que o dono tirou do Assistente não conta para ele ligar nem ficar ligado.
+            let excluded = super::with_store(&self.st, |store| Ok(store.settings()?.excluded_integrations)).await.map_err(|error| error.message)?;
+            let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty() && !excluded.contains(&c.id));
             let answers = join_all(usable.map(|config| checked::assistant_reads(&self.st, config, true))).await;
             let mut unsure = None;
             for (_, reads) in answers {
@@ -207,6 +209,32 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
         settings.configured = true;
         settings
     })
+}
+
+/// O `PUT /settings`: junta o que veio à configuração gravada dentro da trava da gravação, para duas telas mudando campos
+/// diferentes ao mesmo tempo não desfazerem uma a outra; o campo ausente fica como está. Lê e grava o banco: no async, só
+/// dentro de `blocking`.
+///
+/// # Errors
+///
+/// `assistant_invalid` para campo do tipo errado ou valor fora da regra; `assistant_unavailable` quando o banco falha.
+pub fn save_patch(st: &AppState, store: &Store, patch: &serde_json::Map<String, serde_json::Value>, now: DateTime<Utc>) -> Result<Settings, Error> {
+    // Os tipos se conferem antes da trava, para o erro sair como `assistant_invalid`.
+    merged(&store.settings()?, patch)?;
+    store_settings(st, store, now, |before| {
+        let mut settings = merged(before, patch).unwrap_or_else(|_| before.clone());
+        settings.beta = before.beta;
+        settings.configured = true;
+        settings
+    })
+}
+
+fn merged(before: &Settings, patch: &serde_json::Map<String, serde_json::Value>) -> Result<Settings, Error> {
+    let mut value = serde_json::to_value(before).map_err(|e| Error::invalid(e.to_string()))?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.extend(patch.clone());
+    }
+    serde_json::from_value(value).map_err(|e| Error::invalid(format!("Configuração inválida: {e}")))
 }
 
 /// O `PUT /beta`: grava só o Beta. Não é o dono mexendo no Assistente (`configured` e `enabled` ficam), para o

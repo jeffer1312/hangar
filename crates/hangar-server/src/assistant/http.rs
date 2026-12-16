@@ -1,6 +1,7 @@
 //! Rotas `/api/assistant/*` das telas: conversa, cartões, rodadas, configuração e notas. Só o dono; o
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
-//! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido.
+//! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
+//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,8 @@ struct Routes {
     st: Arc<AppState>,
     /// O roteador público: a descoberta de ferramentas e a admissão do envio o recebem.
     api: Router,
+    /// As tools do Hangar que o cartão `HANGAR` aprovado roda.
+    tools: Arc<crate::mcp::tools::Tools>,
 }
 
 /// As rotas daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`); o método desconhecido
@@ -41,11 +44,11 @@ pub fn matches(path: &str) -> bool {
     path == "/api/assistant" || path.strip_prefix("/api/assistant/").is_some_and(|rest| !rest.is_empty())
 }
 
-pub fn router(st: Arc<AppState>, api: Router) -> Router {
+pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
     Router::new()
         .route("/api/assistant", any(route))
         .route("/api/assistant/{*rest}", any(route))
-        .with_state(Arc::new(Routes { st, api }))
+        .with_state(Arc::new(Routes { st, api, tools }))
 }
 
 async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -127,11 +130,21 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             with_store(st, move |store| Ok(json!(store.round(&id)?))).await
         }
         ("PUT", ["settings"]) => {
-            // Campo ausente volta ao padrão; `beta` (do `PUT /beta`) e `notes` são ignorados.
-            let settings: Settings = body(req).await?;
+            // Campo ausente fica como está gravado: o cliente manda só o que mudou, e o antigo não apaga o que não conhece.
+            // `beta` (do `PUT /beta`) e `notes` são ignorados.
+            let patch: serde_json::Map<String, Value> = body(req).await?;
             let state = st.clone();
-            let saved = with_store(st, move |store| super::enable::save(&state, store, settings, Utc::now())).await?;
+            let saved = with_store(st, move |store| super::enable::save_patch(&state, store, &patch, Utc::now())).await?;
             Ok(json!(saved))
+        }
+        ("GET", ["overview"]) => {
+            let now = Utc::now();
+            with_store(st, move |store| {
+                let since = now - chrono::Duration::days(8);
+                let (rounds, messages) = (store.rounds_since(since)?, store.messages_since(since)?);
+                Ok(json!(hangar_assistant::overview(&rounds, &messages, now.with_timezone(&super::round::local_zone()))))
+            })
+            .await
         }
         ("PUT", ["beta"]) => {
             #[derive(Deserialize)]
@@ -175,8 +188,11 @@ async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
         let next_run_at = next_run_at(store, &settings, Utc::now())?;
         Ok((settings, running, next_run_at))
     });
-    let (read, integrations) = tokio::join!(read, integrations(st));
+    let (read, mut integrations) = tokio::join!(read, integrations(st));
     let (settings, running, next_run_at) = read?;
+    for integration in &mut integrations {
+        integration.used = !settings.excluded_integrations.contains(&integration.id);
+    }
     Ok(json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations }))
 }
 
@@ -206,7 +222,7 @@ const FEATURED: [(&str, Option<&str>, &str, IntegrationLogo); 3] = [
 fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Integration> {
     FEATURED.iter().map(|(manual, app, name, logo)| {
         let id = app.filter(|app| served(app)).unwrap_or(manual);
-        Integration { id: id.to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false }
+        Integration { id: id.to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false, used: true }
     }).collect()
 }
 
@@ -238,7 +254,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             Ok(IntegrationStatus::Disabled) => IntegrationState::Disabled,
             Ok(IntegrationStatus::Error) | Err(_) => IntegrationState::Error,
         };
-        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true) }
+        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true), used: true }
     });
     let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
@@ -298,6 +314,12 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
         return Err(Error::invalid("só cartão de ação se aprova"));
     };
+    if integration == super::mcp::HANGAR {
+        if !super::mcp::hangar_action(&tool) {
+            return Err(Error::invalid(format!("'{tool}' não é uma ação do Hangar que o cartão roda")));
+        }
+        return approve_hangar(routes, id, tool, arguments).await;
+    }
     let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
@@ -342,6 +364,31 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
             Ok(json!(card))
         }
     }
+}
+
+/// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
+async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
+    let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
+    routes.st.assistant.mark_changed();
+    let (st, tools, approved) = (routes.st.clone(), routes.tools.clone(), card.clone());
+    // Tarefa própria, como no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+    let ran = tokio::spawn(async move {
+        let Value::Object(raw) = arguments else { return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos".into())).await };
+        let result = tools.call_as_assistant(&tool, raw).await;
+        let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
+            .map_or_else(|| "a tool recusou".to_owned(), |t| t.text.clone()));
+        let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
+        finish_card(&st, &card, state, reason).await
+    })
+    .await;
+    Ok(json!(match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(_) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "a tool do Hangar do cartão caiu no meio");
+            let reason = "A ação caiu no meio. Confira no Hangar antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }))
 }
 
 /// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco

@@ -356,3 +356,12 @@ Com o check do CodeRabbit em NEUTRAL por falta de cota, a vigia do `pr-review-au
 `@coderabbitai review` dois minutos depois e só liberava com a revisão dele no head ou depois de 3 h
 (`CODERABBIT_WAIT_MAX`). Saiu porque segurava PR pronto por horas: o revisor passou a corrigir na branch o que
 achar, e a revisão local basta para mesclar.
+
+## Ligar é escolha, não padrão (18/10 a 16/12/2026)
+
+(Substituído em 16/12/2026 → [filha por padrão](plataforma.md#sessão-filha-ligada-a-quem-a-abriu).)
+Sessão aberta por outra muitas vezes não é "filha": repasse de trabalho noutro repositório, executor
+e revisor da `orquestrar` (grupo `orq` próprio), sessões da voz. Entrar no grupo funde grupos e manda
+avisos `[grupo: …]` a quem entra, então só com `link`. Saiu porque o dono pediu que a sessão aberta
+por outra nasça filha dela; as exceções viraram casos em que o padrão não liga ou abre com
+`link: false`.

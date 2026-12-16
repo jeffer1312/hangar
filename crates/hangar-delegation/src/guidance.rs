@@ -19,6 +19,13 @@ pub fn child_prefix(parent: &str) -> String {
     format!("{OPENING}{parent}': {CHILD}")
 }
 
+/// O recado à filha que leu `child_prefix` e ficou sem a ligação; `uncertain`: não se sabe se ela vale.
+pub fn unlinked_notice(parent: &str, uncertain: bool) -> String {
+    let what = if uncertain { "não se confirmou" } else { "não foi feita" };
+    // Sem `[painel: …]`: as instruções mandam não responder por causa dele, e aqui a filha precisa agir.
+    format!("A ligação com '{parent}' {what}: a sua resposta final não volta sozinha; mande-a a ele por `hangar-send {parent}` (ou a tool `send`).")
+}
+
 /// O prompt da filha ligada com a linha dela na frente. Espaço, não quebra de linha: o prompt de uma linha
 /// continua de uma linha no pane.
 pub fn with_child_prefix(parent: &str, prompt: &str) -> String {

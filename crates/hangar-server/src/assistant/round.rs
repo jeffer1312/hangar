@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use hangar_dream::run::ModelError;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -131,24 +131,13 @@ impl Executor for Cli {
 
 /// As pastas onde o dono trabalhou nesta máquina dentro da janela `RECENT_SECS`, da mais nova para a mais velha:
 /// as mesmas da lista de worktrees e do balanceamento. Lê o disco: fora do executor.
-pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
+fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let bases = crate::worktree_context::project_bases(st)?;
     let mut recent = crate::archive_list::worktree_activities(st, &bases, now);
     recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
     recent.sort_by(|a, b| b.1.total_cmp(&a.1));
     Ok(recent.into_iter().map(|(cwd, _)| cwd).collect())
-}
-
-/// `cwd` é uma pasta que existe e está entre as recentes (`recent_folders`), comparadas pelo caminho real. Lê o
-/// disco: fora do executor.
-pub(crate) fn is_recent_folder(st: &AppState, cwd: &str) -> Result<bool, &'static str> {
-    let path = Path::new(cwd);
-    if !path.is_absolute() || !path.is_dir() {
-        return Ok(false);
-    }
-    let real = hangar_workspace::real(path);
-    Ok(recent_folders(st)?.iter().any(|folder| hangar_workspace::real(Path::new(folder)) == real))
 }
 
 enum Outcome {
@@ -194,11 +183,12 @@ pub async fn run_round(
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
     let calls = Mutex::new(Vec::new());
+    let cost = Mutex::new(None);
     let mut account = None;
-    let run = Run { store: &store, round: &round, token: &token, calls: &calls, stop: &stop, now };
+    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, now };
     let outcome = attempt(st, executor, &run, &mut account).await;
     let stopped = matches!(outcome, Outcome::Stopped);
-    let writes = st.assistant.end_round(&round.id).unwrap_or_default();
+    let mut writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     let (status, note) = match outcome {
         Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| unwritten(&writes))),
@@ -212,6 +202,7 @@ pub async fn run_round(
         }
     };
     let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
     let finished = blocking(move || {
@@ -220,7 +211,7 @@ pub async fn run_round(
         {
             tracing::warn!(code = error.code, detail = ?error.detail, "mensagem do fim da rodada do Assistente não gravada");
         }
-        let finished = store.finish_round(&round_id, status, account.as_deref(), calls, end);
+        let finished = store.finish_round_with(&round_id, status, account.as_deref(), calls, recorded, end);
         if let Err(error) = &finished {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "fim da rodada do Assistente não gravado");
             // Sem isso ela ficaria `running` até a próxima subida.
@@ -257,53 +248,46 @@ struct Run<'a> {
     round: &'a Round,
     token: &'a str,
     calls: &'a Mutex<Vec<RoundCall>>,
+    /// O gasto somado das tentativas, pela linha `result` de cada `claude -p`.
+    cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
     now: DateTime<Utc>,
 }
 
 /// Roda na conta da vez e, no limite, uma segunda vez noutra. `account` fica com a última usada.
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
-    let Run { store, round, token, calls, stop, now } = *run;
+    let Run { store, round, token, calls, cost, stop, now } = *run;
     let store = store.clone();
     let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
     let round_id = round.id.clone();
     let read = blocking(move || {
         let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
-        let (pending, left_out, owner_request) = if by_owner {
+        let (pending, left_out) = if by_owner {
             // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
             let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
             if let Some(last) = last {
                 store.set_last_owner_message(&round_id, &last.id)?;
             }
             let answered = store.answered_owner_message(&round_id)?;
-            let opened = store.opened_owner_message()?;
-            // A mensagem já respondida, ou que já virou sessão, não autoriza outra: um despertar repetido não reabre o
-            // mesmo pedido.
-            let owner_request = last
-                .filter(|m| ![answered.as_deref(), opened.as_deref()].contains(&Some(m.id.as_str())))
-                .map(|m| m.text.clone());
             // Até a última mensagem lida: a imagem que chegou depois vai com o texto dela, na rodada seguinte.
             let until = messages.last().map(|m| m.id.as_str());
             let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), until, MESSAGES_IN_PROMPT)?;
             // Da mensagem mais nova para a mais velha: passando do teto de imagens, quem fica de fora é a mais antiga.
-            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
+            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out)
         } else {
-            (Vec::new(), 0, None)
+            (Vec::new(), 0)
         };
-        Ok((store.settings()?, messages, pending, left_out, owner_request, store.open_cards()?, store.last_summary()?))
+        Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, owner_request, cards, last_summary) = match read {
+    let (settings, messages, names, left_out, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
             return Outcome::Failed(error.message);
         }
     };
-    if let Some(text) = &owner_request {
-        st.assistant.set_owner_request(&round.id, text);
-    }
     let rows = rows.unwrap_or_else(|e| {
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
@@ -342,6 +326,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         since,
         now: local_now,
         notes: &settings.notes,
+        instructions: &settings.instructions,
         messages: &messages,
         cards: &cards,
         folders: machine.folders.as_deref(),
@@ -363,6 +348,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         let found = tool_calls(line);
         if !found.is_empty() {
             calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        }
+        if let Some(spent) = result_cost(line) {
+            let mut total = cost.lock().unwrap_or_else(PoisonError::into_inner);
+            *total = Some(total.unwrap_or_default() + spent);
         }
     };
     // Montado uma vez: as tentativas em outra conta levam a mesma linha.
@@ -425,6 +414,14 @@ fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
             Err(ModelError::Timeout { .. } | ModelError::Stopped { .. }) => Outcome::Failed("foi interrompida.".into()),
         },
     }
+}
+
+/// O `total_cost_usd` da linha final do `claude -p`.
+fn result_cost(line: &str) -> Option<f64> {
+    if !line.starts_with("{\"type\":\"result\"") {
+        return None;
+    }
+    serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
 }
 
 /// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.

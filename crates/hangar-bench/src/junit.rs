@@ -55,8 +55,11 @@ pub fn parse(xml: &str) -> Result<Results, String> {
         let name = start.local_name();
         let name = name.as_ref();
         if !root_seen {
+            if name == "TestRun" {
+                return parse_trx(xml);
+            }
             if !matches!(name, "testsuites" | "testsuite") {
-                return Err(format!("raiz <{name}>, esperado <testsuites> ou <testsuite>"));
+                return Err(format!("raiz <{name}>, esperado <testsuites>, <testsuite> ou <TestRun> (TRX)"));
             }
             root_seen = true;
         }
@@ -83,17 +86,90 @@ fn record(results: &mut Results, id: String, passed: bool) {
     results.entry(id).and_modify(|seen| *seen &= passed).or_insert(passed);
 }
 
+/// TRX do `dotnet test`: id `className::nome`, com o nome sem o `className.` que o xUnit põe na frente.
+/// Resultado com `InnerResults` (linhas de dados do MSTest) conta pelas filhas; só `Passed` passa.
+fn parse_trx(xml: &str) -> Result<Results, String> {
+    struct Outcome {
+        test_id: String,
+        name: String,
+        passed: bool,
+        parent: bool,
+    }
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut classes: BTreeMap<String, String> = BTreeMap::new();
+    let mut unit_test: Option<String> = None;
+    loop {
+        let event = reader.read_event().map_err(|error| format!("XML inválido: {error}"))?;
+        match &event {
+            Event::Start(start) | Event::Empty(start) => {
+                let name = start.local_name();
+                match name.as_ref() {
+                    "UnitTestResult" => {
+                        outcomes.push(Outcome {
+                            test_id: attribute(start, "testId")?.unwrap_or_default(),
+                            name: attribute(start, "testName")?.ok_or_else(|| "<UnitTestResult> sem testName".to_owned())?,
+                            passed: attribute(start, "outcome")?.as_deref() == Some("Passed"),
+                            parent: false,
+                        });
+                        if matches!(event, Event::Start(_)) {
+                            open.push(outcomes.len() - 1);
+                        }
+                    }
+                    "InnerResults" => {
+                        if let Some(&at) = open.last() {
+                            outcomes[at].parent = true;
+                        }
+                    }
+                    "UnitTest" => unit_test = attribute(start, "id")?,
+                    "TestMethod" => {
+                        if let (Some(id), Some(class)) = (&unit_test, attribute(start, "className")?) {
+                            classes.insert(id.clone(), class);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(end) => match end.local_name().as_ref() {
+                "UnitTestResult" => {
+                    open.pop();
+                }
+                "UnitTest" => unit_test = None,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let mut results = Results::new();
+    for outcome in outcomes.into_iter().filter(|outcome| !outcome.parent) {
+        let id = match classes.get(&outcome.test_id) {
+            Some(class) => {
+                let name = outcome.name.strip_prefix(class.as_str()).and_then(|rest| rest.strip_prefix('.')).unwrap_or(&outcome.name);
+                format!("{class}::{name}")
+            }
+            None => outcome.name,
+        };
+        record(&mut results, id, outcome.passed);
+    }
+    Ok(results)
+}
+
+fn attribute(start: &BytesStart<'_>, key: &str) -> Result<Option<String>, String> {
+    let element = start.local_name();
+    let element = element.as_ref();
+    let found = start.try_get_attribute(key).map_err(|error| format!("atributo inválido em <{element}>: {error}"))?;
+    found
+        .map(|value| value.normalized_value(XmlVersion::Implicit1_0).map(std::borrow::Cow::into_owned))
+        .transpose()
+        .map_err(|error| format!("atributo {key} inválido em <{element}>: {error}"))
+}
+
 /// `classname::name`; sem `classname` (ou vazio), só o `name`.
 fn test_id(start: &BytesStart<'_>) -> Result<String, String> {
-    let attribute = |key: &str| -> Result<Option<String>, String> {
-        let found = start.try_get_attribute(key).map_err(|error| format!("atributo inválido em <testcase>: {error}"))?;
-        found
-            .map(|value| value.normalized_value(XmlVersion::Implicit1_0).map(std::borrow::Cow::into_owned))
-            .transpose()
-            .map_err(|error| format!("atributo {key} inválido em <testcase>: {error}"))
-    };
-    let name = attribute("name")?.ok_or_else(|| "<testcase> sem name".to_owned())?;
-    Ok(match attribute("classname")?.filter(|classname| !classname.is_empty()) {
+    let name = attribute(start, "name")?.ok_or_else(|| "<testcase> sem name".to_owned())?;
+    Ok(match attribute(start, "classname")?.filter(|classname| !classname.is_empty()) {
         Some(classname) => format!("{classname}::{name}"),
         None => name,
     })
@@ -102,6 +178,39 @@ fn test_id(start: &BytesStart<'_>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trx_from_xunit_uses_the_class_and_the_short_name() {
+        let xml = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+            "<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><Results>",
+            "<UnitTestResult testId=\"a\" testName=\"App.Tests.Soma.Dobra(x: 1)\" outcome=\"Passed\" />",
+            "<UnitTestResult testId=\"a2\" testName=\"App.Tests.Soma.Dobra(x: 2)\" outcome=\"Failed\"><Output><ErrorInfo><Message>m</Message></ErrorInfo></Output></UnitTestResult>",
+            "<UnitTestResult testId=\"b\" testName=\"App.Tests.Soma.Ignorado\" outcome=\"NotExecuted\" />",
+            "<UnitTestResult testId=\"c\" testName=\"Linhas\" outcome=\"Failed\"><InnerResults>",
+            "<UnitTestResult testId=\"c\" testName=\"Linhas (1)\" outcome=\"Passed\" />",
+            "<UnitTestResult testId=\"c\" testName=\"Linhas (2)\" outcome=\"Failed\" />",
+            "</InnerResults></UnitTestResult>",
+            "</Results><TestDefinitions>",
+            "<UnitTest name=\"Dobra\" id=\"a\"><TestMethod className=\"App.Tests.Soma\" name=\"Dobra\" /></UnitTest>",
+            "<UnitTest name=\"Dobra\" id=\"a2\"><TestMethod className=\"App.Tests.Soma\" name=\"Dobra\" /></UnitTest>",
+            "<UnitTest name=\"Ignorado\" id=\"b\"><TestMethod className=\"App.Tests.Soma\" name=\"Ignorado\" /></UnitTest>",
+            "<UnitTest name=\"Linhas\" id=\"c\"><TestMethod className=\"App.Tests.Mstest\" name=\"Linhas\" /></UnitTest>",
+            "</TestDefinitions></TestRun>",
+        );
+        let results = parse(xml).unwrap();
+        let expected: Results = [
+            ("App.Tests.Soma::Dobra(x: 1)", true),
+            ("App.Tests.Soma::Dobra(x: 2)", false),
+            ("App.Tests.Soma::Ignorado", false),
+            ("App.Tests.Mstest::Linhas (1)", true),
+            ("App.Tests.Mstest::Linhas (2)", false),
+        ]
+        .into_iter()
+        .map(|(id, passed)| (id.to_owned(), passed))
+        .collect();
+        assert_eq!(results, expected);
+    }
 
     #[test]
     fn pytest_report_gives_one_result_per_test() {

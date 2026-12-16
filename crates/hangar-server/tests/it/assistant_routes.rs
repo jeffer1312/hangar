@@ -473,9 +473,9 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
     assert_eq!(status, 200);
     assert_eq!(body["next_run_at"], Value::Null, "desligado não tem próxima rodada: {body}");
     assert_eq!(body["integrations"], json!([
-        {"id": "google-gmail", "name": "Gmail", "logo": "gmail", "status": "not_connected", "readable": false},
-        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false},
-        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false},
+        {"id": "google-gmail", "name": "Gmail", "logo": "gmail", "status": "not_connected", "readable": false, "used": true},
+        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false, "used": true},
+        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false, "used": true},
     ]));
 
     scene.register("gh", &scene.upstream_url);
@@ -509,10 +509,10 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
     // Todo dia às 09:00 no fuso da máquina: o primeiro horário depois do ligar, em até um dia (e a hora da troca de horário).
     assert!(next > enabled_at && next <= enabled_at + chrono::Duration::hours(25), "{next} depois de {enabled_at}");
     assert_eq!(body["integrations"], json!([
-        {"id": "gmail", "name": "Gmail pessoal", "logo": "gmail", "status": "connected", "readable": true},
-        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false},
-        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false},
-        {"id": "gh", "name": "Integração gh", "logo": null, "status": "connected", "readable": false},
+        {"id": "gmail", "name": "Gmail pessoal", "logo": "gmail", "status": "connected", "readable": true, "used": true},
+        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false, "used": true},
+        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false, "used": true},
+        {"id": "gh", "name": "Integração gh", "logo": null, "status": "connected", "readable": false, "used": true},
     ]));
     scene.shutdown().await;
 }
@@ -617,5 +617,29 @@ async fn assistant_routes_start_records_the_session_the_client_opened() {
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &json!("revisar")), "{card}");
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{bare}/start"), None).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &Value::Null), "cliente antigo inicia sem corpo: {card}");
+    scene.shutdown().await;
+}
+
+/// O PUT grava só o que veio: o cliente que não conhece as instruções não as apaga. A integração tirada do Assistente
+/// sai `used: false`, e a visão traz os sete dias.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week() {
+    let scene = Scene::new().await;
+    scene.register("gh", &scene.upstream_url);
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings",
+        Some(json!({"instructions": "  Seja curto  ", "excluded_integrations": ["gh", "gh"]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"model": "opus"}))).await;
+    assert_eq!((&saved["instructions"], &saved["model"], &saved["excluded_integrations"]), (&json!("Seja curto"), &json!("opus"), &json!(["gh"])));
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"instructions": "x".repeat(2001)}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")));
+    let (_, status_body) = scene.call(Method::GET, "/api/assistant", None).await;
+    let gh = status_body["integrations"].as_array().unwrap().iter().find(|i| i["id"] == "gh").unwrap();
+    assert_eq!(gh["used"], false);
+    let (status, overview) = scene.call(Method::GET, "/api/assistant/overview", None).await;
+    assert_eq!(status, 200, "{overview}");
+    let days = overview["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert!(days.iter().all(|d| d["date"].as_str().is_some_and(|date| date.len() == 10)), "{overview}");
     scene.shutdown().await;
 }

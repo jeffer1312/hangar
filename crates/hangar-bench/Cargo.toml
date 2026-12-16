@@ -11,6 +11,7 @@ hangar-core.workspace = true
 hangar-costs.workspace = true
 hangar-session-open-policy.workspace = true
 quick-xml.workspace = true
+regex.workspace = true
 hangar-transcript.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 serde = { workspace = true, features = ["alloc"] }
