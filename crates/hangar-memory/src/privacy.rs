@@ -203,6 +203,15 @@ pub fn disclose(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     mark(home, "disclosed", &ids)
 }
 
+/// A conversa que chega de outra máquina do dono pode ter recebido memória lá: entra marcada.
+///
+/// # Errors
+/// Recusa sem identidade verificável ou sem gravar a marca.
+pub fn mark_disclosed(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
+    std::fs::create_dir_all(home.join("memory"))?;
+    locked(home, || mark(home, "disclosed", &targets(home, identity, true)?))
+}
+
 /// A sessão do convidado não recebe a memória privada do dono, e ele não leva conversa que já a recebeu.
 ///
 /// # Errors
@@ -310,6 +319,18 @@ mod tests {
         assert!(private_conversation(dir, sid));
         assert!(matches!(
             exclude_guest_session(dir, Identity::life("chat", "t:19")),
+            Err(Error::Conflict)
+        ));
+    }
+
+    #[test]
+    fn a_conversation_moved_in_is_kept_from_guests_even_without_memory_here() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        mark_disclosed(dir, identity("chat", "", Some("moved-key"), Some("sid9"))).unwrap();
+        assert!(private_conversation(dir, "sid9"));
+        assert!(matches!(
+            exclude_guest_session(dir, Identity::life("chat", "k:moved-key")),
             Err(Error::Conflict)
         ));
     }

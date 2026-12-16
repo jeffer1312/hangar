@@ -30,6 +30,8 @@ pub trait Receiver: Send + Sync + 'static {
     fn forget_session(&self, name: &str, key: &str) -> Result<(), OpenError>;
     /// O id de conversa novo do fork do Pi.
     fn new_conversation_id(&self) -> String;
+    /// A conversa que chega pode ter recebido memória privada na origem: o convidado daqui não a leva.
+    fn keep_from_guests(&self, _name: &str, _key: &str, _conversation: Option<&str>) -> Result<(), OpenError> { Ok(()) }
     /// Abre pelo lançador único: `(chave, vida)`.
     fn open(&self, resolved: Resolved) -> BoxFuture<'_, Result<(String, Option<String>), OpenError>>;
     /// A recusa da abertura não garante que a sessão não nasceu.
@@ -360,6 +362,8 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
     // A sessão segue o id novo do fork do Pi; nos outros, o da conversa posta.
     let session_id = fork.as_ref().map(|(_, id)| id.clone()).or_else(|| resume.clone());
     (resolved.resume, resolved.fork) = (resume, fork);
+    let (host2, n, k, s) = (host.clone(), name.clone(), key.clone(), session_id.clone());
+    blocking(move || host2.keep_from_guests(&n, &k, s.as_deref())).await.map_err(at("privacy"))?;
 
     let (key, life) = host.open(resolved).await.map_err(at("open"))?;
     let (h, i, life) = (home.to_owned(), id.to_owned(), life);

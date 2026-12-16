@@ -392,6 +392,11 @@ impl Store {
     pub(crate) fn bind_memory(&self, home:PathBuf) {
         let _ = self.memory_home.set(home);
     }
+    // Só leitura: a vida que recebeu memória do dono não passa para a sessão do convidado.
+    fn received_memory(&self, name: &str, life: Option<&str>) -> bool {
+        let (Some(home), Some(life)) = (self.memory_home.get(), life) else { return false };
+        hangar_memory::privacy::disclosed(home, hangar_memory::privacy::Identity::life(name, life))
+    }
     pub(crate) fn private_conversation(&self, sid:&str) -> bool {
         self.memory_home.get().is_some_and(|home| hangar_memory::privacy::private_conversation(home, sid))
     }
@@ -400,7 +405,7 @@ impl Store {
             (None, None) => true,
             (None, Some(owner)) => owner.owner_sees,
             (Some(viewer), None) => viewer.sees_owner,
-            (Some(viewer), Some(owner)) => viewer.id == owner.id,
+            (Some(viewer), Some(owner)) => viewer.id == owner.id && !self.received_memory(name, life),
         }
     }
 }
