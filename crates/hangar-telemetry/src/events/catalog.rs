@@ -241,11 +241,12 @@ pub const WARN_CODES: &[&str] = &[
     "claude_commands_cache_unreadable", "claude_commands_cli_unavailable", "claude_commands_cwd_unavailable",
     "claude_commands_directory_unreadable", "claude_commands_environ_unreadable",
     "claude_commands_probe_interrupted", "claude_commands_probe_ready", "claude_commands_probe_slow",
-    "claude_commands_sidecar_invalid", "claude_commands_sidecar_unreadable", "claude_login_file_left",
+    "claude_commands_sidecar_invalid", "claude_commands_sidecar_unreadable", "claude_killed_unsettled", "claude_login_file_left",
     "claude_login_needed", "claude_login_no_browser_script", "claude_login_recovery_failed", "claude_login_replaced",
     "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
     "claude_plugin_manifest_invalid", "claude_plugin_source_unreadable", "claude_plugins_registry_invalid",
-    "claude_refresh_failed", "claude_refresh_timeout", "clear_barrier_disk", "clear_barrier_disk_panic",
+    "claude_refresh_failed", "claude_refresh_home_unreadable", "claude_refresh_lock_unreadable",
+    "claude_refresh_settle_timeout", "claude_refresh_timeout", "clear_barrier_disk", "clear_barrier_disk_panic",
     "clear_not_applied", "close_chain_failed", "close_killed_false", "close_name_record_failed",
     "close_sidecar_unreadable", "codex_account_lock_failed", "codex_account_opened_after_error", "codex_auth_deadline", "codex_birth_unpublished",
     "codex_checkpoint_failed", "codex_cleanup_deferred", "codex_cleanup_pending", "codex_cli_diagnostic_failed",
@@ -315,7 +316,7 @@ pub const WARN_CODES: &[&str] = &[
     "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "list_collision", "list_config_dirs_unreadable",
     "list_environ_unreadable", "list_external_pairs_unreadable", "list_facts_unknown", "list_plan_dir_unreadable",
     "list_plan_unreadable", "list_problems_truncated", "list_runtime_twice", "list_session_cost_failed", "list_state_file_unreadable",
-    "list_task_failed", "login_browser_launch_failed", "login_link_not_typed", "login_link_task_failed",
+    "list_task_failed", "login_browser_launch_failed", "login_expiring_catalog_unread", "login_expiring_credentials_unread", "login_link_not_typed", "login_link_task_failed",
     "login_link_type_failed", "login_link_waits_input", "login_result_unreachable", "login_view_close_failed",
     "login_view_close_unreachable", "login_view_no_desk", "login_view_nothing_to_close",
     "login_view_windows_unlisted", "loop_forget_failed", "loop_refine_failed", "loop_refine_limit",
@@ -405,12 +406,17 @@ pub const WARN_CODES: &[&str] = &[
     "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
     "tail_watch_error", "tail_watch_overflow",
     "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
+    "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
+    "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
+    "assistant_machine_failed", "assistant_open_session_card_unsaved", "assistant_open_session_panicked", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable",
+    "assistant_round_failed", "assistant_round_panicked", "assistant_send_failed", "assistant_tools_unreadable",
+    "assistant_unavailable",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
     "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
-    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "boot", "boot_version",
+    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
     "codex_transfer", "codex_tui", "command_capture", "commands", "computer_control", "computer_control_install",
@@ -440,6 +446,7 @@ pub const WARN_MODULES: &[&str] = &[
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
+    "assistant",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -632,4 +639,10 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/machine-moves/incoming/{}/abort", "machine_moves.incoming.abort"),
     ("/api/sessions/{}/move", "sessions.move"), ("/api/sessions/{}/move/preview", "sessions.move.preview"),
     ("/api/machine-moves/{}", "machine_moves.item"), ("/api/machine-moves/{}/back", "machine_moves.back"),
+    ("/api/assistant", "assistant"), ("/api/assistant/messages", "assistant.messages"),
+    ("/api/assistant/settings", "assistant.settings"), ("/api/assistant/beta", "assistant.beta"), ("/api/assistant/run", "assistant.run"),
+    ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
+    ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
+    ("/api/assistant/cards/{}/start", "assistant.cards.start"),
+    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"),
 ];

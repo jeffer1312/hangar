@@ -49,13 +49,9 @@ fn memory_embedding_sends_distinct_current_text_without_secrets_or_evidence() {
             ..draft("antiga", 0, "oculta")
         })
         .unwrap();
-    let (count, bytes, fingerprint) = estimate(&store).unwrap();
-    assert_eq!((count, bytes), (1, "# Nota\ntoken=***".len()));
-    assert!(!dir.path().join(".hangar/vectors.sqlite3").exists());
     let work = plan(&store).unwrap();
-    assert_eq!(work.fingerprint, fingerprint);
     assert_eq!(work.batch.len(), 1);
-    assert_eq!(work.pending_bytes, bytes);
+    assert_eq!(work.pending_bytes, "# Nota\ntoken=***".len());
     assert_eq!(work.batch[0].text, "# Nota\ntoken=***");
     apply(&store, &work, vec![vector(1., 0.)]).unwrap();
     assert!(plan(&store).unwrap().ready);

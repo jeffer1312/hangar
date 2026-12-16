@@ -57,11 +57,22 @@ impl Layer {
 
     /// Inverso de [Layer::name].
     pub fn parse(name: &str) -> Option<Self> {
-        [Layer::Project, Layer::Personal, Layer::Knowledge].into_iter().find(|l| l.name() == name)
+        [Layer::Project, Layer::Personal, Layer::Knowledge]
+            .into_iter()
+            .find(|l| l.name() == name)
+    }
+
+    /// A camada dona de um ID fixo de [Layer::id].
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::EXTRA
+            .into_iter()
+            .find(|layer| layer.id().as_deref() == Some(id))
     }
 
     pub(crate) fn from_dir(dir: &str) -> Option<Self> {
-        Self::EXTRA.into_iter().find(|layer| layer.dir() == Some(dir))
+        Self::EXTRA
+            .into_iter()
+            .find(|layer| layer.dir() == Some(dir))
     }
 }
 
@@ -98,7 +109,11 @@ pub fn open(memory_root: &Path, layer: Layer) -> Result<Store, Error> {
     };
     let private = crate::settings::private_root(memory_root)?;
     crate::project::register_fixed(&private, &id, dir, layer.label())?;
-    Ok(Store::with_project(&private.join(dir), id, Some(layer.label().to_owned())))
+    Ok(Store::with_project(
+        &private.join(dir),
+        id,
+        Some(layer.label().to_owned()),
+    ))
 }
 
 /// As camadas que já têm pasta, abertas; camada que nunca recebeu nota fica de fora sem criar nada.
@@ -170,12 +185,18 @@ pub fn detect_topics(cwd: &Path) -> BTreeSet<String> {
         .find(|dir| dir.join(".git").exists())
         .unwrap_or(cwd);
     let mut scan = |dir: &Path| {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten().take(512) {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             for (marker, topic) in MARKERS {
-                let hit = if marker.starts_with('.') { name.ends_with(marker) } else { name == marker };
+                let hit = if marker.starts_with('.') {
+                    name.ends_with(marker)
+                } else {
+                    name == marker
+                };
                 if hit {
                     found.insert(topic.to_owned());
                 }

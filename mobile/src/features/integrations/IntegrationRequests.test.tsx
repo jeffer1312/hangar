@@ -301,6 +301,22 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
   expect(container.textContent).toContain(m.integrations_oauth_started());
 });
 
+it('Adicionar token só aparece para bearer de tipo conhecido', async () => {
+  const srv = { id: 'a', label: 'A', baseUrl: 'http://192.168.1.10:8765', token: 't' };
+  const bearer = oauthView({ id: 'github', name: 'GitHub', preset: null, auth: { kind: 'bearer' } });
+  const addToken = () => container.querySelector(`button[aria-label="${m.integrations_add_token()}"]`);
+  for (const [view, offered] of [
+    [bearer, true],
+    [{ ...bearer, id: 'futura', transport: { kind: 'websocket' } } as unknown as IntegrationView, false],
+  ] as const) {
+    mocks.listIntegrationTools.mockResolvedValueOnce([]);
+    await act(async () => {
+      root.render(<IntegrationDetailSheet server={srv} integration={view} onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} />);
+    });
+    expect(addToken() !== null).toBe(offered);
+  }
+});
+
 it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOnDesktop com authorize_url', async () => {
   const srv = { id: 'a', label: 'A', baseUrl: 'http://192.168.1.10:8765', token: 't' };
   const authorizeUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=g1';

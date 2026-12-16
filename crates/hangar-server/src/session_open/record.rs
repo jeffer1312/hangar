@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
-use super::{Account, AccountSource, AgentProvider, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
+use super::{Account, AccountSource, AgentProvider, BenchEnv, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
 
 pub fn dir(home: &Path) -> PathBuf { home.join(".hangar").join("session-specs") }
 
@@ -292,6 +292,7 @@ pub fn claude_live(home: &Path, meta: &Value, name: &str) -> io::Result<SessionS
     (spec.description, spec.description_suggestion, spec.description_auto_done) =
         (recorded.description, recorded.description_suggestion, recorded.description_auto_done);
     spec.auto_continue_off = recorded.auto_continue_off;
+    spec.bench_env = recorded.bench_env;
     Ok(spec)
 }
 
@@ -307,6 +308,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         None => config_dir.map_or(Account::Default, |config_dir| Account::Claude { config_dir }),
     };
     let tier = meta["service_tier"].as_str().and_then(|t| serde_json::from_value::<ServiceTier>(Value::from(t)).ok());
+    let bench_env = BenchEnv::of_meta(meta);
     Ok(SessionSpec {
         version: SPEC_VERSION, key, name: text(meta, "name").unwrap_or_else(|| name.into()),
         cwd, provider: AgentProvider::Claude, surface: Surface::Headless, account,
@@ -321,8 +323,10 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         description: None, description_suggestion: None, description_auto_done: false,
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
-        auto_continue_off: false,
+        // A bancada não continua sozinha, também remontada do sidecar sem registro.
+        auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
+        bench_env,
     })
 }
 
@@ -348,6 +352,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
     let Some(meta) = read(&codex_path)? else { return Ok(None) };
     let cwd = cwd(&meta)?;
     let Some(key) = text(&meta, "key") else { return Ok(None) };
+    let bench_env = BenchEnv::of_meta(&meta);
     Ok(Some(SessionSpec {
         version: SPEC_VERSION, key, name: text(&meta, "name").unwrap_or_else(|| name.into()),
         cwd, provider: AgentProvider::Codex,
@@ -360,8 +365,10 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         worktree: None, creator: None, created_at: created(&codex_path), conversation: text(&meta, "thread_id"),
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
-        auto_continue_off: false,
+        // A bancada não continua sozinha, também remontada do sidecar sem registro.
+        auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
+        bench_env,
     }))
 }
 
@@ -398,6 +405,34 @@ mod tests {
         assert!(archived_claude(home.path(), sid).is_none());
         confirm_binding(home.path(), &spec).unwrap();
         assert_eq!(archived_claude(home.path(), sid).unwrap().account, spec.account);
+    }
+
+    /// Sem registro, o spec remontado do sidecar (Claude e Codex) desliga o continuar sozinho da bancada.
+    #[test]
+    fn a_bench_session_without_a_record_does_not_continue_alone() {
+        use super::*;
+        use serde_json::json;
+        let home = tempfile::tempdir().unwrap();
+        let claude_dir = home.path().join(".hangar").join("claude-headless");
+        let codex_dir = crate::runtime::codex_sidecar::dir(home.path());
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        for (bench, expected) in [(Some("clean"), Some(BenchEnv::Clean)), (Some("user"), Some(BenchEnv::User)),
+            (Some("user_no_memory"), Some(BenchEnv::UserNoMemory)), (None, None)] {
+            let mut claude = json!({"name": "bc", "key": "e".repeat(32), "cwd": "/work", "session_id": "00000000-0000-4000-8000-000000000004"});
+            let mut codex = json!({"name": "bx", "key": "f".repeat(32), "cwd": "/work", "headless": true, "thread_id": "t1"});
+            if let Some(bench) = bench { claude["bench_env"] = json!(bench); codex["bench_env"] = json!(bench); }
+            let from_meta = claude_from_meta(&claude, "bc", 0.0).unwrap();
+            assert_eq!((from_meta.bench_env, from_meta.auto_continue_off), (expected, expected.is_some()), "claude_from_meta {bench:?}");
+            std::fs::write(claude_dir.join("bc.json"), claude.to_string()).unwrap();
+            std::fs::write(crate::runtime::codex_sidecar::path(&codex_dir, "bx"), codex.to_string()).unwrap();
+            for name in ["bc", "bx"] {
+                let spec = from_sidecars(home.path(), name).unwrap().unwrap();
+                assert_eq!((spec.bench_env, spec.auto_continue_off), (expected, expected.is_some()), "from_sidecars {name} {bench:?}");
+            }
+            let live = claude_live(home.path(), &claude, "bc").unwrap();
+            assert_eq!((live.bench_env, live.auto_continue_off), (expected, expected.is_some()), "claude_live sem registro {bench:?}");
+        }
     }
 
     /// SO4: o Arquivo reabre a mesma conversa com chave nova e o spec antigo fica: vale o mais recente.

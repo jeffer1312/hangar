@@ -190,9 +190,14 @@ impl Starter {
         let builder = builder.with_initialization_script(SAME_TAB)
             // O que escapar do SAME_TAB (página que abre janela sem ser por link nem `window.open`) não abre.
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
+        let external = events.clone();
         let view = builder
-            // Bloqueio sem aviso: o handler só recebe a URL e não distingue o quadro principal de um iframe.
-            .with_navigation_handler(|url| model::allowed_request(&url))
+            // Bloqueio sem aviso: o handler só recebe a URL e não distingue o quadro principal de um iframe. Endereço de app
+            // da máquina (`slack:`, `mailto:`) vai ao sistema, e a página fica onde está.
+            .with_navigation_handler(move |url| match model::external_url(&url) {
+                Some(app) => { let _ = external.try_send(Event::External(app)); false }
+                None => model::allowed_request(&url),
+            })
             .with_on_page_load_handler(move |event, url| {
                 let mut page = on_load.0.borrow_mut();
                 page.url = Some(url);
@@ -290,6 +295,11 @@ impl Starter {
     /// nele já vê esta aba contada.
     fn new_tab(&self, url: String, features: wry::NewWindowFeatures, requests: &Weak<RefCell<VecDeque<TabRequest>>>,
         events: &async_channel::Sender<Event>, downloads: &DownloadSink) -> NewWindowResponse {
+        // `window.open('slack://…')` e link `_blank` para app da máquina: nenhuma aba nasce, o sistema abre.
+        if let Some(app) = model::external_url(&url) {
+            let _ = events.try_send(Event::External(app));
+            return NewWindowResponse::Deny;
+        }
         let Some(requests) = requests.upgrade() else { return NewWindowResponse::Deny };
         let (response, request) = match self.room.reserve() {
             None => (NewWindowResponse::Deny, TabRequest::Full),

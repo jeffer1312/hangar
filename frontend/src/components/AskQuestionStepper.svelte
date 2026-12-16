@@ -2,7 +2,8 @@
   import { linkedText } from './OptionButtons.svelte';
   import { untrack } from 'svelte';
   import * as m from '../paraglide/messages';
-  import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
+  import { questionImages, type AnswerItem, type AskQuestionPayload } from '@hangar/core';
+  import FileAttachment from './FileAttachment.svelte';
 
   // Estado interno de cada pergunta: opção(ões), texto digitado ou "conversar"
   type PickState =
@@ -21,8 +22,10 @@
      *  AskUserQuestion e sim de um seletor de TUI, onde só as opções existem: as duas saídas
      *  mandariam texto por um caminho que aquela sessão não tem, e falhariam calado. */
     escapes?: boolean;
+    /** Sessão da pergunta, no chat dela: com ela, as imagens citadas na pergunta aparecem em miniatura. */
+    sessionName?: string;
   }
-  let { open, payload, onSubmit, onClose, escapes = true }: Props = $props();
+  let { open, payload, onSubmit, onClose, escapes = true, sessionName }: Props = $props();
 
   let step = $state(0);
   let picks = $state<PickState[]>([]);
@@ -150,6 +153,10 @@
 
   <h2 class="sheet-title">{@render linkedText(q.header)}</h2>
   <p class="question-text">{@render linkedText(q.question)}</p>
+  {#if sessionName}
+    {@const images = questionImages(q)}
+    {#if images.length}<div class="question-images"><FileAttachment {sessionName} refs={images} /></div>{/if}
+  {/if}
 
   <div class="options-list">
     {#each q.options as opt, i}
@@ -289,6 +296,8 @@
     margin-bottom: var(--space-4);
     line-height: 1.5;
   }
+
+  .question-images { margin: calc(-1 * var(--space-2)) 0 var(--space-4); }
 
   /* Lista de opções */
   .options-list {

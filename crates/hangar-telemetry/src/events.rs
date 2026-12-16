@@ -224,7 +224,7 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
-    "archive", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
+    "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
     "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
@@ -234,7 +234,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
-    "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "tours", "update-confirm", "whats-new",
+    "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
 ];
 
 /// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).
@@ -1066,6 +1066,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
     "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
+    "pending_corrupt", "save_failed", "state_missing",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
     "ack_mismatch", "record_invalid", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",

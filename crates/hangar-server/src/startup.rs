@@ -176,6 +176,8 @@ pub async fn prepare_sessions_with(
             tracing::warn!("pasta da conta vazia: varredura de canos órfãos pulada");
             return;
         }
+        // O Claude de um cano órfão pode estar renovando o token: matar agora apagaria o login.
+        crate::accounts::refresh_guard::settle().await;
         let swept = tokio::task::spawn_blocking(move || {
             let base = sweep_home.join(".hangar");
             crate::runtime::process::sweep_orphans(

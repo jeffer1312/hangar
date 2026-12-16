@@ -149,7 +149,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 65] = [
+pub const TIPS: [Tip; 67] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -208,7 +208,9 @@ pub const TIPS: [Tip; 65] = [
     sighted(step("themes", anchors::THEMES_GALLERY, "tour_tip_themes_title", "tour_tip_themes_body")),
     sighted(step("machine-move", anchors::MACHINE_MOVE, "tour_tip_machine_move_title", "tour_tip_machine_move_body")),
     sighted(step("integrations-found", anchors::INTEGRATIONS_FOUND, "tour_tip_integrations_found_title", "tour_tip_integrations_found_body")),
+    sighted(step("slack-app", anchors::SLACK_APP, "tour_tip_slack_app_title", "tour_tip_slack_app_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
+    sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),
     sighted(step("ext-float-mark", anchors::EXT_FLOAT_MARK, "tour_tip_ext_float_mark_title", "tour_tip_ext_float_mark_body")),
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),

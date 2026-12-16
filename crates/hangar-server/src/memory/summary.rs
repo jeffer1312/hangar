@@ -35,6 +35,31 @@ pub(super) struct AvailableApis {
     pub codex_harness: bool,
 }
 
+impl AvailableApis {
+    /// Diz se esta máquina atende o modo de resumo. O modo da API exige o mesmo destino que
+    /// foi escolhido.
+    pub(super) fn serves(&self, mode: &settings::SummaryMode, destination: Option<&str>) -> bool {
+        match mode {
+            settings::SummaryMode::Api => self
+                .dictation
+                .as_ref()
+                .is_some_and(|(id, _)| Some(id.as_str()) == destination),
+            settings::SummaryMode::DreamApi => self.dream_api,
+            settings::SummaryMode::OpenRouter => self.openrouter,
+            _ => true,
+        }
+    }
+
+    /// Diz se a CLI do provedor está nesta máquina.
+    pub(super) fn harness(&self, provider: &str) -> bool {
+        match provider {
+            "claude" => self.claude_harness,
+            "codex" => self.codex_harness,
+            _ => false,
+        }
+    }
+}
+
 fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {
     let endpoint = config.llm_base_url.trim().trim_end_matches('/');
     let model = config.llm_model.trim();
@@ -380,8 +405,7 @@ async fn process(
     flush: bool,
     pending: Option<&pending::Job>,
 ) -> Result<bool, Error> {
-    if row.shared
-        || row.owner.is_some()
+    if row.owner.is_some()
         || row.guest_kind.is_some()
         || row.orq_arbiter.is_some()
         || row.provider == "orq"

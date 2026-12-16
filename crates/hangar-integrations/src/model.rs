@@ -33,6 +33,7 @@ pub enum ValidationError {
     InvalidProject,
     InvalidAllowedTool,
     InvalidTimestamp,
+    InvalidAccountLabel,
 }
 
 /// Configuração persistida de uma integração MCP (sempre livre de segredos).
@@ -54,6 +55,9 @@ pub struct IntegrationConfig {
     pub projects: Vec<String>,
     #[serde(default)]
     pub allowed_tools: BTreeSet<String>,
+    /// Time e usuário da conta conectada (`"<time> · <usuário>"`), sem segredo; `None` antes do login.
+    #[serde(default)]
+    pub account_label: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -74,6 +78,15 @@ pub enum Transport {
         #[serde(default)]
         env_keys: Vec<String>,
     },
+    /// Servido no próprio processo do Hangar, sem servidor MCP externo.
+    Builtin { service: BuiltinService },
+}
+
+/// Serviço com ferramentas nativas do Hangar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinService {
+    Slack,
 }
 
 /// Configuração pública de autenticação (chaves e tokens ficam somente em `secrets.bin`).
@@ -90,6 +103,9 @@ pub enum AuthConfig {
         #[serde(default)]
         scopes: Vec<String>,
     },
+    /// App público do Hangar no provedor: Client ID e endpoints vêm do preset, PKCE sem segredo.
+    #[serde(rename = "oauth_hangar_app")]
+    OAuthHangarApp,
 }
 
 /// Política de aprovação das ferramentas expostas pela integração.
@@ -178,6 +194,32 @@ impl IntegrationConfig {
         }
         self.transport.validate()?;
         self.auth.validate()?;
+        let builtin = match self.transport {
+            Transport::Builtin { service } => Some(service),
+            _ => None,
+        };
+        let hangar_app = matches!(self.auth, AuthConfig::OAuthHangarApp);
+        if builtin.is_some() != hangar_app {
+            return Err(ValidationError::InvalidAuth(
+                "serviço nativo do Hangar e login pelo app do Hangar só andam juntos".into(),
+            ));
+        }
+        // Client ID e endpoints do login vêm do preset, do mesmo serviço; e preset com app do Hangar só entra por ele,
+        // senão app antigo que não conhece o tipo grava uma integração que nunca conecta.
+        let preset_service = self
+            .preset
+            .as_deref()
+            .and_then(crate::catalog::find_preset)
+            .and_then(|preset| preset.hangar_app.as_ref())
+            .map(|app| app.service);
+        if preset_service != builtin {
+            return Err(ValidationError::InvalidPreset);
+        }
+        if let Some(label) = &self.account_label
+            && !valid_bounded_text(label, MAX_NAME_BYTES)
+        {
+            return Err(ValidationError::InvalidAccountLabel);
+        }
         if let Transport::RemoteHttp { url, header_names } = &self.transport
             && is_plaintext_non_loopback_http(url)
             && (!matches!(self.auth, AuthConfig::None) || !header_names.is_empty())
@@ -258,6 +300,16 @@ impl Transport {
                 }
                 Ok(())
             }
+            Self::Builtin { .. } => Ok(()),
+        }
+    }
+}
+
+impl BuiltinService {
+    /// Nome estável do serviço, o mesmo do `config.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slack => "slack",
         }
     }
 }
@@ -281,7 +333,7 @@ impl AuthConfig {
     /// escopo vazio, com NUL ou acima do limite.
     pub fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            Self::None | Self::Bearer | Self::OAuthDcr => Ok(()),
+            Self::None | Self::Bearer | Self::OAuthDcr | Self::OAuthHangarApp => Ok(()),
             Self::OAuthManualClient { client_id, scopes } => {
                 if !valid_bounded_text(client_id, MAX_CLIENT_ID_BYTES) {
                     return Err(ValidationError::InvalidAuth(
@@ -313,6 +365,7 @@ impl fmt::Display for ValidationError {
             Self::InvalidProject => write!(f, "identificador de projeto inválido"),
             Self::InvalidAllowedTool => write!(f, "nome de ferramenta inválido"),
             Self::InvalidTimestamp => write!(f, "timestamp inválido"),
+            Self::InvalidAccountLabel => write!(f, "rótulo da conta inválido"),
         }
     }
 }
@@ -384,11 +437,16 @@ pub fn config_fingerprint(config: &IntegrationConfig) -> [u8; 32] {
                 None => ctx.update(&[0]),
             }
         }
+        Transport::Builtin { service } => {
+            update_len_prefixed(&mut ctx, b"builtin");
+            update_len_prefixed(&mut ctx, service.as_str().as_bytes());
+        }
     }
     match &config.auth {
         AuthConfig::None => update_len_prefixed(&mut ctx, b"none"),
         AuthConfig::Bearer => update_len_prefixed(&mut ctx, b"bearer"),
         AuthConfig::OAuthDcr => update_len_prefixed(&mut ctx, b"oauth_dcr"),
+        AuthConfig::OAuthHangarApp => update_len_prefixed(&mut ctx, b"oauth_hangar_app"),
         AuthConfig::OAuthManualClient { client_id, scopes } => {
             update_len_prefixed(&mut ctx, b"oauth_manual_client");
             update_len_prefixed(&mut ctx, client_id.trim().as_bytes());

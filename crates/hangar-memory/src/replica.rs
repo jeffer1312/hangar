@@ -43,25 +43,6 @@ pub struct Batch {
 pub struct Stats {
     pub head: Cursor,
     pub notes: usize,
-    pub conflicts: Vec<Conflict>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Conflict {
-    pub id: String,
-    pub choices: Vec<Choice>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Choice {
-    pub hash: String,
-    pub pinned: bool,
-    pub updated_at: DateTime<Utc>,
-    pub kind: Kind,
-    pub validity: Validity,
-    pub evidence: Option<String>,
-    pub title: String,
-    pub body: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -158,13 +139,18 @@ pub fn version_hash(note: &Note) -> Result<String, Error> {
     digest(&(VERSION, &note.id, Content::from_note(note)))
 }
 
-/// Conta as notas e expõe as alternativas ainda sem resolução.
+/// Conta as notas. Versões concorrentes gravadas antes da escolha automática se resolvem aqui.
 ///
 /// # Errors
 /// [Error::Unavailable] se o diário ou uma revisão estiver ilegível.
 pub fn status(store: &Store) -> Result<Stats, Error> {
     let _guard = store.lock()?;
-    Journal::open(store)?.status(store)
+    let journal = Journal::open(store)?;
+    if !journal.conflicted() {
+        return Ok(journal.status());
+    }
+    journal.settle(store)?;
+    Ok(Journal::open(store)?.status())
 }
 
 /// Confere o prefixo exato, inclusive depois de restaurar um backup.
@@ -285,25 +271,22 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
         }
         // Um backup pode reenviar o mesmo prefixo com texto que antes não era vigente.
         if end.seq <= cursor.seq {
-            if !batch.frames.is_empty() {
+            if batch.frames.is_empty() {
+                // Versões que a versão anterior deixou em conflito também se resolvem aqui.
+                if journal.conflicted() {
+                    journal.settle(store)?;
+                }
+            } else {
                 journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
+                Journal::open(store)?.settle(store)?;
             }
             // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
             return Ok(end);
         }
     }
     journal.accept(store, channel, start, chain, batch.frames)?;
+    Journal::open(store)?.settle(store)?;
     Ok(end)
-}
-
-/// A escolha vale só para o conjunto de versões apresentado ao dono.
-///
-/// # Errors
-/// [Error::Conflict] se outra edição chegou desde a consulta.
-/// [Error::Unavailable] se faltar a revisão ou a escrita falhar.
-pub fn resolve(store: &Store, id: &str, hash: &str) -> Result<(), Error> {
-    let _guard = store.lock()?;
-    Journal::open(store)?.resolve(store, id, hash)
 }
 
 fn portable(text: &str) -> String {

@@ -325,19 +325,6 @@ pub fn loopback(host: &str) -> bool {
     }
 }
 
-/// `url` com `0.0.0.0` ou `[::]` trocado por `localhost`; `None` quando não é um deles. Sem a troca o Chromium vai
-/// direto a este computador: esses dois não são loopback para o bypass.
-pub fn localhost_url(url: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(url).ok()?;
-    let unspecified = match parsed.host()? {
-        url::Host::Ipv4(ip) => ip.is_unspecified(),
-        url::Host::Ipv6(ip) => ip.is_unspecified(),
-        url::Host::Domain(_) => false,
-    };
-    if !unspecified { return None; }
-    parsed.set_host(Some("localhost")).ok()?;
-    Some(parsed.to_string())
-}
 
 #[cfg(test)]
 mod tests {
@@ -515,14 +502,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unspecified_hosts_become_localhost_and_the_rest_stays() {
-        assert_eq!(localhost_url("http://0.0.0.0:5173/a?b=1").as_deref(), Some("http://localhost:5173/a?b=1"));
-        assert_eq!(localhost_url("http://[::]:3000/").as_deref(), Some("http://localhost:3000/"));
-        assert_eq!(localhost_url("http://localhost:3000/"), None);
-        assert_eq!(localhost_url("https://example.com/"), None);
-        assert_eq!(localhost_url("about:blank"), None);
-    }
 
     #[test]
     fn tunnel_refusals_map_to_socks_codes() {

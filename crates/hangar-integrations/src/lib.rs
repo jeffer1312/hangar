@@ -1,6 +1,8 @@
 //! Domínio, catálogo, cliente MCP e armazenamento cifrado de segredos das integrações do Hangar.
 #![forbid(unsafe_code)]
 
+mod builtin;
+
 pub mod agent_import;
 pub mod approvals;
 pub mod catalog;
@@ -19,8 +21,9 @@ pub use approvals::{
     MAX_ARGUMENTS_PREVIEW_CHARS, MAX_OPEN, MAX_OPEN_PER_SESSION, MAX_REASON_CHARS,
     OpenApprovalRequest, format_arguments_preview, format_origin, truncate_preview_chars,
 };
+pub use builtin::{BuiltinAccount, BuiltinApi};
 pub use catalog::{
-    Brand, CatalogPreset, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
+    Brand, CatalogPreset, HangarAppOAuth, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
 };
 pub use client::{
     ClientConfig, ClientError, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT, DEFAULT_EXIT_GRACE,
@@ -28,7 +31,7 @@ pub use client::{
 };
 pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, wrap_external_result};
 pub use model::{
-    ApprovalDecision, AuthConfig, IntegrationConfig, IntegrationStatus, PermissionPolicy,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
     ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
     validate_config_and_secrets,
 };

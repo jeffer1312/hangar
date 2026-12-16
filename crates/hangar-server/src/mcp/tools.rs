@@ -44,6 +44,9 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 `hangar-send --new <nome> <cwd> --jev`, ou marque o Jev em \"Mais opções\" ao criar), ou o MCP hangar desta \
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
+/// O navegador da sessão vive num app desktop: no celular o dono não o vê.
+const PHONE_BROWSER: &str = "o dono está no celular e não vê este navegador: o que ele precisa ver vai por print (`shot`), \
+    com o caminho absoluto numa linha da resposta.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -130,7 +133,7 @@ pub struct Tools {
 }
 
 /// Resultado de dicionário: o texto indentado e o mesmo valor estruturado, como o SDK do Python.
-pub(super) fn dict(value: Value) -> CallToolResult {
+pub(crate) fn dict(value: Value) -> CallToolResult {
     let mut result = CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&value).unwrap_or_default())]);
     result.structured_content = Some(value);
     result
@@ -402,6 +405,7 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, #[serde(default)] link: bool, #[serde(default)] forcar_conta: bool, machine: Option<String>,
+    bench_env: Option<String>,
 }
 
 impl NewSession {
@@ -412,7 +416,7 @@ impl NewSession {
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
             ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link), ("forcar_conta", self.forcar_conta),
-            ("machine", self.machine.is_some())];
+            ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
         for (key, value) in [("provider", &self.provider), ("engine", &self.engine), ("model", &self.model), ("config_dir", &self.conta),
@@ -436,7 +440,7 @@ impl NewSession {
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
             ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
-            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from))];
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
         }
@@ -1522,8 +1526,9 @@ impl Tools {
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let mut body = a.create_body(cwd);
-        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia.
-        if body.get("machine").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
+        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia. A bancada roda na
+        // cópia desta máquina e fica aqui.
+        if body.get("machine").is_none() && body.get("bench_env").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
         // A voz não tem conta nem modo para herdar: o omitido fica com o padrão do servidor.
         if !voice { body["creator"] = Value::from(me); }
         // Com o código na frente: `placement_ask` é o sinal de perguntar à pessoa.
@@ -1875,7 +1880,9 @@ impl Tools {
         }.await;
         let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
         let mut out = json!({"ok": true, "url": url});
-        if let Some(notice) = notice { out["avisos"] = json!([notice]); }
+        let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
+        let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
+        if !avisos.is_empty() { out["avisos"] = json!(avisos); }
         Ok(dict(out))
     }
 

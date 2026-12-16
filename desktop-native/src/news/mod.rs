@@ -2,6 +2,7 @@
 
 mod account_tags;
 mod api_keys;
+mod assistant;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -41,6 +42,7 @@ mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
 mod login_browser;
+mod login_expiring;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
@@ -81,6 +83,7 @@ mod session_description;
 mod session_ports;
 mod session_order;
 mod sleep_hidden;
+mod slack_app;
 mod speech_pause;
 mod speed_choice;
 mod session_vault;
@@ -223,6 +226,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
+        "slack-um-clique" => Some(slack_app::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),
@@ -231,6 +235,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),
+        "aviso-login-vencendo" => Some(login_expiring::render),
+        "assistente" => Some(assistant::render),
         _ => None,
     }
 }

@@ -1190,6 +1190,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-assistant"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "hangar-api",
+ "hangar-core",
+ "hangar-scheduled-tasks",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-auth"
 version = "0.1.0"
 dependencies = [
@@ -1212,6 +1229,25 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-bench"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-session-open-policy",
+ "hangar-transcript",
+ "quick-xml",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -1722,6 +1758,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "chrono",
  "form_urlencoded",
  "futures-util",
  "hangar-core",
@@ -2394,8 +2431,10 @@ dependencies = [
  "hangar-antigravity",
  "hangar-api",
  "hangar-archive-resume",
+ "hangar-assistant",
  "hangar-auth",
  "hangar-auto-continue",
+ "hangar-bench",
  "hangar-boot",
  "hangar-browser-host",
  "hangar-claude-engine",
@@ -4120,6 +4159,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quinn"

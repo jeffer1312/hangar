@@ -83,6 +83,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a do Slack aponta o cartão do Slack no catálogo das Integrações', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'slack-app', anchor: 'settings-integrations-slack', need: 'none', screen: 'settings' });
+    expect(tourText('slack-app')).toEqual({ title: m.mobile_tour_tip_slack_app_title(), body: m.mobile_tour_tip_slack_app_body() });
+  });
+
   it('a da foto aponta o botão Enviar foto da Empresa e fala de quem vê a foto', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' });
     expect(tourText('company-photo')).toEqual({ title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() });
@@ -98,6 +103,11 @@ describe('texto das dicas do celular', () => {
   it('a da nova pasta aponta o botão Nova pasta do seletor de pasta e fala de criar e já escolher', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' });
     expect(tourText('new-folder')).toEqual({ title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() });
+  });
+
+  it('a do Assistente aponta a marca da barra da inicial e fala do que o número conta', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' });
+    expect(tourText('assistant')).toEqual({ title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() });
   });
 
   it('nenhuma dica cai no texto de outra', () => {

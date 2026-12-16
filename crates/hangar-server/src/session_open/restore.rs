@@ -371,12 +371,19 @@ fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String,
         .map(|(key, entry)| (key.clone(), entry.clone())).collect()
 }
 
-/// A sessão sumida vira registro de caída só com o multiplexador confirmando que ela não existe, nenhuma
-/// linha viva com o nome (a troca para sem terminal do Python mata o pane sem `forget`), a máquina de pé e
-/// o journal da unidade com `Failed with result`.
-async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry) {
-    let Some(unit) = entry.unit.clone() else { return };
-    let started = std::time::Instant::now();
+/// O instante em que o laço viu a sessão sumir: o fechamento de propósito depois dele vence a confirmação.
+fn vanish_seen() -> std::time::Instant { std::time::Instant::now() }
+
+/// A sessão sumida sem o fechamento pelo Hangar vira registro de caída, com o multiplexador confirmando que
+/// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
+/// ou sem a unidade, é `terminal_died`.
+async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry, seen: std::time::Instant) {
+    if super::fallen::left_by_user(&entry.name, entry.provider, &key) {
+        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
+        return;
+    }
+    // O servidor do psmux órfão segura o nome: só a busca dos órfãos, com o vínculo comprovado, o põe na lista.
+    if super::orphans::holds(&entry.name) { return; }
     if stopping().await { return; }
     let mux = crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5));
     match mux.has_session(&entry.name).await {
@@ -387,16 +394,21 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
             return;
         }
     }
-    let Some(cause) = super::fallen::cause(&unit).await else { return };
+    let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
+    // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
+    if super::fallen::left_by_user(&entry.name, entry.provider, &key) {
+        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
+        return;
+    }
     let cwd = super::record::read(&home, &key)
         .inspect_err(|error| tracing::warn!(code = "fallen_spec_unreadable", %error, session = %entry.name, "a pasta da sessão caída não foi lida"))
         .ok().flatten().map(|spec| spec.cwd);
     // Fechada de propósito enquanto o journal era lido (a sessão nova com o nome, ou dispensada): não caiu. A
     // que voltou viva sai pelo `forget_live` do próximo tique.
     let name = entry.name.clone();
-    if super::fallen::insert_unless_forgotten(&home, &name, started, super::fallen::Fallen { key, provider: entry.provider,
+    if super::fallen::insert_unless_forgotten(&home, &name, seen, super::fallen::Fallen { key, provider: entry.provider,
         conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: entry.guest }) {
-        tracing::warn!(session = %name, %cause, %unit, "o systemd derrubou a sessão; ela fica na lista para reabrir");
+        tracing::warn!(session = %name, %cause, unit = entry.unit.as_deref(), "a sessão sumiu sem ser fechada; ela fica na lista para reabrir");
     }
 }
 
@@ -653,6 +665,7 @@ async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, 
             None => super::open::open_session(host, resolved, &caller).await,
         }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
     }, || async move {
+        crate::accounts::refresh_guard::settle().await;
         crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5)).kill_session(&entry.name).await == Some(true)
     }).await
 }
@@ -1201,7 +1214,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                         "conversa": entry.conversation, "detalhe": "a sessão saiu do multiplexador sem o fechamento pelo Hangar"})).collect();
                     if !gone.is_empty() { crate::diag::record_blocking(crate::diag::diary_dir().as_deref(), &gone, "sessão sumida"); }
                     for (key, entry) in fell {
-                        tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry));
+                        tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry, vanish_seen()));
                     }
                     drop_closed(&mut next, &mut closed);
                     if next != snap {
@@ -1383,7 +1396,7 @@ mod tests {
             service_tier: None, permission_mode: Some(mode), subagent_model: None, customizations: None, jev: false, code_mode: false, read_only: false,
             worktree: None, creator: None, created_at: 1.0, conversation: Some("c1".into()),
             name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
-            auto_continue_off: false, scheduled_task: None };
+            auto_continue_off: false, scheduled_task: None, bench_env: None };
         super::super::record::write(home, &spec).unwrap();
     }
 
@@ -1752,6 +1765,108 @@ mod tests {
         assert_eq!(vanished(&later, &gone, &[]).first().and_then(|(_, e)| e.unit.clone()), unit);
     }
 
+    /// A sessão que sumiu sem o fechamento pelo Hangar fica na lista para reabrir, também sem a linha de falha no
+    /// journal e sem a unidade do pane.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_gone_without_a_close_and_without_a_failure_is_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        // O multiplexador de pé, sem a sessão: `has-session` sai com 1.
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("caida-sem-linha", Some("c1")), vanish_seen()).await;
+        let fallen = super::super::fallen::get(dir.path(), "caida-sem-linha").expect("a sumida fica na lista");
+        assert_eq!((fallen.key.as_str(), fallen.conversation.as_deref(), fallen.problem()), ("k1", Some("c1"), super::super::fallen::OTHER));
+    }
+
+    /// Só a saída pedida pela pessoa (o `/exit`, que o plugin do Claude avisa no `session.end`) não fica na lista;
+    /// o pane derrubado (SIGHUP, SIGTERM) chega como `other` e fica.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_the_person_left_is_not_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("saiu-pelo-exit", "k-saiu-pelo-exit", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("derrubada", "k-derrubada", "fim", Some("other"));
+        for name in ["saiu-pelo-exit", "derrubada"] {
+            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, Some("c1")), vanish_seen()).await;
+        }
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-pelo-exit"), None, "/exit: a pessoa saiu");
+        assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
+    }
+
+    /// A marca da saída pela pessoa não se gasta numa confirmação: a seguinte, com a sessão já fora do
+    /// multiplexador, ainda a vê.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_mark_outlives_a_check_that_did_not_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        let gone = dir.path().join("gone");
+        crate::write_test_executable(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nexit 0\n", gone.display()));
+        super::super::fallen::note_state("saiu-devagar", "k1", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
+        std::fs::write(&gone, "").unwrap();
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-devagar"), None);
+    }
+
+    /// A saída pela pessoa vale só para a vida em que ela saiu: a sessão nova com o nome, que cai, fica na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_of_one_life_does_not_hide_another_with_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("reaberta-depois", "k-velha", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.into(), "k-nova".into(), entry("reaberta-depois", Some("c1")), vanish_seen()).await;
+        assert!(super::super::fallen::get(dir.path(), "reaberta-depois").is_some());
+    }
+
+    /// O `/clear` logo antes do `/exit` troca a conversa sem a fotografia ver: a saída pelo Claude vale pela vida.
+    /// A de outro agente com o nome, que não avisa a saída, não.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_mark_follows_the_life_across_a_clear_and_counts_only_for_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("saiu-depois-do-clear", "k1", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-depois-do-clear", Some("c-antes-do-clear")), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-depois-do-clear"), None, "o /exit depois do /clear");
+        super::super::fallen::note_state("virou-codex", "k2", "fim", Some("prompt_input_exit"));
+        let codex = Entry { provider: AgentProvider::Codex, ..entry("virou-codex", None) };
+        confirm_fallen(dir.path().to_owned(), program.into(), "k2".into(), codex, vanish_seen()).await;
+        assert!(super::super::fallen::get(dir.path(), "virou-codex").is_some(), "o Codex com o nome cai e fica na lista");
+    }
+
+    /// Fechada de propósito depois de o laço vê-la sumir, antes de a confirmação começar: não fica na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_closed_after_it_vanished_is_not_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        let seen = vanish_seen();
+        forget(dir.path(), "fechada-depois");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("fechada-depois", None), seen).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "fechada-depois"), None);
+    }
+
+    /// O nome que um servidor do psmux órfão segura não vira linha comum: só a busca dos órfãos, com o vínculo
+    /// comprovado, o põe na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_held_by_a_psmux_orphan_is_left_to_the_orphan_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::orphans::hold_for_test("orfa-sem-vinculo");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("orfa-sem-vinculo", None), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
+    }
+
     /// Restaurada é o pane com o agente de pé: o shell parado (o `config.fish` travado) não conta.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -1785,9 +1900,11 @@ mod tests {
     #[test]
     fn a_session_closed_on_purpose_leaves_the_snapshot_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(), sessions: [("k1".into(), entry("a", Some("c1"))), ("k2".into(), entry("b", Some("c2")))].into() };
+        // Nomes só deste teste: `CLOSED` é do processo, e o `forget` de outro teste com o mesmo nome a tiraria daqui.
+        let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("fechada-agora", Some("c1"))), ("k2".into(), entry("segue-aberta", Some("c2")))].into() };
         write(dir.path(), &snap).unwrap();
-        forget(dir.path(), "a");
+        forget(dir.path(), "fechada-agora");
         assert_eq!(read(dir.path()).sessions.keys().collect::<Vec<_>>(), ["k2"], "o arquivo, já");
         let mut memory = snap.clone();
         let mut closed = CLOSED.lock().unwrap();

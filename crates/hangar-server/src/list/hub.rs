@@ -77,6 +77,9 @@ struct Published {
     /// `{state}` do chaveiro desta máquina; só o dono recebe.
     keyring: Option<Bytes>,
     keyring_seq: u64,
+    /// `{accounts}` das contas Claude com o login perto de vencer; só o dono recebe.
+    login_expiring: Option<Bytes>,
+    login_expiring_seq: u64,
     /// Etiquetas de máquina e contas; só o dono recebe.
     tags: Option<Bytes>,
     tags_seq: u64,
@@ -106,6 +109,9 @@ struct Published {
     /// `{host}` do Connect que os apps podem usar, ou `null`; só o dono recebe.
     connect: Option<Bytes>,
     connect_seq: u64,
+    /// `{messages_changed, open_cards}` do Assistente desta máquina; só o dono recebe.
+    assistant: Option<Bytes>,
+    assistant_seq: u64,
 }
 
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
@@ -124,6 +130,8 @@ pub struct ListHub {
     whatsapp: std::sync::OnceLock<OutboxFeed>,
     /// Ligado na primeira lista do dono (`events`).
     connect: std::sync::OnceLock<Arc<Supervisor>>,
+    /// O Assistente e a pasta do banco dele; ligado na primeira lista do dono (`events`).
+    assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
 }
 
 impl Default for ListHub {
@@ -135,6 +143,7 @@ impl Default for ListHub {
             integrations_approvals: watch::channel(Arc::default()).1,
             whatsapp: std::sync::OnceLock::new(),
             connect: std::sync::OnceLock::new(),
+            assistant: std::sync::OnceLock::new(),
         }
     }
 }
@@ -167,6 +176,11 @@ impl ListHub {
 
     /// A primeira ligação vale: o Connect do servidor é um só.
     pub fn bind_connect(&self, supervisor: &Arc<Supervisor>) { let _ = self.connect.set(supervisor.clone()); }
+
+    /// A primeira ligação vale: o Assistente do servidor é um só.
+    pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
+        let _ = self.assistant.set((assistant.clone(), hangar_dir.to_path_buf()));
+    }
 
     fn subscribe(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient, owner: bool) -> Subscription {
         let mut r = lock(&self.refs);
@@ -238,12 +252,14 @@ impl InternalSubscription {
 /// O que o produtor guarda entre tiques para só publicar mudança.
 #[derive(Default)]
 struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker)>, shortcuts: Option<String>,
-    keyring: Option<crate::keyring::KeyringState>, tags: Option<Arc<str>>, tags_error: Option<&'static str>,
+    keyring: Option<crate::keyring::KeyringState>, login_expiring: Option<Value>, login_expiring_read: Option<tokio::time::Instant>, tags: Option<Arc<str>>, tags_error: Option<&'static str>,
     devices: Option<Arc<str>>, vault: Option<Arc<crate::vault::requests::Feed>>,
     integrations_approvals: Option<Arc<hangar_integrations::approvals::ApprovalFeed>>,
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
     /// Host do último `connect` publicado; `None` antes do primeiro.
     connect: Option<Option<String>>,
+    /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
+    assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -286,9 +302,14 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut outbox = hub.whatsapp.get().cloned();
     let review = list.work_review.get().cloned();
     let mut connect = None;
+    // A leitura das credenciais roda fora do laço, uma por vez: disco travado não para a lista.
+    let (login_tx, mut login_rx) = mpsc::unbounded_channel::<(Vec<Value>, Vec<String>)>();
+    let login_reading = Arc::new(AtomicBool::new(false));
+    let mut assistant = None;
     loop {
         bind_outbox(&hub, &mut outbox);
         bind_connect(&hub, &mut connect);
+        bind_assistant(&hub, &mut assistant);
         let clients = {
             let mut r = lock(&hub.refs);
             if r.clients + r.guests == 0 {
@@ -326,12 +347,33 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
+            if let Some(dirs) = list.env().dirs.as_ref()
+                && last.login_expiring_read.is_none_or(|at| at.elapsed() >= LOGIN_EXPIRING_EVERY)
+                && !login_reading.swap(true, Ordering::AcqRel) {
+                last.login_expiring_read = Some(tokio::time::Instant::now());
+                let (home, claude) = (dirs.home.clone(), dirs.claude.clone());
+                let (tx, reading, g) = (login_tx.clone(), login_reading.clone(), diag.clone());
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || super::login_expiring::read(&home, &claude, crate::state::monitor::wall_now())).await {
+                        Ok(Some(accounts)) => { let _ = tx.send(accounts); }
+                        Ok(None) => {}
+                        Err(_) => g.report("rust.list_failed", "", "login_expiring_task_failed", "leitura do login das contas caiu"),
+                    }
+                    reading.store(false, Ordering::Release);
+                });
+            }
             publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
             publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
             publish_engine_reviews(&hub.tx, &mut last, review.as_deref());
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
             // retrato igual não sai de novo).
             if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
+            // A primeira volta e, depois de uma leitura com falha, a volta seguinte ao prazo; no resto quem publica é o
+            // `changed` do Assistente. Depois da falha a conversa pode ter mudado sem aviso: a tela recarrega.
+            if !last.assistant_published || last.assistant_retry.is_some() {
+                let changed = last.assistant_published;
+                publish_assistant(&hub.tx, &mut last, assistant.as_ref(), changed, tokio::time::Instant::now(), &diag).await;
+            }
         }
         let tick = tokio::time::Instant::now() + list.tick();
         // Até o tique, escrita numa pasta de estado reclassifica só a sessão dela.
@@ -362,6 +404,11 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
                     continue;
                 }
+                Some((fresh, unreadable)) = login_rx.recv() => {
+                    let accounts = super::login_expiring::keep_unread(fresh, &unreadable, last.login_expiring.as_ref());
+                    publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts}));
+                    continue;
+                }
                 () = list.tags.changed.notified(), if clients > 0 => {
                     publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
                     continue;
@@ -381,6 +428,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = devices.changed.notified(), if clients > 0 => {
                     if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
+                    continue;
+                }
+                () = assistant_changed(&mut assistant), if clients > 0 => {
+                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), true, tokio::time::Instant::now(), &diag).await;
                     continue;
                 }
                 w = files.recv() => w,
@@ -642,6 +693,18 @@ fn publish_keyring(tx: &watch::Sender<Arc<Published>>, last: &mut Last, state: c
     tx.send_replace(Arc::new(next));
 }
 
+/// A credencial é relida no máximo uma vez por minuto: o prazo do aviso é de horas.
+const LOGIN_EXPIRING_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn publish_login_expiring(tx: &watch::Sender<Arc<Published>>, last: &mut Last, body: Value) {
+    if last.login_expiring.as_ref() == Some(&body) { return; }
+    let mut next = (**tx.borrow()).clone();
+    next.login_expiring = Some(sse_frame("login_expiring", &body.to_string(), None));
+    next.login_expiring_seq += 1;
+    last.login_expiring = Some(body);
+    tx.send_replace(Arc::new(next));
+}
+
 /// Fora da rodada, como o chaveiro; sai só quando muda e chega só à lista do dono (`frames`).
 fn publish_vault(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Arc<crate::vault::requests::Feed>) {
     if last.vault.as_deref() == Some(&*feed) { return; }
@@ -803,6 +866,70 @@ fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Op
     tx.send_replace(Arc::new(next));
 }
 
+/// O Assistente e o aviso de mudança dele (`Assistant::changed`).
+struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64> }
+
+/// Lista aberta antes da primeira do dono: até a ligação, o produtor o procura a cada volta.
+fn bind_assistant(hub: &ListHub, feed: &mut Option<AssistantFeed>) {
+    if feed.is_none() {
+        *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed() });
+    }
+}
+
+async fn assistant_changed(feed: &mut Option<AssistantFeed>) {
+    if let Some(feed) = feed && feed.changed.changed().await.is_ok() {
+        return;
+    }
+    // Sem Assistente ligado, ou sem o emissor (que vive no estado do servidor): não há o que esperar.
+    std::future::pending().await
+}
+
+/// Espera depois de uma leitura com falha: banco que não abre não é reaberto a cada volta da lista.
+const ASSISTANT_RETRY: Duration = Duration::from_secs(60);
+
+/// Fora da rodada: `messages_changed` diz à tela que recarregue a conversa; a primeira publicação só conta
+/// os cartões. Toda gravação sai, mesmo com a contagem igual (mensagem nova sem cartão). Leitura com falha
+/// mantém o último publicado e nada é lido de novo antes de `ASSISTANT_RETRY`.
+async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>, messages_changed: bool,
+    now: tokio::time::Instant, diag: &DiagClient) {
+    let Some(feed) = feed else { return };
+    if last.assistant_retry.is_some_and(|at| now < at) { return }
+    let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
+        if !hangar_assistant::store_path(&dir).exists() {
+            return Ok((0, false));
+        }
+        assistant.store(&dir).and_then(|store| assistant_counts(&store))
+    })
+    .await;
+    let (open_cards, running) = match read {
+        Ok(Ok(read)) => read,
+        failed => {
+            let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
+            if last.assistant_retry.replace(now + ASSISTANT_RETRY).is_none() {
+                diag.report("rust.list_assistant", "", code, "cartões do Assistente sem leitura; vale o último publicado");
+            }
+            return;
+        }
+    };
+    last.assistant_retry = None;
+    let mut next = (**tx.borrow()).clone();
+    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running };
+    next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
+    next.assistant_seq += 1;
+    last.assistant_published = true;
+    tx.send_replace(Arc::new(next));
+}
+
+/// Os cartões abertos e a rodada em curso. Fora de `Settings::active` as telas escondem o Assistente: o selo da
+/// lista não conta cartão que ninguém vê.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool), hangar_assistant::Error> {
+    let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
+    let open_cards = if store.settings()?.active() { store.open_card_count()? } else { 0 };
+    Ok((open_cards, running))
+}
+
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
 /// túnel cai). É o texto que o `/api/alcance` anuncia: outro faria o app nativo pedir credencial a cada lista aberta.
 fn ready_host(status: &ConnectStatus) -> Option<String> {
@@ -853,7 +980,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -874,6 +1001,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(k) = p.keyring.as_ref().filter(|_| sent.keyring != p.keyring_seq) {
         sent.keyring = p.keyring_seq;
         out.push(k.clone());
+    }
+    if let Some(l) = p.login_expiring.as_ref().filter(|_| sent.login_expiring != p.login_expiring_seq) {
+        sent.login_expiring = p.login_expiring_seq;
+        out.push(l.clone());
     }
     if let Some(t) = p.tags.as_ref().filter(|_| sent.tags != p.tags_seq) {
         sent.tags = p.tags_seq;
@@ -910,6 +1041,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(c) = p.connect.as_ref().filter(|_| sent.connect != p.connect_seq) {
         sent.connect = p.connect_seq;
         out.push(c.clone());
+    }
+    if let Some(a) = p.assistant.as_ref().filter(|_| sent.assistant != p.assistant_seq) {
+        sent.assistant = p.assistant_seq;
+        out.push(a.clone());
     }
     for (name, ts, frame) in p.nav.iter() {
         if sent.nav.get(name) != Some(ts) {
@@ -1068,6 +1203,7 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 }
             }
             st.hub.bind_connect(&st.connect_supervisor);
+            st.hub.bind_assistant(&st.assistant, &st.hangar_dir);
             tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true), tx));
         }
         (Some(grant), Some(share)) => {
@@ -1194,6 +1330,22 @@ async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Servic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_counts_no_open_card_outside_active() {
+        use chrono::TimeZone;
+        use hangar_api::assistant::{CardBody, MessageKind, Settings};
+        let dir = tempfile::tempdir().unwrap();
+        let store = hangar_assistant::Store::open(&hangar_assistant::store_path(dir.path())).unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let task = CardBody::Task { title: "Revisar".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };
+        store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
+        // Ligado, mas fora do Beta.
+        store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (0, false));
+        store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (1, false));
+    }
 
     fn published(sessions: &str, seq: u64) -> Published {
         Published { sessions: Some(sse_frame("sessions", sessions, None)), sessions_seq: seq, ..Default::default() }
@@ -1586,5 +1738,61 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "s1");
         assert_eq!(rows[0].state, "working");
+    }
+
+    fn assistant_feed(dir: &Path) -> AssistantFeed {
+        let assistant = Arc::new(crate::assistant::Assistant::default());
+        AssistantFeed { changed: assistant.changed(), assistant, dir: dir.into() }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_assistant_event_reaches_the_owner_list_and_never_a_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
+            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
+            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
+        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
+        let hub = Arc::new(ListHub::default());
+        let feed = assistant_feed(&tmp.path().join("hangar"));
+        let paused = tokio::time::Instant::now();
+        publish_assistant(&hub.tx, &mut Last::default(), Some(&feed), false, paused, &DiagClient::new()).await;
+        let (owner_tx, owner_rx) = mpsc::channel(16);
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
+        let (guest_tx, guest_rx) = mpsc::channel(16);
+        let rx = hub.tx.subscribe();
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let is_assistant = |f: &Bytes| f.starts_with(b"event: assistant\r\n");
+        assert!(drain(owner_rx).await.iter().any(is_assistant));
+        assert!(!drain(guest_rx).await.iter().any(is_assistant));
+    }
+
+    /// Sem banco a lista publica zero e não o cria. Banco que existe e não abre: a lista só tenta de novo passado o
+    /// prazo, e então publica. O relógio parado só dá a base; cada volta recebe o instante dela.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_assistant_read_waits_before_opening_the_store_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hangar");
+        let store = hangar_assistant::store_path(&dir);
+        let feed = assistant_feed(&dir);
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
+        let published = |changed: bool| {
+            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false}}");
+            tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
+        };
+        publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;
+        assert!(published(false), "sem banco publica zero");
+        assert!(!store.exists(), "e não cria o banco só para contar");
+        // Uma pasta no lugar do arquivo do banco: ele existe e não abre.
+        std::fs::create_dir_all(&store).unwrap();
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0, &diag).await;
+        assert!(published(false), "leitura com falha mantém o último publicado");
+        std::fs::remove_dir(&store).unwrap();
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(59), &diag).await;
+        assert!(published(false), "antes do prazo nem tenta abrir");
+        // Com o banco criado de verdade, a próxima leitura não cai no atalho de banco ausente.
+        hangar_assistant::Store::open(&store).unwrap();
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(60), &diag).await;
+        assert!(published(true), "passado o prazo, abre e publica");
     }
 }

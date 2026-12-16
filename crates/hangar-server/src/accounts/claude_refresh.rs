@@ -14,6 +14,7 @@ pub struct PendingCleanup(
 
 /// Renovações em curso, por conta. A sessão que vai abrir numa delas manda parar
 /// (`yield_to_session`): a sessão renova o token sozinha, e abrir sessão nunca espera a renovação.
+/// O CLI que já estava renovando não morre no meio: o término dele espera a trava (`refresh_guard`).
 static RENEWALS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<AccountKey, Arc<tokio::sync::Notify>>>> =
     std::sync::LazyLock::new(Default::default);
 

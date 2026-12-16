@@ -57,6 +57,7 @@ linkar_bin "$REPO/scripts/hangar-send"    "$HOME/.local/bin/hangar-send"    "'$R
 linkar_bin "$REPO/scripts/hangar-preview" "$HOME/.local/bin/hangar-preview" "'$REPO/scripts/hangar-preview'" ex-node
 linkar_bin "$REPO/scripts/hangar-doctor"  "$HOME/.local/bin/hangar-doctor"  "'$REPO/scripts/hangar-doctor'"
 linkar_bin "$REPO/scripts/folha"          "$HOME/.local/bin/folha"          "'$REPO/scripts/folha'" ex-node
+linkar_bin "$REPO/scripts/hangar-bench"   "$HOME/.local/bin/hangar-bench"   "'$REPO/scripts/hangar-bench'"
 linkar_bin "$REPO/scripts/hangar-mcp-headers.sh" "$HOME/.local/bin/hangar-mcp-headers" "'$REPO/scripts/hangar-mcp-headers.sh'"
 linkar_bin "$REPO/scripts/hangar-mcp-stdio.sh" "$HOME/.local/bin/hangar-mcp-stdio" "'$REPO/scripts/hangar-mcp-stdio.sh'"
 # O registro, os agentes e o bloco do CLAUDE.md são subcomandos do hangar-server desta cópia.

@@ -75,7 +75,6 @@ struct Editor {
 }
 
 pub(super) struct Notebook {
-    owner: WeakEntity<Hangar>,
     api: Api,
     runtime: Arc<Runtime>,
     scope: Scope,
@@ -91,8 +90,6 @@ pub(super) struct Notebook {
     confirming: bool,
     paused: Option<bool>,
     semantic: Option<semantic::Status>,
-    review: bool,
-    include_first_prompt: bool,
     news: Option<NewsTarget>,
     search_mode: Option<String>,
     storage_path: Option<String>,
@@ -115,7 +112,6 @@ impl Note {
 
 impl Notebook {
     pub(super) fn new(
-        owner: WeakEntity<Hangar>,
         api: Api,
         runtime: Arc<Runtime>,
         scope: Scope,
@@ -124,7 +120,6 @@ impl Notebook {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut notes = Self {
-            owner,
             api,
             runtime,
             scope,
@@ -141,8 +136,6 @@ impl Notebook {
             confirming: false,
             paused: None,
             semantic: None,
-            review: false,
-            include_first_prompt: false,
             news,
             search_mode: None,
             storage_path: None,
@@ -202,8 +195,6 @@ impl Notebook {
             cx.notify();
             return;
         }
-        self.review = false;
-        self.include_first_prompt = false;
         self.busy = true;
         self.error = None;
         self.confirming = false;
@@ -213,10 +204,8 @@ impl Notebook {
         let history = body["action"] == "history";
         let saved = body["action"] == "save";
         let syncing = body["action"] == "sync";
-        let semantic_request = body["action"] == "semantic" || body["action"] == "semantic_status";
+        let semantic_request = body["action"] == "semantic_status";
         let previewing = body["action"] == "preview";
-        let review = body["action"] == "semantic_status"
-            && self.semantic.as_ref().is_some_and(|status| !status.enabled);
         let searched = body["query"]
             .as_str()
             .is_some_and(|text| !text.trim().is_empty());
@@ -280,11 +269,8 @@ impl Notebook {
                         this.paused = Some(paused);
                         this.semantic = semantic;
                     }
-                    Ok(Reply::Semantic { semantic }) => {
-                        this.review = review && !semantic.enabled;
-                        this.semantic = Some(semantic);
-                    }
-                    Ok(Reply::Sync(status)) if syncing => this.received_sync(status, window, cx),
+                    Ok(Reply::Semantic { semantic }) => this.semantic = Some(semantic),
+                    Ok(Reply::Sync(status)) if syncing => this.received_sync(status),
                     Ok(Reply::Preview { digest, entries }) => {
                         this.transfer.selected =
                             entries.iter().map(|entry| entry.id.clone()).collect();

@@ -7,6 +7,8 @@ pub(super) use page::PlacementSettings;
 
 /// Quanto cada máquina tem para responder: a que passa disso fica sem resposta e não trava a tela.
 const WAIT: u64 = 5;
+/// A escolha espera até 10 s pelos fatos das outras máquinas (`FACTS_WAIT` do servidor): o prazo cobre isso e a ida e volta.
+const SUGGEST_WAIT: u64 = 20;
 
 /// O identificador da máquina (o `CP_SERVER_ID`), o mesmo que a escolha devolve em `server`.
 pub(super) async fn ident(api: &Api) -> Option<String> {
@@ -138,7 +140,7 @@ pub(super) async fn rule_offer(marked: Api, machines: Vec<ServerChoice>, cwd: St
     let config = marked.server_read(&["placement", "config"], &[], WAIT).await?;
     if config["ui_mode"].as_str().is_none_or(|mode| mode == "off") { return Ok(None); }
     let body = json!({"cwd": cwd, "machine": "auto"});
-    let placement = marked.server_send(reqwest::Method::POST, &["placement", "suggest"], Some(body), WAIT * 2).await?;
+    let placement = marked.server_send(reqwest::Method::POST, &["placement", "suggest"], Some(body), SUGGEST_WAIT).await?;
     let Some((server, project)) = offer_of(&placement) else { return Ok(None) };
     let here = super::servers::norm(&marked.identity());
     let taken = project.is_none() && config["ui_mode"].as_str() == Some("suggest") && placement.pointer("/clone/dir").is_none();
@@ -167,8 +169,7 @@ pub(super) async fn suggestion(active: Api, machines: Vec<ServerChoice>) -> Resu
     let body = json!({"cwd": "~", "machine": "auto"});
     let (config, placement) = tokio::join!(
         active.server_read(&["placement", "config"], &[], WAIT),
-        // A escolha espera até 2 s pelos fatos de cada máquina.
-        active.server_send(reqwest::Method::POST, &["placement", "suggest"], Some(body), WAIT * 2));
+        active.server_send(reqwest::Method::POST, &["placement", "suggest"], Some(body), SUGGEST_WAIT));
     let Some((server, text)) = suggested(&config?, &placement?) else { return Ok(None) };
     Ok(key_of(&active, machines, &server).await.map(|key| (key, text)))
 }

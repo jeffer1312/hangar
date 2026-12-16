@@ -75,7 +75,6 @@ pub(super) async fn enqueue(
         || row.lifecycle_id.as_ref() != Some(&scope.life)
         || row.orq_arbiter.is_some()
         || row.provider == "orq"
-        || row.shared
         || row.owner.is_some()
         || row.guest_kind.is_some()
     {

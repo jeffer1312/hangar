@@ -1,6 +1,11 @@
-import { parseInviteLink } from '@hangar/core';
+import { isOAuthCallbackLink, parseInviteLink, parseOAuthCallback } from '@hangar/core';
 
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
+  // Retorno do login pelo app: só code/error e state seguem; sem eles a tela diz que o login expirou.
+  if (isOAuthCallbackLink(path)) {
+    const oauth = parseOAuthCallback(path);
+    return oauth ? `/slack/callback?${new URLSearchParams(Object.entries(oauth))}` : '/slack/callback';
+  }
   const invite = parseInviteLink(path);
   if (invite) return `/convite/${invite.code}?link=${encodeURIComponent(path)}`;
 
