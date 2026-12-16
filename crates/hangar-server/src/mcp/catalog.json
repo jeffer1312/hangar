@@ -2029,7 +2029,7 @@
  },
  {
   "name": "webhooks",
-  "description": "Gerencia pontes públicas de webhook via Hangar Connect para porta local, com inspetor e reenvio (`list`, `create`, `update`, `pause`, `resume`, `rotate`, `delete`, `requests`, `clear`, `replay`).",
+  "description": "Pontes públicas do Hangar Connect para uma porta local desta máquina: receber webhook, ou dar a outra pessoa um link https para página ou servidor que a sessão serve em 127.0.0.1 (`create` com `name`, `port`, `scope: \"session\"` e `allowed_methods` `[\"GET\", \"HEAD\"]`; repassa qualquer subcaminho). Tudo o que a porta serve fica aberto a quem tiver a URL: crie só a pedido do dono, sirva só a pasta da página e apague (`delete`) ao terminar. Ações: `list`, `create`, `update`, `pause`, `resume`, `rotate`, `delete`, `requests`, `clear`, `replay`.",
   "inputSchema": {
    "properties": {
     "action": {
