@@ -26,6 +26,7 @@ vi.mock('./SlackAppAnimation', () => ({ SlackAppAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
 vi.mock('./VisualPageAnimation', () => ({ VisualPageAnimation: () => null }));
 vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));
+vi.mock('./LoginExpiringAnimation', () => ({ LoginExpiringAnimation: () => null }));
 vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
 vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
 vi.mock('./AgentMcpsAnimation', () => ({ AgentMcpsAnimation: () => null }));

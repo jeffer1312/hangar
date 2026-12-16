@@ -77,6 +77,9 @@ struct Published {
     /// `{state}` do chaveiro desta máquina; só o dono recebe.
     keyring: Option<Bytes>,
     keyring_seq: u64,
+    /// `{accounts}` das contas Claude com o login perto de vencer; só o dono recebe.
+    login_expiring: Option<Bytes>,
+    login_expiring_seq: u64,
     /// Etiquetas de máquina e contas; só o dono recebe.
     tags: Option<Bytes>,
     tags_seq: u64,
@@ -249,7 +252,7 @@ impl InternalSubscription {
 /// O que o produtor guarda entre tiques para só publicar mudança.
 #[derive(Default)]
 struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker)>, shortcuts: Option<String>,
-    keyring: Option<crate::keyring::KeyringState>, tags: Option<Arc<str>>, tags_error: Option<&'static str>,
+    keyring: Option<crate::keyring::KeyringState>, login_expiring: Option<Value>, login_expiring_read: Option<tokio::time::Instant>, tags: Option<Arc<str>>, tags_error: Option<&'static str>,
     devices: Option<Arc<str>>, vault: Option<Arc<crate::vault::requests::Feed>>,
     integrations_approvals: Option<Arc<hangar_integrations::approvals::ApprovalFeed>>,
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
@@ -299,6 +302,9 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut outbox = hub.whatsapp.get().cloned();
     let review = list.work_review.get().cloned();
     let mut connect = None;
+    // A leitura das credenciais roda fora do laço, uma por vez: disco travado não para a lista.
+    let (login_tx, mut login_rx) = mpsc::unbounded_channel::<(Vec<Value>, Vec<String>)>();
+    let login_reading = Arc::new(AtomicBool::new(false));
     let mut assistant = None;
     loop {
         bind_outbox(&hub, &mut outbox);
@@ -341,6 +347,21 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
+            if let Some(dirs) = list.env().dirs.as_ref()
+                && last.login_expiring_read.is_none_or(|at| at.elapsed() >= LOGIN_EXPIRING_EVERY)
+                && !login_reading.swap(true, Ordering::AcqRel) {
+                last.login_expiring_read = Some(tokio::time::Instant::now());
+                let (home, claude) = (dirs.home.clone(), dirs.claude.clone());
+                let (tx, reading, g) = (login_tx.clone(), login_reading.clone(), diag.clone());
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || super::login_expiring::read(&home, &claude, crate::state::monitor::wall_now())).await {
+                        Ok(Some(accounts)) => { let _ = tx.send(accounts); }
+                        Ok(None) => {}
+                        Err(_) => g.report("rust.list_failed", "", "login_expiring_task_failed", "leitura do login das contas caiu"),
+                    }
+                    reading.store(false, Ordering::Release);
+                });
+            }
             publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
             publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
             publish_engine_reviews(&hub.tx, &mut last, review.as_deref());
@@ -381,6 +402,11 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = connect_changed(&mut connect) => {
                     if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
+                    continue;
+                }
+                Some((fresh, unreadable)) = login_rx.recv() => {
+                    let accounts = super::login_expiring::keep_unread(fresh, &unreadable, last.login_expiring.as_ref());
+                    publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts}));
                     continue;
                 }
                 () = list.tags.changed.notified(), if clients > 0 => {
@@ -667,6 +693,18 @@ fn publish_keyring(tx: &watch::Sender<Arc<Published>>, last: &mut Last, state: c
     tx.send_replace(Arc::new(next));
 }
 
+/// A credencial é relida no máximo uma vez por minuto: o prazo do aviso é de horas.
+const LOGIN_EXPIRING_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn publish_login_expiring(tx: &watch::Sender<Arc<Published>>, last: &mut Last, body: Value) {
+    if last.login_expiring.as_ref() == Some(&body) { return; }
+    let mut next = (**tx.borrow()).clone();
+    next.login_expiring = Some(sse_frame("login_expiring", &body.to_string(), None));
+    next.login_expiring_seq += 1;
+    last.login_expiring = Some(body);
+    tx.send_replace(Arc::new(next));
+}
+
 /// Fora da rodada, como o chaveiro; sai só quando muda e chega só à lista do dono (`frames`).
 fn publish_vault(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Arc<crate::vault::requests::Feed>) {
     if last.vault.as_deref() == Some(&*feed) { return; }
@@ -942,7 +980,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -963,6 +1001,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(k) = p.keyring.as_ref().filter(|_| sent.keyring != p.keyring_seq) {
         sent.keyring = p.keyring_seq;
         out.push(k.clone());
+    }
+    if let Some(l) = p.login_expiring.as_ref().filter(|_| sent.login_expiring != p.login_expiring_seq) {
+        sent.login_expiring = p.login_expiring_seq;
+        out.push(l.clone());
     }
     if let Some(t) = p.tags.as_ref().filter(|_| sent.tags != p.tags_seq) {
         sent.tags = p.tags_seq;

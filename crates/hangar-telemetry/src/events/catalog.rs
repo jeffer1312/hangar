@@ -315,7 +315,7 @@ pub const WARN_CODES: &[&str] = &[
     "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "list_collision", "list_config_dirs_unreadable",
     "list_environ_unreadable", "list_external_pairs_unreadable", "list_facts_unknown", "list_plan_dir_unreadable",
     "list_plan_unreadable", "list_problems_truncated", "list_runtime_twice", "list_session_cost_failed", "list_state_file_unreadable",
-    "list_task_failed", "login_browser_launch_failed", "login_link_not_typed", "login_link_task_failed",
+    "list_task_failed", "login_browser_launch_failed", "login_expiring_catalog_unread", "login_expiring_credentials_unread", "login_link_not_typed", "login_link_task_failed",
     "login_link_type_failed", "login_link_waits_input", "login_result_unreachable", "login_view_close_failed",
     "login_view_close_unreachable", "login_view_no_desk", "login_view_nothing_to_close",
     "login_view_windows_unlisted", "loop_forget_failed", "loop_refine_failed", "loop_refine_limit",

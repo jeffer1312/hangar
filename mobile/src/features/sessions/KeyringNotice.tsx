@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { formataErro, unlockKeyringForServer, type Server } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { noticeStyles as styles } from './noticeStyles';
 
 // O aviso some sozinho quando o evento `keyring` da lista chega destrancado.
 export function KeyringNotice({ server }: { server: Server }) {
@@ -95,16 +96,3 @@ export function KeyringNotice({ server }: { server: Server }) {
     </View>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  box: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
-  head: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2] },
-  headText: { flex: 1, gap: theme.base.space[0.5] },
-  title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
-  hint: { fontSize: theme.base.text.xs },
-  field: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: theme.base.radius.lg },
-  input: { flex: 1, minHeight: 44, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.base },
-  reveal: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  button: { minHeight: 44, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
-}));
