@@ -605,6 +605,10 @@ describe('integração pelo app do Hangar', () => {
     expect(hangarAppIntegrationInput({ id: 'google-gmail', name: 'Gmail', auth_kind: 'oauth_manual_client', url: 'https://x' }, 'google-gmail')).toBeNull();
   });
 
+  it('app do Hangar sem hangar_app fora do Google fica sem criar (servidor mais novo)', () => {
+    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com' }, 'slack-app')).toBeNull();
+  });
+
   it('Google pelo app do Hangar só quando o login é o do app', () => {
     expect(isGoogleHangarApp('google-gmail-app', 'oauth_hangar_app')).toBe(true);
     expect(isGoogleHangarApp('google-gmail', 'oauth_manual_client')).toBe(false);

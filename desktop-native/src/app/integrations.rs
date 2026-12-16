@@ -3931,11 +3931,13 @@ pub(crate) fn demo_card_view(
 }
 
 /// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar". Com `hangar_app.service`, o serviço
-/// nativo; sem `hangar_app` (o `/catalog` não o manda nos do Google), o MCP remoto no endereço do preset.
+/// nativo; sem `hangar_app`, só nos do Google (o `/catalog` não o manda neles), o MCP remoto no endereço do preset.
+/// Outro preset assim é de um servidor mais novo: fica sem criar, e o cartão pede para atualizar o app.
 pub(super) fn hangar_app_create_body(preset: &CatalogPreset, existing: &[IntegrationItem]) -> Option<Value> {
+    let hangar_app = preset.auth_kind == PresetAuthKind::OAuthHangarApp;
     let transport = match &preset.hangar_app {
         Some(app) => json!({ "kind": "builtin", "service": app.service }),
-        None if preset.auth_kind == PresetAuthKind::OAuthHangarApp => json!({ "kind": "remote_http", "url": preset.url }),
+        None if is_google_hangar_app(Some(&preset.id), hangar_app) => json!({ "kind": "remote_http", "url": preset.url }),
         None => return None,
     };
     Some(json!({
@@ -5072,6 +5074,7 @@ mod tests {
         );
         let mut manual = slack_preset();
         manual.hangar_app = None;
+        assert_eq!(hangar_app_create_body(&manual, &[]), None, "fora do Google, sem `hangar_app` o app pede atualização");
         manual.auth_kind = PresetAuthKind::OAuthManualClient;
         assert_eq!(hangar_app_create_body(&manual, &[]), None);
     }

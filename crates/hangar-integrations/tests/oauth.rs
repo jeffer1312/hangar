@@ -4096,6 +4096,8 @@ struct FakeGoogle {
     userinfo_bearers: Vec<String>,
     refresh_revoked: bool,
     userinfo_down: bool,
+    /// O userinfo recusa este `Authorization` com 401, como um token vencido.
+    expired_bearer: Option<String>,
 }
 
 type FakeGoogleState = Arc<std::sync::Mutex<FakeGoogle>>;
@@ -4143,6 +4145,9 @@ async fn fake_google_userinfo(State(state): State<FakeGoogleState>, request: Req
     google.userinfo_bearers.push(bearer);
     if google.userinfo_down {
         return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "backend_error" }));
+    }
+    if google.expired_bearer.as_deref() == Some(google.userinfo_bearers.last().unwrap().as_str()) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     }
     json_response(
         StatusCode::OK,
@@ -4342,4 +4347,24 @@ async fn google_app_in_a_build_without_the_secret_points_to_the_own_project() {
     let err = TokenRefresher::refresh(&oauth, "gmail").await.unwrap_err();
     assert!(err.to_string().contains("use o (projeto próprio)"), "{err}");
     assert!(google.lock().unwrap().token_forms.is_empty(), "sem segredo, nada vai ao Google");
+    let stored = env.secrets.get("gmail").await.unwrap().unwrap();
+    assert!(stored.oauth.as_ref().unwrap().auth_expired, "a renovação sem segredo marca o login como expirado");
+    let cfg = env.registry.get("gmail").unwrap().unwrap();
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired, "a tela mostra Reconectar");
+}
+
+#[tokio::test]
+async fn google_app_account_label_renews_an_expired_token_once() {
+    let (env, oauth, google, base) = google_app_logged_in("gmail").await;
+    env.registry.set_account_label("gmail", None).unwrap();
+    google.lock().unwrap().expired_bearer = Some("Bearer ya29.primeiro".to_owned());
+    let clients = env
+        .client_manager(Arc::new(oauth))
+        .with_builtin_api(BuiltinApi::with_google_base(&base, Some(GOOGLE_APP_SECRET)));
+
+    let cfg = env.registry.get("gmail").unwrap().unwrap();
+    assert_eq!(clients.google_account_label(&cfg).await.as_deref(), Some("pessoa@gmail.com"));
+    let bearers = google.lock().unwrap().userinfo_bearers.clone();
+    assert_eq!(bearers[bearers.len() - 2..], ["Bearer ya29.primeiro".to_owned(), "Bearer ya29.renovado".to_owned()]);
+    assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label.as_deref(), Some("pessoa@gmail.com"));
 }

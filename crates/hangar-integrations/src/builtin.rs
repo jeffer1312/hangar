@@ -174,9 +174,17 @@ pub(crate) async fn save_account_label(
     }
 }
 
-/// E-mail da conta Google dona do token, pelo userinfo do OpenID, com prazo curto; `None` quando o Google não o
+/// Por que o userinfo do Google não deu o e-mail; a causa já foi para o log.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UserinfoFailure {
+    /// O Google recusou o token (401): vale renovar e tentar de novo.
+    Unauthorized,
+    Other,
+}
+
+/// E-mail da conta Google dona do token, pelo userinfo do OpenID, com prazo curto; erro quando o Google não o
 /// informa a tempo, porque o rótulo é só exibição e o login vale sem ele.
-pub(crate) async fn google_account_label(api: &BuiltinApi, access_token: &str) -> Option<String> {
+pub(crate) async fn google_account_label(api: &BuiltinApi, access_token: &str) -> Result<String, UserinfoFailure> {
     #[derive(Deserialize)]
     struct UserInfo {
         #[serde(default)]
@@ -191,24 +199,34 @@ pub(crate) async fn google_account_label(api: &BuiltinApi, access_token: &str) -
         .await;
     let response = match response {
         Ok(response) if response.status().is_success() => response,
+        Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
+            tracing::warn!("userinfo do Google recusou o token (401)");
+            return Err(UserinfoFailure::Unauthorized);
+        }
         Ok(response) => {
             tracing::warn!(status = response.status().as_u16(), "userinfo do Google recusou; a conta fica sem nome");
-            return None;
+            return Err(UserinfoFailure::Other);
         }
         Err(error) => {
-            tracing::warn!(%error, "userinfo do Google falhou; a conta fica sem nome");
-            return None;
+            tracing::warn!(error = %error.without_url(), "userinfo do Google falhou; a conta fica sem nome");
+            return Err(UserinfoFailure::Other);
         }
     };
-    let info = read_bounded_body(response, MAX_USERINFO_BYTES)
-        .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<UserInfo>(&bytes).ok());
-    let email = info.and_then(|info| info.email).map(|email| email.trim().to_owned()).filter(|email| !email.is_empty());
-    if email.is_none() {
-        tracing::warn!("userinfo do Google sem e-mail legível; a conta fica sem nome");
+    let bytes = read_bounded_body(response, MAX_USERINFO_BYTES).await.map_err(|error| {
+        tracing::warn!(%error, "não deu para ler a resposta do userinfo do Google; a conta fica sem nome");
+        UserinfoFailure::Other
+    })?;
+    let info = serde_json::from_slice::<UserInfo>(&bytes).map_err(|error| {
+        tracing::warn!(%error, "userinfo do Google com JSON inválido; a conta fica sem nome");
+        UserinfoFailure::Other
+    })?;
+    match info.email.map(|email| email.trim().to_owned()).filter(|email| !email.is_empty()) {
+        Some(email) => Ok(email),
+        None => {
+            tracing::warn!("userinfo do Google sem e-mail; a conta fica sem nome");
+            Err(UserinfoFailure::Other)
+        }
     }
-    email
 }
 
 /// Separador dos escopos na URL de autorização do app do Hangar.

@@ -214,9 +214,9 @@ impl IntegrationConfig {
         let fits_preset = match (preset_app, hangar_app, &self.transport) {
             (None, uses_app, _) => !uses_app,
             (Some((_, app)), true, Transport::Builtin { service }) => app.service == Some(*service),
-            (Some((preset, app)), true, Transport::RemoteHttp { url, .. }) => {
-                app.service.is_none() && preset.url == *url
-            }
+            // O endereço igual ao do preset só se confere ao gravar (`validate_for_write`): na carga, o catálogo que
+            // mudou o endereço derrubaria o arquivo inteiro.
+            (Some((_, app)), true, Transport::RemoteHttp { .. }) => app.service.is_none(),
             // Sem o login do app, ou MCP local (já recusado acima).
             _ => false,
         };
@@ -251,6 +251,33 @@ impl IntegrationConfig {
             return Err(ValidationError::InvalidTimestamp);
         }
         Ok(())
+    }
+
+    /// [`Self::validate`] e, para o que se grava agora, o endereço do MCP do app do Hangar: só o do preset, ou o
+    /// mesmo de `previous` (a integração antes da edição), que o catálogo pode ter mudado depois.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Self::validate`], e [`ValidationError::InvalidPreset`] quando o endereço do app do Hangar muda para
+    /// outro que não o do preset: o token iria para outro servidor.
+    pub fn validate_for_write(&self, previous: Option<&IntegrationConfig>) -> Result<(), ValidationError> {
+        self.validate()?;
+        if let (Transport::RemoteHttp { url, .. }, Some(preset_url)) = (&self.transport, self.hangar_app_mcp_url())
+            && url != preset_url
+            && previous.is_none_or(|previous| !matches!(&previous.transport, Transport::RemoteHttp { url: old, .. } if old == url))
+        {
+            return Err(ValidationError::InvalidPreset);
+        }
+        Ok(())
+    }
+
+    /// Endereço do MCP remoto do app do Hangar, o do preset: vale mesmo com outro gravado na integração.
+    pub(crate) fn hangar_app_mcp_url(&self) -> Option<&'static str> {
+        if !matches!(self.auth, AuthConfig::OAuthHangarApp) {
+            return None;
+        }
+        let preset = crate::catalog::find_preset(self.preset.as_deref()?)?;
+        preset.hangar_app.as_ref().filter(|app| app.service.is_none()).map(|_| preset.url.as_str())
     }
 }
 

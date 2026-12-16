@@ -126,7 +126,7 @@ pub fn catalog() -> &'static [CatalogPreset] {
     CATALOG.get_or_init(|| {
         let mut presets: Vec<CatalogPreset> = serde_json::from_str(RAW_CATALOG)
             .expect("catalog.json embutido deve ser um JSON válido de CatalogPreset");
-        let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
+        let secret = GOOGLE_CLIENT_SECRET.map(str::trim).filter(|secret| !secret.is_empty());
         for app in presets.iter_mut().filter_map(|preset| preset.hangar_app.as_mut()) {
             if is_google_app(app) {
                 app.client_secret = secret.map(str::to_owned);
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn standard_hangar_apps_are_google_and_get_the_build_secret_only() {
-        let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
+        let secret = GOOGLE_CLIENT_SECRET.map(str::trim).filter(|secret| !secret.is_empty());
         for preset in catalog() {
             let Some(app) = preset.hangar_app.as_ref() else { continue };
             // O login escolhe o transporte por `service` e o segredo por `is_google_app`: os dois têm de concordar.

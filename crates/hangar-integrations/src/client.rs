@@ -36,7 +36,8 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::builtin::{
-    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, builtin_account, save_account_label, serve_builtin,
+    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, UserinfoFailure, builtin_account, save_account_label,
+    serve_builtin,
 };
 use crate::model::{AuthConfig, BuiltinService, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
@@ -353,10 +354,36 @@ impl McpClientManager {
                 return None;
             }
         };
-        let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone()).ok()?;
-        let label = crate::builtin::google_account_label(&self.inner.builtin, &auth.access_token).await?;
+        let auth = match builtin_auth(config, &secrets, None, self.inner.refresher.clone()) {
+            Ok(auth) => auth,
+            Err(error) => {
+                tracing::warn!(%error, "sem token para o nome da conta Google");
+                return None;
+            }
+        };
+        let api = &self.inner.builtin;
+        let mut token = auth.access_token;
+        let label = match crate::builtin::google_account_label(api, &token).await {
+            Ok(label) => label,
+            // Token vencido no cofre: renova uma vez, como no uso das ferramentas.
+            Err(UserinfoFailure::Unauthorized) => {
+                let Some(refresher) = auth.refresher else {
+                    tracing::warn!("userinfo do Google recusou o token e não há quem o renove; a conta fica sem nome");
+                    return None;
+                };
+                match refresher.refresh(&config.id).await {
+                    Ok(fresh) => token = Zeroizing::new(fresh),
+                    Err(error) => {
+                        tracing::warn!(%error, "não deu para renovar o token para o nome da conta Google");
+                        return None;
+                    }
+                }
+                crate::builtin::google_account_label(api, &token).await.ok()?
+            }
+            Err(UserinfoFailure::Other) => return None,
+        };
         let registry = self.inner.registry.clone();
-        save_account_label(registry, &self.inner.secrets, &config.id, auth.access_token, Some(label.clone())).await;
+        save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
         Some(label)
     }
 
@@ -1616,6 +1643,8 @@ async fn connect_transport(
         }
         Transport::RemoteHttp { url, .. } => {
             let config_fp = config_fingerprint(config);
+            // O app do Hangar fala com o endereço do preset, mesmo que o gravado seja de um catálogo anterior.
+            let url = config.hangar_app_mcp_url().unwrap_or(url.as_str());
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
         Transport::Builtin { service } => {

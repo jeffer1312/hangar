@@ -695,9 +695,38 @@ async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
     assert_eq!(srv.state.integrations.registry.get("slack").unwrap().unwrap().preset.as_deref(), Some("slack-app"));
 }
 
+/// Servidor com o Google dublê em `google_base`; `secret` no lugar do segredo do build (`None` = build sem ele).
+async fn spawn_google_server(google_base: &str, secret: Option<&str>) -> TestServer {
+    let dir = tempfile::tempdir().unwrap();
+    let keys: Arc<dyn SecretKeyStore> = Arc::new(MemoryKeyStore::new());
+    let (mut state, _) = build_isolated_state(&dir, config("127.0.0.1"), keys.clone());
+    state.integrations = Arc::new(IntegrationsService::with_builtin_api(
+        dir.path(),
+        keys,
+        hangar_integrations::BuiltinApi::with_google_base(google_base, secret),
+    ));
+    state.hub = Arc::new(ListHub::with_feeds(state.vault_requests.feed(), state.integrations.approvals.feed()));
+    serve_isolated_state(dir, state).await
+}
+
+#[tokio::test]
+async fn integrations_google_app_create_is_refused_in_a_build_without_the_secret() {
+    let srv = spawn_google_server("http://127.0.0.1:9", None).await;
+    let create = json!({
+        "id": "gmail", "name": "Gmail", "preset": "google-gmail-app",
+        "transport": { "kind": "remote_http", "url": "https://gmailmcp.googleapis.com/mcp/v1self" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, body, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create)).await;
+    assert_eq!(status, 422, "{raw}");
+    assert_eq!(body["detail"]["code"], "integration_preset_unavailable", "{raw}");
+    assert!(raw.contains("projeto próprio"), "{raw}");
+    assert!(srv.state.integrations.registry.get("gmail").unwrap().is_none());
+}
+
 #[tokio::test]
 async fn integrations_google_app_keeps_its_login_and_address() {
-    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let srv = spawn_google_server("http://127.0.0.1:9", Some("segredo-google")).await;
     let (status, body, raw) = call_owner(srv.addr, Method::GET, "/api/integrations/catalog", None).await;
     assert_eq!(status, 200);
     assert!(!raw.contains("client_secret"), "o segredo do cliente nunca sai no /catalog");
@@ -776,16 +805,7 @@ fn google_json(body: Value) -> Response {
 #[tokio::test]
 async fn integrations_google_app_logs_in_through_this_machine_loopback_with_the_hangar_client() {
     let (google_base, token_forms) = spawn_fake_google().await;
-    let dir = tempfile::tempdir().unwrap();
-    let keys: Arc<dyn SecretKeyStore> = Arc::new(MemoryKeyStore::new());
-    let (mut state, _) = build_isolated_state(&dir, config("127.0.0.1"), keys.clone());
-    state.integrations = Arc::new(IntegrationsService::with_builtin_api(
-        dir.path(),
-        keys,
-        hangar_integrations::BuiltinApi::with_google_base(&google_base, Some("segredo-google")),
-    ));
-    state.hub = Arc::new(ListHub::with_feeds(state.vault_requests.feed(), state.integrations.approvals.feed()));
-    let srv = serve_isolated_state(dir, state).await;
+    let srv = spawn_google_server(&google_base, Some("segredo-google")).await;
 
     let create = json!({
         "id": "gmail", "name": "Gmail", "preset": "google-gmail-app",

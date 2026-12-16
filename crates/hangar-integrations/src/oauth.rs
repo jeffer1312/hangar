@@ -566,7 +566,7 @@ impl OAuthManager {
             save_account_label(Arc::clone(&self.registry), &self.secrets, &integration_id, used, label).await;
         }
         if let Some(token) = google_token {
-            let label = google_account_label(&self.builtin, &token).await;
+            let label = google_account_label(&self.builtin, &token).await.ok();
             save_account_label(Arc::clone(&self.registry), &self.secrets, &integration_id, token, label).await;
         }
 
@@ -590,7 +590,6 @@ impl OAuthManager {
             .registry
             .get(integration_id)?
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
-        let target = self.login_target(&config)?;
 
         let initial_fp = config_fingerprint(&config);
         let existing_secrets = self.secrets.get(integration_id).await?;
@@ -602,6 +601,13 @@ impl OAuthManager {
 
         let expected_access = oauth.access_token.clone();
         let expected_refresh = oauth.refresh_token.clone();
+        // Sem o segredo do Google neste build a renovação nunca passa: a tela precisa mostrar Reconectar.
+        if self.lacks_google_secret(&config) {
+            self.mark_auth_expired_if_unchanged(integration_id, &expected_access, expected_refresh.as_ref())
+                .await?;
+            return Err(OAuthError::InvalidGrant(GOOGLE_APP_WITHOUT_SECRET.into()));
+        }
+        let target = self.login_target(&config)?;
         if oauth
             .config_fingerprint
             .is_some_and(|fp| fp != initial_fp)
@@ -802,6 +808,29 @@ impl OAuthManager {
             .await??;
 
         Ok(returned_access)
+    }
+
+    /// Se esta máquina cria integração com o preset: o app do Hangar no Google só com o segredo do cliente (o do
+    /// build, ou o do dublê em teste). Preset que o catálogo não tem fica com a validação da configuração.
+    pub fn offers_preset(&self, preset_id: &str) -> bool {
+        find_preset(preset_id)
+            .and_then(|preset| preset.hangar_app.clone())
+            .is_none_or(|app| !self.google_app_without_secret(app))
+    }
+
+    fn google_app_without_secret(&self, app: HangarAppOAuth) -> bool {
+        let app = self.builtin.login_app(app);
+        is_google_app(&app) && app.client_secret.is_none()
+    }
+
+    fn lacks_google_secret(&self, config: &IntegrationConfig) -> bool {
+        matches!(config.auth, AuthConfig::OAuthHangarApp)
+            && config
+                .preset
+                .as_deref()
+                .and_then(find_preset)
+                .and_then(|preset| preset.hangar_app.clone())
+                .is_some_and(|app| self.google_app_without_secret(app))
     }
 
     fn login_target<'a>(&self, config: &'a IntegrationConfig) -> Result<LoginTarget<'a>, OAuthError> {

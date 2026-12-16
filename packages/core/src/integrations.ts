@@ -790,7 +790,8 @@ export function cancelIntegrationApproval(s: Server, requestId: string): Promise
 
 /**
  * Criação de um preset do app do Hangar: só o "Conectar". Com `hangar_app.service`, o serviço nativo; sem
- * `hangar_app` (o `/catalog` não o manda nos do Google), o MCP remoto no endereço do preset.
+ * `hangar_app`, só nos do Google (o `/catalog` não o manda neles), o MCP remoto no endereço do preset. Outro preset
+ * assim é de um servidor mais novo e fica sem criar.
  */
 export function hangarAppIntegrationInput(
   preset: Pick<IntegrationPreset, 'id' | 'name' | 'hangar_app' | 'auth_kind' | 'url'>,
@@ -799,7 +800,7 @@ export function hangarAppIntegrationInput(
   const service = preset.hangar_app?.service;
   const transport: IntegrationTransportInput | null = service
     ? { kind: 'builtin', service }
-    : !preset.hangar_app && preset.auth_kind === 'oauth_hangar_app'
+    : !preset.hangar_app && isGoogleHangarApp(preset.id, preset.auth_kind)
       ? { kind: 'remote_http', url: preset.url }
       : null;
   if (!transport) return null;

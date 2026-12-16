@@ -1265,7 +1265,12 @@ fn model_hangar_app_over_http_is_valid_only_at_the_preset_address() {
         url: "https://drivemcp.googleapis.com/mcp/v1self".to_owned(),
         header_names: vec![],
     };
-    assert_eq!(other_address.validate(), Err(ValidationError::InvalidPreset), "outro endereço levaria o token embora");
+    assert_eq!(
+        other_address.validate_for_write(None),
+        Err(ValidationError::InvalidPreset),
+        "outro endereço levaria o token embora"
+    );
+    other_address.validate().expect("na carga o endereço não se confere: o catálogo pode tê-lo mudado");
 
     let mut builtin = gmail_app_instance();
     builtin.transport = Transport::Builtin { service: BuiltinService::Slack };
@@ -1286,6 +1291,43 @@ fn model_hangar_app_over_http_is_valid_only_at_the_preset_address() {
     let mut manual_preset = gmail_app_instance();
     manual_preset.preset = Some("google-gmail".to_owned());
     assert_eq!(manual_preset.validate(), Err(ValidationError::InvalidPreset), "o projeto próprio não tem app do Hangar");
+}
+
+#[test]
+fn registry_loads_a_google_app_integration_at_an_old_address_with_the_others() {
+    let dir = tempdir().expect("criar tempdir");
+    let registry = IntegrationRegistry::new(dir.path());
+    registry.create(gmail_app_instance()).expect("criar o Gmail do app");
+    registry
+        .create(gmail_instance("gmail-pessoal", "Gmail Pessoal", "https://gmail.example.com/mcp"))
+        .expect("criar a outra integração");
+
+    // Catálogo de uma versão anterior gravou outro endereço para o mesmo preset.
+    let old_url = "https://gmailmcp.googleapis.com/mcp/v1";
+    let raw = std::fs::read_to_string(registry.path()).expect("ler config.json");
+    std::fs::write(registry.path(), raw.replace(GMAIL_MCP, old_url)).expect("gravar endereço antigo");
+
+    let loaded = registry.list().expect("o endereço antigo não corrompe o arquivo");
+    let ids: Vec<&str> = loaded.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["gmail", "gmail-pessoal"]);
+    let gmail = registry.get("gmail").unwrap().unwrap();
+    assert_eq!(gmail.transport, Transport::RemoteHttp { url: old_url.to_owned(), header_names: vec![] });
+
+    let renamed = IntegrationUpdate { name: Some("Gmail da casa".to_owned()), ..IntegrationUpdate::default() };
+    registry.update("gmail", renamed).expect("editar o nome mantém o endereço antigo");
+    let elsewhere = IntegrationUpdate {
+        transport: Some(Transport::RemoteHttp { url: "https://drivemcp.googleapis.com/mcp/v1self".to_owned(), header_names: vec![] }),
+        ..IntegrationUpdate::default()
+    };
+    assert!(matches!(
+        registry.update("gmail", elsewhere),
+        Err(RegistryError::Validation(ValidationError::InvalidPreset))
+    ));
+    let to_preset = IntegrationUpdate {
+        transport: Some(Transport::RemoteHttp { url: GMAIL_MCP.to_owned(), header_names: vec![] }),
+        ..IntegrationUpdate::default()
+    };
+    registry.update("gmail", to_preset).expect("voltar ao endereço do preset é aceito");
 }
 
 #[test]
