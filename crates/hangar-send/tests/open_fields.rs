@@ -216,3 +216,17 @@ fn a_bench_session_opens_here_and_tells_what_stayed_on() {
     let done = home.run(&["--new", "b", "--provider", "claude", "--resume", "abc", "--bench-env", "user"], &[], &host);
     assert_eq!(done.code, 2, "a retomada não vira sessão da bancada: {}", done.stderr);
 }
+
+/// `--link` que ficou ligado sem o registro do retorno sai com erro, sem dizer que a sessão ficou sem a ligação.
+#[test]
+fn an_unconfirmed_link_is_an_error_that_does_not_claim_no_link() {
+    let answer = r#"{"name": "s", "provider": "claude",
+        "link_error": {"code": "erro_link_grupo", "detail": "erro_link_registro", "uncertain": true}}"#;
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, answer)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() }),
+        ("has-session".to_owned(), Answer::default())]));
+    let done = home.run(&["--new", "s", "/p", "--link"], &[("CP_SESSION_NAME", "eu")], &host);
+    assert_eq!(done.code, 1, "{}", done.stderr);
+    assert!(done.stderr.contains("não se confirmou") && !done.stderr.contains("SEM a ligação"), "{}", done.stderr);
+}

@@ -561,14 +561,17 @@ impl LinkFailure {
     pub(super) fn group(child: &str, parent: &str, code: String, uncertain: bool, asked: bool) -> LinkFailure {
         if asked {
             tracing::warn!(code = "erro_link_grupo", session = %child, parent = %parent, detail = %code, "a sessão abriu sem ligação");
-            return LinkFailure { error: Some(json!({"code": "erro_link_grupo", "detail": code})), notice: None, detail: code, uncertain };
+            // `uncertain`: a ligação pode ter ficado feita, sem o retorno; quem pediu diz isso em vez de "sem a ligação".
+            let mut error = json!({"code": "erro_link_grupo", "detail": code});
+            if uncertain { error["uncertain"] = json!(true); }
+            return LinkFailure { error: Some(error), notice: None, detail: code, uncertain };
         }
         let notice = if uncertain {
             tracing::warn!(code = "link_default_unconfirmed", session = %child, parent = %parent, detail = %code, "a ligação padrão não se confirmou: a sessão pode ter ficado ligada");
-            format!("a ligação de {child} com '{parent}' não se confirmou ({code}): a resposta final virá por recado")
+            format!("a ligação de {child} com '{parent}' não se confirmou ({code}): a resposta final pode não voltar sozinha; peça a ela por `send` que mande o resultado")
         } else {
             tracing::warn!(code = "link_default_refused", session = %child, parent = %parent, detail = %code, "a sessão abriu solta: o grupo recusou a ligação padrão");
-            format!("{child} abriu solta, sem ligação a '{parent}' ({code}): a resposta final virá por recado")
+            format!("{child} abriu solta, sem ligação a '{parent}' ({code}): a resposta final não volta sozinha; peça a ela por `send` que mande o resultado")
         };
         LinkFailure { error: None, notice: Some(notice), detail: code, uncertain }
     }

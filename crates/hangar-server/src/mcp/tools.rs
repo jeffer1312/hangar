@@ -484,7 +484,8 @@ fn created(info: &Value, server: Option<&str>, asked: bool) -> Outcome {
     // A sessão abriu: o erro diz isso e leva a resposta inteira, para nada se perder.
     if let Some(e) = info.get("link_error").filter(|e| asked && !e.is_null()) {
         fail("link_failed");
-        return Err(format!("sessão '{}' abriu SEM a ligação: {}: {} — {out}",
+        let what = if e["uncertain"] == true { "abriu, mas a ligação não se confirmou (pode estar ligada sem o retorno sozinho)" } else { "abriu SEM a ligação" };
+        return Err(format!("sessão '{}' {what}: {}: {} — {out}",
             info["name"].as_str().unwrap_or_default(), e["code"].as_str().unwrap_or_default(), e["detail"].as_str().unwrap_or_default()));
     }
     Ok(dict(out))
@@ -2828,6 +2829,10 @@ mod tests {
         let info = json!({"name": "f", "provider": "claude", "link_error": {"code": "erro_link_grupo", "detail": "erro_link_orq"}});
         assert!(created(&info, None, true).is_err_and(|e| e.contains("abriu SEM a ligação")));
         assert!(created(&info, None, false).is_ok());
+        // Ligada sem o registro do retorno: o erro não diz que ficou sem a ligação.
+        let unsure = json!({"name": "f", "provider": "claude",
+            "link_error": {"code": "erro_link_grupo", "detail": "erro_link_registro", "uncertain": true}});
+        assert!(created(&unsure, None, true).is_err_and(|e| e.contains("não se confirmou") && !e.contains("SEM a ligação")));
     }
 
     #[test]

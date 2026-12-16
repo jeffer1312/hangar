@@ -375,7 +375,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         options.provider = text(&result["provider"]);
     }
     // Ligação pedida e resultado ilegível: não dá para dizer que ela vale.
-    let (mut link_failed, mut link_unread) = (String::new(), false);
+    let (mut link_failed, mut link_unread, mut link_unsure) = (String::new(), false, false);
     if options.link {
         match result.as_ref() {
             None => link_unread = true,
@@ -386,6 +386,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
                     let code = if truthy(error.get("code")) { text(&error["code"]) } else { "?".into() };
                     let detail = if truthy(error.get("detail")) { text(&error["detail"]) } else { String::new() };
                     link_failed = format!("{code}: {detail}");
+                    link_unsure = error.get("uncertain").and_then(Value::as_bool) == Some(true);
                 }
                 Some(_) => link_unread = true,
             },
@@ -400,7 +401,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         return 1;
     }
     if !link_failed.is_empty() {
-        let _ = writeln!(err, "erro: a sessão {name} abriu SEM a ligação — {link_failed}");
+        let what = if link_unsure { "abriu, mas a ligação não se confirmou (pode estar ligada sem o retorno sozinho)" } else { "abriu SEM a ligação" };
+        let _ = writeln!(err, "erro: a sessão {name} {what} — {link_failed}");
         return 1;
     }
     0

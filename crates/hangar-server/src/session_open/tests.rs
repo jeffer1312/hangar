@@ -164,13 +164,13 @@ fn the_default_link_failure_tells_the_creator_and_the_asked_one_is_an_error() {
     // O padrão volta em `avisos`, ao agente que abriu, distinguindo a recusa da ligação incerta; nunca `link_error`.
     let refused = recorded(LinkFailure::group("f", "pai", "erro_link_orq".into(), false, false));
     assert!(refused.get("link_error").is_none(), "{refused}");
-    assert_eq!(refused["avisos"], json!(["f abriu solta, sem ligação a 'pai' (erro_link_orq): a resposta final virá por recado"]));
+    assert_eq!(refused["avisos"], json!(["f abriu solta, sem ligação a 'pai' (erro_link_orq): a resposta final não volta sozinha; peça a ela por `send` que mande o resultado"]));
     let unsure = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, false));
     assert!(unsure.get("link_error").is_none(), "{unsure}");
-    assert_eq!(unsure["avisos"], json!(["a ligação de f com 'pai' não se confirmou (erro_link_registro): a resposta final virá por recado"]));
+    assert_eq!(unsure["avisos"], json!(["a ligação de f com 'pai' não se confirmou (erro_link_registro): a resposta final pode não voltar sozinha; peça a ela por `send` que mande o resultado"]));
     // O `link: true` acusa a falha, inclusive a incerta.
     let asked = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, true));
-    assert_eq!(asked["link_error"], json!({"code": "erro_link_grupo", "detail": "erro_link_registro"}));
+    assert_eq!(asked["link_error"], json!({"code": "erro_link_grupo", "detail": "erro_link_registro", "uncertain": true}));
     assert!(asked.get("avisos").is_none(), "{asked}");
 }
 

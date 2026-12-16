@@ -139,7 +139,7 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  alguém de fora), abre solta, sem erro e sem retorno sozinho:
                                  peça no --prompt o resultado por hangar-send. Se o grupo recusar
                                  a ligação ou ela não se confirmar, a saída traz uma linha
-                                 "aviso:" e a resposta final virá por recado.
+                                 "aviso:": peça o resultado a ela por recado.
                                  --no-link abre solta: sessão sem relação com o seu trabalho
                                  (o usuário pediu uma sessão para ele usar, num assunto que você
                                  não acompanha). --link exige a ligação: sessão aberta sem ela =
