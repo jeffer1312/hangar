@@ -78,7 +78,7 @@ Correção: com uma lista da conta já guardada, o catálogo não abre o Claude 
 de vencer (folga maior que a do CLI para renovar ao subir); sem lista, abre como antes, porque transferência
 de sessão, resumo e ditado dependem dele. A lista fica em disco sem prazo. A proteção não vale no macOS (o login
 fica no chaveiro e o arquivo não diz o prazo) nem em conta com chave de API (`ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN` ou `apiKeyHelper`), que não depende do token. A lista guardada só serve à mesma conta
+`ANTHROPIC_AUTH_TOKEN` ou `apiKeyHelper`) ou nuvem (`CLAUDE_CODE_USE_*`), que não depende do token. A lista guardada só serve à mesma conta
 (`accountUuid` de `.claude.json`), e as listas do Claude ficam fora do limite de 64 entradas do cache. A identidade de `.credentials.json` passa a ser só
 `claudeAiOauth` sem os tokens: o CLI regrava `mcpOAuth` no mesmo arquivo, e isso apagava o cache.
 

@@ -325,9 +325,11 @@ impl Models {
         // O CLI renova o token vencido ao subir, e o catálogo o encerra logo depois da resposta: encerrado no meio
         // da renovação, o token novo se perde e a conta desloga. A última lista da conta, mesmo de outra assinatura,
         // vale mais que arriscar o login, desde que seja da mesma conta. Sem nenhuma, o CLI abre como antes: quem usa o catálogo não pode ficar sem
-        // ele, e o encerramento espera a trava da renovação. Conta com chave de API não depende do token.
-        let api_auth = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|name| context.env.contains_key(*name))
-            || !context.settings["apiKeyHelper"].is_null();
+        // ele, e o encerramento espera a trava da renovação. Conta com chave de API ou nuvem (Bedrock, Vertex,
+        // Foundry) não depende do token.
+        let api_auth = context.env.keys().any(|name| {
+            matches!(name.as_str(), "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN") || name.starts_with("CLAUDE_CODE_USE_")
+        }) || !context.settings["apiKeyHelper"].is_null();
         if durable
             && !api_auth
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
@@ -1340,6 +1342,17 @@ mod token_tests {
         let mut context = claude_account(&service, root.path(), EXPIRED_MS);
         saved(&service, &context, "anterior");
         context.env.insert("ANTHROPIC_API_KEY".into(), "fixture-key".into());
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[tokio::test]
+    async fn cloud_backend_account_with_a_cleared_login_still_asks_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let mut context = claude_account(&service, root.path(), EXPIRED_MS);
+        context.env.insert("CLAUDE_CODE_USE_BEDROCK".into(), "1".into());
+        saved(&service, &context, "anterior");
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
         assert_eq!(answer, Err("dictation_cli_missing"));
     }
