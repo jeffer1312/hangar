@@ -117,7 +117,7 @@ impl std::fmt::Debug for HangarAppOAuth {
     }
 }
 
-/// Retorna todos os presets embutidos no catálogo pronto, com o segredo do build nos apps do Hangar sem serviço nativo.
+/// Retorna todos os presets embutidos no catálogo pronto, com o segredo do build no app do Hangar no Google.
 ///
 /// # Panics
 ///
@@ -127,9 +127,8 @@ pub fn catalog() -> &'static [CatalogPreset] {
         let mut presets: Vec<CatalogPreset> = serde_json::from_str(RAW_CATALOG)
             .expect("catalog.json embutido deve ser um JSON válido de CatalogPreset");
         let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
-        // O Google é o único provedor padrão do app do Hangar no catálogo (teste `standard_hangar_apps_are_google_and_get_the_build_secret_only`).
         for app in presets.iter_mut().filter_map(|preset| preset.hangar_app.as_mut()) {
-            if app.service.is_none() {
+            if is_google_app(app) {
                 app.client_secret = secret.map(str::to_owned);
             }
         }
@@ -144,6 +143,21 @@ pub fn catalog() -> &'static [CatalogPreset] {
 /// o build tem o segredo do cliente.
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
     served_presets(catalog(), port)
+}
+
+/// O app do Hangar no Google: o cliente "Desktop app", que exige o segredo do build e dá o e-mail pelo userinfo.
+pub(crate) fn is_google_app(app: &HangarAppOAuth) -> bool {
+    crate::oauth::is_google_accounts_url(&app.authorize_url)
+}
+
+/// Se o catálogo servido traz o preset: o app do Hangar no Google só quando o build tem o segredo do cliente.
+pub fn is_served(preset: &CatalogPreset) -> bool {
+    preset.hangar_app.as_ref().is_none_or(|app| !is_google_app(app) || app.client_secret.is_some())
+}
+
+/// [`is_served`] pelo `id` do preset; `false` para preset que o catálogo não tem.
+pub fn serves_preset(id: &str) -> bool {
+    find_preset(id).is_some_and(is_served)
 }
 
 /// Marca de uma integração: a do preset dela; sem preset conhecido, a do serviço cujo endereço é o mesmo host ou, se
@@ -203,27 +217,36 @@ pub fn is_google_workspace_client(config: &crate::IntegrationConfig) -> bool {
 fn served_presets(presets: &[CatalogPreset], port: u16) -> Vec<CatalogPreset> {
     presets
         .iter()
-        .filter(|preset| {
-            preset
-                .hangar_app
-                .as_ref()
-                .is_none_or(|app| app.service.is_some() || app.client_secret.is_some())
-        })
-        .cloned()
-        .map(|mut preset| {
-            if preset.hangar_app.as_ref().is_some_and(|app| app.service.is_none()) {
-                preset.hangar_app = None;
+        .filter_map(|preset| {
+            if !is_served(preset) {
+                return None;
             }
-            if port != 0 && preset.requires_loopback_redirect {
-                let uri = crate::oauth::loopback_redirect_uri(Some(&preset.id), port);
-                if let Some(guide) = preset.setup_guide.as_mut() {
-                    for step in &mut guide.steps {
-                        *step = step.replace("<porta>", &port.to_string());
-                    }
-                    guide.redirect_uri = Some(uri);
+            let mut setup_guide = preset.setup_guide.clone();
+            if port != 0
+                && preset.requires_loopback_redirect
+                && let Some(guide) = setup_guide.as_mut()
+            {
+                for step in &mut guide.steps {
+                    *step = step.replace("<porta>", &port.to_string());
                 }
+                guide.redirect_uri = Some(crate::oauth::loopback_redirect_uri(Some(&preset.id), port));
             }
-            preset
+            // Campo a campo para o segredo do cliente nunca ser copiado: só o app com serviço nativo sai.
+            Some(CatalogPreset {
+                id: preset.id.clone(),
+                name: preset.name.clone(),
+                category: preset.category.clone(),
+                description: preset.description.clone(),
+                url: preset.url.clone(),
+                url_editable: preset.url_editable,
+                auth_kind: preset.auth_kind,
+                default_scopes: preset.default_scopes.clone(),
+                requires_loopback_redirect: preset.requires_loopback_redirect,
+                setup_guide,
+                brand: preset.brand.clone(),
+                hangar_app: preset.hangar_app.as_ref().filter(|app| app.service.is_some()).cloned(),
+                hidden: preset.hidden,
+            })
         })
         .collect()
 }
@@ -278,13 +301,10 @@ mod tests {
         let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
         for preset in catalog() {
             let Some(app) = preset.hangar_app.as_ref() else { continue };
-            match app.service {
-                Some(_) => assert_eq!(app.client_secret, None, "{}: serviço nativo não leva segredo", preset.id),
-                None => {
-                    assert_eq!(app.authorize_url, "https://accounts.google.com/o/oauth2/v2/auth", "{}", preset.id);
-                    assert_eq!(app.client_secret.as_deref(), secret, "{}", preset.id);
-                }
-            }
+            // O login escolhe o transporte por `service` e o segredo por `is_google_app`: os dois têm de concordar.
+            assert_eq!(app.service.is_none(), is_google_app(app), "{}", preset.id);
+            let expected = if is_google_app(app) { secret } else { None };
+            assert_eq!(app.client_secret.as_deref(), expected, "{}", preset.id);
         }
     }
 }

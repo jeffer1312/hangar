@@ -66,18 +66,24 @@ fn toast(notice: Notice, cx: &App) -> Div {
 }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    render_card(started, width, "news-slack-app", STAGE_HEIGHT, true, |connected, details, decorate| app::slack_app_card_view(connected, details, decorate), window, cx)
+    let slack = app::CatalogPreset::one_click_demo(
+        app::SLACK_APP_PRESET,
+        "Slack",
+        tr_shared("news_slack_app_description", &[]),
+        app::Brand { icon: "slack".into(), color: "#4A154B".into() },
+    );
+    render_card(started, width, "news-slack-app", STAGE_HEIGHT, true, &slack, window, cx)
 }
 
-/// O roteiro de um clique sobre o cartão que `card` desenha (conectado, com detalhes, botão enfeitado); `toast` = o aviso
-/// do login que volta pelo app, que só existe no Slack.
+/// O roteiro de um clique sobre o cartão de `preset`; `toast_shown` = o aviso do login que volta pelo app, que só
+/// existe no Slack.
 pub(super) fn render_card(
     started: Instant,
     width: Pixels,
     id: &'static str,
     stage_height: f32,
     toast_shown: bool,
-    card: impl FnOnce(bool, bool, &dyn Fn(Button) -> AnyElement) -> Stateful<Div>,
+    preset: &app::CatalogPreset,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -88,7 +94,7 @@ pub(super) fn render_card(
     };
     let compact = width < px(COMPACT_BELOW);
     let connected = f.notice == Some(Notice::Done);
-    let card = card(connected, !compact, &|button| connect_button(button, f));
+    let card = app::demo_card_view(preset, connected, !compact, |button| connect_button(button, f));
     let stage = div().id(id).relative().w(width).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.08))
         .overflow_hidden().text_color(theme::text())
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)));

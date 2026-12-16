@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use hangar_core::net::http_client;
 
-use crate::catalog::HangarAppOAuth;
+use crate::catalog::{HangarAppOAuth, is_google_app};
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
 use crate::oauth::{OAuthError, TokenResponse, read_bounded_body};
@@ -77,13 +77,11 @@ impl BuiltinApi {
 
     /// O app do Hangar como o login o usa: o do preset, ou o endpoint de token (e, no Google, o segredo) do dublê.
     pub(crate) fn login_app(&self, mut app: HangarAppOAuth) -> HangarAppOAuth {
-        match (app.service, &self.slack_base, &self.google) {
-            (Some(BuiltinService::Slack), Some(base), _) => app.token_url = format!("{base}/oauth.v2.access"),
-            (None, _, Some(google)) => {
-                app.token_url = format!("{}/token", google.base);
-                app.client_secret.clone_from(&google.client_secret);
-            }
-            _ => {}
+        if let (Some(BuiltinService::Slack), Some(base)) = (app.service, &self.slack_base) {
+            app.token_url = format!("{base}/oauth.v2.access");
+        } else if let Some(google) = self.google.as_ref().filter(|_| is_google_app(&app)) {
+            app.token_url = format!("{}/token", google.base);
+            app.client_secret.clone_from(&google.client_secret);
         }
         app
     }

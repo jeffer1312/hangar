@@ -16,9 +16,7 @@ use hangar_api::assistant::{
     Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
-use hangar_integrations::{
-    CatalogPreset, DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint,
-};
+use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -205,9 +203,9 @@ const FEATURED: [(&str, Option<&str>, &str, IntegrationLogo); 3] = [
     ("slack", None, "Slack", IntegrationLogo::Slack),
 ];
 
-fn featured(status: IntegrationState, served: &[CatalogPreset]) -> Vec<Integration> {
+fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Integration> {
     FEATURED.iter().map(|(manual, app, name, logo)| {
-        let id = app.filter(|app| served.iter().any(|preset| preset.id == *app)).unwrap_or(manual);
+        let id = app.filter(|app| served(app)).unwrap_or(manual);
         Integration { id: id.to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false }
     }).collect()
 }
@@ -217,7 +215,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
         Ok(configs) => configs,
         Err(error) => {
             tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
-            return featured(IntegrationState::Error, &hangar_integrations::catalog_for_port(0));
+            return featured(IntegrationState::Error, hangar_integrations::serves_preset);
         }
     };
     // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
@@ -244,7 +242,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     });
     let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
-    for placeholder in featured(IntegrationState::NotConnected, &hangar_integrations::catalog_for_port(0)) {
+    for placeholder in featured(IntegrationState::NotConnected, hangar_integrations::serves_preset) {
         let (found, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row.logo == placeholder.logo);
         rest = others;
         if found.is_empty() {
@@ -532,20 +530,9 @@ mod tests {
 
     #[test]
     fn google_shortcuts_point_to_the_one_click_preset_only_when_it_is_served() {
-        let manual_only: Vec<CatalogPreset> = ["google-gmail", "google-calendar"]
-            .into_iter()
-            .map(|id| hangar_integrations::find_preset(id).expect("preset manual").clone())
-            .collect();
-        assert_eq!(ids(&featured(IntegrationState::NotConnected, &manual_only)), ["google-gmail", "google-calendar", "slack"]);
-
-        let mut with_app = manual_only;
-        with_app.extend(
-            ["google-gmail-app", "google-calendar-app"]
-                .into_iter()
-                .map(|id| hangar_integrations::find_preset(id).expect("preset de um clique").clone()),
-        );
+        assert_eq!(ids(&featured(IntegrationState::NotConnected, |_| false)), ["google-gmail", "google-calendar", "slack"]);
         assert_eq!(
-            ids(&featured(IntegrationState::NotConnected, &with_app)),
+            ids(&featured(IntegrationState::NotConnected, |_| true)),
             ["google-gmail-app", "google-calendar-app", "slack"]
         );
     }

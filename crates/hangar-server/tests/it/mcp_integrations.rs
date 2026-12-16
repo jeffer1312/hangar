@@ -625,7 +625,11 @@ impl SceneBuilder {
             None,
         ));
         state.integrations = Arc::new(match &self.slack_api_base {
-            Some(base) => IntegrationsService::with_slack_api_base(&root, self.secret_keys, base),
+            Some(base) => IntegrationsService::with_builtin_api(
+                &root,
+                self.secret_keys,
+                hangar_integrations::BuiltinApi::with_slack_base(base),
+            ),
             None => IntegrationsService::with_key_store(&root, self.secret_keys),
         });
         state.hub = Arc::new(ListHub::with_feeds(

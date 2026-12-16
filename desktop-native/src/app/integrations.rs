@@ -32,7 +32,7 @@ const RESERVED_HTTP_HEADERS: [&str; 5] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) enum PresetAuthKind {
+pub(crate) enum PresetAuthKind {
     #[serde(rename = "none")]
     None,
     #[serde(rename = "bearer")]
@@ -53,7 +53,7 @@ pub(super) enum PresetAuthKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct SetupGuide {
+pub(crate) struct SetupGuide {
     pub title: String,
     #[serde(default)]
     pub steps: Vec<String>,
@@ -70,13 +70,13 @@ pub(super) struct SetupGuide {
 
 /// Marca do serviço que o servidor manda: o logo embutido (`assets/integrations/<icon>.svg`) e a cor dele.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct Brand {
+pub(crate) struct Brand {
     pub icon: String,
     pub color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct CatalogPreset {
+pub(crate) struct CatalogPreset {
     pub id: String,
     pub name: String,
     #[allow(dead_code)]
@@ -106,7 +106,7 @@ pub(super) struct CatalogPreset {
 
 /// Login pelo app do Hangar: o serviço nativo que a integração criada usa.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct HangarApp {
+pub(crate) struct HangarApp {
     pub service: String,
 }
 
@@ -237,13 +237,17 @@ impl IntegrationItem {
         self.auth == AuthConfig::Bearer && self.status == IntegrationStatus::AuthRequired && !self.is_unknown()
     }
 
-    /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar (serviço nativo ou MCP remoto do preset).
+    /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar, que o servidor só aceita no serviço
+    /// nativo ou no MCP remoto do preset.
     fn is_oauth(&self) -> bool {
-        matches!(
-            (&self.transport, &self.auth),
-            (Transport::RemoteHttp { .. }, AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. })
-                | (Transport::Builtin { .. } | Transport::RemoteHttp { .. }, AuthConfig::OAuthHangarApp)
-        )
+        match self.auth {
+            _ if matches!(self.transport, Transport::Unknown) => false,
+            AuthConfig::OAuthHangarApp => true,
+            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
+                matches!(self.transport, Transport::RemoteHttp { .. })
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1368,19 +1372,7 @@ impl IntegrationsPage {
                 item.status,
                 IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error
             );
-        // Google esperando login: no projeto próprio, o aviso dos 7 dias do modo Testing; no app do Hangar, o do
-        // "app não verificado" e a saída pelo projeto próprio quando o Google recusa.
-        let google_hint = (item.preset.as_deref().is_some_and(|p| p.starts_with("google-"))
-            && matches!(
-                item.status,
-                IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired
-            ))
-        .then(|| {
-            tr_shared(
-                if hangar_app { "integrations_google_app_warning" } else { "integrations_google_testing_hint" },
-                &[],
-            )
-        });
+        let google_hint = google_hint_key(item.preset.as_deref(), hangar_app, item.status).map(|key| tr_shared(key, &[]));
 
         let (projects_badge, projects_tooltip) = if item.projects.is_empty() {
             (
@@ -2901,7 +2893,7 @@ impl Render for IntegrationForm {
             ));
         }
 
-        let fixed = fixed_connection(self.original_transport.as_ref(), self.original_auth.as_ref());
+        let fixed = fixed_connection(self.original_auth.as_ref());
         match self.transport {
             _ if fixed => {}
             TransportKind::RemoteHttp => {
@@ -3813,8 +3805,8 @@ pub(super) fn preset_auth_summary(kind: PresetAuthKind) -> String {
     }
 }
 
-const SLACK_APP_PRESET: &str = "slack-app";
-const GMAIL_APP_PRESET: &str = "google-gmail-app";
+pub(crate) const SLACK_APP_PRESET: &str = "slack-app";
+pub(crate) const GMAIL_APP_PRESET: &str = "google-gmail-app";
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
 /// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
@@ -3905,46 +3897,37 @@ fn preset_card_view(preset: &CatalogPreset, connected: bool, details: bool, conn
         .child(div().flex().justify_end().child(connect))
 }
 
-/// O cartão do Slack do catálogo para a novidade, com o texto do catálogo do servidor; `decorate` enfeita o botão.
-pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl FnOnce(Button) -> AnyElement) -> Stateful<Div> {
-    let preset = CatalogPreset {
-        id: SLACK_APP_PRESET.into(),
-        name: "Slack".into(),
-        category: String::new(),
-        description: tr_shared("news_slack_app_description", &[]),
-        url: "https://slack.com".into(),
-        url_editable: false,
-        auth_kind: PresetAuthKind::OAuthHangarApp,
-        default_scopes: Vec::new(),
-        requires_loopback_redirect: false,
-        setup_guide: None,
-        brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
-        hangar_app: None,
-        hidden: false,
-    };
-    let connect = decorate(preset_connect_button(&preset, connected));
-    preset_card_view(&preset, connected, details, connect)
+impl CatalogPreset {
+    /// Preset de um clique (app do Hangar) com só o que o cartão desenha, para as novidades.
+    pub(crate) fn one_click_demo(id: &str, name: &str, description: String, brand: Brand) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            category: String::new(),
+            description,
+            url: String::new(),
+            url_editable: false,
+            auth_kind: PresetAuthKind::OAuthHangarApp,
+            default_scopes: Vec::new(),
+            requires_loopback_redirect: false,
+            setup_guide: None,
+            brand: Some(brand),
+            hangar_app: None,
+            hidden: false,
+        }
+    }
 }
 
-/// O cartão do Gmail de um clique para a novidade, com o aviso do Google do cartão real; `decorate` enfeita o botão.
-pub(crate) fn google_app_card_view(connected: bool, details: bool, decorate: impl FnOnce(Button) -> AnyElement) -> Stateful<Div> {
-    let preset = CatalogPreset {
-        id: GMAIL_APP_PRESET.into(),
-        name: "Gmail".into(),
-        category: String::new(),
-        description: tr_shared("news_google_app_description", &[]),
-        url: "https://gmailmcp.googleapis.com/mcp/v1self".into(),
-        url_editable: false,
-        auth_kind: PresetAuthKind::OAuthHangarApp,
-        default_scopes: Vec::new(),
-        requires_loopback_redirect: true,
-        setup_guide: None,
-        brand: Some(Brand { icon: "gmail".into(), color: "#EA4335".into() }),
-        hangar_app: None,
-        hidden: false,
-    };
-    let connect = decorate(preset_connect_button(&preset, connected));
-    preset_card_view(&preset, connected, details, connect)
+/// O cartão de `preset` como no catálogo, com o mesmo aviso do cartão real, para as novidades; `decorate` enfeita o
+/// botão.
+pub(crate) fn demo_card_view(
+    preset: &CatalogPreset,
+    connected: bool,
+    details: bool,
+    decorate: impl FnOnce(Button) -> AnyElement,
+) -> Stateful<Div> {
+    let connect = decorate(preset_connect_button(preset, connected));
+    preset_card_view(preset, connected, details, connect)
 }
 
 /// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar". Com `hangar_app.service`, o serviço
@@ -3999,15 +3982,31 @@ fn should_auto_start_oauth(created: bool, item: &IntegrationItem) -> bool {
     created && item.enabled && item.is_oauth()
 }
 
-/// Conexão que vem do preset (app do Hangar, nativo ou MCP remoto): a edição só mexe em nome, política, fixar e
-/// projetos. Sem isso, editar um Google do app trocaria o login por "Sem autenticação".
-fn fixed_connection(transport: Option<&Transport>, auth: Option<&AuthConfig>) -> bool {
-    matches!(transport, Some(Transport::Builtin { .. })) || matches!(auth, Some(AuthConfig::OAuthHangarApp))
+/// Conexão que vem do preset (app do Hangar, nativo ou MCP remoto; o servidor não aceita o serviço nativo sem ele): a
+/// edição só mexe em nome, política, fixar e projetos. Sem isso, editar um Google do app trocaria o login por "Sem
+/// autenticação".
+fn fixed_connection(auth: Option<&AuthConfig>) -> bool {
+    matches!(auth, Some(AuthConfig::OAuthHangarApp))
 }
 
-/// Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado".
+fn is_google_preset(preset: Option<&str>) -> bool {
+    preset.is_some_and(|id| id.starts_with("google-"))
+}
+
+/// Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que
+/// `isGoogleHangarApp` do `@hangar/core`.
 fn is_google_hangar_app(preset: Option<&str>, hangar_app: bool) -> bool {
-    hangar_app && preset.is_some_and(|id| id.starts_with("google-"))
+    hangar_app && is_google_preset(preset)
+}
+
+/// Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
+/// projeto próprio vencido, o dos 7 dias do modo Testing. A mesma regra do Expo (`IntegrationSheets`).
+fn google_hint_key(preset: Option<&str>, hangar_app: bool, status: IntegrationStatus) -> Option<&'static str> {
+    if is_google_hangar_app(preset, hangar_app) {
+        return matches!(status, IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired)
+            .then_some("integrations_google_app_warning");
+    }
+    (is_google_preset(preset) && status == IntegrationStatus::AuthExpired).then_some("integrations_google_testing_hint")
 }
 
 pub(super) fn validate_slug(value: &str) -> bool {
@@ -4174,7 +4173,7 @@ pub(super) fn validate_draft(draft: &FormDraft) -> Result<(), String> {
     if name.is_empty() || name.len() > MAX_NAME_BYTES || name.contains('\0') {
         return Err(tr_shared("integrations_validation_name", &[]));
     }
-    if fixed_connection(draft.original_transport.as_ref(), draft.original_auth.as_ref()) {
+    if fixed_connection(draft.original_auth.as_ref()) {
         return Ok(());
     }
     match draft.transport {
@@ -4242,7 +4241,7 @@ pub(super) fn build_create_body(draft: &FormDraft) -> Result<Value, String> {
 
 pub(super) fn build_patch_body(draft: &FormDraft) -> Result<Value, String> {
     validate_draft(draft)?;
-    if fixed_connection(draft.original_transport.as_ref(), draft.original_auth.as_ref()) {
+    if fixed_connection(draft.original_auth.as_ref()) {
         let mut body = json!({
             "name": draft.name.trim(),
             "enabled": draft.enabled,
@@ -5154,6 +5153,16 @@ mod tests {
     }
 
     #[test]
+    fn google_hint_follows_the_same_rule_as_expo() {
+        use IntegrationStatus::{AuthExpired, AuthRequired, Ready};
+        assert_eq!(google_hint_key(Some("google-gmail-app"), true, AuthRequired), Some("integrations_google_app_warning"));
+        assert_eq!(google_hint_key(Some("google-gmail-app"), true, Ready), None);
+        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthRequired), None, "os 7 dias só depois de vencer");
+        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthExpired), Some("integrations_google_testing_hint"));
+        assert_eq!(google_hint_key(Some("slack-app"), true, AuthExpired), None);
+    }
+
+    #[test]
     fn unknown_kinds_from_a_newer_server_keep_the_list_and_the_catalog() {
         let list: IntegrationsListResponse = serde_json::from_value(json!({ "integrations": [
             {
@@ -5215,6 +5224,7 @@ mod tests {
         draft.url = String::new();
         draft.client_id = String::new();
         draft.original_transport = Some(Transport::Builtin { service: "slack".into() });
+        draft.original_auth = Some(AuthConfig::OAuthHangarApp);
         draft.original_policy = Some(PermissionPolicy::ReadFreeAskWrite);
         let body = build_patch_body(&draft).expect("edição do Slack");
         assert_eq!(body.get("transport"), None);

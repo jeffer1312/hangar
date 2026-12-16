@@ -779,11 +779,10 @@ async fn integrations_google_app_logs_in_through_this_machine_loopback_with_the_
     let dir = tempfile::tempdir().unwrap();
     let keys: Arc<dyn SecretKeyStore> = Arc::new(MemoryKeyStore::new());
     let (mut state, _) = build_isolated_state(&dir, config("127.0.0.1"), keys.clone());
-    state.integrations = Arc::new(IntegrationsService::with_google_api_base(
+    state.integrations = Arc::new(IntegrationsService::with_builtin_api(
         dir.path(),
         keys,
-        &google_base,
-        Some("segredo-google"),
+        hangar_integrations::BuiltinApi::with_google_base(&google_base, Some("segredo-google")),
     ));
     state.hub = Arc::new(ListHub::with_feeds(state.vault_requests.feed(), state.integrations.approvals.feed()));
     let srv = serve_isolated_state(dir, state).await;

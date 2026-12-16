@@ -347,17 +347,16 @@ impl McpClientManager {
     /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição.
     pub async fn google_account_label(&self, config: &IntegrationConfig) -> Option<String> {
         let secrets = match self.inner.secrets.get(&config.id).await {
-            Ok(secrets) => secrets?,
+            Ok(secrets) => secrets.unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(%error, "não deu para ler o token para o nome da conta Google");
                 return None;
             }
         };
-        let token = resolve_http_auth_header(&config.auth, config_fingerprint(config), &secrets, None).ok()??;
-        let token = Zeroizing::new(token);
-        let label = crate::builtin::google_account_label(&self.inner.builtin, &token).await?;
+        let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone()).ok()?;
+        let label = crate::builtin::google_account_label(&self.inner.builtin, &auth.access_token).await?;
         let registry = self.inner.registry.clone();
-        save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
+        save_account_label(registry, &self.inner.secrets, &config.id, auth.access_token, Some(label.clone())).await;
         Some(label)
     }
 
@@ -1631,7 +1630,7 @@ async fn connect_transport(
     }
 }
 
-/// Token do cofre (ou o renovado em memória) e o renovador de uma integração nativa.
+/// Token do cofre (ou o renovado em memória) e o renovador de uma integração pelo app do Hangar.
 fn builtin_auth(
     config: &IntegrationConfig,
     secrets: &IntegrationSecrets,

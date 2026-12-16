@@ -57,34 +57,16 @@ impl IntegrationsService {
         )
     }
 
-    /// Cria o serviço falando com outra Web API do Slack (`<base>/oauth.v2.access`, `<base>/auth.test`…),
-    /// para testes com dublê.
-    pub fn with_slack_api_base(hangar_dir: &Path, key_store: Arc<dyn SecretKeyStore>, base: &str) -> Self {
+    /// Cria o serviço falando com outros provedores do app do Hangar (`BuiltinApi::with_slack_base`,
+    /// `BuiltinApi::with_google_base`), para testes com dublê.
+    pub fn with_builtin_api(hangar_dir: &Path, key_store: Arc<dyn SecretKeyStore>, api: BuiltinApi) -> Self {
         Self::build(
             hangar_dir,
             key_store,
             ClientConfig::default(),
             hangar_integrations::DEFAULT_STATE_TTL,
             ApprovalConfig::default(),
-            BuiltinApi::with_slack_base(base),
-        )
-    }
-
-    /// Cria o serviço falando com outro Google (`<base>/token`, `<base>/userinfo`), com `client_secret` no lugar do
-    /// segredo do build, para testes com dublê.
-    pub fn with_google_api_base(
-        hangar_dir: &Path,
-        key_store: Arc<dyn SecretKeyStore>,
-        base: &str,
-        client_secret: Option<&str>,
-    ) -> Self {
-        Self::build(
-            hangar_dir,
-            key_store,
-            ClientConfig::default(),
-            hangar_integrations::DEFAULT_STATE_TTL,
-            ApprovalConfig::default(),
-            BuiltinApi::with_google_base(base, client_secret),
+            api,
         )
     }
 

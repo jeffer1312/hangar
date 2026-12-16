@@ -21,7 +21,7 @@ use hangar_core::net::http_client;
 use crate::builtin::{
     self, ACCOUNT_LABEL_TIMEOUT, BuiltinApi, BuiltinAuth, builtin_account, google_account_label, save_account_label,
 };
-use crate::catalog::{HangarAppOAuth, find_preset, is_google_workspace_client};
+use crate::catalog::{HangarAppOAuth, find_preset, is_google_app, is_google_workspace_client};
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::{
     AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, Transport, config_fingerprint,
@@ -298,7 +298,7 @@ impl OAuthManager {
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
         let target = self.login_target(&config)?;
         let config_fp = config_fingerprint(&config);
-        let google_account = matches!(&target, LoginTarget::HangarApp(app) if app.service.is_none());
+        let google_account = matches!(&target, LoginTarget::HangarApp(app) if is_google_app(app));
         let (redirect, authorization_endpoint, token_endpoint, resource_uri, creds, scope_param, hangar_app) =
             match target {
                 LoginTarget::HangarApp(app) => (
@@ -820,7 +820,7 @@ impl OAuthManager {
                     .ok_or(OAuthError::UnsupportedAuth)?;
                 let app = self.builtin.login_app(app);
                 // O cliente Desktop do Google exige o segredo na troca e na renovação.
-                if app.service.is_none() && app.client_secret.is_none() {
+                if is_google_app(&app) && app.client_secret.is_none() {
                     return Err(OAuthError::Validation(GOOGLE_APP_WITHOUT_SECRET.into()));
                 }
                 Ok(LoginTarget::HangarApp(app))
@@ -1988,7 +1988,7 @@ fn encode_form_body(params: &[(&str, &str)]) -> Zeroizing<String> {
     Zeroizing::new(ser.finish())
 }
 
-fn is_google_accounts_url(url: &str) -> bool {
+pub(crate) fn is_google_accounts_url(url: &str) -> bool {
     parse_http_url(url, false).is_ok_and(|parsed| parsed.origin == "https://accounts.google.com")
 }
 

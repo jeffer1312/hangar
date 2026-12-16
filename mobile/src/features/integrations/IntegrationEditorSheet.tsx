@@ -191,10 +191,9 @@ export function IntegrationEditorSheet({
 
   const isPreset = !!preset;
   const hangarAppNew = !editing && preset?.auth_kind === 'oauth_hangar_app';
-  // A conexão do app do Hangar vem do preset (nativa ou o MCP remoto do Google): editar só mexe no resto.
-  const fixedConnection = !!editing && (
-    editing.transport.kind === 'builtin' || editing.auth.kind === 'oauth_hangar_app' || isUnknownIntegration(editing)
-  );
+  // A conexão do app do Hangar vem do preset (nativa ou o MCP remoto do Google; o servidor não aceita a nativa sem
+  // ele): editar só mexe no resto.
+  const fixedConnection = !!editing && (editing.auth.kind === 'oauth_hangar_app' || isUnknownIntegration(editing));
   const urlEditable = isPreset ? preset.url_editable : true;
   const authChoices: AuthKind[] = isPreset
     ? presetAuthChoices(preset)

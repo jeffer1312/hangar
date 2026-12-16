@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import * as Linking from 'expo-linking';
 import {
   deleteIntegration,
+  isGoogleHangarApp,
   isUnknownIntegration,
   supportsIntegrationOAuth,
   listIntegrationTools,
@@ -34,6 +35,18 @@ import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+/**
+ * Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
+ * projeto próprio vencido, o dos 7 dias do modo Testing. A mesma regra do desktop (`google_hint_key`).
+ */
+function googleHint(view: IntegrationView): string | null {
+  if (isGoogleHangarApp(view.preset, view.auth.kind)) {
+    return view.status === 'auth_required' || view.status === 'auth_expired' ? m.integrations_google_app_warning() : null;
+  }
+  if (view.preset?.startsWith('google-') && view.status === 'auth_expired') return m.integrations_google_testing_hint();
+  return null;
+}
 
 /** Folha de detalhes, OAuth (mobile vs handoff desktop), ferramentas, política e remoção. */
 export function IntegrationDetailSheet({
@@ -139,13 +152,7 @@ export function IntegrationDetailSheet({
   }, [refreshTools]);
 
   const hangarApp = view.auth.kind === 'oauth_hangar_app';
-  // Google esperando login: no projeto próprio, o aviso dos 7 dias do modo Testing quando venceu; no app do Hangar,
-  // o do "app não verificado" e a saída pelo projeto próprio quando o Google recusa.
-  const googleHint = !view.preset?.startsWith('google-')
-    ? null
-    : hangarApp
-      ? view.status === 'auth_required' || view.status === 'auth_expired' ? m.integrations_google_app_warning() : null
-      : view.status === 'auth_expired' ? m.integrations_google_testing_hint() : null;
+  const googleNotice = googleHint(view);
   const supportsOAuth = supportsIntegrationOAuth(view);
   const unknownKind = isUnknownIntegration(view);
 
@@ -386,7 +393,7 @@ export function IntegrationDetailSheet({
       </MachineGroup>
 
       {view.last_error ? <Notice text={view.last_error} error /> : null}
-      {googleHint ? <InfoNotice text={googleHint} /> : null}
+      {googleNotice ? <InfoNotice text={googleNotice} /> : null}
 
       <MachineGroup>
         {supportsOAuth ? (

@@ -213,11 +213,12 @@ impl IntegrationConfig {
             .and_then(|preset| preset.hangar_app.as_ref().map(|app| (preset, app)));
         let fits_preset = match (preset_app, hangar_app, &self.transport) {
             (None, uses_app, _) => !uses_app,
-            (Some(_), false, _) | (Some(_), true, Transport::LocalStdio { .. }) => false,
             (Some((_, app)), true, Transport::Builtin { service }) => app.service == Some(*service),
             (Some((preset, app)), true, Transport::RemoteHttp { url, .. }) => {
                 app.service.is_none() && preset.url == *url
             }
+            // Sem o login do app, ou MCP local (já recusado acima).
+            _ => false,
         };
         if !fits_preset {
             return Err(ValidationError::InvalidPreset);
