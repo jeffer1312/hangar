@@ -151,9 +151,19 @@ impl RoundClient {
     }
 
     async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
+    }
+
+    async fn tools(&mut self) -> Vec<String> {
+        let listed = self.request("tools/list", json!({})).await;
+        listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let tool = method;
         self.next += 1;
         let id = self.next;
-        let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let text = self.post(&body).send().await.unwrap().text().await.unwrap();
         let answer = text.lines().filter_map(|l| l.strip_prefix("data:"))
             .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
@@ -293,5 +303,31 @@ async fn assistant_mcp_remembers_only_when_the_owner_asked() {
     let notes = store.settings().unwrap().notes;
     assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Prefiro avisos curtos"]);
     assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a nota conta: a rodada não vira \"Nada novo.\"");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let open = |cwd: &str, provider: &str| json!({"title": "Revisar o PR", "prompt": "Revise o PR 12", "cwd": cwd, "provider": provider});
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(!round.tools().await.iter().any(|t| t == "assistant_open_session"), "rodada agendada só sugere");
+    let refused = round.call("assistant_open_session", open("/tmp", "claude")).await;
+    assert!(failure(&refused).starts_with("assistant_open_session_owner_only:"), "{refused}");
+    scene.state.assistant.end_round("agenda");
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(round.tools().await.iter().any(|t| t == "assistant_open_session"));
+    let unknown = round.call("assistant_open_session", open("/tmp", "vim")).await;
+    assert!(failure(&unknown).starts_with("assistant_invalid_arguments:"), "{unknown}");
+    let missing = scene._dir.path().join("nao-existe");
+    let refused = round.call("assistant_open_session", open(missing.to_str().unwrap(), "claude")).await;
+    failure(&refused);
+    assert!(store.messages(None, 10).unwrap().is_empty(), "a recusa da rota não grava cartão");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 0);
     scene.shutdown().await;
 }

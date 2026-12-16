@@ -531,3 +531,56 @@ async fn assistant_messages_mark_the_morning_summary() {
     assert_eq!(store.last_summary().unwrap().map(|m| m.id), Some(summary.id));
     scene.shutdown().await;
 }
+
+/// Liga o Assistente no Beta, como o dono faria pelas telas.
+async fn turn_on(scene: &Scene) {
+    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5});
+    assert_eq!(scene.call(Method::PUT, "/api/assistant/settings", Some(on)).await.0, 200);
+    assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_keep_owner_attachments_in_the_assistant_vault() {
+    let scene = Scene::new().await;
+    turn_on(&scene).await;
+    let png = b"\x89PNG fake".to_vec();
+    let uploaded = client().post(format!("http://{}/api/assistant/uploads", scene.addr)).bearer_auth(OWNER)
+        .header("x-filename", "print.png").header("content-type", "image/png").body(png.clone()).send().await.unwrap();
+    assert_eq!(uploaded.status(), 200);
+    let file = uploaded.json::<Value>().await.unwrap()["file"].as_str().unwrap().to_owned();
+    assert!(file.ends_with(".png") && !file.contains('/'), "{file}");
+
+    let served = client().get(format!("http://{}/api/assistant/uploads/{file}", scene.addr)).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(served.status(), 200);
+    assert_eq!(served.bytes().await.unwrap().to_vec(), png);
+    let guest = client().get(format!("http://{}/api/assistant/uploads/{file}", scene.addr)).bearer_auth(OWNER)
+        .header("x-hangar-guest", "1").send().await.unwrap();
+    assert_eq!(guest.status(), 403, "anexo do dono não sai para convidado");
+
+    let (status, message) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "", "attachments": [file]}))).await;
+    assert_eq!(status, 200, "{message}");
+    assert_eq!(message["attachments"], json!([file]));
+    let (_, listed) = scene.call(Method::GET, "/api/assistant/messages", None).await;
+    assert_eq!(listed["messages"].as_array().unwrap().last().unwrap()["attachments"], json!([file]));
+
+    for name in ["../../assistant/assistant.sqlite3", "/etc/passwd", "nao-enviado.png"] {
+        let (status, body) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi", "attachments": [name]}))).await;
+        assert_eq!((status, code(&body)), (400, &json!("assistant_attachment_unknown")), "{name}");
+    }
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_start_records_the_session_the_client_opened() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let task = || CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new() };
+    let named = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let bare = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+
+    let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{named}/start"), Some(json!({"session": "revisar"}))).await;
+    assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &json!("revisar")), "{card}");
+    let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{bare}/start"), None).await;
+    assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &Value::Null), "cliente antigo inicia sem corpo: {card}");
+    scene.shutdown().await;
+}

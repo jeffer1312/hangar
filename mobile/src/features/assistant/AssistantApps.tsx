@@ -2,6 +2,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { superficie } from '../../theme/superficie';
+import { Icon } from '../../ui/Icon';
 import { withAlpha } from '../config/colors';
 import type { AssistantIntegration, AssistantIntegrationLogo as AssistantLogo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -26,30 +27,39 @@ export function AppLogo({ logo, size = 36 }: { logo: AssistantLogo; size?: numbe
 
 /** Topo da conversa enquanto Gmail, Google Agenda ou Slack não estiver conectado. */
 export function AppsCard({ apps, onConnect }: { apps: AssistantIntegration[]; onConnect: () => void }) {
+  return <View style={styles.card}>
+    <Text style={styles.title} accessibilityRole="header">{m.assistant_apps_title()}</Text>
+    {apps.map((app) => <AppRow key={app.id} app={app} onConnect={onConnect} />)}
+  </View>;
+}
+
+/** Um app com o estado real e a ação dele. `tick`: conectado e lido pelo Assistente vira ✓. */
+export function AppRow({ app, onConnect, tick = false }: { app: AssistantIntegration; onConnect: () => void; tick?: boolean }) {
   const { theme } = useUnistyles();
   const ok = theme.tokens.status.success;
   const warn = theme.tokens.status.warning;
-  return <View style={styles.card}>
-    <Text style={styles.title} accessibilityRole="header">{m.assistant_apps_title()}</Text>
-    {apps.map((app) => <View key={app.id} style={styles.row}>
-      {app.logo ? <AppLogo logo={app.logo} /> : null}
-      <View style={styles.texts}>
-        <Text style={styles.name} numberOfLines={1}>{app.name}</Text>
-        {app.logo ? <Text style={styles.reads} numberOfLines={2}>{READS[app.logo]()}</Text> : null}
-      </View>
-      {app.status === 'connected' ? <View style={[styles.chip, { backgroundColor: withAlpha(ok, 0.12) }]}>
-        <View style={[styles.dot, { backgroundColor: ok }]} />
-        <Text style={[styles.chipText, { color: ok }]}>{m.assistant_apps_connected()}</Text>
-      </View>
-      : app.status === 'auth_required' ? <Pressable onPress={onConnect} hitSlop={8} accessibilityRole="button"
-          accessibilityLabel={`${app.name}: ${m.assistant_apps_login()}`} style={[styles.chip, { backgroundColor: withAlpha(warn, 0.12) }]}>
-        <Text style={[styles.chipText, { color: warn }]}>{m.assistant_apps_login()}</Text>
-      </Pressable>
-      : <Pressable onPress={onConnect} hitSlop={8} accessibilityRole="button" accessibilityLabel={`${m.assistant_apps_connect()} ${app.name}`}
-          style={({ pressed }) => [styles.chip, { backgroundColor: theme.tokens.text.primary, opacity: pressed ? 0.8 : 1 }]}>
-        <Text style={[styles.chipText, { color: theme.tokens.bg.base }]}>{m.assistant_apps_connect()}</Text>
-      </Pressable>}
-    </View>)}
+  return <View style={styles.row}>
+    {app.logo ? <AppLogo logo={app.logo} /> : null}
+    <View style={styles.texts}>
+      <Text style={styles.name} numberOfLines={1}>{app.name}</Text>
+      {app.logo ? <Text style={styles.reads} numberOfLines={2}>{READS[app.logo]()}</Text> : null}
+    </View>
+    {app.status === 'connected' && tick && app.readable ? <View accessible accessibilityLabel={`${app.name}: ${m.assistant_apps_connected()}`}
+        style={[styles.chip, { backgroundColor: withAlpha(ok, 0.12) }]}>
+      <Icon name="Check" size={14} color={ok} />
+    </View>
+    : app.status === 'connected' ? <View style={[styles.chip, { backgroundColor: withAlpha(ok, 0.12) }]}>
+      <View style={[styles.dot, { backgroundColor: ok }]} />
+      <Text style={[styles.chipText, { color: ok }]}>{m.assistant_apps_connected()}</Text>
+    </View>
+    : app.status === 'auth_required' ? <Pressable onPress={onConnect} hitSlop={8} accessibilityRole="button"
+        accessibilityLabel={`${app.name}: ${m.assistant_apps_login()}`} style={[styles.chip, { backgroundColor: withAlpha(warn, 0.12) }]}>
+      <Text style={[styles.chipText, { color: warn }]}>{m.assistant_apps_login()}</Text>
+    </Pressable>
+    : <Pressable onPress={onConnect} hitSlop={8} accessibilityRole="button" accessibilityLabel={`${m.assistant_apps_connect()} ${app.name}`}
+        style={({ pressed }) => [styles.chip, { backgroundColor: theme.tokens.text.primary, opacity: pressed ? 0.8 : 1 }]}>
+      <Text style={[styles.chipText, { color: theme.tokens.bg.base }]}>{m.assistant_apps_connect()}</Text>
+    </Pressable>}
   </View>;
 }
 

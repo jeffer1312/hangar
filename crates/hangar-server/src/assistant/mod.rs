@@ -38,6 +38,16 @@ pub(crate) fn fingerprint_hex(config: &IntegrationConfig) -> String {
     config_fingerprint(config).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Os anexos do dono ficam no cofre dos anexos das sessões (`~/.hangar/uploads`), numa pasta só do Assistente: a
+/// chave de projeto das sessões sempre termina em hash (`uploads::store::project_key`) e nunca dá este nome.
+pub(crate) const UPLOADS_PROJECT: &str = "assistant";
+pub(crate) const UPLOADS_FOLDER: &str = "conversation";
+
+/// O cofre dos anexos, com o relógio e o sufixo dos nomes que as sessões usam.
+pub(crate) fn uploads(st: &AppState) -> std::io::Result<crate::uploads::store::UploadStore> {
+    Ok(crate::uploads::store::UploadStore::new(&st.hangar_dir.join("uploads"))?.with_naming(st.upload_naming.clone()))
+}
+
 /// Recusa da gravação que chegou depois do fim da rodada.
 pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou";
 

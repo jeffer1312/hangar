@@ -1,5 +1,6 @@
-//! O Assistente liga sozinho na primeira integração com ferramenta de leitura, e uma máquina só fica com
-//! ele: com duas ligadas, vence a que ligou primeiro (`Settings::enabled_at`).
+//! O Assistente liga sozinho quando a máquina tem integração com login válido e ferramenta de leitura, e se
+//! desliga sozinho se, ligado assim, ficar sem nenhuma antes de o dono mexer na configuração. Uma máquina só fica
+//! com ele: com duas ligadas, vence a que ligou primeiro (`Settings::enabled_at`).
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use chrono::{DateTime, Utc};
 use futures_util::future::{BoxFuture, join_all};
 use hangar_api::assistant::{MessageKind, RoundTrigger, Settings, Status, owner_key};
 use hangar_assistant::{Error, Store, stamp};
+use hangar_integrations::IntegrationStatus;
 use reqwest::Method;
 
 use super::with_store;
@@ -16,6 +18,8 @@ use crate::routes::AppState;
 const WELCOME: &str = "Olá! Sou o Assistente do Hangar. Algumas vezes por dia olho as suas integrações (como o Slack) \
 e aviso aqui o que pede a sua atenção, com cartões para começar uma tarefa ou aprovar uma resposta. \
 Dá para mudar os horários ou desligar nas configurações do Assistente.";
+const NOTHING_TO_READ: &str = "O Assistente foi desligado aqui: nenhum app desta máquina está conectado com login válido, \
+e sem isso ele não tem o que ler. Conecte um (como o Slack) nas integrações para ele voltar a ligar.";
 /// A máquina que ligou depois descobre a outra ligada (a dona voltando de desligada) sem reiniciar.
 const CONFLICT_EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -28,8 +32,10 @@ static READY: Mutex<(bool, bool)> = Mutex::new((false, false));
 pub trait Probe: Send + Sync {
     /// Existe o `claude` e uma conta Claude com a cota lida.
     fn claude_ready(&self) -> BoxFuture<'_, bool>;
-    /// Há integração ligada, fora de projeto, com ferramenta de leitura (`checked::is_read_tool`).
-    fn read_integration(&self) -> BoxFuture<'_, bool>;
+    /// `Ok(true)`: há integração ligada, fora de projeto, com login válido (`IntegrationStatus::Ready`) e ferramenta
+    /// de leitura (`checked::is_read_tool`). `Err`: nenhuma serviu e alguma não deu para conferir (registro, cofre ou
+    /// ferramentas ilegíveis, última chamada falhou); o liga-sozinho não liga e o desliga-sozinho não desliga.
+    fn read_integration(&self) -> BoxFuture<'_, Result<bool, String>>;
     /// `GET /api/assistant` de cada peer, fora esta máquina; `Err` = não respondeu ou respondeu ilegível.
     fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>>;
     /// O relógio; lido depois da consulta aos peers, que pode demorar.
@@ -61,31 +67,46 @@ impl Probe for Machine {
         })
     }
 
-    fn read_integration(&self) -> BoxFuture<'_, bool> {
+    fn read_integration(&self) -> BoxFuture<'_, Result<bool, String>> {
         Box::pin(async move {
-            let configs = match self.st.integrations.registry.list() {
-                Ok(configs) => configs,
-                Err(error) => {
-                    tracing::warn!(code = "assistant_registry_unreadable", ?error, "registro de integrações ilegível; o Assistente não liga sozinho agora");
-                    return false;
-                }
-            };
+            let configs = self.st.integrations.registry.list().map_err(|error| {
+                let reason = checked::map_registry_error(error);
+                tracing::warn!(code = "assistant_registry_unreadable", %reason, "registro de integrações ilegível; o Assistente não liga nem desliga sozinho agora");
+                reason
+            })?;
+            let mut unsure = None;
             for config in configs.into_iter().filter(|c| c.enabled && c.projects.is_empty()) {
+                // As ferramentas ficam descobertas depois que o login cai: sem login válido, a rodada não lê nada.
+                match checked::integration_status(&self.st, &config).await {
+                    Ok(IntegrationStatus::Ready) => {}
+                    // A pronta cuja última chamada falhou pode voltar sozinha: não liga, mas também não desliga.
+                    Ok(IntegrationStatus::Error) => {
+                        unsure = Some(format!("a última chamada de {} falhou", config.id));
+                        continue;
+                    }
+                    Ok(_) => continue,
+                    Err(reason) => {
+                        tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
+                        unsure = Some(reason);
+                        continue;
+                    }
+                }
                 let readable = match checked::has_read_tool(&self.st, &config) {
                     Some(readable) => readable,
                     None => match self.st.integrations.clients.list_tools(&config.id).await {
                         Ok(tools) => tools.iter().any(|tool| checked::is_read_tool(&config, tool)),
                         Err(error) => {
                             tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                            unsure = Some(format!("ferramentas de {} ilegíveis", config.id));
                             false
                         }
                     },
                 };
                 if readable {
-                    return true;
+                    return Ok(true);
                 }
             }
-            false
+            unsure.map_or(Ok(false), Err)
         })
     }
 
@@ -113,7 +134,8 @@ impl Probe for Machine {
 }
 
 /// Liga o Assistente com a boas-vindas e a primeira rodada quando: o Beta está ligado, o dono nunca mexeu na configuração, há
-/// `claude` e conta lida, há integração com ferramenta de leitura e nenhum peer o tem ligado nem configurado.
+/// `claude` e conta lida, há integração com login válido e ferramenta de leitura (`Probe::read_integration`) e nenhum
+/// peer o tem ligado nem configurado.
 /// Peer calado não bloqueia: se voltar ligado, a conferência das máquinas desliga a mais nova.
 /// `true` = ligou agora.
 ///
@@ -121,7 +143,7 @@ impl Probe for Machine {
 ///
 /// `assistant_unavailable` quando o banco falha.
 pub async fn auto_enable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, Error> {
-    if !untouched(&with_store(st, |store| store.settings()).await?) || !probe.claude_ready().await || !probe.read_integration().await {
+    if !untouched(&with_store(st, |store| store.settings()).await?) || !probe.claude_ready().await || probe.read_integration().await != Ok(true) {
         return Ok(false);
     }
     for (peer, answer) in probe.peers().await {
@@ -161,6 +183,51 @@ pub async fn auto_enable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, 
 /// O liga-sozinho só mexe na configuração que o dono nunca tocou, com o Beta ligado.
 fn untouched(settings: &Settings) -> bool {
     settings.beta && !settings.enabled && !settings.configured
+}
+
+/// Ligado pelo liga-sozinho: no Beta e o dono nunca mexeu na configuração.
+fn self_enabled(settings: &Settings) -> bool {
+    settings.beta && settings.enabled && !settings.configured
+}
+
+/// Desfaz o liga-sozinho que ficou sem o que ler: ligado por ele, e a máquina sem integração com login válido e
+/// ferramenta de leitura. Desliga sem marcar `configured` (outra máquina com o que ler pode assumir, e esta religa
+/// sozinha quando ganhar uma), para a rodada em curso e diz o porquê na conversa. Sem certeza (`Err` do `probe`),
+/// fica como está. `true` = desligou agora.
+///
+/// # Errors
+///
+/// `assistant_unavailable` quando o banco falha.
+pub async fn auto_disable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, Error> {
+    if !self_enabled(&with_store(st, |store| store.settings()).await?) || probe.read_integration().await != Ok(false) {
+        return Ok(false);
+    }
+    let now = probe.now();
+    let state = st.clone();
+    let turned = with_store(st, move |store| {
+        {
+            let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut settings = store.settings()?;
+            if !self_enabled(&settings) {
+                return Ok(false);
+            }
+            settings.enabled = false;
+            settings.enabled_at = None;
+            store.save_settings(settings, now)?;
+        }
+        state.assistant.stop_round();
+        store.add_message(MessageKind::System, NOTHING_TO_READ, None, None, now)?;
+        state.assistant.mark_changed();
+        if let Some(dispatch) = state.assistant.dispatch() {
+            dispatch.settings_changed();
+        }
+        Ok(true)
+    })
+    .await?;
+    if turned {
+        tracing::info!(code = "assistant_auto_disabled", "o Assistente se desligou sozinho: nenhuma integração com login válido e leitura");
+    }
+    Ok(turned)
 }
 
 /// O `PUT /settings`: o dono mexeu (`configured`). O Beta fica como está gravado: só o `PUT /beta` (`set_beta`) o
@@ -273,9 +340,13 @@ pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Op
     .await
 }
 
-/// A boas-vindas e a primeira rodada na hora; o despachante limita o `since` dela a 24 h antes do ligar.
+/// A boas-vindas, só na conversa vazia (religar não a repete), e a primeira rodada na hora; o despachante limita o
+/// `since` dela a 24 h antes do ligar.
 fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
-    if let Err(error) = store.add_message(MessageKind::System, WELCOME, None, None, now) {
+    let welcome = store.messages(None, 1).and_then(|seen| {
+        if seen.is_empty() { store.add_message(MessageKind::System, WELCOME, None, None, now).map(drop) } else { Ok(()) }
+    });
+    if let Err(error) = welcome {
         tracing::warn!(code = error.code, detail = ?error.detail, "boas-vindas do Assistente não gravada");
     }
     st.assistant.mark_changed();
@@ -313,13 +384,11 @@ pub fn integration_ready(st: Arc<AppState>) {
     });
 }
 
-/// O liga-sozinho para quem já tinha integração antes desta versão, depois a conferência das máquinas ligadas:
-/// a cada 15 min e logo que esta máquina liga (à mão ou sozinha), pelo `Assistant::changed`.
+/// A cada 15 min, e a primeira na subida: o desliga-sozinho, depois o liga-sozinho (outra máquina assume a que se
+/// soltou, e quem já tinha integração antes desta versão liga), depois a conferência das máquinas ligadas. A
+/// conferência roda também logo que esta máquina liga (à mão ou sozinha), pelo `Assistant::changed`.
 pub async fn run(st: Arc<AppState>, probe: impl Probe) {
     let mut changed = st.assistant.changed();
-    if let Err(error) = auto_enable(&st, &probe).await {
-        tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
-    }
     let mut every = tokio::time::interval(CONFLICT_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut was_on = false;
@@ -329,6 +398,15 @@ pub async fn run(st: Arc<AppState>, probe: impl Probe) {
             _ = every.tick() => true,
             _ = changed.changed() => false,
         };
+        // A primeira volta do `interval` é na hora: a subida passa aqui.
+        if due {
+            if let Err(error) = auto_disable(&st, &probe).await {
+                tracing::warn!(code = error.code, detail = ?error.detail, "desliga-sozinho do Assistente falhou");
+            }
+            if let Err(error) = auto_enable(&st, &probe).await {
+                tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
+            }
+        }
         let on = match with_store(&st, |store| store.settings()).await {
             Ok(settings) => settings.active(),
             Err(error) => {

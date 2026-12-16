@@ -23,6 +23,7 @@ const NOTES_MAX: usize = 100;
 const BUDGET_MAX_USD: f64 = 10.0;
 const CALLS_MAX: usize = 200;
 const CALL_ARGUMENTS_MAX: usize = 2048;
+const ATTACHMENTS_MAX: usize = 10;
 
 /// Bancos que este processo já recuperou: só a primeira abertura depois da subida recupera. A segunda (duas
 /// aberturas que correm, um teste que reabre) não marca como incerta a aprovação que este processo envia agora.
@@ -121,6 +122,51 @@ impl Store {
         self.insert_message(MessageKind::Assistant, text, round, None, true, now)
     }
 
+    /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`). Texto vazio só
+    /// com anexo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto fora dos limites ou anexos demais.
+    pub fn add_owner_message(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if attachments.len() > ATTACHMENTS_MAX || !attachments.iter().all(|name| short(name, 255)) {
+            return Err(Error::invalid(format!(
+                "A mensagem leva até {ATTACHMENTS_MAX} anexos."
+            )));
+        }
+        let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
+        message.attachments = attachments;
+        self.insert(message)
+    }
+
+    /// Cartão de tarefa que já nasce `started`, com a sessão que a rodada abriu (`assistant_open_session`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para cartão ou nome de sessão fora dos limites.
+    pub fn add_opened_task(
+        &self,
+        round: Option<&str>,
+        body: CardBody,
+        session: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if !matches!(body, CardBody::Task { .. }) || !short(session, 256) {
+            return Err(Error::invalid("A sessão aberta precisa de um cartão de tarefa e de um nome."));
+        }
+        let mut message = new_message(MessageKind::Assistant, "", round, Some(body), false, now);
+        if let Some(card) = message.card.as_mut() {
+            card.state = CardState::Started;
+            card.session = Some(session.to_owned());
+        }
+        self.insert(message)
+    }
+
     fn insert_message(
         &self,
         kind: MessageKind,
@@ -130,31 +176,21 @@ impl Store {
         summary: bool,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        if text.len() > TEXT_MAX
-            || text.contains('\0')
-            || (text.trim().is_empty() && card.is_none())
+        self.insert(new_message(kind, text, round, card, summary, now))
+    }
+
+    fn insert(&self, message: Message) -> Result<Message, Error> {
+        if message.text.len() > TEXT_MAX
+            || message.text.contains('\0')
+            || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty())
         {
             return Err(Error::invalid(
                 "A mensagem precisa de texto com até 32 KiB.",
             ));
         }
-        if let Some(body) = &card {
-            validate_card(body)?;
+        if let Some(card) = &message.card {
+            validate_card(&card.body)?;
         }
-        let message = Message {
-            id: hangar_core::ids::random_hex(16),
-            at: stamp(now),
-            round: round.map(str::to_owned),
-            kind,
-            text: text.to_owned(),
-            card: card.map(|body| Card {
-                id: hangar_core::ids::random_hex(16),
-                body,
-                state: CardState::Open,
-                error: None,
-            }),
-            summary,
-        };
         self.transaction(|tx| {
             let body = serde_json::to_string(&message)?;
             let card_id = message.card.as_ref().map(|card| card.id.as_str());
@@ -264,6 +300,28 @@ impl Store {
         next: CardState,
         error: Option<&str>,
     ) -> Result<Card, Error> {
+        self.change_card(id, next, error, None)
+    }
+
+    /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele.
+    ///
+    /// # Errors
+    ///
+    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão fora dos limites.
+    pub fn start_task(&self, id: &str, session: Option<&str>) -> Result<Card, Error> {
+        if session.is_some_and(|session| !short(session, 256)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        self.change_card(id, CardState::Started, None, session)
+    }
+
+    fn change_card(
+        &self,
+        id: &str,
+        next: CardState,
+        error: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<Card, Error> {
         self.transaction(|tx| {
             let mut message: Message = tx
                 .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| {
@@ -279,6 +337,9 @@ impl Store {
             check_transition(card, next)?;
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
+            if let Some(session) = session {
+                card.session = Some(session.to_owned());
+            }
             let card = card.clone();
             write_message(tx, &message)?;
             Ok(card)
@@ -548,6 +609,33 @@ impl Store {
 /// O banco do Assistente dentro da pasta do Hangar (`~/.hangar`).
 pub fn store_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("assistant").join("assistant.sqlite3")
+}
+
+/// Mensagem nova: o cartão dela nasce `open`.
+fn new_message(
+    kind: MessageKind,
+    text: &str,
+    round: Option<&str>,
+    card: Option<CardBody>,
+    summary: bool,
+    now: DateTime<Utc>,
+) -> Message {
+    Message {
+        id: hangar_core::ids::random_hex(16),
+        at: stamp(now),
+        round: round.map(str::to_owned),
+        kind,
+        text: text.to_owned(),
+        card: card.map(|body| Card {
+            id: hangar_core::ids::random_hex(16),
+            body,
+            state: CardState::Open,
+            error: None,
+            session: None,
+        }),
+        summary,
+        attachments: Vec::new(),
+    }
 }
 
 fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {

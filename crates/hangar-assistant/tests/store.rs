@@ -364,3 +364,35 @@ fn store_keeps_the_folder_and_the_wal_private() {
         assert_eq!(mode(&folder.join(name)) & 0o077, 0, "{name}");
     }
 }
+
+#[test]
+fn store_opened_task_is_born_started_with_its_session() {
+    let (_dir, store) = open();
+    let message = store.add_opened_task(Some("r1"), task(), "revisar-o-pr", at("2026-12-15T12:00:00Z")).unwrap();
+    let card = message.card.unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar-o-pr")));
+    assert_eq!(store.open_card_count().unwrap(), 0, "já começou: não pede Iniciar");
+    assert!(store.add_opened_task(None, action(), "x", at("2026-12-15T12:00:00Z")).is_err(), "só cartão de tarefa");
+    assert!(store.add_opened_task(None, task(), " ", at("2026-12-15T12:00:00Z")).is_err(), "sessão sem nome");
+}
+
+#[test]
+fn store_start_task_records_the_session_once() {
+    let (_dir, store) = open();
+    let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
+    let card = store.start_task(&id, Some("revisar")).unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
+    assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
+}
+
+#[test]
+fn store_owner_message_keeps_attachments_and_may_have_no_text() {
+    let (_dir, store) = open();
+    let message = store.add_owner_message("", vec!["1-a.png".into()], at("2026-12-15T12:00:00Z")).unwrap();
+    assert_eq!(message.attachments, ["1-a.png"]);
+    assert_eq!(store.messages(None, 1).unwrap()[0].attachments, ["1-a.png"]);
+    assert!(store.add_owner_message(" ", Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
+    let many = (0..11).map(|n| format!("{n}.png")).collect();
+    assert!(store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).is_err());
+}

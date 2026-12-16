@@ -23,7 +23,9 @@ import { AppsCard } from './AssistantApps';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
-import { catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive } from './model';
+import {
+  catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive, useAssistantSnapshot,
+} from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
@@ -39,6 +41,13 @@ async function turnOnAssistant(server: Server, status: AssistantStatus) {
   await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
 }
 
+// Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
+function openIntegrations(router: ReturnType<typeof useRouter>, serverId: string) {
+  const servers = useServers.getState();
+  if (servers.activeId !== serverId) servers.setActive(serverId);
+  router.push('/config/integrations' as never);
+}
+
 /** Horário da próxima rodada, calculado pela máquina dona no fuso dela. */
 function nextRunText(at: string | null | undefined) {
   if (!at) return '';
@@ -52,7 +61,12 @@ export function AssistantScreen() {
   const router = useRouter();
   const { server: wanted } = useLocalSearchParams<{ server?: string }>();
   const servers = useServers((s) => s.servers);
-  const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  // A última dona vista abre na hora; a descoberta confirma em segundo plano.
+  const [phase, setPhase] = useState<Phase>(() => {
+    const last = useAssistantSnapshot.getState().place;
+    const server = last && (!wanted || wanted === last.server.id) ? servers.find((s) => s.id === last.server.id) : undefined;
+    return last && server ? { kind: 'on', server, status: last.status } : { kind: 'loading' };
+  });
   const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [intro, setIntro] = useState(false);
   const serversRef = useRef(servers);
@@ -62,11 +76,19 @@ export function AssistantScreen() {
   // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
   useEffect(() => useSessions.getState().retain(), []);
 
-  const discover = useCallback(async () => {
-    setPhase({ kind: 'loading' });
+  // Só a busca mais nova muda a tela: uma em segundo plano que volta depois de ligar não traz o desligado de volta.
+  const discoverGen = useRef(0);
+  // `quiet`: a tela já mostra a conversa ou o desligado; relê sem voltar ao carregando, e máquina que não respondeu
+  // não troca o que está na tela por erro.
+  const discover = useCallback(async (quiet = false) => {
+    const mine = ++discoverGen.current;
+    const apply = (next: Phase) => { if (mine === discoverGen.current) setPhase(next); };
+    if (!quiet) setPhase({ kind: 'loading' });
     // Fora do Beta (ou servidor sem o campo) a tela não abre: volta, sem abertura.
     const leave = () => {
+      if (mine !== discoverGen.current) return;
       useAssistantBeta.setState({ beta: false });
+      useAssistantSnapshot.setState({ place: null });
       const nav = routerRef.current;
       if (nav.canGoBack()) nav.back(); else nav.replace('/');
     };
@@ -75,22 +97,37 @@ export function AssistantScreen() {
     if (asked) {
       try {
         const status = await getAssistant(asked);
-        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); setPhase({ kind: 'on', server: asked, status }); return; }
+        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); apply({ kind: 'on', server: asked, status }); return; }
       } catch { /* a descoberta abaixo pergunta a todas */ }
     }
     const found = await discoverAssistant(list);
     useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
-    if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
-    if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
+    if (found.owner) { apply({ kind: 'on', ...found.owner }); return; }
+    if (found.unknown.length) {
+      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) });
+      return;
+    }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
     const target = assistantBetaMachine(found, useServers.getState().activeId);
     if (target?.status.settings.beta !== true) { leave(); return; }
-    setPhase({ kind: 'off', ...target });
+    apply({ kind: 'off', ...target });
   }, [wanted]);
   // Com a dona achada a conversa fica montada: trocar a máquina ativa (o Conectar troca) não recomeça a busca.
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
-  useEffect(() => { if (phaseRef.current.kind !== 'on') void discover(); }, [discover]);
+  useEffect(() => { void discover(phaseRef.current.kind === 'on'); }, [discover]);
+  useEffect(() => {
+    if (phase.kind === 'on') useAssistantSnapshot.setState({ place: { server: phase.server, status: phase.status } });
+    else if (phase.kind === 'off') useAssistantSnapshot.setState({ place: null });
+  }, [phase]);
+  // Na volta das integrações (o Conectar) o estado relido mostra o app conectado e o Assistente que ligou sozinho.
+  const focused = useIsFocused();
+  const wasFocused = useRef(focused);
+  useEffect(() => {
+    const back = focused && !wasFocused.current;
+    wasFocused.current = focused;
+    if (back) { const kind = phaseRef.current.kind; void discover(kind === 'on' || kind === 'off'); }
+  }, [focused, discover]);
   // Desligado, religar abre a conversa, não as configurações de antes.
   useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
 
@@ -101,6 +138,7 @@ export function AssistantScreen() {
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const on = phase.kind === 'on' ? phase : null;
   const off = phase.kind === 'off' ? phase : null;
+  const place = on ?? off;
   const onStatus = on?.status;
   const names = useMemo(() => (onStatus ? readingNames(onStatus) : []), [onStatus]);
   return (
@@ -116,8 +154,9 @@ export function AssistantScreen() {
           : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
-      {intro && (on || off) ? <AssistantIntro enabled={!!on}
+      {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
         onTurnOn={async () => { if (off) await turnOnAssistant(off.server, off.status); }}
+        onConnect={() => openIntegrations(router, place.server.id)}
         onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
     </Screen>
   );
@@ -148,7 +187,9 @@ function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
         {!settings ? <View style={styles.avatar}>
-          <AssistantMark size={26} color={theme.tokens.text.primary} running={!!on?.status.running} active={focused} pulse={openCards} />
+          {/* Parada é a marca simples; trabalhando ou com cartão esperando, o radar gira. */}
+          <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || openCards > 0} active={focused} pulse={openCards}
+            breathe={false} />
         </View> : null}
         <View style={styles.headerTexts}>
           <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{settings ? m.assistant_settings() : m.assistant_title()}</Text>
@@ -191,8 +232,12 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const router = useRouter();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const [messages, setMessages] = useState<AssistantMessage[] | null>(null);
-  const [hasMore, setHasMore] = useState(false);
+  // A conversa já vista aparece na hora; a leitura de baixo traz só o que mudou.
+  const [messages, setMessages] = useState<AssistantMessage[] | null>(() => useAssistantSnapshot.getState().chats[server.id]?.messages ?? null);
+  const [hasMore, setHasMore] = useState(() => useAssistantSnapshot.getState().chats[server.id]?.hasMore ?? false);
+  useEffect(() => {
+    if (messages) useAssistantSnapshot.setState((s) => ({ chats: { ...s.chats, [server.id]: { messages, hasMore } } }));
+  }, [server.id, messages, hasMore]);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
@@ -399,12 +444,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       haptic.error(); setNotice(errorText(e));
     } finally { setSending(false); }
   };
-  // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
-  const connect = () => {
-    const servers = useServers.getState();
-    if (servers.activeId !== server.id) servers.setActive(server.id);
-    router.push('/config/integrations' as never);
-  };
+  const connect = () => openIntegrations(router, server.id);
 
   // Cartão citado por link numa mensagem não aparece de novo solto.
   const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
@@ -479,7 +519,8 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 1, borderBottomColor: theme.tokens.border.default },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -theme.base.space[2] },
-  avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
+  // Cabe o anel do radar (1,34 × a marca) sem cortar.
+  avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
   headerTexts: { flex: 1 },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },

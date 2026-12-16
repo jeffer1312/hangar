@@ -39,7 +39,7 @@ vi.mock('../../stores/servers', async () => {
 import { useServers } from '../../stores/servers';
 import { AssistantScreen } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
-import { applyAssistantEvent, clearPendingStart, useAssistantLive } from './model';
+import { applyAssistantEvent, clearPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -68,6 +68,7 @@ beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
   h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {};
   useAssistantLive.setState({ byServer: {} });
+  useAssistantSnapshot.setState({ place: null, chats: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -168,6 +169,19 @@ it('evento de conversa sem mensagem nova relê a página mais nova: o cartão ap
   await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: true, open_cards: 0 })));
   await until(() => expect(host.textContent).toContain(m.assistant_state_sent()));
   expect(calls('/api/assistant/messages').some(([url]) => new URL(String(url)).searchParams.get('after') === 'm5')).toBe(true);
+});
+
+it('reabrir mostra a última conversa na hora e relê em segundo plano', async () => {
+  await mount(); await opened();
+  await act(async () => { root.unmount(); root = createRoot(host); });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  routes['GET /api/assistant'] = () => gate.then(() => json({ ...status, running: true }));
+  await mount();
+  expect(host.textContent).toContain(m.assistant_task_tag());
+  expect(host.textContent).not.toContain(m.assistant_loading());
+  await act(async () => release());
+  await until(() => expect(host.textContent).toContain(m.assistant_running()));
 });
 
 it('sem conversa mostra o vazio', async () => {

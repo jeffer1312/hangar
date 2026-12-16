@@ -20,6 +20,8 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         agents: Some(&["claude".to_owned()]),
         owner,
         morning,
+        images: &[],
+        unopened: &[],
     })
 }
 
@@ -36,6 +38,7 @@ fn summary_at(at: &str) -> Message {
         text: "**Bom dia!**".into(),
         card: None,
         summary: true,
+        attachments: Vec::new(),
     }
 }
 
@@ -110,7 +113,33 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
         agents: None,
         owner: None,
         morning: false,
+        images: &[],
+        unopened: &[],
     });
     assert!(text.contains("Pastas recentes: indisponível nesta rodada"), "{text}");
     assert!(text.contains("Agentes instalados: indisponível nesta rodada"), "{text}");
+}
+
+#[test]
+fn only_the_owner_round_offers_to_open_a_session_and_tells_about_attachments() {
+    assert!(!context(None).contains("assistant_open_session"), "rodada agendada só sugere");
+    let images = ["1-a.png".to_owned()];
+    let unopened = ["2-b.pdf: não é imagem".to_owned()];
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Owner,
+        since: None,
+        now: now(),
+        notes: &[],
+        messages: &[],
+        cards: &[],
+        folders: None,
+        agents: None,
+        owner: None,
+        morning: false,
+        images: &images,
+        unopened: &unopened,
+    });
+    assert!(text.contains("Use assistant_open_session só quando"), "{text}");
+    assert!(text.contains("vão junto deste pedido: 1-a.png"), "{text}");
+    assert!(text.contains("não foram abertos") && text.contains("2-b.pdf: não é imagem"), "{text}");
 }

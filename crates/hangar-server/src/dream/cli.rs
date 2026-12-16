@@ -59,6 +59,7 @@ impl ClaudeModel {
         let spec = Spec {
             model: call.model,
             prompt: &call.prompt,
+            stream_input: false,
             workdir: call.workdir,
             budget_usd: call.budget_usd,
             login,
@@ -90,6 +91,8 @@ pub enum Login<'a> {
 pub struct Spec<'a> {
     pub model: &'a str,
     pub prompt: &'a str,
+    /// `prompt` já é a linha `stream-json` de um turno do usuário (`--input-format stream-json`), que leva imagem.
+    pub stream_input: bool,
     pub workdir: &'a Path,
     pub budget_usd: f64,
     pub login: Login<'a>,
@@ -124,6 +127,9 @@ pub async fn run(
         Some(path) => command.args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config"]).arg(path),
     };
     command.args(["--no-session-persistence", "--tools", spec.tools]);
+    if spec.stream_input {
+        command.args(["--input-format", "stream-json"]);
+    }
     if let Some(allowed) = spec.allowed_tools {
         command.args(["--allowedTools", allowed]);
     }

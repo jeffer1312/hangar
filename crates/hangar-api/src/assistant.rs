@@ -16,6 +16,10 @@ pub struct Message {
     /// O resumo da manhã, gravado por `assistant_post` com `summary: true`.
     #[serde(default)]
     pub summary: bool,
+    /// Anexos da mensagem do dono: o nome de cada arquivo em `POST /api/assistant/uploads`, servido por
+    /// `GET /api/assistant/uploads/{nome}`.
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +40,9 @@ pub struct Card {
     pub state: CardState,
     #[serde(default)]
     pub error: Option<String>,
+    /// A sessão que o cartão de tarefa abriu: pelo Iniciar ou por `assistant_open_session`.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// O conteúdo do cartão, pelo campo `type`.

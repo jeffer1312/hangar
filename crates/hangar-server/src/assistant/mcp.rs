@@ -62,6 +62,21 @@ card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", f
     ]
 });
 
+/// Só na rodada pedida pelo dono (`RoundTrigger::Owner`): fora dela não aparece na lista e a chamada é recusada.
+static OPEN_SESSION: LazyLock<Tool> = LazyLock::new(|| {
+    let text = json!({"type": "string"});
+    tool("assistant_open_session", "Abre agora, nesta máquina, uma sessão com prompt como primeiro pedido. Só quando o dono \
+pediu explicitamente para abrir ou começar uma sessão; senão use assistant_suggest_task. Devolve a sessão e o card_id, que o \
+assistant_post cita como [título](assistant-card:<card_id>).", false,
+        json!({"title": text, "prompt": text, "cwd": text, "provider": {"type": "string", "enum": PROVIDERS}}),
+        &["title", "prompt", "cwd"])
+});
+
+/// Os agentes que a sessão aberta pela rodada aceita: os que o Iniciar do cartão também abre.
+const PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "pi"];
+/// Tentativas de nome quando o do título já está em uso: `nome`, `nome-2`, … `nome-5`.
+const NAME_TRIES: usize = 5;
+
 fn tool(name: &'static str, description: &'static str, read_only: bool, properties: Value, required: &[&str]) -> Tool {
     let mut schema = Map::new();
     schema.insert("type".into(), json!("object"));
@@ -102,13 +117,16 @@ impl ServerHandler for Handler {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(INSTRUCTIONS)
     }
 
-    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(TOOLS.clone()))
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let mut tools = TOOLS.clone();
+        if active_round(&context).is_some_and(|round| round.trigger == RoundTrigger::Owner) {
+            tools.push(OPEN_SESSION.clone());
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-        let round = context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<ActiveRound>()).cloned();
-        let outcome = match round {
+        let outcome = match active_round(&context) {
             Some(round) => Box::pin(self.call(&round, &request.name, request.arguments.unwrap_or_default())).await,
             None => Err(super::ROUND_CLOSED.into()),
         };
@@ -153,6 +171,20 @@ struct TaskArgs {
 #[derive(Deserialize)]
 struct NoteArgs {
     note: String,
+}
+
+#[derive(Deserialize)]
+struct OpenArgs {
+    title: String,
+    prompt: String,
+    cwd: String,
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+/// A rodada do token, que o `gate` pôs no pedido.
+fn active_round(context: &RequestContext<RoleServer>) -> Option<ActiveRound> {
+    context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<ActiveRound>()).cloned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +279,13 @@ impl Handler {
                 };
                 Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
             }
+            "assistant_open_session" => {
+                let a: OpenArgs = parse(raw)?;
+                if round.trigger != RoundTrigger::Owner {
+                    return Err("assistant_open_session_owner_only: sessão só se abre quando o dono pede na conversa".into());
+                }
+                Box::pin(self.open_session(round, a)).await
+            }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
@@ -262,6 +301,54 @@ impl Handler {
             }
             _ => Err(format!("Unknown tool: {name}")),
         }
+    }
+
+    /// Abre a sessão pela mesma rota da tela de nova sessão (`POST /api/sessions`), nesta máquina, e grava o cartão
+    /// de tarefa já `started` com o nome dela. Pasta, agente e nome são conferidos pela rota; a recusa volta como erro.
+    async fn open_session(&self, round: &ActiveRound, a: OpenArgs) -> Result<CallToolResult, String> {
+        if let Some(provider) = a.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
+            return Err(format!("assistant_invalid_arguments: provider '{provider}' fora de {}", PROVIDERS.join(", ")));
+        }
+        if a.title.trim().is_empty() || a.prompt.trim().is_empty() || a.cwd.trim().is_empty() {
+            return Err("assistant_invalid_arguments: title, prompt e cwd não podem ficar vazios".into());
+        }
+        let st = &*self.st;
+        let local = st.current_server_id();
+        let base = session_name(&a.title);
+        let mut body = json!({"cwd": a.cwd, "initial_prompt": a.prompt,
+            "machine": if local.is_empty() { "local".to_owned() } else { local }});
+        if let Some(provider) = &a.provider {
+            body["provider"] = json!(provider);
+        }
+        let mut info = None;
+        for attempt in 1..=NAME_TRIES {
+            body["name"] = json!(if attempt == 1 { base.clone() } else { format!("{base}-{attempt}") });
+            let (status, value) = crate::mcp::tools::call_route(self.api.clone(), &st.cfg.auth_token, None, None,
+                axum::http::Method::POST, "/api/sessions", Some(body.clone())).await;
+            if (200..300).contains(&status) {
+                info = Some(value);
+                break;
+            }
+            if value["detail"]["code"] != "erro_nome_em_uso" || attempt == NAME_TRIES {
+                return Err(crate::mcp::tools::coded(status, &value));
+            }
+        }
+        let info = info.ok_or_else(|| "erro_nome_em_uso: nenhum nome livre para a sessão".to_owned())?;
+        let session = info["name"].as_str().unwrap_or_default().to_owned();
+        let card = CardBody::Task { title: a.title, context: a.prompt, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
+        // A sessão já abriu: o cartão que não se grava não a desfaz, e o erro diz o nome dela.
+        let (st, round_id, name) = (self.st.clone(), round.id.clone(), session.clone());
+        let message = off_thread(move || {
+            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+            st.assistant.write(&round_id, |_| store.add_opened_task(Some(&round_id), card, &name, Utc::now()).map_err(store_error))
+        })
+        .await
+        .map_err(|e| format!("a sessão '{session}' abriu, mas o cartão não se gravou: {e}"))?;
+        let mut reply = card_reply(message);
+        reply["session"] = json!(session);
+        reply["cwd"] = info["cwd"].clone();
+        reply["provider"] = info["provider"].clone();
+        Ok(dict(reply))
     }
 
     /// A integração ligada e sem restrição de projeto, com as ferramentas dela.
@@ -381,6 +468,23 @@ fn object(arguments: Option<Value>) -> Result<Map<String, Value>, String> {
         Some(Value::Object(map)) => Ok(map),
         Some(_) => Err("assistant_invalid_arguments: `arguments` deve ser um objeto JSON".into()),
     }
+}
+
+/// O nome da sessão a partir do título: minúsculas, letras e números separados por hífen, até 40 caracteres. A rota
+/// ainda passa o nome pela limpeza dela.
+fn session_name(title: &str) -> String {
+    let slug = crate::uploads::store::slug(&title.to_lowercase());
+    let mut name = String::new();
+    for part in slug.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()) {
+        if !name.is_empty() && name.len() + part.len() + 1 > 40 {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&part[..part.len().min(40)]);
+    }
+    if name.is_empty() { "assistente".to_owned() } else { name }
 }
 
 fn card_reply(message: Message) -> Value {

@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import { assistantBetaMachine, discoverAssistant, type AssistantCard, type AssistantIntegration, type AssistantStatus, type Server } from '@hangar/core';
+import {
+  assistantBetaMachine, discoverAssistant, type AssistantCard, type AssistantIntegration, type AssistantMessage, type AssistantPlace, type AssistantStatus,
+  type Server,
+} from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
@@ -35,6 +38,11 @@ export async function refreshAssistantBeta(servers: readonly Server[], activeId:
 /** O Assistente roda numa máquina só: conta só a dona, e uma que deixou de ser pode ainda ter cartões abertos. */
 export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
   (owner ? byServer[owner]?.openCards ?? 0 : 0);
+
+/** O último Assistente visto: reabrir a tela mostra a conversa que já tinha enquanto relê em segundo plano, sem esperar
+ * todas as máquinas responderem. `chats` é por servidor. */
+export const useAssistantSnapshot = create<{ place: AssistantPlace | null; chats: Record<string, { messages: AssistantMessage[]; hasMore: boolean }> }>(
+  () => ({ place: null, chats: {} }));
 
 // O cartão do Iniciar vai até a tela de criação por aqui: callback e objeto não cabem nos parâmetros da rota.
 let pendingStart: { serverId: string; card: AssistantCard } | null = null;

@@ -1,5 +1,6 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
-import { apiFetchForServer } from './api';
+import { apiFetchForServer, uploadTimeoutMs } from './api';
+import { baseOf } from './rota';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
@@ -10,10 +11,13 @@ export type AssistantCardBody =
   | { type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[] }
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
-export type AssistantCard = { id: string; state: AssistantCardState; error: string | null } & AssistantCardBody;
-/** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã. */
+/** `session`: a sessão que o cartão de tarefa abriu (Iniciar ou `assistant_open_session`); servidor antigo não manda. */
+export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
+/** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
+ * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrl`); servidor antigo não manda. */
 export interface AssistantMessage {
   id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
+  attachments?: string[];
 }
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
@@ -65,14 +69,42 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
   const qs = query.toString();
   return apiFetchForServer<{ messages: AssistantMessage[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
 }
-/** Desligado: 409 `assistant_disabled`. */
-export const postAssistantMessage = (server: Server, text: string) => apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', { text }));
+/** Desligado: 409 `assistant_disabled`; anexo que não veio de `uploadAssistantFile`: 400 `assistant_attachment_unknown`.
+ * Sem anexo o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
+export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>
+  apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', attachments.length ? { text, attachments } : { text }));
+/** Sobe um anexo para a conversa do Assistente e devolve o nome publicado, que vai em `postAssistantMessage`.
+ * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Maior que 100 MiB: 413. */
+export function uploadAssistantFile(
+  server: Server,
+  file: { name: string; type: string; size?: number },
+  body: RequestInit['body'],
+  send?: typeof fetch,
+): Promise<{ file: string }> {
+  return apiFetchForServer<{ file: string }>(server, `${root}/uploads`, {
+    method: 'POST',
+    headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name || 'arquivo') },
+    body,
+  }, uploadTimeoutMs(file.size), false, send);
+}
+const uploadPath = (file: string) => `${root}/uploads/${encodeURIComponent(file)}`;
+/** URL de um anexo do dono com o `?token`: `<img>` não manda o cabeçalho. `width` pede miniatura. */
+export function assistantUploadUrl(server: Server, file: string, opts: { download?: boolean; width?: number } = {}): string {
+  const query = new URLSearchParams({ token: server.token });
+  if (opts.download) query.set('download', '1');
+  if (opts.width) query.set('w', String(opts.width));
+  return `${baseOf(server)}${uploadPath(file)}?${query}`;
+}
+/** Par nativo do `assistantUploadUrl`: o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. */
+export const assistantUploadUrlNative = (server: Server, file: string, width?: number): string =>
+  `${baseOf(server)}${uploadPath(file)}${width ? `?w=${width}` : ''}`;
 /** Cartão que não está aberto: 409 `assistant_card_not_open`, a tela trata como já feito. */
 export const hideAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
 export const approveAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), { method: 'POST' });
-/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. */
-export const startAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), { method: 'POST' });
+/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta. */
+export const startAssistantCard = (server: Server, id: string, session?: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), session ? json('POST', { session }) : { method: 'POST' });
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));

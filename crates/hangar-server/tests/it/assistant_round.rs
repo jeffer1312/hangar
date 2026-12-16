@@ -316,3 +316,50 @@ async fn assistant_round_unreadable_quotas_on_retry_fail_instead_of_limited() {
     assert_eq!(round.status, RoundStatus::Failed);
     assert!(last.text.contains("cotas ilegíveis: accounts_unavailable"), "{}", last.text);
 }
+
+/// Guarda quantas imagens e qual pedido a tentativa levou.
+#[derive(Default)]
+struct Sees {
+    seen: Mutex<Option<(usize, String)>>,
+}
+
+impl Executor for Sees {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            *self.seen.lock().unwrap() = Some((attempt.images.len(), attempt.prompt.to_owned()));
+            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_owner_round_takes_the_owner_images_along() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    std::fs::write(folder.join("2-b.pdf"), b"pdf").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let names = ["1-a.png", "2-b.pdf", "3-c.png"].map(str::to_owned).to_vec();
+    store.add_owner_message("olha isso", names, now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 1, "só a imagem que existe vai como imagem");
+    assert!(prompt.contains("vão junto deste pedido: 1-a.png"), "{prompt}");
+    assert!(prompt.contains("2-b.pdf: não é imagem") && prompt.contains("3-c.png: o arquivo não abriu"), "{prompt}");
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Schedule, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "rodada agendada não leva anexo");
+}

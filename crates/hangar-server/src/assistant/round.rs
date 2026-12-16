@@ -20,6 +20,9 @@ use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
 
 pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Imagens do dono que seguem por rodada, e o tamanho de cada uma: o resto vira nota no pedido.
+const IMAGES_MAX: usize = 5;
+const IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MESSAGES_IN_PROMPT: usize = 30;
 const FOLDERS_IN_PROMPT: usize = 20;
 /// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
@@ -33,6 +36,8 @@ pub struct Attempt<'a> {
     /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
     pub account: Option<&'a str>,
     pub mcp_config: &'a Path,
+    /// Blocos `image` (base64) dos anexos do dono; com algum, o pedido vai como turno `stream-json`.
+    pub images: &'a [Value],
     pub on_line: &'a (dyn Fn(&str) + Sync),
     /// Muda quando o Assistente pede a parada (`Assistant::stop_round`): a tentativa morre como `Failure::Stopped`.
     pub stop: watch::Receiver<u64>,
@@ -65,9 +70,17 @@ impl Executor for Cli {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
             let workdir = attempt.mcp_config.parent().unwrap_or(attempt.mcp_config);
+            let line;
+            let (prompt, stream_input) = if attempt.images.is_empty() {
+                (attempt.prompt, false)
+            } else {
+                line = user_turn(attempt.images, attempt.prompt);
+                (line.as_str(), true)
+            };
             let spec = Spec {
                 model: attempt.model,
-                prompt: attempt.prompt,
+                prompt,
+                stream_input,
                 workdir,
                 budget_usd: attempt.budget_usd,
                 login: Login::Account(attempt.account.map(Path::new)),
@@ -259,6 +272,18 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
     });
+    let attached = if round.trigger == RoundTrigger::Owner {
+        let names = owner_attachments(&messages);
+        let (root, naming) = (st.hangar_dir.join("uploads"), st.upload_naming.clone());
+        blocking(move || {
+            let uploads = crate::uploads::store::UploadStore::new(&root).map(|store| store.with_naming(naming));
+            Ok(load_attachments(uploads.as_ref().ok(), &names))
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Attached::default()
+    };
     let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
     let text = prompt(&Context {
@@ -272,6 +297,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         agents: machine.agents.as_deref(),
         owner: machine.owner.as_deref(),
         morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
+        images: &attached.images,
+        unopened: &attached.unopened,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -299,6 +326,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 budget_usd: settings.budget_usd,
                 account: current.as_deref(),
                 mcp_config: &config,
+                images: &attached.blocks,
                 on_line: &on_line,
                 stop: stop.clone(),
             })
@@ -362,6 +390,74 @@ fn tool_calls(line: &str) -> Vec<RoundCall> {
             Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
         })
         .collect()
+}
+
+/// Os anexos que a rodada leva: as imagens, os nomes delas e o que ficou de fora, com o motivo.
+#[derive(Default)]
+struct Attached {
+    blocks: Vec<Value>,
+    images: Vec<String>,
+    unopened: Vec<String>,
+}
+
+/// Os anexos das mensagens do dono ainda sem resposta: as do fim da conversa, depois da última que não é dele.
+fn owner_attachments(messages: &[hangar_api::assistant::Message]) -> Vec<String> {
+    let unanswered = messages.iter().rev().take_while(|m| m.kind == MessageKind::Owner).count();
+    messages[messages.len() - unanswered..].iter().flat_map(|m| m.attachments.iter().cloned()).collect()
+}
+
+/// Lê cada imagem do cofre (`None` = cofre ilegível). O que não é imagem, passa do teto ou não abre vai para o pedido
+/// só pelo nome: o modelo diz ao dono que não viu.
+fn load_attachments(uploads: Option<&crate::uploads::store::UploadStore>, names: &[String]) -> Attached {
+    use base64::Engine;
+    use std::io::Read;
+    let mut out = Attached::default();
+    for name in names {
+        let Some(media) = image_media(name) else {
+            out.unopened.push(format!("{name}: não é imagem"));
+            continue;
+        };
+        if out.images.len() >= IMAGES_MAX {
+            out.unopened.push(format!("{name}: só {IMAGES_MAX} imagens seguem por rodada"));
+            continue;
+        }
+        let opened = uploads.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)).and_then(|store| {
+            let (_, file) = store.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name)?;
+            let mut data = Vec::new();
+            file.take(IMAGE_MAX_BYTES + 1).read_to_end(&mut data)?;
+            Ok(data)
+        });
+        match opened {
+            Err(_) => out.unopened.push(format!("{name}: o arquivo não abriu")),
+            Ok(data) if data.len() as u64 > IMAGE_MAX_BYTES => {
+                out.unopened.push(format!("{name}: passa de {} MB", IMAGE_MAX_BYTES / (1024 * 1024)));
+            }
+            Ok(data) => {
+                out.blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": media,
+                    "data": base64::engine::general_purpose::STANDARD.encode(&data)}}));
+                out.images.push(name.clone());
+            }
+        }
+    }
+    out
+}
+
+fn image_media(name: &str) -> Option<&'static str> {
+    match Path::new(name).extension()?.to_string_lossy().to_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// O pedido como um turno do usuário no `--input-format stream-json`: as imagens antes do texto.
+fn user_turn(images: &[Value], text: &str) -> String {
+    let mut content = images.to_vec();
+    content.push(json!({"type": "text", "text": text}));
+    let turn = json!({"type": "user", "session_id": "", "parent_tool_use_id": null, "message": {"role": "user", "content": content}});
+    format!("{turn}\n")
 }
 
 /// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.
@@ -468,4 +564,32 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         let _ = st.assistant.dispatch.set(handle);
         dispatcher.run().await;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_turn_is_one_stream_json_line_with_the_images_before_the_text() {
+        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cG5n"}});
+        let line = user_turn(std::slice::from_ref(&image), "pedido");
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
+        let turn: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(turn["type"], "user");
+        assert_eq!(turn["message"]["role"], "user");
+        assert_eq!(turn["message"]["content"], json!([image, {"type": "text", "text": "pedido"}]));
+    }
+
+    #[test]
+    fn only_the_unanswered_owner_messages_bring_attachments() {
+        let message = |kind, attachments: &[&str]| hangar_api::assistant::Message {
+            id: String::new(), at: String::new(), round: None, kind, text: "x".into(), card: None, summary: false,
+            attachments: attachments.iter().map(|a| (*a).to_owned()).collect(),
+        };
+        let messages = [message(MessageKind::Owner, &["velho.png"]), message(MessageKind::Assistant, &[]),
+            message(MessageKind::Owner, &["a.png"]), message(MessageKind::Owner, &["b.pdf"])];
+        assert_eq!(owner_attachments(&messages), ["a.png", "b.pdf"]);
+        assert!(owner_attachments(&messages[..2]).is_empty());
+    }
 }

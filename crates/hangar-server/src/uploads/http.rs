@@ -84,7 +84,7 @@ pub(crate) fn failure(status: u16, code: &'static str, message: &str) -> Respons
         code,
     )
 }
-fn storage_error(error: std::io::Error, upload: bool) -> Response {
+pub(crate) fn storage_error(error: std::io::Error, upload: bool) -> Response {
     match error.kind() {
         std::io::ErrorKind::FileTooLarge => {
             failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
@@ -147,7 +147,7 @@ pub fn retention_from(read: std::io::Result<Vec<u8>>, env: Option<&str>) -> Resu
 }
 
 /// Sem retenção legível, nada expira nem é podado; a causa vai ao diário.
-async fn retention(st: &AppState) -> i64 {
+pub(crate) async fn retention(st: &AppState) -> i64 {
     let path = st.accounts.env.claude_base.join("runtime-config.json");
     let env = std::env::var("CP_UPLOAD_RETENTION_DAYS").ok();
     retention_from(tokio::fs::read(&path).await, env.as_deref()).unwrap_or_else(|code| {

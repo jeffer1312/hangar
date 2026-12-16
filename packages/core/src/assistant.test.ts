@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { assistantBetaMachine, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner, putAssistantBeta, splitCardLinks, type AssistantStatus } from './assistant';
+import {
+  assistantBetaMachine, assistantUploadUrl, assistantUploadUrlNative, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner,
+  postAssistantMessage, putAssistantBeta, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantStatus,
+} from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
@@ -107,4 +110,45 @@ it('link no meio da frase mantém o texto antes dele', () => {
     { kind: 'markdown', text: 'Ela confirmou a demo.' },
     { kind: 'card', id: 'k3', title: 'Mandar o link', bullet: false },
   ]);
+});
+
+it('mensagem sem anexo manda só o texto; com anexo, a lista vai junto', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await postAssistantMessage(server('a'), 'oi');
+  await postAssistantMessage(server('a'), 'olha isso', ['1765-ab12cd.png']);
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(bodies).toEqual([{ text: 'oi' }, { text: 'olha isso', attachments: ['1765-ab12cd.png'] }]);
+  expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/messages');
+});
+
+it('anexo sobe cru em POST /api/assistant/uploads com o nome no X-Filename', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"file":"1765-ab12cd.png"}', { status: 200 }));
+  const blob = new Blob(['png'], { type: 'image/png' });
+  const answer = await uploadAssistantFile(server('a'), { name: 'print de tela.png', type: 'image/png', size: 3 }, blob);
+  const [url, init] = fetch.mock.calls[0];
+  expect(new URL(String(url)).pathname).toBe('/api/assistant/uploads');
+  expect(init?.method).toBe('POST');
+  const headers = new Headers(init?.headers);
+  expect(headers.get('X-Filename')).toBe('print%20de%20tela.png');
+  expect(headers.get('Content-Type')).toBe('image/png');
+  expect(init?.body).toBe(blob);
+  expect(answer.file).toBe('1765-ab12cd.png');
+});
+
+it('URL do anexo: a da web leva o token e a miniatura; a nativa, só a miniatura', () => {
+  const url = new URL(assistantUploadUrl(server('a'), 'x y.png', { width: 320 }));
+  expect(url.pathname).toBe('/api/assistant/uploads/x%20y.png');
+  expect(url.searchParams.get('token')).toBe('token-a');
+  expect(url.searchParams.get('w')).toBe('320');
+  expect(url.searchParams.has('download')).toBe(false);
+  expect(assistantUploadUrlNative(server('a'), 'x.png', 160)).toBe('https://a.test/api/assistant/uploads/x.png?w=160');
+});
+
+it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await startAssistantCard(server('a'), 'c1', 'revisar-pr');
+  await startAssistantCard(server('a'), 'c2');
+  expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/cards/c1/start');
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ session: 'revisar-pr' });
+  expect(fetch.mock.calls[1][1]?.body).toBeUndefined();
 });

@@ -67,6 +67,8 @@ pub(super) struct Assistant {
     selected: Option<(String, String)>,
     seq: u64,
     machines: Vec<Machine>,
+    /// Máquinas sem a resposta da última pergunta: até ela chegar, vale a anterior (reabrir não volta ao "Carregando").
+    pending: HashSet<String>,
     /// A máquina dona (`key`).
     owner: Option<String>,
     messages: Remote<Rc<Vec<Message>>>,
@@ -318,6 +320,8 @@ impl Hangar {
             self.assistant.input = Some(input);
         }
         self.discover_assistant(cx);
+        // A conversa já lida aparece na hora; o que chegou com a página fechada vem por trás.
+        if self.assistant.owner.is_some() { self.load_assistant_news(cx); }
         cx.notify();
     }
 
@@ -337,13 +341,15 @@ impl Hangar {
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
     }
 
-    /// Pergunta a cada máquina própria; a dona é a ligada primeiro.
+    /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
         self.assistant.status_stale = false;
         let seq = self.assistant.seq;
+        let mut before: HashMap<String, Probe> = self.assistant.machines.drain(..).map(|m| (m.key, m.status)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| Machine { key, label, api, status: Probe::Loading }).collect();
+            .map(|(key, label, api)| { let status = before.remove(&key).unwrap_or(Probe::Loading); Machine { key, label, api, status } }).collect();
+        self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
         for machine in &self.assistant.machines {
             let (key, api) = (machine.key.clone(), machine.api.clone());
             run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
@@ -353,19 +359,20 @@ impl Hangar {
                     Err(error) if error.status == Some(404) => Probe::Absent,
                     Err(_) => Probe::Failed,
                 };
-                let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
-                machine.status = status;
+                this.assistant.pending.remove(&key);
+                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) { machine.status = status; }
                 this.assistant_settle_owner(cx);
             });
         }
     }
 
-    /// Alguma máquina ainda não respondeu.
+    /// Alguma máquina ainda não tem resposta nenhuma.
     fn assistant_probing(&self) -> bool { self.assistant.machines.iter().any(|m| matches!(m.status, Probe::Loading)) }
 
-    /// Com todas as respostas, escolhe a dona e lê a conversa dela.
+    /// Com todas as respostas da última pergunta, escolhe a dona e lê a conversa dela. Antes disso, a escolha anterior
+    /// fica: uma resposta só poderia trocar a dona e apagar a conversa à toa.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
-        if self.assistant_probing() { return; }
+        if !self.assistant.pending.is_empty() { return cx.notify(); }
         let a = &mut self.assistant;
         let owner = a.machines.iter()
             .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
@@ -429,8 +436,10 @@ impl Hangar {
     fn assistant_view(&self) -> View<'_> {
         let a = &self.assistant;
         if a.machines.is_empty() { return View::NoMachine; }
-        if self.assistant_probing() { return View::Loading; }
         if let Some(owner) = self.assistant_owner() && let Some(status) = owner.status.ready() { return View::Ready(owner, status); }
+        // A falha sendo perguntada de novo (o "tentar de novo") mostra o carregando, não o erro velho.
+        let retrying = a.machines.iter().any(|m| matches!(m.status, Probe::Failed) && a.pending.contains(&m.key));
+        if self.assistant_probing() || retrying { return View::Loading; }
         let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Probe::Failed)).map(|m| m.label.clone()).collect();
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
@@ -890,7 +899,9 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        let avatar = AssistantMark::new("assistant-avatar", 28., if running { MarkMode::Running } else { MarkMode::Idle }).plate()
+        // Parada sem respirar; o radar quando ele trabalha ou há cartão esperando o dono.
+        let busy = running || self.assistant_open_cards() > 0;
+        let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));
         let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
         let place = machine.map(|machine| if beta {
@@ -912,7 +923,7 @@ impl Hangar {
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.open_assistant_settings(window, cx))).into_any_element(),
         ]);
-        div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.))
+        div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(12.))
             .when(theme::is_floating(), |el| el.mx(px(4.)))
             .child(avatar)
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
@@ -1313,7 +1324,7 @@ mod tests {
     }
 
     fn msg(id: &str, kind: MessageKind) -> Message {
-        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false }
+        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new() }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
@@ -1349,7 +1360,7 @@ mod tests {
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
         let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() } };
+                config_fingerprint: String::new() }, session: None };
         assert!(card_open(&card(CardState::Open)));
         assert!(!card_open(&card(CardState::Uncertain)));
         assert!(state_text(&card(CardState::Open)).is_none());

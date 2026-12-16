@@ -61,6 +61,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
                 provider: Some("claude".into()), links: Vec::new() },
             state: if f.started { CardState::Started } else { CardState::Open },
             error: None,
+            session: None,
         };
         app::assistant_card_view(&card, false, None, |hide, go| [hide.tab_stop(false), go.tab_stop(false).selected(f.pressed)])
     });

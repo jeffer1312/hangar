@@ -3,7 +3,7 @@
 use super::*;
 use super::mark::{AssistantMark, MarkMode, circle_path};
 use crate::motion;
-use hangar_api::assistant::IntegrationLogo;
+use hangar_api::assistant::{Integration, IntegrationLogo, IntegrationState};
 use std::time::Instant;
 
 pub(super) const SEEN: &str = "assistant-onboarding";
@@ -16,6 +16,17 @@ pub(super) struct Onboarding {
     enable: bool,
     enabling: bool,
     error: Option<String>,
+    /// Os apps da segunda tela vêm do estado lido da máquina: chegou resposta, a tela se refaz.
+    _observe: Subscription,
+}
+
+/// Os apps da máquina do Assistente na segunda tela.
+enum Apps {
+    /// A máquina ainda não respondeu.
+    Checking,
+    /// Respondeu sem o estado.
+    Unread,
+    Ready(Vec<Integration>),
 }
 
 impl Hangar {
@@ -25,11 +36,22 @@ impl Hangar {
         if self.tour.seen.tips.insert(SEEN.to_owned()) { self.save_tour(); }
     }
 
+    /// Os apps do catálogo na máquina do Assistente (a dona, ou a que recebe o Beta), com o estado de verdade.
+    fn assistant_onboarding_apps(&self) -> Apps {
+        match self.assistant_beta_machine().and_then(|m| m.status.ready()) {
+            Some(status) => Apps::Ready(super::feed::featured_apps(&status.integrations).into_iter().cloned().collect()),
+            None if self.assistant_probing() || !self.assistant.pending.is_empty() => Apps::Checking,
+            None => Apps::Unread,
+        }
+    }
+
     /// Abre a abertura; `enable` com o Assistente desligado.
     pub(super) fn open_assistant_onboarding(&mut self, enable: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.assistant.onboarding_shown = true;
-        let hangar = cx.entity().downgrade();
-        let view = cx.new(|_| Onboarding { hangar: hangar.clone(), step: 0, since: Instant::now(), enable, enabling: false, error: None });
+        let entity = cx.entity();
+        let hangar = entity.downgrade();
+        let view = cx.new(|cx| Onboarding { hangar: hangar.clone(), step: 0, since: Instant::now(), enable, enabling: false, error: None,
+            _observe: cx.observe(&entity, |_, _, cx| cx.notify()) });
         window.open_dialog(cx, move |dialog, _, _| {
             let close = hangar.clone();
             popup::dialog(dialog).w(px(600.)).keyboard(true).overlay_closable(false).close_button(true)
@@ -41,6 +63,37 @@ impl Hangar {
 
 impl Onboarding {
     fn go(&mut self, step: usize, cx: &mut Context<Self>) { (self.step, self.since, self.error) = (step, Instant::now(), None); cx.notify(); }
+
+    /// Conectar ou fazer login: a abertura sai e as integrações abrem, como no cartão de apps da conversa. Conectado
+    /// um app de leitura, o Assistente liga sozinho.
+    fn open_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_dialog(cx);
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.open_settings(super::super::settings::Page::Integrations, window, cx));
+    }
+
+    /// Uma linha da segunda tela: o app e o estado dele de verdade, com a mesma ação do cartão de apps.
+    fn app_row(&self, app: Integration, cx: &mut Context<Self>) -> Div {
+        let logo = app.logo.unwrap_or(IntegrationLogo::Slack);
+        let id = SharedString::from(format!("assistant-onb-app-{}", app.id));
+        let open = cx.listener(|this, _, window, cx| this.open_integrations(window, cx));
+        let state = match app.status {
+            IntegrationState::Connected if app.readable => div().flex().items_center().gap(px(4.)).text_xs().text_color(theme::success_text())
+                .child(chrome::small_icon(IconName::Check, 14., theme::success())).child(tr("assistant_onb_2_reading")).into_any_element(),
+            // Conectado sem ferramenta de leitura (ou ainda sem as ferramentas descobertas): sem ✓.
+            IntegrationState::Connected => div().text_xs().text_color(theme::muted()).child(tr("assistant_app_connected")).into_any_element(),
+            IntegrationState::AuthRequired => div().id(id).px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::warning_text())
+                .bg(theme::warning().opacity(0.12)).cursor_pointer().hover(|s| s.bg(theme::warning().opacity(0.2)))
+                .child(tr("assistant_app_login")).on_click(open).into_any_element(),
+            _ => Button::new(id).xsmall().primary().rounded(px(10.)).label(tr("assistant_app_connect")).on_click(open).into_any_element(),
+        };
+        div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme::inset())
+            .child(div().size(px(30.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(theme::elevated())
+                .border_1().border_color(theme::border()).child(img(super::feed::logo_image(logo)).size(px(18.)).object_fit(ObjectFit::Contain)))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(app.name))
+                .child(div().text_xs().text_color(theme::muted()).truncate().child(super::feed::app_reads(logo))))
+            .child(div().flex_shrink_0().child(state))
+    }
 
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step {
@@ -84,12 +137,14 @@ impl Render for Onboarding {
         // As telas se repetem enquanto abertas: o quadro é só desta view.
         if !reduce { window.request_animation_frame(); }
         let since = self.since;
-        let elapsed = since.elapsed();
+        let apps = self.hangar.upgrade().map_or(Apps::Unread, |hangar| hangar.read(cx).assistant_onboarding_apps());
+        let reading = matches!(&apps, Apps::Ready(list) if list.iter().any(super::feed::reads));
         let (title, body) = match self.step {
             0 => (tr("assistant_onb_1_title"), tr("assistant_onb_1_body")),
             1 => (tr("assistant_onb_2_title"), tr("assistant_onb_2_body")),
             2 => (tr("assistant_onb_3_title"), tr("assistant_onb_3_body")),
-            _ => (tr("assistant_onb_4_title"), tr("assistant_onb_4_body")),
+            // Ligado sem app que ele leia: a rodada não tem o que ler, e a tela não promete leitura.
+            _ => (tr("assistant_onb_4_title"), if reading { tr("assistant_onb_4_body") } else { tr("assistant_onb_4_body_no_apps") }),
         };
         let art: AnyElement = match self.step {
             0 => {
@@ -120,19 +175,19 @@ impl Render for Onboarding {
                         .bg(theme::elevated()).border_1().border_color(theme::border())
                         .child(img(super::feed::logo_image(logo)).size(px(22.)).object_fit(ObjectFit::Contain))
                 });
-                let steps = [tr("assistant_onb_2_a"), tr("assistant_onb_2_b"), tr("assistant_onb_2_c")];
+                let list = match apps {
+                    Apps::Ready(list) => div().w(px(400.)).flex().flex_col().gap(px(6.)).children(list.into_iter().enumerate().map(|(k, app)| {
+                        motion::rise_in(div().child(self.app_row(app, cx)), item_in(since, 150 + 120 * k as u64, reduce))
+                    })).into_any_element(),
+                    // Sem estado lido não há ✓: o carregando é neutro.
+                    Apps::Checking => div().text_size(px(13.)).text_color(theme::muted()).child(tr("assistant_onb_2_checking")).into_any_element(),
+                    Apps::Unread => div().text_size(px(13.)).text_color(theme::warning()).whitespace_normal().child(tr("assistant_onb_2_unread")).into_any_element(),
+                };
                 div().flex().flex_col().items_center().gap(px(12.))
                     .child(div().relative().w(px(260.)).h(px(160.)).flex().items_center().justify_center()
                         .child(AssistantMark::new("assistant-onb-mark-2", 64., MarkMode::Running))
                         .children(logos))
-                    .child(div().flex().flex_col().items_start().gap(px(8.)).children(steps.into_iter().enumerate().map(|(k, text)| {
-                        let done = reduce || elapsed >= Duration::from_millis(600 + 700 * k as u64);
-                        div().flex().items_center().gap(px(8.)).text_size(px(13.)).text_color(if done { theme::text() } else { theme::muted() })
-                            .opacity(if done { 1. } else { 0.45 })
-                            .child(if done { chrome::small_icon(IconName::Check, 14., theme::success()).into_any_element() }
-                                else { chrome::Spinner::new(SharedString::from(format!("assistant-onb-spin-{k}")), IconName::LoaderCircle, px(14.), theme::accent()).into_any_element() })
-                            .child(text)
-                    })))
+                    .child(list)
                     .into_any_element()
             }
             2 => {

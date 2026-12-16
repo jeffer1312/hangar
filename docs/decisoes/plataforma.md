@@ -885,7 +885,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. Das rodadas
+  configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
+  sessão abre nesta máquina pela mesma rota da tela (`POST /api/sessions`) e fica num cartão de tarefa já iniciado. O anexo
+  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`); só imagem chega ao
+  modelo, como turno `--input-format stream-json`, até 5 por rodada e 5 MB cada. Das rodadas
   fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
   fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
   Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`

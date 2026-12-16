@@ -1,5 +1,6 @@
-//! O Assistente liga sozinho uma vez só, não liga com peer ligado ou configurado, e, com duas máquinas
-//! ligadas, fica a que ligou primeiro.
+//! O Assistente liga sozinho uma vez só e só com integração de login válido, se desliga quando, ligado assim, fica
+//! sem nenhuma, não liga com peer ligado ou configurado, e, com duas máquinas ligadas, fica a que ligou primeiro.
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,17 +14,20 @@ use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings, Status};
 use hangar_assistant::{Next, next_round};
-use hangar_server::assistant::enable::{Machine, Probe, auto_enable, run, save, set_beta, settle_conflict};
+use hangar_integrations::{AuthConfig, DiscoveredTool, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport};
+use hangar_server::assistant::enable::{Machine, Probe, auto_disable, auto_enable, run, save, set_beta, settle_conflict};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
+use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::AppState;
 use serde_json::json;
 
 use crate::fake::config;
 
-/// Esta máquina tem `claude`, conta lida e integração de leitura; os peers respondem o que o teste manda.
+/// Esta máquina tem `claude` e conta lida; a integração de leitura e os peers respondem o que o teste manda.
 struct Fake {
     peers: Vec<(String, Result<Status, String>)>,
     now: DateTime<Utc>,
+    reads: Result<bool, String>,
 }
 
 impl Probe for Fake {
@@ -31,8 +35,9 @@ impl Probe for Fake {
         Box::pin(async { true })
     }
 
-    fn read_integration(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async { true })
+    fn read_integration(&self) -> BoxFuture<'_, Result<bool, String>> {
+        let reads = self.reads.clone();
+        Box::pin(async move { reads })
     }
 
     fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>> {
@@ -46,7 +51,7 @@ impl Probe for Fake {
 }
 
 fn peer(answer: Result<Status, String>) -> Fake {
-    Fake { peers: vec![("notebook".to_owned(), answer)], now: now() }
+    Fake { peers: vec![("notebook".to_owned(), answer)], now: now(), reads: Ok(true) }
 }
 
 /// A resposta de um peer com esta configuração.
@@ -266,4 +271,80 @@ async fn assistant_enable_old_peer_counts_as_off_and_this_machine_is_not_a_peer(
     let answers = Machine { st: Arc::new(state) }.peers().await;
 
     assert_eq!(answers, vec![("velho".to_owned(), Ok(Status::default()))]);
+}
+
+#[tokio::test]
+async fn assistant_enable_turns_itself_off_without_a_readable_integration() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    beta_on(&state);
+    assert!(auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap());
+
+    let unsure = Fake { reads: Err("cofre ilegível".to_owned()), ..peer(Ok(Status::default())) };
+    assert!(!auto_disable(&state, &unsure).await.unwrap(), "sem certeza, fica ligado");
+    assert!(settings(&state).enabled);
+
+    let nothing = Fake { reads: Ok(false), ..peer(Ok(Status::default())) };
+    assert!(auto_disable(&state, &nothing).await.unwrap());
+    let off = settings(&state);
+    assert!(!off.enabled);
+    assert_eq!(off.enabled_at, None);
+    assert!(!off.configured, "desligar sozinho não é o dono mexendo: religa quando ganhar uma integração");
+    let notice = messages(&state).pop().expect("o desligar fica à vista na conversa");
+    assert_eq!(notice.kind, MessageKind::System);
+    assert_eq!(messages(&state).len(), 2, "boas-vindas e o aviso");
+
+    assert!(!auto_enable(&state, &nothing).await.unwrap(), "sem integração de leitura não religa");
+    assert!(auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap(), "ganhou uma: religa sozinho");
+    assert_eq!(messages(&state).len(), 2, "religar não repete a boas-vindas");
+}
+
+#[tokio::test]
+async fn assistant_enable_turning_off_leaves_what_the_owner_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    beta_on(&state);
+    save(&state, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now()).unwrap();
+
+    let nothing = Fake { reads: Ok(false), ..peer(Ok(Status::default())) };
+    assert!(!auto_disable(&state, &nothing).await.unwrap());
+    assert!(settings(&state).enabled, "ligado à mão fica ligado");
+}
+
+/// Uma integração Gmail com a ferramenta de leitura já descoberta.
+fn gmail(state: &AppState, id: &str, auth: AuthConfig) {
+    state.integrations.registry.create(IntegrationConfig {
+        id: id.into(),
+        name: id.into(),
+        preset: Some("google-gmail".into()),
+        enabled: true,
+        transport: Transport::RemoteHttp { url: "https://gmailmcp.googleapis.com/mcp/v1self".into(), header_names: Vec::new() },
+        auth,
+        policy: PermissionPolicy::ReadFreeAskWrite,
+        pinned: false,
+        projects: Vec::new(),
+        allowed_tools: BTreeSet::new(),
+        account_label: None,
+        created_at: 1.0,
+        updated_at: 1.0,
+    }).unwrap();
+    let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
+    state.integrations.tools_cache.set(id, vec![read]);
+}
+
+#[tokio::test]
+async fn assistant_enable_reads_only_integrations_with_a_valid_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = app_state(dir.path());
+    state.integrations = Arc::new(IntegrationsService::with_key_store(dir.path(), Arc::new(MemoryKeyStore::new())));
+    let state = Arc::new(state);
+    let machine = Machine { st: state.clone() };
+
+    gmail(&state, "sem-login", AuthConfig::Bearer);
+    assert_eq!(machine.read_integration().await, Ok(false), "ferramenta descoberta sem login não lê nada");
+
+    gmail(&state, "pronta", AuthConfig::None);
+    assert_eq!(machine.read_integration().await, Ok(true));
+    state.integrations.shutdown().await;
 }

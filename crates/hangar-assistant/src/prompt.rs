@@ -22,6 +22,10 @@ pub struct Context<'a> {
     pub owner: Option<&'a str>,
     /// A rodada é o resumo da manhã (`is_morning`).
     pub morning: bool,
+    /// Os anexos das últimas mensagens do dono que seguem como imagem junto deste pedido.
+    pub images: &'a [String],
+    /// Os anexos que não seguem, cada um com o motivo ("relatorio.pdf: não é imagem").
+    pub unopened: &'a [String],
 }
 
 /// A primeira rodada agendada do dia: `schedule` ou `catchup` sem resumo gravado hoje, no fuso da máquina.
@@ -49,6 +53,11 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - assistant_remember só quando o dono pedir para lembrar algo.
 - Para citar um cartão num assistant_post, use o link markdown [título](assistant-card:<card_id>), com o card_id que assistant_suggest_task e assistant_propose_action devolvem. O app mostra o cartão citado no lugar do link, então não o descreva de novo fora dele.";
 
+/// Só na rodada pedida pelo dono: é a única que tem `assistant_open_session`.
+const OPEN_SESSION: &str = "\nUse assistant_open_session só quando a última mensagem do dono pedir, com essas palavras, para abrir, \
+criar ou começar uma sessão ou tarefa agora; cwd entre as pastas recentes e provider entre os agentes instalados. Depois diga \
+no assistant_post qual sessão abriu, citando o cartão devolvido. Sem esse pedido explícito, siga com assistant_suggest_task.";
+
 #[must_use]
 pub fn prompt(c: &Context<'_>) -> String {
     let mut out = String::from(RULES);
@@ -56,6 +65,16 @@ pub fn prompt(c: &Context<'_>) -> String {
     out.push_str(&format!("\n\nRodada: {trigger}."));
     if c.trigger == RoundTrigger::Owner {
         out.push_str(" O dono acabou de escrever: responda a última mensagem dele (kind=owner).");
+        out.push_str(OPEN_SESSION);
+        if !c.images.is_empty() {
+            out.push_str(&format!("\nAs imagens que ele anexou vão junto deste pedido: {}.", c.images.join(", ")));
+        }
+        if !c.unopened.is_empty() {
+            out.push_str(&format!(
+                "\nEstes anexos dele não foram abertos e você não vê o conteúdo; diga isso se ele perguntar: {}.",
+                c.unopened.join("; ")
+            ));
+        }
     }
     out.push_str(&format!("\nAgora: {} ({}, UTC{}).", c.now.format("%Y-%m-%d %H:%M"), c.now.timezone().name(), c.now.format("%:z")));
     match c.since {
