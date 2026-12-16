@@ -840,7 +840,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
   [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
 - **O catálogo de modelos não abre o Claude com o token de acesso vencido ou a menos de 10 min de vencer**
-  (`dictation/catalog.rs`, `claude_token_usable`): devolve a última lista da conta ou
+  (`dictation/catalog.rs`, com `claude_refresh::token_clear_for_helper`): devolve a última lista da conta ou
   `dictation_catalog_unavailable`. A lista do CLI do Claude fica em disco (`model-catalog.json`, ao lado de
   `cotas-cache.json`) e vale até mudar a versão do CLI, a conta ou o `settings.json`, sem prazo. Processo
   auxiliar que sobe só para perguntar algo não deve ser quem renova o token. Ver

@@ -3,6 +3,7 @@ use super::{context, process::Process};
 use crate::accounts::catalog::AccountService;
 use serde_json::{Value, json};
 mod disk;
+use disk::{durable_count, durable_rows};
 
 use std::{
     collections::BTreeMap,
@@ -10,9 +11,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-
-/// Folga maior que a do CLI para renovar ao subir: abaixo dela o catálogo não abre o Claude.
-const TOKEN_MARGIN_S: f64 = 600.0;
 
 #[derive(Clone)]
 struct Cached {
@@ -29,7 +27,7 @@ struct Cached {
 pub struct Models {
     cache: Mutex<BTreeMap<(String, PathBuf), Cached>>,
     gates: Mutex<BTreeMap<(String, PathBuf), Arc<tokio::sync::Mutex<()>>>>,
-    disk: Mutex<Option<PathBuf>>,
+    disk: std::sync::OnceLock<PathBuf>,
     #[cfg(test)]
     codex_endpoint: Option<String>,
 }
@@ -113,26 +111,6 @@ fn signature(home: &Path) -> Vec<Option<Vec<u8>>> {
         )
     })
     .collect()
-}
-
-/// O CLI renova o token vencido ao subir, e o catálogo encerra o processo logo depois da resposta:
-/// encerrado no meio da renovação, o token novo se perde e a conta desloga. Sem o arquivo (chaveiro
-/// do macOS, conta sem login) não há token a perder.
-fn claude_token_usable(home: &Path, now: f64) -> bool {
-    if cfg!(target_os = "macos") {
-        return true;
-    }
-    let Some(oauth) = std::fs::read(home.join(".credentials.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .map(|value| value["claudeAiOauth"].clone())
-    else {
-        return true;
-    };
-    oauth["accessToken"].as_str().is_some_and(|token| !token.is_empty())
-        && oauth["expiresAt"]
-            .as_f64()
-            .is_none_or(|ms| ms / 1000.0 - now > TOKEN_MARGIN_S)
 }
 
 fn disk_path(service: &AccountService) -> PathBuf {
@@ -233,13 +211,18 @@ pub fn codex_auth_override(
 impl Models {
     pub fn invalidate(&self, home: Option<&Path>) {
         let mut cache = self.cache.lock().unwrap();
+        let before = durable_count(&cache);
         if let Some(home) = home {
             let home = home.canonicalize().unwrap_or_else(|_| home.into());
             cache.retain(|(_, path), _| path != &home);
         } else {
             cache.clear();
         }
-        self.save(&cache);
+        if durable_count(&cache) != before {
+            let rows = durable_rows(&cache);
+            drop(cache);
+            self.write(rows);
+        }
     }
     pub async fn get(
         &self,
@@ -277,10 +260,10 @@ impl Models {
         let provider = context.provider.as_str();
         let key = (provider.to_owned(), context.home.clone());
         let durable = provider == "claude" && context.engine.is_none();
-        self.load(disk_path(service));
+        self.load(service);
         let mut sig = signature(&context.home);
         let account_signature = sig.clone();
-        if provider == "claude" && context.engine.is_none() {
+        if durable {
             sig.push(claude_cli_signature(service));
         }
         if let Some(engine) = &context.engine {
@@ -296,13 +279,8 @@ impl Models {
             gates.entry(key.clone()).or_default().clone()
         };
         let _gate = gate.lock().await;
-        let cached = self
-            .cache
-            .lock()
-            .unwrap()
-            .get(&key)
-            .filter(|row| row.signature == sig)
-            .cloned();
+        let stored = self.cache.lock().unwrap().get(&key).cloned();
+        let cached = stored.clone().filter(|row| row.signature == sig);
         if !fresh
             && let Some(row) = cached
                 .as_ref()
@@ -310,15 +288,15 @@ impl Models {
         {
             return Ok((row.models.clone(), row.raw.clone()));
         }
-        if durable && !claude_token_usable(&context.home, crate::state::monitor::wall_now()) {
-            // A última lista da conta vale mais que arriscar o login; sem nenhuma, o catálogo espera o token novo.
-            return self
-                .cache
-                .lock()
-                .unwrap()
-                .get(&key)
+        // O CLI renova o token vencido ao subir, e o catálogo o encerra logo depois da resposta: encerrado no meio
+        // da renovação, o token novo se perde e a conta desloga. A última lista da conta, mesmo de outra assinatura,
+        // vale mais que arriscar o login; sem nenhuma, o catálogo espera o token novo.
+        if durable
+            && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
+        {
+            return stored
                 .filter(|row| row.durable)
-                .map(|row| (row.models.clone(), row.raw.clone()))
+                .map(|row| (row.models, row.raw))
                 .ok_or("dictation_catalog_unavailable");
         }
         // Só a consulta real ocupa vaga; o cache continua respondendo com as vagas cheias.
@@ -431,7 +409,9 @@ impl Models {
             },
         );
         if durable {
-            self.save(&cache);
+            let rows = durable_rows(&cache);
+            drop(cache);
+            self.write(rows);
         }
         Ok((models, raw))
     }
@@ -1268,9 +1248,10 @@ mod token_tests {
         let context = claude_account(&service, root.path(), FAR_MS);
         saved(&service, &context, "gravado");
         let before = Models::default();
-        before.load(disk_path(&service));
+        before.load(&service);
         std::fs::remove_file(disk_path(&service)).unwrap();
-        before.invalidate(Some(&root.path().join("outra")));
+        let rows = durable_rows(&before.cache.lock().unwrap());
+        before.write(rows);
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
         assert_eq!(answer.unwrap().1, vec![json!({"value":"gravado"})]);
     }
