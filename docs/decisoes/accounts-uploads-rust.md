@@ -61,6 +61,27 @@ No Windows todo término do Hangar é à força (`TerminateJobObject`, `taskkill
 lá. Correção: `accounts/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
 harnesses.md). Corrida que fica: o Claude pega a trava entre a espera e o término (milissegundos).
 
+### Catálogo de modelos renovava o token e apagava o login (16/12/2026)
+
+Notebook Linux, Claude Code 2.1.348, conta padrão `~/.claude` sem sessão aberta. Às 06:22:06 o
+`.credentials.json` foi regravado com `accessToken`, `refreshToken` e `expiresAt` vazios e o
+`refreshTokenExpiresAt` ainda em 10/01/2027: recusa da renovação, não prazo. No mesmo segundo nasceu um
+`claude` com `entrypoint: sdk-cli` em `/tmp/.tmpUXkIFh` (`~/.claude/sessions/517087.json`), junto com a
+abertura do app (`GET /api/placement/facts`, `/api/worktrees`). É o `claude -p` do catálogo de modelos
+(`dictation/catalog.rs`, `list_models`), encerrado logo depois da resposta. Ele subia de novo a cada
+abertura do app depois de 10 min sem uso (cache só em memória): 15 vezes na conta padrão entre 15/12 14:22 e
+16/12 06:22, e 37 nas outras duas contas. As subidas de 22:47 e 00:23 rodaram antes da espera da trava
+(PR #1025, instalada às 05:16). Provável: uma delas foi encerrada no meio da renovação, e a de 06:22 já
+achou o token de renovação inválido (o arquivo anterior foi sobrescrito, sem prova direta).
+
+Correção: com uma lista da conta já guardada, o catálogo não abre o Claude com o token a menos de 10 min
+de vencer (folga maior que a do CLI para renovar ao subir); sem lista, abre como antes, porque transferência
+de sessão, resumo e ditado dependem dele. A lista fica em disco sem prazo. A proteção não vale no macOS (o login
+fica no chaveiro e o arquivo não diz o prazo) nem em conta com chave de API (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` ou `apiKeyHelper`) ou nuvem (`CLAUDE_CODE_USE_*`), que não depende do token. A lista guardada só serve à mesma conta
+(`accountUuid` de `.claude.json`), e as listas do Claude ficam fora do limite de 64 entradas do cache. A identidade de `.credentials.json` passa a ser só
+`claudeAiOauth` sem os tokens: o CLI regrava `mcpOAuth` no mesmo arquivo, e isso apagava o cache.
+
 ### Renovação do Claude só na margem do CLI (02/12/2026)
 
 Medido no binário do Claude Code 2.1.334: o CLI só renova o `accessToken` quando faltam 5 minutos
