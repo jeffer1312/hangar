@@ -48,11 +48,23 @@ const CODEX_CATALOG_KEYS: [&str; 10] = [
 
 const SIGNED_FILES: [&str; 5] = ["auth.json", "config.toml", "settings.json", ".credentials.json", ".claude.json"];
 
-/// A conta Claude logada (`accountUuid` de `.claude.json`) dentro de `signature`; `None` quando não se sabe.
-fn signed_account(sig: &[Option<Vec<u8>>]) -> Option<&[u8]> {
-    let slot = SIGNED_FILES.iter().position(|file| *file == ".claude.json")?;
-    let unknown = ring::digest::digest(&ring::digest::SHA256, b"null");
-    sig.get(slot)?.as_deref().filter(|digest| *digest != unknown.as_ref())
+/// Teto das listas do Claude guardadas sem prazo: a rota aceita qualquer pasta existente.
+const DURABLE_LIMIT: usize = 32;
+
+fn signed(sig: &[Option<Vec<u8>>], file: &str) -> Option<Option<Vec<u8>>> {
+    SIGNED_FILES.iter().position(|signed| *signed == file).and_then(|slot| sig.get(slot).cloned())
+}
+
+/// A lista guardada serve ao token perto de vencer só se vier da mesma conta conhecida e da mesma fonte
+/// (`settings.json` e as variáveis de backend, a última parte da assinatura do Claude); a versão do CLI pode mudar.
+fn same_source(saved: &[Option<Vec<u8>>], now: &[Option<Vec<u8>>]) -> bool {
+    let unknown = Some(ring::digest::digest(&ring::digest::SHA256, b"null").as_ref().to_vec());
+    let account = signed(now, ".claude.json").flatten();
+    account.is_some()
+        && account != unknown
+        && signed(saved, ".claude.json").flatten() == account
+        && signed(saved, "settings.json") == signed(now, "settings.json")
+        && saved.last() == now.last()
 }
 
 /// Identidade da conta, não o arquivo inteiro: a renovação de token reescreve `auth.json` e
@@ -313,7 +325,7 @@ impl Models {
             && !api_auth
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
             && let Some(row) = stored.filter(|row| {
-                row.durable && signed_account(&sig).is_some_and(|now| signed_account(&row.signature) == Some(now))
+                row.durable && same_source(&row.signature, &sig)
             })
         {
             tracing::info!(code = "model_catalog_kept_for_token", fresh, "catálogo de modelos: token perto de vencer, devolvida a última lista da conta");
@@ -408,11 +420,13 @@ impl Models {
             return Err("dictation_target_changed");
         }
         let mut cache = self.cache.lock().unwrap();
-        // As listas do Claude não entram no limite: a proteção do login de uma conta não pode depender de outras.
-        if cache.len() - durable_count(&cache) >= 64 {
+        // Listas do Claude e as demais têm tetos separados: a proteção do login de uma conta não depende de
+        // consultas de Codex ou de motor.
+        let full = if durable { durable_count(&cache) >= DURABLE_LIMIT } else { cache.len() - durable_count(&cache) >= 64 };
+        if full && !cache.contains_key(&key) {
             let oldest = cache
                 .iter()
-                .filter(|(_, value)| !value.durable)
+                .filter(|(_, value)| value.durable == durable)
                 .min_by_key(|(_, value)| value.at)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
@@ -1286,6 +1300,17 @@ mod token_tests {
         let context = claude_account(&service, root.path(), EXPIRED_MS);
         std::fs::write(context.home.join(".claude.json"), "{}").unwrap();
         saved(&service, &context, "anterior");
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[tokio::test]
+    async fn expired_token_does_not_serve_the_list_of_another_backend() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        saved(&service, &context, "anterior");
+        std::fs::write(context.home.join("settings.json"), json!({"env":{"ANTHROPIC_BASE_URL":"http://proxy"}}).to_string()).unwrap();
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
         assert_eq!(answer, Err("dictation_cli_missing"));
     }

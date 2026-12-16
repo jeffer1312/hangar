@@ -74,7 +74,9 @@ impl Models {
                 hangar_core::fs::atomic_write(path, &bytes)
             });
         if let Err(error) = written {
-            tracing::warn!(code = "model_catalog_write_failed", %error, "catálogo de modelos não gravado; a próxima subida do servidor consulta o CLI de novo");
+            // Sem a lista nova no disco, a velha não pode voltar no próximo reinício.
+            let removed = std::fs::remove_file(path);
+            tracing::warn!(code = "model_catalog_write_failed", %error, removed = removed.is_ok(), "catálogo de modelos não gravado; a próxima subida do servidor consulta o CLI de novo");
         }
     }
 }
