@@ -28,10 +28,12 @@ const cache = () => import('../features/attachments/mediaCache');
 // Documento citado na conversa (docx, planilha, zip, csv…): o card do nativo, com a ação que o
 // celular tem para o tipo. iOS entrega pela folha do sistema (que tem "Salvar em Arquivos"); Android
 // abre no app que lê o arquivo e tem o compartilhar ao lado, que também serve quando nenhum app abre.
-export const FileCard = memo(function FileCard({ uri, headers, name }: {
+export const FileCard = memo(function FileCard({ uri, headers, name, onMissing }: {
   uri: string;
   headers?: Record<string, string>;
   name: string;
+  /** O servidor respondeu 404 ao baixar. */
+  onMissing?: () => void;
 }) {
   const { theme } = useUnistyles();
   const [status, setStatus] = useState<Status>('idle');
@@ -61,8 +63,9 @@ export const FileCard = memo(function FileCard({ uri, headers, name }: {
       }
       setStatus(missing ? 'missing' : 'failed');
       haptic.error();
+      if (missing) onMissing?.();
     }
-  }, [uri, headers, name, dl]);
+  }, [uri, headers, name, dl, onMissing]);
 
   const ext = name.includes('.') ? name.split('.').pop()!.toUpperCase() : '';
   const pct = percentOf(dl.progress);

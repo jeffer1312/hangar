@@ -895,9 +895,31 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. Das rodadas
+  configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
+  sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
+  primeiro pedido da sessão é o texto da última mensagem do dono ainda não respondida, como ele escreveu, nunca um texto
+  do modelo: o modelo escolhe só título, pasta e agente (Claude ou Codex; o Pi, sem modo que pergunte, e o Antigravity, que
+  sem terminal não confirma que pergunta, ficam no cartão). A sessão nasce sempre num modo explícito que pede aprovação ao dono, nunca no padrão da conta: Claude em
+  `manual`, Codex sem terminal em `Ask for approval` (com terminal, ele recusa modo pedido). O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
+  recente desta máquina, e recusa a abertura depois de qualquer contato com integração na mesma rodada (`integrations_list`,
+  `integration_tools`, `integration_call` ou `assistant_propose_action`, marcado antes da descoberta, porque até o erro
+  dela é texto de terceiros): aí o pedido vira cartão que o dono inicia. Essa trava cobre só o que a rodada atual leu: texto
+  de integração de rodadas anteriores que está na conversa do pedido é risco aceito, porque o primeiro pedido da sessão é o
+  texto do próprio dono, a pasta tem de ser recente e a sessão pede aprovação. A resposta incerta da abertura mantém a reserva
+  da rodada. Aberta a sessão, o cartão se grava numa tarefa própria e mesmo com a rodada já parada
+  (`Assistant::write_committed`), e o que não se grava não vira erro, para o modelo não abrir outra. O anexo
+  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
+  dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
+  modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
+  volta e o modelo avisa o dono) e 5 MB cada, das mensagens do dono depois da última
+  que uma rodada dele terminada `done` tinha no pedido (`Round::last_owner_message`), lidas do banco e não da janela do
+  texto. Essa marca fica na tabela `marks`, fora das rodadas apagadas com o tempo. Das rodadas
   fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
   fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
+  Liga sozinho só com integração de login válido e ferramenta de leitura (`checked::assistant_reads`); a que ligou
+  sozinha e ficou sem nenhuma (nunca teve login, sem leitura, desligada) se desliga com aviso, sem marcar `configured`,
+  na troca de integração e a cada 15 min; a conferência que leu antes de uma troca de integração não grava o desligar.
+  Login OAuth vencido é incerteza: não desliga; a pronta cuja última chamada falhou se reconfere por uma descoberta.
   Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. [Medição](#assistente-proativo-15122026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate

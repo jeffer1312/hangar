@@ -1,5 +1,5 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
-import { apiFetchForServer } from './api';
+import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
@@ -10,10 +10,13 @@ export type AssistantCardBody =
   | { type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[] }
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
-export type AssistantCard = { id: string; state: AssistantCardState; error: string | null } & AssistantCardBody;
-/** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã. */
+/** `session`: a sessão que o cartão de tarefa abriu (Iniciar ou `assistant_open_session`); servidor antigo não manda. */
+export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
+/** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
+ * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
 export interface AssistantMessage {
   id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
+  attachments?: string[];
 }
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
@@ -65,14 +68,23 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
   const qs = query.toString();
   return apiFetchForServer<{ messages: AssistantMessage[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
 }
-/** Desligado: 409 `assistant_disabled`. */
-export const postAssistantMessage = (server: Server, text: string) => apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', { text }));
+/** Desligado: 409 `assistant_disabled`; anexo que não veio de `uploadAssistantFile`: 400 `assistant_attachment_unknown`.
+ * Sem anexo o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
+export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>
+  apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', attachments.length ? { text, attachments } : { text }));
+/** Sobe um anexo para a conversa do Assistente e devolve o nome publicado, que vai em `postAssistantMessage`.
+ * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Acima do teto do servidor: 413. */
+export const uploadAssistantFile = (server: Server, file: { name: string; type: string; size?: number }, body: RequestInit['body'], send?: typeof fetch) =>
+  postUpload<{ file: string }>(server, `${root}/uploads`, file, body, send);
+/** URL de um anexo do dono; o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. `width` pede miniatura. */
+export const assistantUploadUrlNative = (server: Server, file: string, width?: number): string => uploadUrlNativeAt(root, file, server, width);
 /** Cartão que não está aberto: 409 `assistant_card_not_open`, a tela trata como já feito. */
 export const hideAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
 export const approveAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), { method: 'POST' });
-/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. */
-export const startAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), { method: 'POST' });
+/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta. */
+export const startAssistantCard = (server: Server, id: string, session?: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), session ? json('POST', { session }) : { method: 'POST' });
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
@@ -81,6 +93,24 @@ export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForSe
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Desligado: 409 `assistant_disabled`. */
 export const runAssistant = (server: Server) => apiFetchForServer<void>(server, `${root}/run`, { method: 'POST' });
+
+/** O servidor recusa mensagem com mais anexos que isso (`hangar_api::assistant::MAX_ATTACHMENTS`). */
+export const MAX_ATTACHMENTS = 10;
+
+/** A rodada lê pelo app: conectado e com ferramenta de leitura. */
+export const readsApp = (app: AssistantIntegration) => app.status === 'connected' && app.readable;
+
+const FEATURED_LOGOS: readonly AssistantIntegrationLogo[] = ['gmail', 'googlecalendar', 'slack'];
+/** Gmail, Google Agenda e Slack, nesta ordem e um de cada: com duas contas do mesmo app aparece uma só, a que a rodada
+ * lê, senão a conectada, senão a primeira. */
+export function featuredApps(apps: readonly AssistantIntegration[]): AssistantIntegration[] {
+  const rank = (app: AssistantIntegration) => (readsApp(app) ? 2 : app.status === 'connected' ? 1 : 0);
+  return FEATURED_LOGOS.flatMap((logo) => {
+    let best: AssistantIntegration | undefined;
+    for (const app of apps) if (app.logo === logo && (!best || rank(app) > rank(best))) best = app;
+    return best ? [best] : [];
+  });
+}
 
 /** Ligado e no Beta (`Settings::active`): só assim ele roda, aparece e tem próxima rodada. */
 export const assistantActive = (settings: Pick<AssistantSettings, 'enabled' | 'beta'>) => settings.enabled && settings.beta === true;

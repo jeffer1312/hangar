@@ -12,7 +12,8 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { withAlpha } from '../config/colors';
 import { Notice } from '../machines/parts';
-import { AppLogo } from './AssistantApps';
+import { featuredApps, readsApp, type AssistantIntegration } from '@hangar/core';
+import { AppLogo, AppRow } from './AssistantApps';
 import { ASSISTANT_GLOW, AssistantMark } from './AssistantMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -34,10 +35,12 @@ const enterFrom = (delay: number): EntryExitAnimationFunction => () => {
 
 /**
  * Abertura do Assistente em quatro telas, por cima do app: o que ele faz, de onde lê, como aprovar e o
- * pronto. A terceira liga o Assistente (`onTurnOn`) quando ele ainda está desligado.
+ * pronto. A segunda mostra os apps com o estado real (`apps` nulo: ainda sem o estado); conectar fecha a
+ * abertura e leva às integrações. A terceira liga o Assistente (`onTurnOn`) quando ele ainda está desligado.
  */
-export function AssistantIntro({ enabled, onTurnOn, onClose }: {
-  enabled: boolean; onTurnOn: () => Promise<void>; onClose: (turnedOn: boolean) => void;
+export function AssistantIntro({ enabled, apps, onTurnOn, onConnect, onClose }: {
+  enabled: boolean; apps: AssistantIntegration[] | null; onTurnOn: () => Promise<void>; onConnect: () => void;
+  onClose: (turnedOn: boolean) => void;
 }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
@@ -46,6 +49,7 @@ export function AssistantIntro({ enabled, onTurnOn, onClose }: {
   const [error, setError] = useState('');
   const [turnedOn, setTurnedOn] = useState(false);
   const close = () => { markIntroSeen(); onClose(turnedOn); };
+  const connect = () => { close(); onConnect(); };
   const next = async () => {
     if (step < 2) { haptic.selection(); setStep(step + 1); return; }
     if (step === 3) { close(); return; }
@@ -74,7 +78,7 @@ export function AssistantIntro({ enabled, onTurnOn, onClose }: {
             {step === 3 ? <DoneArt still={reduced} /> : null}
             <Text style={styles.title} accessibilityRole="header">{title}</Text>
             <Text style={styles.body}>{body}</Text>
-            {step === 0 ? <RadarArt still={reduced} /> : step === 1 ? <OrbitArt still={reduced} /> : step === 2 ? <CardArt still={reduced} /> : null}
+            {step === 0 ? <RadarArt still={reduced} /> : step === 1 ? <OrbitArt still={reduced} apps={apps} onConnect={connect} /> : step === 2 ? <CardArt still={reduced} /> : null}
           </View>
           {error ? <Notice text={error} error /> : null}
           <Pressable onPress={() => void next()} disabled={busy} accessibilityRole="button" accessibilityState={{ busy, disabled: busy }}
@@ -117,7 +121,7 @@ function Ping({ delay }: { delay: number }) {
 
 const ORBIT = 168;
 const LOGO = 40;
-function OrbitArt({ still }: { still: boolean }) {
+function OrbitArt({ still, apps, onConnect }: { still: boolean; apps: AssistantIntegration[] | null; onConnect: () => void }) {
   const { theme } = useUnistyles();
   const turn = useSharedValue(0);
   useEffect(() => {
@@ -130,13 +134,9 @@ function OrbitArt({ still }: { still: boolean }) {
   const r = (ORBIT - LOGO) / 2;
   const at = (deg: number) => ({ left: r + r * Math.cos((deg * Math.PI) / 180), top: r + r * Math.sin((deg * Math.PI) / 180) });
   const logos = [['slack', -90], ['gmail', 150], ['googlecalendar', 30]] as const;
-  const steps = [m.assistant_intro_2_a(), m.assistant_intro_2_b(), m.assistant_intro_2_c()];
-  const [done, setDone] = useState(still ? steps.length : 0);
-  useEffect(() => {
-    if (still) return;
-    const timers = steps.map((_, k) => setTimeout(() => setDone(k + 1), 600 + k * 700));
-    return () => timers.forEach(clearTimeout);
-  }, [still]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Só os apps de destaque nas linhas; a leitura conta todos, inclusive o personalizado sem logo, que fica fora delas.
+  const featured = apps ? featuredApps(apps) : null;
+  const reading = apps?.some(readsApp) ?? false;
   return <>
     <View style={styles.art}>
       <Animated.View style={[{ position: 'absolute', width: ORBIT, height: ORBIT }, orbit]}>
@@ -144,12 +144,15 @@ function OrbitArt({ still }: { still: boolean }) {
       </Animated.View>
       <AssistantMark size={56} color={theme.tokens.text.primary} running />
     </View>
-    <View style={styles.steps}>
-      {steps.map((text, k) => <View key={text} style={[styles.stepRow, { opacity: k < done ? 1 : k === done ? 0.7 : 0.35 }]}>
-        {k < done ? <Icon name="Check" size={14} color={theme.tokens.status.success} />
-          : <ActivityIndicator size="small" color={ASSISTANT_GLOW} style={styles.spinner} />}
-        <Text style={styles.stepText}>{text}</Text>
-      </View>)}
+    <View style={styles.apps}>
+      {featured === null ? <View style={styles.stepRow}>
+        <ActivityIndicator size="small" color={ASSISTANT_GLOW} style={styles.spinner} />
+        <Text style={styles.stepText}>{m.assistant_intro_2_loading()}</Text>
+      </View>
+      : featured.map((app, k) => <Animated.View key={app.id} entering={still ? undefined : enterFrom(200 + k * 150)}>
+        <AppRow app={app} onConnect={onConnect} tick />
+      </Animated.View>)}
+      {featured !== null && !reading ? <Text style={styles.hint}>{m.assistant_intro_2_none()}</Text> : null}
     </View>
   </>;
 }
@@ -216,10 +219,11 @@ const styles = StyleSheet.create((theme) => ({
   chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.full, borderWidth: 1,
     borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme), paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   chipText: { fontSize: theme.base.text.xs, color: theme.tokens.text.primary, flexShrink: 1 },
-  steps: { alignSelf: 'center', gap: theme.base.space[2] },
-  stepRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  apps: { alignSelf: 'stretch', gap: theme.base.space[1] },
+  stepRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   spinner: { width: 14, height: 14 },
   stepText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  hint: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary, textAlign: 'center', marginTop: theme.base.space[1] },
   demoCard: { width: '90%', maxWidth: 300, borderWidth: 1, borderRadius: theme.base.radius.lg, padding: theme.base.space[3], gap: theme.base.space[1],
     backgroundColor: superficie(theme) },
   demoTag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },

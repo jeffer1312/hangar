@@ -66,8 +66,9 @@ const HEADERS_SECONDS: u64 = UPLOAD_SECONDS;
 pub const REOPEN_SECONDS: u64 = 720;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-/// `Memory` é o anexo ainda no compositor (nome, bytes): não passa pela rede.
-pub enum Source { Upload(String), Cited(String), Workspace(String), Transcript(String, usize), Remote(String), Memory(String, Shared) }
+/// `Memory` é o anexo ainda no compositor (nome, bytes): não passa pela rede. `Assistant` é o anexo do dono no cofre do
+/// Assistente, fora de qualquer sessão (`/api/assistant/uploads`).
+pub enum Source { Upload(String), Cited(String), Workspace(String), Transcript(String, usize), Remote(String), Memory(String, Shared), Assistant(String) }
 
 /// Bytes de um anexo na chave do cache do visor: iguais pelo endereço, não pelo conteúdo. Comparar e fazer hash de uma
 /// imagem inteira a cada abertura custava milissegundos, e o `Debug` imprimia os bytes no rastro.
@@ -684,15 +685,7 @@ impl Api {
         struct Reply { #[serde(flatten)] uploaded: Uploaded, #[serde(default)] media_id: Option<String> }
         let mut url = self.endpoint(Some(name), Some("upload"));
         if crate::audio::is_video(filename) { url.query_pairs_mut().append_pair("media", "later"); }
-        let total = bytes.len() as u64;
-        let r = self.client.post(url)
-            .header(header::CONTENT_TYPE, mime)
-            .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
-            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
-            .header(header::CONTENT_LENGTH, total)
-            .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
-            .send_by(self).await.map_err(|_| Failure::transport(true))?;
-        let reply: Reply = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
+        let reply: Reply = self.post_upload(url, filename, mime, bytes, report).await?;
         let mut uploaded = reply.uploaded;
         if let Some(id) = reply.media_id.filter(|id| !id.is_empty()) {
             match self.upload_media(name, &id).await {
@@ -739,6 +732,31 @@ impl Api {
                 }
             }
         }
+    }
+
+    /// Anexo do compositor do Assistente no cofre dele: o servidor devolve só o nome guardado (`{"file"}`), que vai em
+    /// `path` e depois na lista de anexos da mensagem. Queda depois de mandar é incerteza, como no anexo da sessão.
+    pub async fn assistant_upload(&self, filename: &str, bytes: Vec<u8>, report: impl FnMut(u64, u64) + Send + 'static) -> Result<Uploaded, Failure> {
+        #[derive(serde::Deserialize)]
+        struct Reply { file: String }
+        let url = self.server_target(&Method::POST, &["assistant", "uploads"], &[]).await;
+        let reply: Reply = self.post_upload(url, filename, crate::composer::mime_for(filename), bytes, report).await?;
+        Ok(Uploaded { path: reply.file, ..Uploaded::default() })
+    }
+
+    /// O corpo cru de um anexo para `url`, com o progresso, e a resposta lida em `T`. Queda depois de mandar é incerteza:
+    /// o arquivo pode ter sido salvo.
+    async fn post_upload<T: serde::de::DeserializeOwned>(&self, url: Url, filename: &str, mime: &str, bytes: Vec<u8>,
+        report: impl FnMut(u64, u64) + Send + 'static) -> Result<T, Failure> {
+        let total = bytes.len() as u64;
+        let r = self.client.post(url)
+            .header(header::CONTENT_TYPE, mime)
+            .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
+            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
+            .header(header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
+            .send_by(self).await.map_err(|_| Failure::transport(true))?;
+        self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     /// Áudio do ditado nos anexos (`?audio_only=1`): o backend não trata como vídeo (quadros e transcrição de fala).
@@ -914,6 +932,10 @@ impl Api {
                 if let Some(w) = &width { url.query_pairs_mut().append_pair("w", w); }
             }
             Source::Transcript(id, index) => { url.path_segments_mut().expect("validated HTTP base").extend(["transcript-image", id, &index.to_string()]); }
+            Source::Assistant(file) => {
+                url = self.server_url(&["assistant", "uploads", file], &[]);
+                if let Some(w) = &width { url.query_pairs_mut().append_pair("w", w); }
+            }
             Source::Remote(address) => {
                 url = Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https")).ok_or_else(|| Failure::local("invalid_url"))?;
                 remote = true;
@@ -946,6 +968,7 @@ impl Api {
                 url.query_pairs_mut().append_pair("path", path);
                 if matches!(source, Source::Workspace(_)) { url.query_pairs_mut().append_pair("root", "1"); }
             }
+            Source::Assistant(file) => url = self.server_url(&["assistant", "uploads", file], &[]),
             Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) => return None,
         }
         let token = self.socket_token(&url, &self.token)?;
@@ -1694,6 +1717,9 @@ mod tests {
         assert_eq!(url, "http://stream-test.invalid:8765/api/sessions/s/file?path=%2Ftmp%2Fv.mov");
         assert!(!url.contains("fixture-owner"));
         assert!(api.media_url("s", &Source::Transcript("x".into(), 0)).is_none());
+        // O anexo do Assistente é da máquina, não de uma sessão: a rota dele ignora o nome passado.
+        let (url, _) = api.media_url("assistant", &Source::Assistant("1-ab.mp4".into())).unwrap();
+        assert_eq!(url, "http://stream-test.invalid:8765/api/assistant/uploads/1-ab.mp4");
     }
 
     #[test]

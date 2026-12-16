@@ -99,6 +99,9 @@ pub const ASSISTANT_BREATHE: Duration = Duration::from_millis(3200);
 pub const ASSISTANT_SWEEP_OUTER: Duration = Duration::from_millis(2400);
 pub const ASSISTANT_SWEEP_INNER: Duration = Duration::from_millis(1800);
 pub const ASSISTANT_RING: Duration = Duration::from_millis(1400);
+/// A marca do Assistente trocando entre parada e radar: o anel entra (ou sai) e os arcos aceleram a partir da marca
+/// parada (ou voltam ao descanso dela).
+pub const ASSISTANT_MODE: Spec = Spec::new(400, EASE);
 /// Cartão novo: o pulso circular que sai da marca uma vez.
 pub const ASSISTANT_PING: Spec = Spec::new(900, EASE_OUT);
 /// O número do botão do Assistente com cartão novo: duas batidas.

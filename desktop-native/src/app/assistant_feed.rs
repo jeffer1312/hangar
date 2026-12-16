@@ -95,7 +95,7 @@ pub(super) fn money(value: f64) -> String {
 
 /// "lendo Slack e Gmail…": as integrações ligadas que a rodada consegue ler.
 pub(super) fn reading_line(integrations: &[Integration]) -> String {
-    let names: Vec<&str> = integrations.iter().filter(|i| i.status == IntegrationState::Connected && i.readable).map(|i| i.name.as_str()).collect();
+    let names: Vec<&str> = integrations.iter().filter(|i| reads(i)).map(|i| i.name.as_str()).collect();
     match names.split_last() {
         None => tr("assistant_reading_any"),
         Some((one, [])) => tr("assistant_reading").replace("{integracoes}", one),
@@ -103,12 +103,54 @@ pub(super) fn reading_line(integrations: &[Integration]) -> String {
     }
 }
 
-/// Os apps do catálogo do Assistente, na ordem do cartão; o cartão some quando todos estão conectados.
+/// A ordem dos apps do catálogo: Gmail, Google Agenda, Slack.
+fn app_order(logo: Option<IntegrationLogo>) -> u8 {
+    match logo { Some(IntegrationLogo::Gmail) => 0, Some(IntegrationLogo::GoogleCalendar) => 1, _ => 2 }
+}
+
+/// Os apps do catálogo do Assistente, um de cada, na ordem do cartão; o cartão some quando todos estão conectados.
 pub(super) fn missing_apps(integrations: &[Integration]) -> Option<Vec<&Integration>> {
-    let order = |logo: Option<IntegrationLogo>| match logo { Some(IntegrationLogo::Gmail) => 0, Some(IntegrationLogo::GoogleCalendar) => 1, _ => 2 };
-    let mut apps: Vec<&Integration> = integrations.iter().filter(|i| i.logo.is_some()).collect();
-    apps.sort_by_key(|i| order(i.logo));
+    let apps = featured_apps(integrations);
     apps.iter().any(|i| i.status != IntegrationState::Connected).then_some(apps)
+}
+
+/// A integração que a rodada consegue ler: conectada, com login válido, e com ferramenta de leitura.
+pub(super) fn reads(integration: &Integration) -> bool { integration.status == IntegrationState::Connected && integration.readable }
+
+/// Um de cada app do catálogo, na ordem do cartão; com duas contas do mesmo app fica a que a rodada lê, senão a
+/// conectada, senão a primeira (a mesma regra do `featuredApps` do core).
+pub(super) fn featured_apps(integrations: &[Integration]) -> Vec<&Integration> {
+    let rank = |app: &Integration| if reads(app) { 2 } else if app.status == IntegrationState::Connected { 1 } else { 0 };
+    let mut apps: Vec<&Integration> = Vec::new();
+    for app in integrations.iter().filter(|i| i.logo.is_some()) {
+        match apps.iter_mut().find(|kept| kept.logo == app.logo) {
+            Some(kept) => if rank(app) > rank(kept) { *kept = app; },
+            None => apps.push(app),
+        }
+    }
+    apps.sort_by_key(|i| app_order(i.logo));
+    apps
+}
+
+/// O que o Assistente lê em cada app do catálogo.
+pub(super) fn app_reads(logo: IntegrationLogo) -> String {
+    match logo {
+        IntegrationLogo::Gmail => tr("assistant_app_gmail"),
+        IntegrationLogo::GoogleCalendar => tr("assistant_app_googlecalendar"),
+        IntegrationLogo::Slack => tr("assistant_app_slack"),
+    }
+}
+
+/// O que falta num app do catálogo, com a ação dele: o login vencido ou o Conectar. Conectado é `None`: cada tela mostra
+/// o seu estado.
+pub(super) fn app_state_chip(app: &Integration, id: SharedString, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
+    match app.status {
+        IntegrationState::Connected => None,
+        IntegrationState::AuthRequired => Some(div().id(id).px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::warning_text())
+            .bg(theme::warning().opacity(0.12)).cursor_pointer().hover(|s| s.bg(theme::warning().opacity(0.2)))
+            .child(tr("assistant_app_login")).on_click(open).into_any_element()),
+        _ => Some(Button::new(id).xsmall().primary().rounded(px(10.)).label(tr("assistant_app_connect")).on_click(open).into_any_element()),
+    }
 }
 
 /// O logo colorido (`assets/integrations-color`); os de `assets/integrations` são de uma cor só.
@@ -199,21 +241,11 @@ impl Hangar {
         let apps = missing_apps(&status.integrations)?;
         let tiles = apps.into_iter().map(|app| {
             let logo = app.logo.unwrap_or(IntegrationLogo::Slack);
-            let reads = match logo {
-                IntegrationLogo::Gmail => tr("assistant_app_gmail"),
-                IntegrationLogo::GoogleCalendar => tr("assistant_app_googlecalendar"),
-                IntegrationLogo::Slack => tr("assistant_app_slack"),
-            };
+            let reads = app_reads(logo);
             let id = SharedString::from(format!("assistant-app-{}", app.id));
             let open = cx.listener(|this, _, window, cx| this.open_settings(super::super::settings::Page::Integrations, window, cx));
-            let state = match app.status {
-                IntegrationState::Connected => div().px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::success_text())
-                    .bg(theme::success().opacity(0.12)).child(format!("● {}", tr("assistant_app_connected"))).into_any_element(),
-                IntegrationState::AuthRequired => div().id(id).px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::warning_text())
-                    .bg(theme::warning().opacity(0.12)).cursor_pointer().hover(|s| s.bg(theme::warning().opacity(0.2)))
-                    .child(tr("assistant_app_login")).on_click(open).into_any_element(),
-                _ => Button::new(id).xsmall().primary().rounded(px(10.)).label(tr("assistant_app_connect")).on_click(open).into_any_element(),
-            };
+            let state = app_state_chip(app, id, open).unwrap_or_else(|| div().px(px(8.)).py(px(2.)).rounded_full().text_xs()
+                .text_color(theme::success_text()).bg(theme::success().opacity(0.12)).child(format!("● {}", tr("assistant_app_connected"))).into_any_element());
             div().flex_1().min_w(px(170.)).flex().flex_col().items_start().gap(px(6.)).p(px(10.)).rounded(px(10.)).bg(theme::inset())
                 .child(div().size(px(34.)).flex().items_center().justify_center().rounded(px(9.)).bg(theme::elevated()).border_1().border_color(theme::border())
                     .child(img(logo_image(logo)).size(px(20.)).object_fit(ObjectFit::Contain)))
@@ -248,7 +280,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, cited_ids, money, split_cited};
+    use super::{Block, cited_ids, featured_apps, missing_apps, money, split_cited};
+    use hangar_api::assistant::{Integration, IntegrationLogo, IntegrationState};
 
     fn cited(card: &str, title: &str, why: &[&str]) -> Block {
         Block::Cited { card: card.into(), title: title.into(), why: why.iter().map(|s| (*s).to_owned()).collect() }
@@ -287,5 +320,28 @@ mod tests {
         assert_eq!(money(0.5), "0,50");
         crate::i18n::english_in_this_thread(true);
         assert_eq!(money(0.5), "0.50");
+    }
+
+    fn app(id: &str, logo: IntegrationLogo, status: IntegrationState, readable: bool) -> Integration {
+        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable }
+    }
+
+    #[test]
+    fn two_accounts_of_one_app_show_once_preferring_the_one_the_round_reads() {
+        use IntegrationState::{Connected, NotConnected};
+        let list = [
+            app("slack", IntegrationLogo::Slack, NotConnected, false),
+            app("gmail-a", IntegrationLogo::Gmail, NotConnected, false),
+            app("gmail-b", IntegrationLogo::Gmail, Connected, false),
+            app("gmail-c", IntegrationLogo::Gmail, Connected, true),
+            app("agenda-a", IntegrationLogo::GoogleCalendar, NotConnected, false),
+            app("agenda-b", IntegrationLogo::GoogleCalendar, Connected, false),
+        ];
+        let ids = |apps: Vec<&Integration>| apps.into_iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(featured_apps(&list)), ["gmail-c", "agenda-b", "slack"]);
+        assert_eq!(missing_apps(&list).map(ids), Some(vec!["gmail-c".to_owned(), "agenda-b".to_owned(), "slack".to_owned()]));
+        // A conta desconectada a mais não segura o cartão quando cada app já tem uma conectada.
+        let connected = [app("gmail-a", IntegrationLogo::Gmail, NotConnected, false), app("gmail-b", IntegrationLogo::Gmail, Connected, true)];
+        assert!(missing_apps(&connected).is_none());
     }
 }

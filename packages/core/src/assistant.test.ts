@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { assistantBetaMachine, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner, putAssistantBeta, splitCardLinks, type AssistantStatus } from './assistant';
+import {
+  assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, parseAssistantTimes, pickOwner,
+  postAssistantMessage, putAssistantBeta, readsApp, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
+  type AssistantStatus,
+} from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
@@ -107,4 +111,63 @@ it('link no meio da frase mantém o texto antes dele', () => {
     { kind: 'markdown', text: 'Ela confirmou a demo.' },
     { kind: 'card', id: 'k3', title: 'Mandar o link', bullet: false },
   ]);
+});
+
+it('mensagem sem anexo manda só o texto; com anexo, a lista vai junto', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await postAssistantMessage(server('a'), 'oi');
+  await postAssistantMessage(server('a'), 'olha isso', ['1765-ab12cd.png']);
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(bodies).toEqual([{ text: 'oi' }, { text: 'olha isso', attachments: ['1765-ab12cd.png'] }]);
+  expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/messages');
+});
+
+it('anexo sobe cru em POST /api/assistant/uploads com o nome no X-Filename', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"file":"1765-ab12cd.png"}', { status: 200 }));
+  const blob = new Blob(['png'], { type: 'image/png' });
+  const answer = await uploadAssistantFile(server('a'), { name: 'print de tela.png', type: 'image/png', size: 3 }, blob);
+  const [url, init] = fetch.mock.calls[0];
+  expect(new URL(String(url)).pathname).toBe('/api/assistant/uploads');
+  expect(init?.method).toBe('POST');
+  const headers = new Headers(init?.headers);
+  expect(headers.get('X-Filename')).toBe('print%20de%20tela.png');
+  expect(headers.get('Content-Type')).toBe('image/png');
+  expect(init?.body).toBe(blob);
+  expect(answer.file).toBe('1765-ab12cd.png');
+});
+
+it('URL nativa do anexo: sem token, com a miniatura pedida', () => {
+  expect(assistantUploadUrlNative(server('a'), 'x y.png')).toBe('https://a.test/api/assistant/uploads/x%20y.png');
+  expect(assistantUploadUrlNative(server('a'), 'x.png', 160)).toBe('https://a.test/api/assistant/uploads/x.png?w=160');
+});
+
+const app = (id: string, logo: AssistantIntegration['logo'], status: AssistantIntegration['status'], readable = false): AssistantIntegration =>
+  ({ id, name: id, logo, status, readable });
+
+it('apps de destaque: Gmail, Agenda e Slack nessa ordem, um de cada, sem os outros', () => {
+  const apps = [
+    app('slack', 'slack', 'connected', true),
+    app('gmail-pessoal', 'gmail', 'auth_required'),
+    app('linear', null, 'connected', true),
+    app('gmail-trabalho', 'gmail', 'connected', true),
+    app('google-calendar', 'googlecalendar', 'not_connected'),
+    app('gmail-velho', 'gmail', 'connected'),
+  ];
+  expect(featuredApps(apps).map((a) => a.id)).toEqual(['gmail-trabalho', 'google-calendar', 'slack']);
+  expect(featuredApps([app('slack', 'slack', 'error')]).map((a) => a.id)).toEqual(['slack']);
+});
+
+it('a rodada lê só o app conectado com leitura', () => {
+  expect(readsApp(app('a', 'gmail', 'connected', true))).toBe(true);
+  expect(readsApp(app('b', 'gmail', 'connected', false))).toBe(false);
+  expect(readsApp(app('c', 'gmail', 'auth_required', true))).toBe(false);
+});
+
+it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await startAssistantCard(server('a'), 'c1', 'revisar-pr');
+  await startAssistantCard(server('a'), 'c2');
+  expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/cards/c1/start');
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ session: 'revisar-pr' });
+  expect(fetch.mock.calls[1][1]?.body).toBeUndefined();
 });

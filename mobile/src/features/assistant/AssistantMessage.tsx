@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
@@ -7,9 +7,15 @@ import Animated, {
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage, type AssistantMessagePiece as MessagePiece, type AssistantRound } from '@hangar/core';
+import {
+  assistantUploadUrlNative, fileAuthHeader, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage,
+  type AssistantMessagePiece as MessagePiece, type AssistantRound,
+} from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
+import { AttachmentGallery, splitUploaded, uploadedMedia } from '../../chat/AttachmentGallery';
+import { useRouteBase } from '../../net/routeBase';
+import { useServers } from '../../stores/servers';
 import { BubbleActions } from '../../chat/BubbleActions';
 import { openTextLink } from '../../chat/openTextLink';
 import { superficie } from '../../theme/superficie';
@@ -25,6 +31,8 @@ export interface CardHandlers {
   onHide: (card: AssistantCard) => void;
   onApprove: (card: AssistantCard) => void;
   onStart: (card: AssistantCard) => void;
+  /** Abre a sessão que o cartão de tarefa abriu (`card.session`). */
+  onOpenSession: (card: AssistantCard) => void;
 }
 type Markdown = ReturnType<typeof mkMarkdownStyle>;
 type Theme = ReturnType<typeof useUnistyles>['theme'];
@@ -62,7 +70,9 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
       {roundOpen ? <RoundCalls round={round} /> : null}
     </View>;
   }
-  if (message.kind === 'owner') return <UserBubble text={message.text} serverId={serverId} ts={ts} />;
+  if (message.kind === 'owner') return message.attachments?.length
+    ? <OwnerMessage text={message.text} files={message.attachments} serverId={serverId} ts={ts} />
+    : <UserBubble text={message.text} serverId={serverId} ts={ts} />;
   const card = message.card && !cardCited ? message.card : null;
   const text = message.text
     ? message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} />
@@ -78,6 +88,47 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
     {card && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
   </View>;
 });
+
+// O anexo que o cofre apagou não volta (o nome é único): o 404 vale enquanto o app vive, sem perguntar de novo.
+const expiredUploads = new Set<string>();
+const probedUploads = new Set<string>();
+
+/** Mensagem do dono com anexos: o texto na bolha de sempre e, embaixo, miniaturas que abrem no visor e cartões de arquivo,
+ * como na conversa da sessão. Os anexos vêm do cofre do Assistente, não de uma sessão; o que ele já apagou vira um aviso. */
+function OwnerMessage({ text, files, serverId, ts }: { text: string; files: readonly string[]; serverId: string; ts: number }) {
+  const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
+  // Recalcula as URLs quando a rota do servidor muda (rede local ↔ Tailscale).
+  useRouteBase(server);
+  const headers = useMemo(() => (server ? fileAuthHeader(server) : undefined), [server]);
+  const [, setExpiredCount] = useState(0);
+  const markExpired = useCallback((f: string) => {
+    expiredUploads.add(`${serverId}/${f}`);
+    setExpiredCount((n) => n + 1);
+  }, [serverId]);
+  // A miniatura que falhou só é anexo expirado com um 404 do original: queda de rede continua falha comum, e a próxima
+  // falha pergunta de novo.
+  const probe = useCallback((f: string) => {
+    const key = `${serverId}/${f}`;
+    if (!server || probedUploads.has(key)) return;
+    probedUploads.add(key);
+    fetch(assistantUploadUrlNative(server, f), { method: 'HEAD', headers })
+      .then((r) => { if (r.status === 404) markExpired(f); else if (!r.ok) probedUploads.delete(key); })
+      .catch(() => { probedUploads.delete(key); });
+  }, [server, serverId, headers, markExpired]);
+  const expired = files.filter((f) => expiredUploads.has(`${serverId}/${f}`));
+  const { videos, images, others } = splitUploaded(files.filter((f) => !expired.includes(f)));
+  const url = (f: string, width?: number) => assistantUploadUrlNative(server!, f, width);
+  return <View style={styles.owner}>
+    {text ? <UserBubble text={text} serverId={serverId} ts={ts} /> : null}
+    {server ? <AttachmentGallery media={uploadedMedia(videos, images, url, headers)} files={others} url={url} headers={headers}
+      thumbsStyle={styles.ownerThumbs} filesStyle={styles.ownerFiles} onMediaFailed={probe} onFileMissing={markExpired} /> : null}
+    {expired.length ? <View style={styles.expiredRow}>
+      {expired.map((f) => <View key={f} style={styles.expired} accessible accessibilityLabel={m.assistant_attachment_expired_label({ name: f })}>
+        <Text style={styles.expiredText} numberOfLines={1}>{m.assistant_attachment_expired()}</Text>
+      </View>)}
+    </View> : null}
+  </View>;
+}
 
 /** Mensagem com `summary: true`: o resumo da manhã, com o desenho no canto e a saudação em destaque. */
 function SummaryCard({ text, cards, handlers, ts, serverId }: {
@@ -148,6 +199,12 @@ function ActionPill({ card, busy, handlers, approve = handlers.onApprove, approv
     onPress={() => (task ? handlers.onStart(card) : approve(card))} />;
 }
 
+/** Tarefa que já virou sessão nesta máquina: o cartão leva até ela. */
+const opensSession = (card: AssistantCard) => card.type === 'task' && card.state === 'started' && !!card.session;
+function OpenSessionPill({ card, handlers }: { card: AssistantCard; handlers: CardHandlers }) {
+  return <Pill label={m.assistant_open_session()} icon="SquareTerminal" onPress={() => handlers.onOpenSession(card)} />;
+}
+
 /** O cartão citado na mensagem: o título abre o cartão inteiro; a ação fica sempre à vista. */
 function CardLink({ title, bullet, card, handlers }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers }) {
   const { theme } = useUnistyles();
@@ -171,6 +228,7 @@ function CardLink({ title, bullet, card, handlers }: { title: string; bullet: bo
         <Text style={[styles.linkText, { color: card ? theme.tokens.accent.base : theme.tokens.text.primary }]}>{title}</Text>
       </Pressable>
       {card?.state === 'open' ? <ActionPill card={card} busy={busy} handlers={handlers} approve={approve} approveLabel={m.assistant_link_approve()} />
+        : card && opensSession(card) ? <OpenSessionPill card={card} handlers={handlers} />
         : card && status ? <Text style={[styles.linkState, { color: stateColor(card, theme, c.muted) }]}
           accessibilityLiveRegion="polite" numberOfLines={2}>{status}</Text> : null}
     </View>
@@ -199,6 +257,7 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
       <ActionPill card={card} busy={busy} handlers={handlers} />
     </View> : status ? <Text selectable accessibilityLiveRegion="polite"
       style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
+    {opensSession(card) ? <View style={styles.cardActions}><OpenSessionPill card={card} handlers={handlers} /></View> : null}
   </View>;
 }
 
@@ -232,6 +291,15 @@ function Dot({ index, still }: { index: number; still: boolean }) {
 
 const styles = StyleSheet.create((theme) => ({
   item: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.base.space[1] },
+  // A coluna da bolha do dono, à direita, com as miniaturas e os arquivos embaixo do texto.
+  owner: { alignSelf: 'stretch', alignItems: 'flex-end', gap: theme.base.space[2] },
+  ownerThumbs: { maxWidth: '82%', justifyContent: 'flex-end' },
+  // O cartão de arquivo estica até a largura do pai: com largura fixa ele não vaza pela esquerda.
+  ownerFiles: { width: '82%', gap: theme.base.space[2] },
+  expiredRow: { maxWidth: '82%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.base.space[1] },
+  expired: { borderWidth: 1, borderStyle: 'dashed', borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.full,
+    paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
+  expiredText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   rich: { alignSelf: 'stretch', gap: theme.base.space[1] },
   pieces: { gap: theme.base.space[1.5] },
   system: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2] },

@@ -18,7 +18,7 @@ use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::switch::Switch;
-use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, Message, MessageKind, Round, Settings, Status, owner_key};
+use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Round, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -67,6 +67,8 @@ pub(super) struct Assistant {
     selected: Option<(String, String)>,
     seq: u64,
     machines: Vec<Machine>,
+    /// Máquinas sem a resposta da última pergunta: até ela chegar, vale a anterior (reabrir não volta ao "Carregando").
+    pending: HashSet<String>,
     /// A máquina dona (`key`).
     owner: Option<String>,
     messages: Remote<Rc<Vec<Message>>>,
@@ -110,6 +112,8 @@ pub(super) struct Assistant {
     pub(super) beta_error: Option<String>,
     /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
     status_stale: bool,
+    /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
+    uploads_elsewhere: bool,
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -139,6 +143,9 @@ impl FeedCache {
 /// O que a volta do `after` acrescenta lê até este tanto; cheio, pode ter mais e a conversa é relida inteira.
 const NEWS_PAGE: usize = 50;
 
+/// Onde os anexos do compositor do Assistente ficam: fora de qualquer sessão, que sempre tem máquina.
+pub(super) fn assistant_key() -> SessionKey { SessionKey { server: String::new(), name: "assistant".into(), jsonl: String::new() } }
+
 /// O que a página mostra.
 enum View<'a> { Loading, NoMachine, Unreachable(Vec<String>), Off, Ready(&'a Machine, &'a Status) }
 
@@ -166,6 +173,17 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 }
 
 /// O corpo de `GET /api/assistant/messages`.
+/// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
+/// lidas antes do envio, para uma igual mais antiga não passar por esta.
+/// `owner`: a máquina dona quando o envio saiu; trocada no meio, a confirmação não mexe na conversa da nova.
+struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
+
+impl Sent {
+    fn matches(&self, message: &Message) -> bool {
+        message.kind == MessageKind::Owner && message.text == self.text && message.attachments == self.files && !self.known.contains(&message.id)
+    }
+}
+
 fn parse_messages(value: &Value) -> Result<Vec<Message>, String> {
     Vec::<Message>::deserialize(&value["messages"]).map_err(|_| tr("invalid_response"))
 }
@@ -318,6 +336,8 @@ impl Hangar {
             self.assistant.input = Some(input);
         }
         self.discover_assistant(cx);
+        // A conversa já lida aparece na hora; o que chegou com a página fechada vem por trás.
+        if self.assistant.owner.is_some() { self.load_assistant_news(cx); }
         cx.notify();
     }
 
@@ -337,13 +357,15 @@ impl Hangar {
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
     }
 
-    /// Pergunta a cada máquina própria; a dona é a ligada primeiro.
+    /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
         self.assistant.status_stale = false;
         let seq = self.assistant.seq;
+        let mut before: HashMap<String, Probe> = self.assistant.machines.drain(..).map(|m| (m.key, m.status)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| Machine { key, label, api, status: Probe::Loading }).collect();
+            .map(|(key, label, api)| { let status = before.remove(&key).unwrap_or(Probe::Loading); Machine { key, label, api, status } }).collect();
+        self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
         for machine in &self.assistant.machines {
             let (key, api) = (machine.key.clone(), machine.api.clone());
             run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
@@ -353,19 +375,20 @@ impl Hangar {
                     Err(error) if error.status == Some(404) => Probe::Absent,
                     Err(_) => Probe::Failed,
                 };
-                let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
-                machine.status = status;
+                this.assistant.pending.remove(&key);
+                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) { machine.status = status; }
                 this.assistant_settle_owner(cx);
             });
         }
     }
 
-    /// Alguma máquina ainda não respondeu.
+    /// Alguma máquina ainda não tem resposta nenhuma.
     fn assistant_probing(&self) -> bool { self.assistant.machines.iter().any(|m| matches!(m.status, Probe::Loading)) }
 
-    /// Com todas as respostas, escolhe a dona e lê a conversa dela.
+    /// Com todas as respostas da última pergunta, escolhe a dona e lê a conversa dela. Antes disso, a escolha anterior
+    /// fica: uma resposta só poderia trocar a dona e apagar a conversa à toa.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
-        if self.assistant_probing() { return; }
+        if !self.assistant.pending.is_empty() { return cx.notify(); }
         let a = &mut self.assistant;
         let owner = a.machines.iter()
             .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
@@ -373,11 +396,19 @@ impl Hangar {
         let changed = owner != a.owner;
         a.owner = owner;
         if changed { a.messages.reset(); a.cursor = None; a.rounds.clear(); }
+        // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
+        let read = changed || a.messages.ok().is_none();
+        // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
+        // curso, ele termina na dona para quem saiu, e o fim do lote faz o mesmo com o que ficar no compositor.
+        if changed {
+            if self.uploading.contains_key(&assistant_key()) { self.assistant.uploads_elsewhere = true; }
+            else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
+        }
         let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
         self.assistant.beta = beta;
         // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
         if !beta { self.assistant.open = false; }
-        if self.assistant.owner.is_some() && self.assistant.open { self.load_assistant_messages(cx); }
+        if read && self.assistant.owner.is_some() && self.assistant.open { self.load_assistant_messages(cx); }
         cx.notify();
     }
 
@@ -429,8 +460,10 @@ impl Hangar {
     fn assistant_view(&self) -> View<'_> {
         let a = &self.assistant;
         if a.machines.is_empty() { return View::NoMachine; }
-        if self.assistant_probing() { return View::Loading; }
         if let Some(owner) = self.assistant_owner() && let Some(status) = owner.status.ready() { return View::Ready(owner, status); }
+        // Máquina ainda sem resposta, ou com a falha sendo perguntada de novo (o "tentar de novo"): o carregando, não o
+        // erro velho.
+        if a.machines.iter().any(|m| matches!(m.status, Probe::Loading | Probe::Failed) && a.pending.contains(&m.key)) { return View::Loading; }
         let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Probe::Failed)).map(|m| m.label.clone()).collect();
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
@@ -452,13 +485,15 @@ impl Hangar {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let seq = self.assistant.messages.start();
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
-            move |this: &mut Self, result, _| {
-                let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
-                let before = this.assistant_ids();
-                if !this.assistant.messages.finish(seq, value) { return; }
-                this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
-                this.assistant_arrived(before);
-            });
+            move |this: &mut Self, result, _| this.finish_assistant_messages(seq, result));
+    }
+
+    fn finish_assistant_messages(&mut self, seq: u64, result: Result<Value, Failure>) {
+        let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
+        let before = self.assistant_ids();
+        if !self.assistant.messages.finish(seq, value) { return; }
+        self.assistant.cursor = self.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
+        self.assistant_arrived(before);
     }
 
     /// O evento da dona: pede só o que veio depois da última mensagem lida. Volta sem nada é mudança no lugar (estado
@@ -508,30 +543,151 @@ impl Hangar {
     fn send_assistant_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.input.clone() else { return };
         let text = input.read(cx).value().trim().to_owned();
-        let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
-        if text.is_empty() || self.assistant.busy.contains("send") { return; }
+        let Some(api) = self.assistant_api() else { return };
+        let key = assistant_key();
+        let attached = self.attachments.get(&key).map_or(0, Vec::len);
+        // Com o ditado deste campo em curso, a fala entraria depois no campo já limpo e não sairia.
+        let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
+        if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key) { return; }
+        if mic.recording || mic.transcribing {
+            self.assistant.notice = Some(tr("assistant_wait_dictation"));
+            return cx.notify();
+        }
+        if attached > MAX_ATTACHMENTS {
+            self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()));
+            return cx.notify();
+        }
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
+        self.action_feedback.remove(&key);
         input.update(cx, |input, cx| input.set_value("", window, cx));
-        let body = json!({"text": text});
+        // Com anexo, a mensagem sai quando o lote fecha, pelo mesmo caminho dos anexos da sessão.
+        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text), cx); }
+        else { self.post_assistant_message(api, text, Vec::new(), window, cx); }
+    }
+
+    /// O lote do compositor fechou: com todos os anexos no cofre, a mensagem sai com os nomes deles; com algum de fora,
+    /// nada sai pela metade e o texto volta ao campo.
+    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = assistant_key();
+        let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
+        let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
+            .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
+        match files {
+            Some(files) => self.post_assistant_message(api, text, files, window, cx),
+            None => {
+                self.end_assistant_batch();
+                self.assistant.busy.remove("send");
+                self.assistant.notice = Some(tr("attach_not_sent"));
+                self.restore_assistant_text(text, window, cx);
+            }
+        }
+    }
+
+    /// Manda a mensagem com os anexos já no cofre; os que ela levou saem do compositor.
+    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let body = if files.is_empty() { json!({"text": text}) } else { json!({"text": text, "attachments": files}) };
+        let known = self.assistant_ids().unwrap_or_default();
+        let owner = self.assistant.owner.clone();
+        let confirm = api.clone();
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
+                let ids = this.end_assistant_batch();
                 match result {
-                    Ok(value) => if let Ok(message) = serde_json::from_value::<Message>(value)
-                        && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
-                        Rc::make_mut(list).push(message);
-                        this.assistant.scroll.scroll_to_bottom();
-                    },
+                    Ok(value) => {
+                        this.drop_assistant_attachments(&ids, window, cx);
+                        if let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
+                            Rc::make_mut(list).push(message);
+                            this.assistant.scroll.scroll_to_bottom();
+                        }
+                    }
                     Err(error) => {
-                        // Pode ter chegado: a conversa relida diz; o texto só volta ao campo quando não saiu.
-                        if error.uncertain { this.load_assistant_messages(cx); }
-                        else if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+                        // Recusa certa (anexo podado do cofre, por exemplo): o nome que subiu não serve mais, e o próximo
+                        // envio sobe os arquivos de novo, como o app faz.
+                        if !error.uncertain && error.status.is_some_and(|s| (400..500).contains(&s)) {
+                            this.forget_assistant_uploads(&ids);
+                        }
+                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
+                        else { this.restore_assistant_text(text, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error));
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
             });
+    }
+
+    /// Envio sem resposta pode ter chegado: a conversa relida diz. Com a mensagem lá, texto e anexos saem do compositor;
+    /// sem ela (ou sem releitura), o texto volta ao campo e os anexos ficam para mandar de novo.
+    fn confirm_assistant_message(&mut self, api: Api, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        // Até a releitura dizer, o mesmo texto e anexos não saem de novo.
+        self.assistant.busy.insert("send".into());
+        let seq = (self.assistant.owner == sent.owner).then(|| self.assistant.messages.start());
+        run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
+            move |this: &mut Self, result, window, cx| {
+                this.assistant.busy.remove("send");
+                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
+                if let Some(seq) = seq { this.finish_assistant_messages(seq, result); }
+                if arrived {
+                    this.assistant.notice = None;
+                    this.drop_assistant_attachments(&sent.ids, window, cx);
+                } else { this.restore_assistant_text(sent.text, window, cx); }
+            });
+    }
+
+    /// Fecha o lote do compositor e devolve os anexos dele. Com a dona trocada durante o lote, os que ficarem no
+    /// compositor perdem o nome do cofre da anterior e sobem de novo no próximo envio.
+    fn end_assistant_batch(&mut self) -> Vec<u64> {
+        let ids = self.uploading.remove(&assistant_key()).unwrap_or_default();
+        if std::mem::take(&mut self.assistant.uploads_elsewhere) { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
+        ids
+    }
+
+    fn assistant_attachment_ids(&self) -> Vec<u64> {
+        self.attachments.get(&assistant_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default()
+    }
+
+    /// Os anexos do lote voltam a esperar o envio, sem o nome que já tinham no cofre.
+    fn forget_assistant_uploads(&mut self, ids: &[u64]) {
+        let Some(list) = self.attachments.get_mut(&assistant_key()) else { return };
+        for attachment in list.iter_mut().filter(|a| ids.contains(&a.id)) {
+            if let Some(upload) = attachment.upload.take() { upload.task.abort(); }
+            attachment.state = AttachState::Waiting;
+            attachment.sent = None;
+        }
+    }
+
+    /// O texto que não saiu volta ao campo, se nada foi escrito nele desde o Enter.
+    fn restore_assistant_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.assistant.input.clone() else { return };
+        if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+    }
+
+    /// Os anexos que a mensagem levou saem do compositor, com as imagens soltas da memória da janela.
+    fn drop_assistant_attachments(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        let key = assistant_key();
+        let Some(list) = self.attachments.get_mut(&key) else { return };
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|a| ids.contains(&a.id));
+        *list = kept;
+        if list.is_empty() { self.attachments.remove(&key); }
+        for attachment in gone {
+            if let Some(upload) = attachment.upload { upload.task.abort(); }
+            if let Some(image) = attachment.image { release_image(image, window, cx); }
+        }
+    }
+
+    /// A conexão da máquina dona, onde o Assistente guarda a conversa e os anexos.
+    pub(super) fn assistant_api(&self) -> Option<Api> { self.assistant_owner().map(|m| m.api.clone()) }
+
+    /// A conversa do Assistente está à vista com o compositor dele: anexos e o atalho do ditado vão para ele, não para a
+    /// sessão por trás da página.
+    pub(super) fn assistant_composing(&self) -> bool { self.assistant.open && matches!(self.assistant_view(), View::Ready(..)) }
+
+    /// O atalho do ditado escreve no campo do Assistente enquanto a conversa dele está à vista.
+    pub(super) fn assistant_dictation_field(&self) -> Option<AnyInputState> {
+        if !self.assistant_composing() { return None; }
+        self.assistant.input.clone().map(AnyInputState::Textarea)
     }
 
     fn assistant_failure(error: &Failure) -> String {
@@ -565,14 +721,14 @@ impl Hangar {
     /// mostra como ficou.
     fn assistant_card_action(&mut self, card: String, action: &'static str, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
-        self.assistant_card_action_on(api, card, action, cx);
+        self.assistant_card_action_on(api, card, action, None, cx);
     }
 
-    fn assistant_card_action_on(&mut self, api: Api, card: String, action: &'static str, cx: &mut Context<Self>) {
+    fn assistant_card_action_on(&mut self, api: Api, card: String, action: &'static str, body: Option<Value>, cx: &mut Context<Self>) {
         if !self.assistant.busy.insert(card.clone()) { return; }
         self.assistant.card_errors.remove(&card);
         let id = card.clone();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], None, TIMEOUT).await }, cx,
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], body, TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&card);
                 match result {
@@ -620,10 +776,21 @@ impl Hangar {
         self.open_assistant_task(super::create::AssistantTask { server, card: id.to_owned(), prompt }, cwd, provider, window, cx);
     }
 
-    /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada).
-    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, cx: &mut Context<Self>) {
+    /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
+    /// dela para o "Abrir sessão" do cartão.
+    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: Option<String>, cx: &mut Context<Self>) {
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == server).map(|m| m.api.clone()).or_else(|| self.machine_api(server)) else { return };
-        self.assistant_card_action_on(api, card, "start", cx);
+        self.assistant_card_action_on(api, card, "start", session.map(|session| json!({ "session": session })), cx);
+    }
+
+    /// "Abrir sessão" do cartão iniciado: a sessão na máquina dona, como o clique na lista; a página sai com a troca.
+    fn open_assistant_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.assistant.owner.clone() else { return };
+        let target = super::sidebar::Target::new(&server, &name);
+        if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
+        else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
+        // Lista de outra máquina ainda não lida: abre quando ela chegar.
+        else { self.open_remote(&server, name, window, cx); }
     }
 
     /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
@@ -702,21 +869,6 @@ impl Hangar {
                     Err(error) => if let Some(form) = this.assistant.form.as_mut() { form.error = Some(Self::assistant_failure(&error)); },
                 }
             });
-    }
-
-    /// O seletor de modelo do compositor grava direto na configuração da dona.
-    fn set_assistant_model(&mut self, model: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((api, settings)) = self.assistant_owner().and_then(|m| Some((m.api.clone(), m.status.ready()?.settings.clone()))) else { return };
-        if settings.model == model || !self.assistant.busy.insert("model".into()) { return; }
-        self.assistant.notice = None;
-        let settings = Settings { model: model.into(), ..settings };
-        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
-            this.assistant.busy.remove("model");
-            match result {
-                Ok(()) => this.reload_assistant_owner(cx),
-                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-            }
-        });
     }
 
     fn open_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,7 +1042,9 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        let avatar = AssistantMark::new("assistant-avatar", 28., if running { MarkMode::Running } else { MarkMode::Idle }).plate()
+        // Parada sem respirar; o radar quando ele trabalha ou há cartão esperando o dono.
+        let busy = running || self.assistant_open_cards() > 0;
+        let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));
         let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
         let place = machine.map(|machine| if beta {
@@ -912,7 +1066,7 @@ impl Hangar {
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.open_assistant_settings(window, cx))).into_any_element(),
         ]);
-        div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.))
+        div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(12.))
             .when(theme::is_floating(), |el| el.mx(px(4.)))
             .child(avatar)
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
@@ -1016,13 +1170,16 @@ impl Hangar {
     fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
-        if !m.text.trim().is_empty() {
+        let attached = user && !m.attachments.is_empty();
+        if !m.text.trim().is_empty() || attached {
             let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
             let blocks = feed.blocks.get(&m.id).map(Vec::as_slice).unwrap_or_default();
             let plain = !m.summary && blocks.iter().all(|b| matches!(b, Block::Text(_)));
             let content = if user || plain {
-                let view = self.assistant_text_view(&m.id, &m.text, cx);
-                conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx))
+                // Os anexos do dono como na bolha da sessão: miniaturas acima do texto e os outros arquivos embaixo.
+                let (thumbs, files) = if attached { self.render_assistant_attachments(m, cx) } else { (None, Vec::new()) };
+                let text = (!m.text.trim().is_empty()).then(|| { let view = self.assistant_text_view(&m.id, &m.text, cx); chat_text(&view, cx) });
+                conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 let body = self.render_assistant_blocks(&m.id, blocks, feed, cx);
                 // O resumo da manhã vai no cartão dele, com o desenho no canto.
@@ -1041,6 +1198,18 @@ impl Hangar {
         }
         if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
         out
+    }
+
+    /// Os anexos de uma mensagem do dono, lidos do cofre do Assistente: imagens em miniatura, que abrem no visor, e os
+    /// outros arquivos no cartão de arquivo, com Abrir e Baixar.
+    fn render_assistant_attachments(&mut self, m: &Message, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<AnyElement>) {
+        let (row, key) = (format!("assistant-{}", m.id), assistant_key());
+        let (images, files): (Vec<&String>, Vec<&String>) = m.attachments.iter().partition(|name| composer::previewable(name));
+        let images = images.into_iter().map(|name| Source::Assistant(name.clone())).collect();
+        let thumbs = self.render_thumbs(&row, Some(key.clone()), images, cx);
+        let files = files.into_iter().enumerate()
+            .map(|(n, name)| self.session_file_card(&row, n, Some(&key), Source::Assistant(name.clone()), name.clone(), cx)).collect();
+        (thumbs, files)
     }
 
     /// Rodadas sem novidade seguidas: uma faixa só, no cartão da faixa do grupo, que abre e mostra as chamadas de cada uma.
@@ -1094,7 +1263,13 @@ impl Hangar {
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
-        card_view(card, busy, error, |hide_button, go| [
+        let open = match (&card.body, card.state, card.session.clone()) {
+            (CardBody::Task { .. }, CardState::Started, Some(session)) if !session.is_empty() =>
+                Some(Button::new(SharedString::from(format!("assistant-open-{}", card.id))).small().primary().label(tr("assistant_open_session"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_assistant_session(session.clone(), window, cx)))),
+            _ => None,
+        };
+        card_view(card, busy, error, open, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
             go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
         ])
@@ -1102,8 +1277,9 @@ impl Hangar {
 }
 
 /// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
-/// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique.
-pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
+/// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique. `open`: o "Abrir sessão" da tarefa
+/// iniciada, que leva à sessão que ela abriu.
+pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, open: Option<Button>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
     let (title, body, primary) = match &card.body {
         CardBody::Task { title, context, cwd, provider, links } => {
             let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
@@ -1134,50 +1310,61 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
     ));
     let footer = div().flex().flex_wrap().items_center().gap_2()
         .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
-        .children(buttons.into_iter().flatten());
+        .children(buttons.into_iter().flatten())
+        .children(open);
     interaction_card_view(title, body.into_any_element(), footer.into_any_element())
 }
 
 impl Hangar {
-    /// O compositor da sessão (cartão, campo, seletor de modelo e Enviar) sem o que o Assistente não tem: pasta,
-    /// organização, permissão, anexo e ditado. O rodapé troca pasta, branch e contexto pela agenda dele.
+    /// O compositor da sessão (cartão, anexos, campo, anexar, ditado e Enviar) sem o que é só de sessão: comandos,
+    /// recentes, modelo, permissão e fila. O rodapé troca pasta, branch e contexto pela agenda do Assistente.
     fn render_assistant_composer(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
+        let key = assistant_key();
         let beta = appearance::conversation_beta();
-        let empty = input.read(cx).value().trim().is_empty();
         let sending = self.assistant.busy.contains("send");
+        let uploading = self.uploading.contains_key(&key);
+        let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
+        let empty = input.read(cx).value().trim().is_empty() && !attached;
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        let field = div().id("assistant-composer-field").text_base().child(Textarea::new(&input).appearance(false).disabled(sending));
-        let model_id = status.settings.model.clone();
-        let model = MODELS.iter().find(|(id, _)| *id == model_id).map(|(_, name)| (*name).to_owned()).unwrap_or_else(|| model_id.clone());
-        let pill = if beta { beta_pill("assistant-model", "claude", None, model.clone(), None, cx) }
-            else { model_pill("assistant-model", "claude", model.clone(), None, None, cx) };
-        let weak = cx.entity().downgrade();
-        let pill = pill.disabled(self.assistant.busy.contains("model")).tooltip(tr("assistant_model"))
-            .accessibility_label(format!("{}: {model}", tr("assistant_model")))
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                MODELS.into_iter().fold(sidebar::menu_style(menu), |menu, (id, name)| {
-                    let weak = weak.clone();
-                    menu.item(PopupMenuItem::new(name).checked(model_id == id)
-                        .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.set_assistant_model(id, window, cx)); }))
-                })
-            });
+        let paste_target = cx.entity().downgrade();
+        let textarea = Textarea::new(&input).appearance(false).disabled(sending)
+            .on_paste(move |item, _, cx| paste_target.update(cx, |this, cx| this.paste(item, cx)).unwrap_or(false));
+        let field = div().id("assistant-composer-field").text_base().child(textarea);
+        let dictated = AnyInputState::Textarea(input.clone());
+        let mic = self.field_mic(&dictated, cx);
+        let mic_label = tr(if mic.recording { "dictation_stop" } else if mic.transcribing { "dictation_working" } else { "dictation_start" });
+        let microphone = if mic.recording { super::dictation::stop_button() } else { composer_mic(mic_label.clone(), cx) }
+            .accessibility_label(mic_label.clone()).tooltip(format!("{mic_label} · {}", tr("dictation_shortcut")))
+            .loading(mic.transcribing).disabled(!mic.ready)
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_field_dictation(dictated.clone(), window, cx)));
+        let [_, attach, _] = composer_icons(cx);
+        let attach = attach.disabled(sending || uploading).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let use_pill_button = match appearance::get().composer_button {
             appearance::ComposerButton::Auto => beta,
             appearance::ComposerButton::Pill => true,
             appearance::ComposerButton::Circle => false,
         };
+        let ready = !empty && !sending && !uploading && !mic.recording && !mic.transcribing;
         let label = tr(if sending { "sending" } else { "send" });
-        let action = if use_pill_button { beta_send_button(!empty && !sending, label, cx) } else { send_button("assistant-send", !empty && !sending, label, cx) }
+        let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .children(self.render_attachments(&key, cx))
             .child(field)
-            .child(composer_control_row(Vec::<AnyElement>::new(), [pill.into_any_element()], action));
+            .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
+        // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.
+        let problems = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
+            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text));
         div().id("assistant-composer").relative().flex_shrink_0().w_full().px(px(12.)).pb(px(10.)).flex().justify_center()
-            .child(column_box().relative().flex().flex_col()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx)))
+            // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
+            .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .children(self.render_assistant_notice())
+                .children(problems)
                 .child(panel)
                 .child(self.render_assistant_footer(status)))
             .into_any_element()
@@ -1313,7 +1500,7 @@ mod tests {
     }
 
     fn msg(id: &str, kind: MessageKind) -> Message {
-        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false }
+        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new() }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
@@ -1349,7 +1536,7 @@ mod tests {
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
         let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() } };
+                config_fingerprint: String::new() }, session: None };
         assert!(card_open(&card(CardState::Open)));
         assert!(!card_open(&card(CardState::Uncertain)));
         assert!(state_text(&card(CardState::Open)).is_none());

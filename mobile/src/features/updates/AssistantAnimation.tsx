@@ -20,7 +20,7 @@ const STEPS = [ARRIVE, START];
 // Parada: o cartão esperando o Iniciar, que é o que a novidade promete.
 const STILL = 3;
 const noop = () => {};
-const HANDLERS: CardHandlers = { busy: new Set(), onHide: noop, onApprove: noop, onStart: noop };
+const HANDLERS: CardHandlers = { busy: new Set(), onHide: noop, onApprove: noop, onStart: noop, onOpenSession: noop };
 
 /** A rodada lendo, o cartão chegado e a sessão aberta no instante `t`. */
 export function frameAt(t: number) {

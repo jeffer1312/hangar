@@ -58,7 +58,7 @@ impl ClaudeModel {
         let mut stop = super::progress::STOP.subscribe();
         let spec = Spec {
             model: call.model,
-            prompt: &call.prompt,
+            input: Input::Text(&call.prompt),
             workdir: call.workdir,
             budget_usd: call.budget_usd,
             login,
@@ -85,11 +85,38 @@ pub enum Login<'a> {
     Account(Option<&'a Path>),
 }
 
+/// O pedido no stdin do `claude -p`.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Text(&'a str),
+    /// Vai com `--input-format stream-json`: só assim o pedido leva imagem.
+    Turn(&'a Turn),
+}
+
+/// Uma linha `stream-json` de turno do usuário. Só [`Turn::new`] a monta: o formato e a flag não se desencontram.
+pub struct Turn(String);
+
+impl Turn {
+    /// Os blocos (`image` em base64) antes do texto.
+    #[must_use]
+    pub fn new(mut content: Vec<Value>, text: &str) -> Self {
+        content.push(serde_json::json!({"type": "text", "text": text}));
+        let turn = serde_json::json!({"type": "user", "session_id": "", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": content}});
+        Self(format!("{turn}\n"))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// O que muda entre quem usa o `claude -p` enxuto (o Sonho, o Assistente). O ambiente limpo, o prazo, o
 /// Parar e a árvore morta no fim são os mesmos.
 pub struct Spec<'a> {
     pub model: &'a str,
-    pub prompt: &'a str,
+    pub input: Input<'a>,
     pub workdir: &'a Path,
     pub budget_usd: f64,
     pub login: Login<'a>,
@@ -124,6 +151,13 @@ pub async fn run(
         Some(path) => command.args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config"]).arg(path),
     };
     command.args(["--no-session-persistence", "--tools", spec.tools]);
+    let stdin_text = match spec.input {
+        Input::Text(text) => text,
+        Input::Turn(turn) => {
+            command.args(["--input-format", "stream-json"]);
+            turn.as_str()
+        }
+    };
     if let Some(allowed) = spec.allowed_tools {
         command.args(["--allowedTools", allowed]);
     }
@@ -175,7 +209,7 @@ pub async fn run(
     let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
     let work = tokio::time::timeout(spec.timeout, async {
         let write = async {
-            let r = stdin.write_all(spec.prompt.as_bytes()).await;
+            let r = stdin.write_all(stdin_text.as_bytes()).await;
             drop(stdin);
             r
         };
@@ -260,6 +294,18 @@ pub(crate) fn last_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_is_one_stream_json_line_with_the_images_before_the_text() {
+        let image = serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cG5n"}});
+        let turn = Turn::new(vec![image.clone()], "pedido");
+        let line = turn.as_str();
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
+        let turn: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(turn["type"], "user");
+        assert_eq!(turn["message"]["role"], "user");
+        assert_eq!(turn["message"]["content"], serde_json::json!([image, {"type": "text", "text": "pedido"}]));
+    }
 
     fn out(code: i64, stdout: &str) -> crate::claude_p::Output {
         crate::claude_p::Output { code, stdout: stdout.into(), stderr: String::new() }

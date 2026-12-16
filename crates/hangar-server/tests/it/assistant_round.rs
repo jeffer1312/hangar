@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::Failure;
+use hangar_server::dream::cli::{Failure, Input};
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 
@@ -315,4 +315,154 @@ async fn assistant_round_unreadable_quotas_on_retry_fail_instead_of_limited() {
     let (round, last) = round(&state, &QuotasBreak).await;
     assert_eq!(round.status, RoundStatus::Failed);
     assert!(last.text.contains("cotas ilegíveis: accounts_unavailable"), "{}", last.text);
+}
+
+/// Guarda quantas imagens e qual texto de pedido a tentativa levou.
+#[derive(Default)]
+struct Sees {
+    seen: Mutex<Option<(usize, String)>>,
+}
+
+impl Executor for Sees {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let seen = match attempt.input {
+                Input::Text(text) => (0, text.to_owned()),
+                Input::Turn(turn) => {
+                    let turn: Value = serde_json::from_str(turn.as_str()).unwrap();
+                    let content = turn["message"]["content"].as_array().unwrap();
+                    let images = content.iter().filter(|block| block["type"] == "image").count();
+                    (images, content.last().unwrap()["text"].as_str().unwrap().to_owned())
+                }
+            };
+            *self.seen.lock().unwrap() = Some(seen);
+            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_owner_round_takes_the_owner_images_along() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    std::fs::write(folder.join("2-b.pdf"), b"pdf").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let names = ["1-a.png", "2-b.pdf", "3-c.png"].map(str::to_owned).to_vec();
+    store.add_owner_message("olha isso", names, now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 1, "só a imagem que existe vai como imagem");
+    assert!(prompt.contains("vão junto deste pedido: 1-a.png"), "{prompt}");
+    assert!(prompt.contains("2-b.pdf: não é imagem") && prompt.contains("3-c.png: o arquivo não abriu"), "{prompt}");
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Schedule, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "rodada agendada não leva anexo");
+}
+
+/// Passando de 5 imagens, as da mensagem mais nova vão e a cortada é uma das antigas, dita ao modelo como não aberta.
+#[tokio::test]
+async fn assistant_owner_round_keeps_the_newest_images_when_over_the_cap() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old: Vec<String> = (1..=5).map(|n| format!("{n}-velha.png")).collect();
+    for name in old.iter().map(String::as_str).chain(["6-nova.png"]) {
+        std::fs::write(folder.join(name), b"png").unwrap();
+    }
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    store.add_owner_message("olha estas", old, now()).unwrap();
+    store.add_owner_message("e esta", vec!["6-nova.png".to_owned()], now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 5, "{prompt}");
+    assert!(prompt.contains("vão junto deste pedido: 6-nova.png"), "a da última mensagem vai: {prompt}");
+    assert!(prompt.contains("5-velha.png: só 5 imagens seguem por rodada"), "a cortada é da mensagem mais antiga: {prompt}");
+}
+
+/// O dono manda a imagem, uma rodada agendada escreve no meio e só então roda a dele: a imagem ainda vai. A que uma
+/// rodada do dono já respondeu não volta na seguinte.
+#[tokio::test]
+async fn assistant_owner_round_keeps_images_sent_while_another_round_wrote() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let scheduled = store.start_round(RoundTrigger::Schedule, None, now()).unwrap();
+    store.add_message(MessageKind::Assistant, "PR aprovado", Some(&scheduled.id), None, now()).unwrap();
+    store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    let first = run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1), "a rodada agendada não respondeu ao dono");
+    assert!(first.last_owner_message.is_some(), "a rodada do dono guarda a última mensagem dele que leu");
+
+    store.add_owner_message("e agora?", Vec::new(), now()).unwrap();
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "o que a rodada do dono respondeu não volta");
+}
+
+/// A imagem mandada com uma rodada do dono em curso chega depois do contexto dela: a resposta dessa rodada, gravada
+/// depois da imagem, não a dá por respondida.
+#[tokio::test]
+async fn assistant_owner_round_keeps_images_sent_while_an_owner_round_ran() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    std::fs::write(folder.join("2-b.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let running = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    store.set_last_owner_message(&running.id, &asked.id).unwrap();
+    store.add_owner_message("e esta", vec!["2-b.png".to_owned()], now()).unwrap();
+    store.add_message(MessageKind::Assistant, "Vi a primeira", Some(&running.id), None, now()).unwrap();
+    store.finish_round(&running.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 1, "{prompt}");
+    assert!(prompt.contains("vão junto deste pedido: 2-b.png"), "{prompt}");
+}
+
+/// A rodada do dono que escreveu e parou no limite não respondeu: a seguinte leva as imagens de novo.
+#[tokio::test]
+async fn assistant_owner_round_after_a_limited_one_takes_the_images_again() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let limited = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    store.set_last_owner_message(&limited.id, &asked.id).unwrap();
+    store.add_message(MessageKind::Assistant, "Começando", Some(&limited.id), None, now()).unwrap();
+    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1));
 }

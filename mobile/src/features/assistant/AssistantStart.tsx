@@ -22,10 +22,11 @@ export function AssistantStart() {
   // Rota restaurada ou recarregada perde o cartão (vive só na memória): volta à conversa em vez de tela vazia.
   useEffect(() => { if (lost) router.replace('/assistant' as never); }, [lost, router]);
   if (!card || !server) return <Screen><View /></Screen>;
-  // Só a sessão que nasceu marca o cartão: cancelar o formulário deixa ele aberto.
-  const created = () => {
+  // Só a sessão que nasceu marca o cartão: cancelar o formulário deixa ele aberto. O "Abrir sessão" do cartão procura
+  // na máquina do Assistente: criada em outra, o cartão fica marcado sem o atalho.
+  const created = (bornOn: string, session: string) => {
     clearPendingStart();
-    startAssistantCard(server, card.id).catch((e: unknown) =>
+    startAssistantCard(server, card.id, bornOn === server.id ? session : undefined).catch((e: unknown) =>
       toast.erro(m.assistant_start_failed({ error: errorText(e) })));
   };
   return (

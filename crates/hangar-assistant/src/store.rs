@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
+    Card, CardBody, CardState, MAX_ATTACHMENTS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
     RoundTrigger, Settings,
 };
 use hangar_scheduled_tasks::{Schedule, next_run};
@@ -67,6 +67,7 @@ impl Store {
                 "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
             )?;
@@ -121,6 +122,70 @@ impl Store {
         self.insert_message(MessageKind::Assistant, text, round, None, true, now)
     }
 
+    /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`). Texto vazio só
+    /// com anexo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto fora dos limites, anexos demais ou nome de anexo inválido.
+    pub fn add_owner_message(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if attachments.len() > MAX_ATTACHMENTS {
+            return Err(Error::invalid(format!(
+                "A mensagem leva até {MAX_ATTACHMENTS} anexos."
+            )));
+        }
+        if let Some(name) = attachments.iter().find(|name| !short(name, 255)) {
+            return Err(Error::invalid(format!("Nome de anexo inválido: '{name}'.")));
+        }
+        let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
+        message.attachments = attachments;
+        self.insert(message)
+    }
+
+    /// Cartão de tarefa que já nasce `started`, com a sessão que a rodada abriu (`assistant_open_session`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para cartão ou nome de sessão fora dos limites.
+    pub fn add_opened_task(
+        &self,
+        round: Option<&str>,
+        body: CardBody,
+        session: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if !matches!(body, CardBody::Task { .. }) || !short(session, 256) {
+            return Err(Error::invalid("A sessão aberta precisa de um cartão de tarefa e de um nome."));
+        }
+        let mut message = new_message(MessageKind::Assistant, "", round, Some(body), false, now);
+        if let Some(card) = message.card.as_mut() {
+            card.state = CardState::Started;
+            card.session = Some(session.to_owned());
+        }
+        check_message(&message)?;
+        self.transaction(move |tx| {
+            insert_row(tx, &message)?;
+            // O pedido que a rodada levou já virou sessão: outra rodada com o mesmo texto não abre a segunda, mesmo com
+            // esta terminando parada (que não marca o respondido).
+            // Rodada já apagada não tem o que marcar; o cartão entra assim mesmo.
+            let owner = match round.map(|id| read_round(tx, id)) {
+                Some(Ok(found)) => found.last_owner_message,
+                Some(Err(error)) if error.code == "assistant_not_found" => None,
+                Some(Err(error)) => return Err(error),
+                None => None,
+            };
+            if let Some(owner) = owner {
+                advance_mark(tx, OPENED_MARK, &owner)?;
+            }
+            Ok(message)
+        })
+    }
+
     fn insert_message(
         &self,
         kind: MessageKind,
@@ -130,38 +195,13 @@ impl Store {
         summary: bool,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        if text.len() > TEXT_MAX
-            || text.contains('\0')
-            || (text.trim().is_empty() && card.is_none())
-        {
-            return Err(Error::invalid(
-                "A mensagem precisa de texto com até 32 KiB.",
-            ));
-        }
-        if let Some(body) = &card {
-            validate_card(body)?;
-        }
-        let message = Message {
-            id: hangar_core::ids::random_hex(16),
-            at: stamp(now),
-            round: round.map(str::to_owned),
-            kind,
-            text: text.to_owned(),
-            card: card.map(|body| Card {
-                id: hangar_core::ids::random_hex(16),
-                body,
-                state: CardState::Open,
-                error: None,
-            }),
-            summary,
-        };
-        self.transaction(|tx| {
-            let body = serde_json::to_string(&message)?;
-            let card_id = message.card.as_ref().map(|card| card.id.as_str());
-            tx.execute(
-                "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
-                params![message.id, card_id, body],
-            )?;
+        self.insert(new_message(kind, text, round, card, summary, now))
+    }
+
+    fn insert(&self, message: Message) -> Result<Message, Error> {
+        check_message(&message)?;
+        self.transaction(move |tx| {
+            insert_row(tx, &message)?;
             Ok(message)
         })
     }
@@ -264,6 +304,28 @@ impl Store {
         next: CardState,
         error: Option<&str>,
     ) -> Result<Card, Error> {
+        self.change_card(id, next, error, None)
+    }
+
+    /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele.
+    ///
+    /// # Errors
+    ///
+    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão fora dos limites.
+    pub fn start_task(&self, id: &str, session: Option<&str>) -> Result<Card, Error> {
+        if session.is_some_and(|session| !short(session, 256)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        self.change_card(id, CardState::Started, None, session)
+    }
+
+    fn change_card(
+        &self,
+        id: &str,
+        next: CardState,
+        error: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<Card, Error> {
         self.transaction(|tx| {
             let mut message: Message = tx
                 .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| {
@@ -279,6 +341,9 @@ impl Store {
             check_transition(card, next)?;
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
+            if let Some(session) = session {
+                card.session = Some(session.to_owned());
+            }
             let card = card.clone();
             write_message(tx, &message)?;
             Ok(card)
@@ -305,6 +370,7 @@ impl Store {
             status: RoundStatus::Running,
             account: None,
             calls: Vec::new(),
+            last_owner_message: None,
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
@@ -360,8 +426,92 @@ impl Store {
             round.account = account.map(str::to_owned);
             round.calls = calls;
             write_round(tx, &round)?;
+            if round.trigger == RoundTrigger::Owner
+                && status == RoundStatus::Done
+                && let Some(message) = &round.last_owner_message
+            {
+                advance_mark(tx, ANSWERED_MARK, message)?;
+            }
             Ok(round)
         })
+    }
+
+    /// Grava na rodada a última mensagem do dono que entrou no pedido dela (`Round::last_owner_message`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` para rodada apagada ou inexistente.
+    pub fn set_last_owner_message(&self, id: &str, message: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let mut round = read_round(tx, id)?;
+            round.last_owner_message = Some(message.to_owned());
+            write_round(tx, &round)
+        })
+    }
+
+    /// A mensagem do dono mais nova que uma rodada dele, fora `current`, já respondeu: a maior
+    /// `last_owner_message` entre as rodadas do dono terminadas `done`. A que falhou ou parou no limite não conta,
+    /// mesmo tendo escrito: a próxima leva de novo os anexos. A marca fica fora das rodadas, que se apagam com o
+    /// tempo: sem ela, o Assistente desligado por muito tempo levaria de novo os anexos já respondidos.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn answered_owner_message(&self, current: &str) -> Result<Option<String>, Error> {
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row(
+                "SELECT m.id FROM messages m WHERE m.id IN (
+                    SELECT value FROM marks WHERE name = 'answered_owner_message'
+                    UNION SELECT json_extract(r.body, '$.last_owner_message') FROM rounds r
+                    WHERE r.id <> ?1 AND json_extract(r.body, '$.trigger') = 'owner' AND json_extract(r.body, '$.status') = 'done')
+                ORDER BY m.seq DESC LIMIT 1",
+                [current],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// A mensagem do dono mais nova que já virou sessão pelo `assistant_open_session` (`Store::add_opened_task`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn opened_owner_message(&self) -> Result<Option<String>, Error> {
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row("SELECT value FROM marks WHERE name = ?1", [OPENED_MARK], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas) e até `until` (inclusive; sem ele,
+    /// até a mais nova), da mais velha para a mais nova, e quantas mais velhas que elas ficaram de fora. Fora da janela do
+    /// texto: a imagem que a conversa já empurrou para trás ainda não foi respondida. `until` é a última mensagem que o
+    /// texto da rodada leva: a que chega depois fica para a rodada seguinte, com o texto dela. As de fora não voltam na
+    /// rodada seguinte (a marca passa delas): quem chama as conta como não abertas, para o corte não sumir calado.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` ou `until` não é uma mensagem gravada.
+    pub fn owner_attachments_after(&self, after: Option<&str>, until: Option<&str>, limit: usize) -> Result<(Vec<Message>, usize), Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = match after {
+            Some(id) => message_seq(&connection, id)?,
+            None => 0,
+        };
+        let upto = match until {
+            Some(id) => message_seq(&connection, id)?,
+            None => i64::MAX,
+        };
+        const PENDING: &str = "FROM messages WHERE seq > ?1 AND seq <= ?2 AND json_extract(body, '$.kind') = 'owner'
+            AND json_array_length(body, '$.attachments') > 0";
+        let mut messages: Vec<Message> =
+            read_bodies(&connection, &format!("SELECT body {PENDING} ORDER BY seq DESC LIMIT ?3"), params![cursor, upto, limit])?;
+        messages.reverse();
+        let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), params![cursor, upto], |row| row.get(0))?;
+        let left_out = usize::try_from(pending).unwrap_or(0).saturating_sub(messages.len());
+        Ok((messages, left_out))
     }
 
     /// # Errors
@@ -550,6 +700,33 @@ pub fn store_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("assistant").join("assistant.sqlite3")
 }
 
+/// Mensagem nova: o cartão dela nasce `open`.
+fn new_message(
+    kind: MessageKind,
+    text: &str,
+    round: Option<&str>,
+    card: Option<CardBody>,
+    summary: bool,
+    now: DateTime<Utc>,
+) -> Message {
+    Message {
+        id: hangar_core::ids::random_hex(16),
+        at: stamp(now),
+        round: round.map(str::to_owned),
+        kind,
+        text: text.to_owned(),
+        card: card.map(|body| Card {
+            id: hangar_core::ids::random_hex(16),
+            body,
+            state: CardState::Open,
+            error: None,
+            session: None,
+        }),
+        summary,
+        attachments: Vec::new(),
+    }
+}
+
 fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
     connection
         .query_row("SELECT seq FROM messages WHERE id=?1", [id], |row| row.get(0))
@@ -557,7 +734,12 @@ fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
         .ok_or_else(|| Error::missing("A mensagem"))
 }
 
-fn validate_card(body: &CardBody) -> Result<(), Error> {
+/// Os limites do cartão que o banco grava; quem age antes de gravar (abrir a sessão) confere aqui primeiro.
+///
+/// # Errors
+///
+/// `assistant_invalid` para campo vazio ou grande demais.
+pub fn validate_card(body: &CardBody) -> Result<(), Error> {
     let ok = match body {
         CardBody::Task {
             title,
@@ -680,6 +862,48 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
         items.push(parse(&row?)?);
     }
     Ok(items)
+}
+
+fn check_message(message: &Message) -> Result<(), Error> {
+    if message.text.len() > TEXT_MAX
+        || message.text.contains('\0')
+        || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty())
+    {
+        return Err(Error::invalid(
+            "A mensagem precisa de texto com até 32 KiB.",
+        ));
+    }
+    if let Some(card) = &message.card {
+        validate_card(&card.body)?;
+    }
+    Ok(())
+}
+
+fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
+    let body = serde_json::to_string(message)?;
+    let card_id = message.card.as_ref().map(|card| card.id.as_str());
+    tx.execute(
+        "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
+        params![message.id, card_id, body],
+    )?;
+    Ok(())
+}
+
+/// A última mensagem do dono respondida por uma rodada `done`.
+const ANSWERED_MARK: &str = "answered_owner_message";
+/// A última mensagem do dono que já virou sessão (`Store::add_opened_task`).
+const OPENED_MARK: &str = "opened_owner_message";
+
+/// Avança a marca `name` para `message`; nunca volta para uma mensagem mais velha.
+fn advance_mark(tx: &Transaction<'_>, name: &str, message: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO marks(name, value) VALUES(?1, ?2)
+        ON CONFLICT(name) DO UPDATE SET value = excluded.value
+        WHERE COALESCE((SELECT seq FROM messages WHERE id = excluded.value), 0)
+            > COALESCE((SELECT seq FROM messages WHERE id = marks.value), 0)",
+        [name, message],
+    )?;
+    Ok(())
 }
 
 fn purge_rounds(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {

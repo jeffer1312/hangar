@@ -7,6 +7,7 @@ pub mod round;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::assistant::RoundTrigger;
@@ -38,6 +39,16 @@ pub(crate) fn fingerprint_hex(config: &IntegrationConfig) -> String {
     config_fingerprint(config).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Os anexos do dono ficam no cofre dos anexos das sessões (`~/.hangar/uploads`), numa pasta só do Assistente: a
+/// chave de projeto das sessões sempre termina em hash (`uploads::store::project_key`) e nunca dá este nome.
+pub(crate) const UPLOADS_PROJECT: &str = "assistant";
+pub(crate) const UPLOADS_FOLDER: &str = "conversation";
+
+/// O cofre dos anexos, com o relógio e o sufixo dos nomes que as sessões usam.
+pub(crate) fn uploads(st: &AppState) -> std::io::Result<crate::uploads::store::UploadStore> {
+    Ok(crate::uploads::store::UploadStore::new(&st.hangar_dir.join("uploads"))?.with_naming(st.upload_naming.clone()))
+}
+
 /// Recusa da gravação que chegou depois do fim da rodada.
 pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou";
 
@@ -46,6 +57,44 @@ pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou
 pub struct ActiveRound {
     pub id: String,
     pub trigger: RoundTrigger,
+    /// Dividido por todos os pedidos da rodada: o token de cada um cai no mesmo `Grant`.
+    guards: Arc<RoundGuards>,
+}
+
+/// O que a rodada acumula entre as chamadas do MCP para decidir se abre sessão.
+#[derive(Debug, Default)]
+struct RoundGuards {
+    integration_read: AtomicBool,
+    session_opened: AtomicBool,
+    /// O texto da última mensagem do dono no pedido da rodada (`Assistant::set_owner_request`).
+    owner_request: OnceLock<String>,
+}
+
+impl ActiveRound {
+    /// A rodada leu uma integração (lista, ferramentas ou chamada): conteúdo de terceiros entrou no contexto dela.
+    pub(crate) fn mark_integration_read(&self) {
+        self.guards.integration_read.store(true, Ordering::SeqCst);
+    }
+
+    /// A rodada já leu alguma integração: o que ela pedir dali em diante pode ter vindo de terceiros.
+    pub(crate) fn read_integrations(&self) -> bool {
+        self.guards.integration_read.load(Ordering::SeqCst)
+    }
+
+    /// O pedido da sessão aberta pela rodada: o texto que o dono escreveu, nunca o do modelo.
+    pub(crate) fn owner_request(&self) -> Option<&str> {
+        self.guards.owner_request.get().map(String::as_str)
+    }
+
+    /// Reserva a única sessão da rodada; `false` = outra chamada já a abriu ou está abrindo.
+    pub(crate) fn claim_session(&self) -> bool {
+        self.guards.session_opened.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    /// Devolve a reserva da abertura recusada antes de a sessão existir: o modelo pode corrigir e tentar de novo.
+    pub(crate) fn release_session(&self) {
+        self.guards.session_opened.store(false, Ordering::SeqCst);
+    }
 }
 
 /// O que a rodada gravou pelo MCP: o fim dela decide entre a linha `quiet` e o push.
@@ -62,6 +111,7 @@ pub struct RoundWrites {
 struct Grant {
     token: String,
     trigger: RoundTrigger,
+    guards: Arc<RoundGuards>,
     /// `None` depois do `end_round`. Presa durante a gravação da rodada: o fim dela espera a que está em curso.
     writes: Arc<Mutex<Option<RoundWrites>>>,
 }
@@ -132,7 +182,8 @@ impl Assistant {
     pub fn begin_round(&self, round_id: &str, trigger: RoundTrigger) -> String {
         let token = hangar_core::ids::random_hex(32);
         let writes = Arc::new(Mutex::new(Some(RoundWrites::default())));
-        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, writes });
+        let guards = Arc::default();
+        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, guards, writes });
         token
     }
 
@@ -141,6 +192,14 @@ impl Assistant {
     pub fn end_round(&self, round_id: &str) -> Option<RoundWrites> {
         let slot = self.rounds().remove(round_id)?.writes;
         lock(&slot).take()
+    }
+
+    /// Guarda o texto da última mensagem do dono que entrou no pedido da rodada: é o pedido da sessão que ela abrir.
+    /// Vale o primeiro; rodada desconhecida ou já fechada não guarda nada.
+    pub fn set_owner_request(&self, round_id: &str, text: &str) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            let _ = grant.guards.owner_request.set(text.to_owned());
+        }
     }
 
     /// O que a rodada aberta já gravou.
@@ -157,7 +216,7 @@ impl Assistant {
         let mut found = None;
         for (id, grant) in self.rounds().iter() {
             if bool::from(grant.token.as_bytes().ct_eq(token)) {
-                found = Some(ActiveRound { id: id.clone(), trigger: grant.trigger });
+                found = Some(ActiveRound { id: id.clone(), trigger: grant.trigger, guards: grant.guards.clone() });
             }
         }
         found
@@ -176,6 +235,24 @@ impl Assistant {
         let writes = guard.as_mut().ok_or_else(closed)?;
         let out = write(writes)?;
         writes.messages += 1;
+        drop(guard);
+        self.mark_changed();
+        Ok(out)
+    }
+
+    /// Grava o efeito que já aconteceu fora da rodada (a sessão aberta): entra mesmo com a rodada já fechada, porque
+    /// a sessão existe e o cartão é o caminho do dono até ela; com a rodada aberta, conta como gravação dela.
+    ///
+    /// # Errors
+    ///
+    /// O erro da própria gravação.
+    pub fn write_committed<T>(&self, round_id: &str, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let slot = self.slot(round_id);
+        let mut guard = slot.as_deref().map(lock);
+        let out = write()?;
+        if let Some(writes) = guard.as_mut().and_then(|g| g.as_mut()) {
+            writes.messages += 1;
+        }
         drop(guard);
         self.mark_changed();
         Ok(out)
@@ -221,6 +298,32 @@ mod tests {
         assert_eq!(seen.as_deref(), Some("r2"));
         assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
         assert_eq!(assistant.write("r1", |_| Ok(())), Err(ROUND_CLOSED.to_owned()), "depois do fim nada entra");
+    }
+
+    /// O efeito já feito grava com a rodada fechada; com ela aberta, conta nela.
+    #[test]
+    fn committed_writes_land_after_the_round_ends() {
+        let assistant = Assistant::default();
+        assistant.begin_round("r1", RoundTrigger::Owner);
+        assistant.write_committed("r1", || Ok(())).unwrap();
+        assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
+        assert_eq!(assistant.write_committed("r1", || Ok(7)), Ok(7), "rodada fechada não barra o que já aconteceu");
+    }
+
+    /// Uma sessão por rodada: a segunda reserva recusa até a primeira ser devolvida.
+    #[test]
+    fn a_round_claims_one_session_at_a_time() {
+        let assistant = Assistant::default();
+        let token = assistant.begin_round("r1", RoundTrigger::Owner);
+        assistant.set_owner_request("r1", "abre uma sessão");
+        assistant.set_owner_request("r1", "outro");
+        let round = assistant.round_for_token(token.as_bytes()).unwrap();
+        assert_eq!(round.owner_request(), Some("abre uma sessão"), "vale o primeiro");
+        assert!(round.claim_session());
+        let same = assistant.round_for_token(token.as_bytes()).unwrap();
+        assert!(!same.claim_session(), "o outro pedido da rodada vê a reserva");
+        round.release_session();
+        assert!(same.claim_session());
     }
 
     /// O fim da rodada que chega no meio de uma gravação espera por ela e a conta; a seguinte encontra a rodada fechada.

@@ -73,10 +73,12 @@ fn store_pages_messages_after_a_cursor_and_counts_open_cards() {
 
     assert_eq!(store.open_card_count().unwrap(), 0);
     let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap();
-    store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap();
+    let action_card = store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap().card.unwrap();
     assert_eq!(store.open_card_count().unwrap(), 2);
     store.set_card_state(&card.id, CardState::Hidden, None).unwrap();
-    assert_eq!(store.open_card_count().unwrap(), store.open_cards().unwrap().len());
+    assert_eq!(store.open_card_count().unwrap(), 1);
+    let open: Vec<String> = store.open_cards().unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(open, [action_card.id]);
 }
 
 #[test]
@@ -363,4 +365,137 @@ fn store_keeps_the_folder_and_the_wal_private() {
     for name in ["assistant.sqlite3", "assistant.sqlite3-wal", "assistant.sqlite3-shm"] {
         assert_eq!(mode(&folder.join(name)) & 0o077, 0, "{name}");
     }
+}
+
+#[test]
+fn store_opened_task_is_born_started_with_its_session() {
+    let (_dir, store) = open();
+    let message = store.add_opened_task(Some("r1"), task(), "revisar-o-pr", at("2026-12-15T12:00:00Z")).unwrap();
+    let card = message.card.unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar-o-pr")));
+    assert_eq!(store.open_card_count().unwrap(), 0, "já começou: não pede Iniciar");
+    assert!(store.add_opened_task(None, action(), "x", at("2026-12-15T12:00:00Z")).is_err(), "só cartão de tarefa");
+    assert!(store.add_opened_task(None, task(), " ", at("2026-12-15T12:00:00Z")).is_err(), "sessão sem nome");
+}
+
+#[test]
+fn store_start_task_records_the_session_once() {
+    let (_dir, store) = open();
+    let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
+    let card = store.start_task(&id, Some("revisar")).unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
+    assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
+}
+
+/// A sessão aberta marca o pedido que a rodada levou, mesmo com a rodada terminando parada.
+#[test]
+fn store_opened_task_marks_the_owner_message_of_its_round() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    assert_eq!(store.opened_owner_message().unwrap(), None);
+    let asked = store.add_owner_message("abre uma sessão", Vec::new(), now).unwrap();
+    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&round.id, &asked.id).unwrap();
+    store.add_opened_task(Some(&round.id), task(), "revisar", now).unwrap();
+    store.finish_round(&round.id, RoundStatus::Failed, None, Vec::new(), now).unwrap();
+    assert_eq!(store.opened_owner_message().unwrap().as_deref(), Some(asked.id.as_str()));
+    assert_eq!(store.answered_owner_message("outra").unwrap(), None, "a rodada parada não responde os anexos");
+}
+
+#[test]
+fn store_owner_message_keeps_attachments_and_may_have_no_text() {
+    let (_dir, store) = open();
+    let message = store.add_owner_message("", vec!["1-a.png".into()], at("2026-12-15T12:00:00Z")).unwrap();
+    assert_eq!(message.attachments, ["1-a.png"]);
+    assert_eq!(store.messages(None, 1).unwrap()[0].attachments, ["1-a.png"]);
+    assert!(store.add_owner_message(" ", Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
+    let many = (0..11).map(|n| format!("{n}.png")).collect();
+    let error = store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert!(error.message.contains("anexos"), "{}", error.message);
+    let error = store.add_owner_message("oi", vec!["a\nb.png".into()], at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert_eq!(error.code, "assistant_invalid");
+    assert!(error.message.contains("Nome de anexo inválido"), "o nome ruim não se passa por anexos demais: {}", error.message);
+}
+
+/// Só a rodada do dono terminada `done` responde: a que falhou ou ficou no limite não, nem a rodada em curso.
+#[test]
+fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let done = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&done.id, &first.id).unwrap();
+    store.finish_round(&done.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let limited = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&limited.id, &second.id).unwrap();
+    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now).unwrap();
+    let current = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&current.id, &second.id).unwrap();
+    assert_eq!(store.round(&current.id).unwrap().last_owner_message.as_deref(), Some(second.id.as_str()));
+    assert_eq!(store.answered_owner_message(&current.id).unwrap().as_deref(), Some(first.id.as_str()));
+    store.finish_round(&current.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    assert_eq!(store.answered_owner_message("outra").unwrap().as_deref(), Some(second.id.as_str()));
+}
+
+/// A marca do respondido sobrevive à limpeza das rodadas velhas e não volta para uma mensagem mais antiga.
+#[test]
+fn store_answered_owner_message_survives_the_round_purge() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let newer = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&newer.id, &second.id).unwrap();
+    store.finish_round(&newer.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let older = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&older.id, &first.id).unwrap();
+    store.finish_round(&older.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let later = store.start_round(RoundTrigger::Owner, None, now + Duration::days(31)).unwrap();
+    assert!(store.round(&newer.id).is_err(), "a rodada velha foi apagada");
+    assert_eq!(store.answered_owner_message(&later.id).unwrap().as_deref(), Some(second.id.as_str()));
+}
+
+/// Os anexos pendentes vêm do banco, não da janela do texto: só mensagens do dono com anexo, depois do cursor.
+#[test]
+fn store_owner_attachments_after_skips_answered_and_plain_messages() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let answered = store.add_owner_message("velha", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("sem anexo", Vec::new(), now).unwrap();
+    let pending = store.add_owner_message("nova", vec!["1.png".into()], now).unwrap();
+    for n in 0..40 {
+        store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
+    }
+    let (after, left_out) = store.owner_attachments_after(Some(&answered.id), None, 30).unwrap();
+    assert_eq!(after.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [pending.id.as_str()]);
+    assert_eq!(left_out, 0);
+    let (all, left_out) = store.owner_attachments_after(None, None, 30).unwrap();
+    assert_eq!((all.len(), left_out), (2, 0));
+}
+
+/// A imagem que chega depois da última mensagem lida fica para a rodada seguinte, com o texto dela.
+#[test]
+fn store_owner_attachments_after_stops_at_the_last_message_read() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let read = store.add_owner_message("lida", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("depois", vec!["1.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, Some(&read.id), 30).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [read.id.as_str()]);
+    assert_eq!(left_out, 0);
+}
+
+/// Acima do teto vão as mais novas, e a conta das mais velhas cortadas volta junto: elas não passam caladas.
+#[test]
+fn store_owner_attachments_after_counts_the_cut_ones() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    store.add_owner_message("primeira", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("segunda", vec!["1.png".into()], now).unwrap();
+    let newest = store.add_owner_message("terceira", vec!["2.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, None, 1).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
+    assert_eq!(left_out, 2);
 }

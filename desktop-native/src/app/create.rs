@@ -3882,7 +3882,6 @@ impl Hangar {
             return;
         };
         self.tour_event(crate::tour::TourEvent::SessionCreated, cx);
-        if let Some(task) = entity.read(cx).assistant.clone() { self.assistant_task_started(&task.server, task.card, cx); }
         // A mensagem enviada da tela sem sessão segue na conversa da sessão nova; a chegada já começou no Enviar.
         let opening = if compact { self.opening.take() } else { None };
         // Criar não desfaz a escolha de outra conversa feita enquanto o pedido estava em voo.
@@ -3891,6 +3890,11 @@ impl Hangar {
         // que chega primeiro não fechá-la.
         let server = entity.read(cx).born_on.clone().unwrap_or_else(|| entity.read(cx).link.api.identity());
         let target = super::servers::norm(&server);
+        // O "Abrir sessão" do cartão procura na máquina dona: nascida em outra, o cartão fica sem o nome.
+        if let Some(task) = entity.read(cx).assistant.clone() {
+            let here = (target == super::servers::norm(&task.server)).then(|| session.name.clone());
+            self.assistant_task_started(&task.server, task.card, here, cx);
+        }
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());
         }

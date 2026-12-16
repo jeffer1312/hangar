@@ -20,6 +20,8 @@ use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
 
 pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Imagens do dono que seguem por rodada: o resto vira nota no pedido.
+const IMAGES_MAX: usize = 5;
 const MESSAGES_IN_PROMPT: usize = 30;
 const FOLDERS_IN_PROMPT: usize = 20;
 /// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
@@ -28,7 +30,8 @@ const MCP_PREFIX: &str = "mcp__assistant__";
 /// Uma tentativa numa conta.
 pub struct Attempt<'a> {
     pub model: &'a str,
-    pub prompt: &'a str,
+    /// O pedido; com imagem do dono, o turno `stream-json` que as leva.
+    pub input: cli::Input<'a>,
     pub budget_usd: f64,
     /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
     pub account: Option<&'a str>,
@@ -67,7 +70,7 @@ impl Executor for Cli {
             let workdir = attempt.mcp_config.parent().unwrap_or(attempt.mcp_config);
             let spec = Spec {
                 model: attempt.model,
-                prompt: attempt.prompt,
+                input: attempt.input,
                 workdir,
                 budget_usd: attempt.budget_usd,
                 login: Login::Account(attempt.account.map(Path::new)),
@@ -100,13 +103,10 @@ impl Executor for Cli {
         let st = self.st.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                let folders = match crate::worktree_context::project_bases(&st) {
-                    Ok(bases) => {
-                        let mut recent = crate::archive_list::worktree_activities(&st, &bases, now);
-                        recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
-                        recent.sort_by(|a, b| b.1.total_cmp(&a.1));
-                        Some(recent.into_iter().take(FOLDERS_IN_PROMPT).map(|(cwd, _)| cwd).collect())
+                let folders = match recent_folders(&st) {
+                    Ok(mut folders) => {
+                        folders.truncate(FOLDERS_IN_PROMPT);
+                        Some(folders)
                     }
                     Err(code) => {
                         tracing::warn!(code, "pastas recentes ilegíveis; a rodada do Assistente segue sem elas");
@@ -127,6 +127,28 @@ impl Executor for Cli {
             })
         })
     }
+}
+
+/// As pastas onde o dono trabalhou nesta máquina dentro da janela `RECENT_SECS`, da mais nova para a mais velha:
+/// as mesmas da lista de worktrees e do balanceamento. Lê o disco: fora do executor.
+pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let bases = crate::worktree_context::project_bases(st)?;
+    let mut recent = crate::archive_list::worktree_activities(st, &bases, now);
+    recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
+    recent.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(recent.into_iter().map(|(cwd, _)| cwd).collect())
+}
+
+/// `cwd` é uma pasta que existe e está entre as recentes (`recent_folders`), comparadas pelo caminho real. Lê o
+/// disco: fora do executor.
+pub(crate) fn is_recent_folder(st: &AppState, cwd: &str) -> Result<bool, &'static str> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return Ok(false);
+    }
+    let real = hangar_workspace::real(path);
+    Ok(recent_folders(st)?.iter().any(|folder| hangar_workspace::real(Path::new(folder)) == real))
 }
 
 enum Outcome {
@@ -243,22 +265,76 @@ struct Run<'a> {
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
     let Run { store, round, token, calls, stop, now } = *run;
     let store = store.clone();
+    let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
+    let round_id = round.id.clone();
     let read = blocking(move || {
-        Ok((store.settings()?, store.messages(None, MESSAGES_IN_PROMPT)?, store.open_cards()?, store.last_summary()?))
+        let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
+        let (pending, left_out, owner_request) = if by_owner {
+            // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
+            let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
+            if let Some(last) = last {
+                store.set_last_owner_message(&round_id, &last.id)?;
+            }
+            let answered = store.answered_owner_message(&round_id)?;
+            let opened = store.opened_owner_message()?;
+            // A mensagem já respondida, ou que já virou sessão, não autoriza outra: um despertar repetido não reabre o
+            // mesmo pedido.
+            let owner_request = last
+                .filter(|m| ![answered.as_deref(), opened.as_deref()].contains(&Some(m.id.as_str())))
+                .map(|m| m.text.clone());
+            // Até a última mensagem lida: a imagem que chegou depois vai com o texto dela, na rodada seguinte.
+            let until = messages.last().map(|m| m.id.as_str());
+            let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), until, MESSAGES_IN_PROMPT)?;
+            // Da mensagem mais nova para a mais velha: passando do teto de imagens, quem fica de fora é a mais antiga.
+            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
+        } else {
+            (Vec::new(), 0, None)
+        };
+        Ok((store.settings()?, messages, pending, left_out, owner_request, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, cards, last_summary) = match read {
+    let (settings, messages, names, left_out, owner_request, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
             return Outcome::Failed(error.message);
         }
     };
+    if let Some(text) = &owner_request {
+        st.assistant.set_owner_request(&round.id, text);
+    }
     let rows = rows.unwrap_or_else(|e| {
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
     });
+    let mut attached = if by_owner {
+        let vault = super::uploads(st);
+        let unopened = |names: &[String]| Attached {
+            unopened: names.iter().map(|name| format!("{name}: {UNOPENED}")).collect(),
+            ..Attached::default()
+        };
+        let loading = names.clone();
+        match tokio::task::spawn_blocking(move || match vault {
+            Ok(vault) => load_attachments(&vault, &loading),
+            Err(_) => unopened(&loading),
+        })
+        .await
+        {
+            Ok(attached) => attached,
+            // A leitura caiu: o modelo precisa saber que não viu os anexos, não achar que não havia nenhum.
+            Err(error) => {
+                tracing::warn!(code = "assistant_attachments_failed", round = %round.id, %error, "leitura dos anexos do dono caiu");
+                unopened(&names)
+            }
+        }
+    } else {
+        Attached::default()
+    };
+    // A marca passa das cortadas e elas não voltam: o modelo diz ao dono que não as viu.
+    if left_out > 0 {
+        attached.unopened.push(format!("os anexos de {left_out} mensagens mais antigas: só os das {MESSAGES_IN_PROMPT} mais novas seguem por rodada"));
+    }
     let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
     let text = prompt(&Context {
@@ -272,6 +348,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         agents: machine.agents.as_deref(),
         owner: machine.owner.as_deref(),
         morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
+        images: &attached.images,
+        unopened: &attached.unopened,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -287,6 +365,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
         }
     };
+    // Montado uma vez: as tentativas em outra conta levam a mesma linha.
+    let turn = (!attached.blocks.is_empty()).then(|| cli::Turn::new(std::mem::take(&mut attached.blocks), &text));
+    let input = turn.as_ref().map_or(cli::Input::Text(&text), cli::Input::Turn);
     let mut current = crate::claude_p::order(&rows).swap_remove(0);
     let mut tries = 0;
     loop {
@@ -295,7 +376,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         let result = executor
             .run(Attempt {
                 model: &settings.model,
-                prompt: &text,
+                input,
                 budget_usd: settings.budget_usd,
                 account: current.as_deref(),
                 mcp_config: &config,
@@ -362,6 +443,45 @@ fn tool_calls(line: &str) -> Vec<RoundCall> {
             Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
         })
         .collect()
+}
+
+/// Os anexos que a rodada leva: as imagens, os nomes delas e o que ficou de fora, com o motivo.
+#[derive(Default)]
+struct Attached {
+    blocks: Vec<Value>,
+    images: Vec<String>,
+    unopened: Vec<String>,
+}
+
+/// O motivo do anexo que não abriu, inclusive com o cofre ilegível.
+const UNOPENED: &str = "o arquivo não abriu";
+
+/// Lê cada imagem do cofre, reduzida como a do `claude -p` sem terminal (`local_policy::image_block`). O que não é
+/// imagem, passa do teto ou não abre vai para o pedido só pelo nome: o modelo diz ao dono que não viu.
+fn load_attachments(vault: &crate::uploads::store::UploadStore, names: &[String]) -> Attached {
+    use crate::runtime::local_policy::{IMAGE_CAP, ImageSkip, image_block, image_mime};
+    let mut out = Attached::default();
+    for name in names {
+        let Some(mime) = image_mime(Path::new(name)) else {
+            out.unopened.push(format!("{name}: não é imagem"));
+            continue;
+        };
+        if out.images.len() >= IMAGES_MAX {
+            // A marca passa dela ao fim da rodada: o modelo precisa avisar o dono, que ela não volta.
+            out.unopened.push(format!("{name}: só {IMAGES_MAX} imagens seguem por rodada, e esta não volta; peça que ele a mande de novo"));
+            continue;
+        }
+        let opened = vault.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name).map_err(ImageSkip::Unreadable);
+        match opened.and_then(|(_, file)| image_block(file, mime, true)) {
+            Err(ImageSkip::Unreadable(_)) => out.unopened.push(format!("{name}: {UNOPENED}")),
+            Err(ImageSkip::TooLarge(_)) => out.unopened.push(format!("{name}: passa de {} MB", IMAGE_CAP / (1024 * 1024))),
+            Ok(block) => {
+                out.blocks.push(block);
+                out.images.push(name.clone());
+            }
+        }
+    }
+    out
 }
 
 /// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.

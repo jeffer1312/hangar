@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import Animated, { useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import Animated, { useReducedMotion } from 'react-native-reanimated';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
-  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant,
+  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant, uploadAssistantFile,
   type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
+import { ComposerViewport } from '../../chat/ComposerField';
+import { diskFileSize, sendFromDisk } from '../../net/uploadFromDisk';
+import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
@@ -20,13 +22,20 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
+import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
-import { catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive } from './model';
+import {
+  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, patchAssistantDraft, readingNames, setPendingStart, useAssistantBeta, useAssistantDraft,
+  useAssistantLive, useAssistantSnapshot,
+  forgetAssistantServers,
+} from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
+// Anexos que sobem ao mesmo tempo: muitos grandes juntos estrangulam a rede do celular.
+const UPLOADS_AT_ONCE = 2;
 // Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
 const FIRST_STAGGER = 8;
 type Phase =
@@ -39,6 +48,17 @@ async function turnOnAssistant(server: Server, status: AssistantStatus) {
   await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
 }
 
+// Só a volta das integrações relê as máquinas: a de uma sessão aberta pelo cartão não muda o Assistente.
+let integrationsOpened = false;
+
+// Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
+function openIntegrations(router: ReturnType<typeof useRouter>, serverId: string) {
+  const servers = useServers.getState();
+  if (servers.activeId !== serverId) servers.setActive(serverId);
+  integrationsOpened = true;
+  router.push('/config/integrations' as never);
+}
+
 /** Horário da próxima rodada, calculado pela máquina dona no fuso dela. */
 function nextRunText(at: string | null | undefined) {
   if (!at) return '';
@@ -47,26 +67,64 @@ function nextRunText(at: string | null | undefined) {
   return next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`;
 }
 
+let watching = false;
+/** Na remoção, não quando o id volta: outra máquina com o mesmo id não pode abrir com a conversa e o texto da anterior.
+ *  Liga na primeira tela do Assistente, não ao importar o módulo. */
+export function watchAssistantServers(): void {
+  if (watching) return;
+  watching = true;
+  useServers.subscribe((state, prev) => {
+    if (state.servers === prev.servers) return;
+    const kept = new Set(state.servers.map((server) => server.id));
+    const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
+    if (!gone.length) return;
+    releaseAssistantDraftFiles(gone);
+    forgetAssistantServers(gone);
+  });
+}
+
 /** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
 export function AssistantScreen() {
   const router = useRouter();
   const { server: wanted } = useLocalSearchParams<{ server?: string }>();
   const servers = useServers((s) => s.servers);
-  const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  useEffect(() => { watchAssistantServers(); }, []);
+  // A última dona vista abre na hora; a descoberta confirma em segundo plano.
+  const [phase, setPhaseState] = useState<Phase>(() => {
+    const last = useAssistantSnapshot.getState().place;
+    const server = last && (!wanted || wanted === last.server.id) ? servers.find((s) => s.id === last.server.id) : undefined;
+    return last && server ? { kind: 'on', server, status: last.status } : { kind: 'loading' };
+  });
   const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [intro, setIntro] = useState(false);
+  // A dona achada (ou nenhuma, desligado) vai já para a última vista; carregando e erro não mudam a última.
+  const setPhase = useCallback((next: Phase) => {
+    setPhaseState(next);
+    if (next.kind === 'on') useAssistantSnapshot.setState({ place: { server: next.server, status: next.status } });
+    else if (next.kind === 'off') useAssistantSnapshot.setState({ place: null });
+  }, []);
   const serversRef = useRef(servers);
   serversRef.current = servers;
   const routerRef = useRef(router);
   routerRef.current = router;
   // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
   useEffect(() => useSessions.getState().retain(), []);
+  // A volta das integrações é desta tela: saindo dela antes, a próxima não relê por engano.
+  useEffect(() => () => { integrationsOpened = false; }, []);
 
-  const discover = useCallback(async () => {
-    setPhase({ kind: 'loading' });
+  // Só a busca mais nova muda a tela: uma em segundo plano que volta depois de ligar não traz o desligado de volta.
+  const discoverGen = useRef(0);
+  // `quiet`: a tela já mostra a conversa ou o desligado; relê sem voltar ao carregando, e máquina que não respondeu
+  // não troca o que está na tela por erro.
+  const discover = useCallback(async (quiet = false) => {
+    const mine = ++discoverGen.current;
+    const apply = (next: Phase) => { if (mine === discoverGen.current) setPhase(next); };
+    if (!quiet) setPhase({ kind: 'loading' });
     // Fora do Beta (ou servidor sem o campo) a tela não abre: volta, sem abertura.
     const leave = () => {
+      if (mine !== discoverGen.current) return;
       useAssistantBeta.setState({ beta: false });
+      useAssistantSnapshot.setState({ place: null });
       const nav = routerRef.current;
       if (nav.canGoBack()) nav.back(); else nav.replace('/');
     };
@@ -75,22 +133,37 @@ export function AssistantScreen() {
     if (asked) {
       try {
         const status = await getAssistant(asked);
-        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); setPhase({ kind: 'on', server: asked, status }); return; }
+        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); apply({ kind: 'on', server: asked, status }); return; }
       } catch { /* a descoberta abaixo pergunta a todas */ }
     }
     const found = await discoverAssistant(list);
     useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
-    if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
-    if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
+    if (found.owner) { apply({ kind: 'on', ...found.owner }); return; }
+    if (found.unknown.length) {
+      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) });
+      return;
+    }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
     const target = assistantBetaMachine(found, useServers.getState().activeId);
     if (target?.status.settings.beta !== true) { leave(); return; }
-    setPhase({ kind: 'off', ...target });
-  }, [wanted]);
+    apply({ kind: 'off', ...target });
+  }, [wanted, setPhase]);
   // Com a dona achada a conversa fica montada: trocar a máquina ativa (o Conectar troca) não recomeça a busca.
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
-  useEffect(() => { if (phaseRef.current.kind !== 'on') void discover(); }, [discover]);
+  useEffect(() => { void discover(phaseRef.current.kind === 'on'); }, [discover]);
+  // Na volta das integrações (o Conectar) o estado relido mostra o app conectado e o Assistente que ligou sozinho.
+  const focused = useIsFocused();
+  const wasFocused = useRef(focused);
+  useEffect(() => {
+    const back = focused && !wasFocused.current;
+    wasFocused.current = focused;
+    if (back && integrationsOpened) {
+      integrationsOpened = false;
+      const kind = phaseRef.current.kind;
+      void discover(kind === 'on' || kind === 'off');
+    }
+  }, [focused, discover]);
   // Desligado, religar abre a conversa, não as configurações de antes.
   useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
 
@@ -101,6 +174,7 @@ export function AssistantScreen() {
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const on = phase.kind === 'on' ? phase : null;
   const off = phase.kind === 'off' ? phase : null;
+  const place = on ?? off;
   const onStatus = on?.status;
   const names = useMemo(() => (onStatus ? readingNames(onStatus) : []), [onStatus]);
   return (
@@ -116,8 +190,9 @@ export function AssistantScreen() {
           : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
-      {intro && (on || off) ? <AssistantIntro enabled={!!on}
+      {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
         onTurnOn={async () => { if (off) await turnOnAssistant(off.server, off.status); }}
+        onConnect={() => openIntegrations(router, place.server.id)}
         onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
     </Screen>
   );
@@ -148,7 +223,9 @@ function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
         {!settings ? <View style={styles.avatar}>
-          <AssistantMark size={26} color={theme.tokens.text.primary} running={!!on?.status.running} active={focused} pulse={openCards} />
+          {/* Parada é a marca simples; trabalhando ou com cartão esperando, o radar gira. */}
+          <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || openCards > 0} active={focused} pulse={openCards}
+            breathe={false} />
         </View> : null}
         <View style={styles.headerTexts}>
           <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{settings ? m.assistant_settings() : m.assistant_title()}</Text>
@@ -191,18 +268,32 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const router = useRouter();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const [messages, setMessages] = useState<AssistantMessage[] | null>(null);
-  const [hasMore, setHasMore] = useState(false);
+  // A conversa já vista aparece na hora; a leitura de baixo traz só o que mudou.
+  const messages = useAssistantSnapshot((s) => s.chats[server.id]?.messages ?? null);
+  const hasMore = useAssistantSnapshot((s) => s.chats[server.id]?.hasMore ?? false);
+  const setMessages = useCallback((next: AssistantMessage[] | ((current: AssistantMessage[] | null) => AssistantMessage[] | null)) => {
+    useAssistantSnapshot.setState((s) => {
+      const chat = s.chats[server.id];
+      const current = chat?.messages ?? null;
+      const value = typeof next === 'function' ? next(current) : next;
+      return value && value !== current ? { chats: { ...s.chats, [server.id]: { messages: value, hasMore: chat?.hasMore ?? false } } } : s;
+    });
+  }, [server.id]);
+  // Só depois da primeira página: sem ela a conversa ainda está carregando.
+  const setHasMore = useCallback((value: boolean) => {
+    useAssistantSnapshot.setState((s) => {
+      const chat = s.chats[server.id];
+      return chat && chat.hasMore !== value ? { chats: { ...s.chats, [server.id]: { ...chat, hasMore: value } } } : s;
+    });
+  }, [server.id]);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
   const [rounds, setRounds] = useState<Record<string, RoundView>>({});
   const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
-  const [text, setText] = useState('');
-  const [sending, setSending] = useState(false);
-  const [focused, setFocused] = useState(false);
+  // No rascunho guardado: a conversa que remonta no meio do envio não deixa mandar de novo.
+  const sending = useAssistantDraft(server.id).sending;
   const [unseen, setUnseen] = useState(0);
-  const rms = useSharedValue(0);
   const listRef = useRef<FlatList<AssistantMessage>>(null);
   const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
@@ -212,6 +303,9 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // Cada leitura tem o próprio contador: um "só as novas" não descarta a página inteira em voo, nem o contrário.
   const loadGen = useRef(0);
   const afterGen = useRef(0);
+  // A conversa grava no rascunho guardado, que é de todas as montagens: a leitura desta que chega depois de ela sair não
+  // passa por cima da que a montagem nova já leu.
+  useEffect(() => () => { loadGen.current++; afterGen.current++; }, []);
   // Lidos pelos callbacks estáveis da lista sem recriá-los a cada mudança.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -237,14 +331,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       setLoadError('');
       const current = messagesRef.current;
       const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
-      if (cut < 0) setHasMore(latest.length >= PAGE);
       setMessages(cut < 0 ? latest : [...current!.slice(0, cut), ...latest]);
+      if (cut < 0) setHasMore(latest.length >= PAGE);
       return latest;
     } catch (e) {
       if (mine === loadGen.current) setLoadError(errorText(e));
       return null;
     }
-  }, [server]);
+  }, [server, setMessages, setHasMore]);
   useEffect(() => { void load(); }, [load]);
 
   // Só as mensagens depois da última conhecida. Volta vazia é mudança no lugar (estado de cartão) e página cheia pode ter
@@ -263,7 +357,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     } catch (e) {
       if (mine === afterGen.current) setLoadError(errorText(e));
     }
-  }, [server, load]);
+  }, [server, load, setMessages]);
 
   // Falha ao reler fica à vista: o cabeçalho pode estar mostrando uma rodada que já acabou.
   const refreshStatus = useCallback(() => getAssistant(server).then(
@@ -355,12 +449,16 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       inFlight.current.delete(card.id);
       setBusyCards(new Set(inFlight.current));
     }
-  }, [server, load]);
+  }, [server, load, setMessages]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
     onApprove: (c) => void cardAction(c, approveAssistantCard),
     onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
+    // A sessão do cartão nasce na máquina dona, a mesma desta conversa.
+    onOpenSession: (card) => {
+      if (card.session) router.push(`/s/${encodeURIComponent(server.id)}/${encodeURIComponent(card.session)}` as never);
+    },
   }), [busyCards, cardAction, server.id, router]);
   const toggleRound = useCallback(async (id: string) => {
     const opening = !openRoundsRef.current.has(id);
@@ -372,44 +470,58 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
     catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
   }, [server]);
-  const send = async () => {
-    const body = text.trim();
-    if (!body || sending) return;
-    setSending(true); setNotice('');
+  const send = async (body: string, files: readonly PickedAttachment[]): Promise<boolean> => {
+    if ((!body && !files.length) || assistantDraft(server.id).sending) return false;
+    patchAssistantDraft(server.id, { sending: true }); setNotice('');
+    // Nome publicado de cada anexo já subido: tentar de novo depois de uma falha não sobe o mesmo arquivo outra vez.
+    const uploaded = assistantDraftFiles(server.id).published;
+    const forget = () => { for (const f of files) uploaded.delete(f.uri); };
     const known = new Set((messagesRef.current ?? []).map((x) => x.id));
     const delivered = () => {
-      setText('');
+      forget();
       atEnd.current = true;
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
       roundAsked.current = true;
       haptic.success();
     };
+    let names: string[] | null = null;
     try {
-      const sent = await postAssistantMessage(server, body);
+      // A mensagem cita os anexos na ordem da escolha.
+      names = await mapLimited(files, UPLOADS_AT_ONCE, async (f) => {
+        const known = uploaded.get(f.uri);
+        if (known) return known;
+        const size = f.size ?? await diskFileSize(f.uri);
+        const name = (await uploadAssistantFile(server, { name: f.name, type: f.mime, size }, undefined, sendFromDisk(f.uri))).file;
+        uploaded.set(f.uri, name);
+        return name;
+      });
+      const sent = await postAssistantMessage(server, body, names);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();
+      return true;
     } catch (e) {
-      if (errorCode(e) === 'assistant_disabled') { onDisabled(); return; }
-      // Sem resposta (queda, prazo) pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
-      if (typeof errorStatus(e) !== 'number') {
+      if (errorCode(e) === 'assistant_disabled') { onDisabled(); return false; }
+      const code = errorStatus(e);
+      // Recusada pela máquina (o cofre perdeu o anexo, `assistant_attachment_unknown`): o nome guardado não serve mais,
+      // e tentar de novo sobe outra vez.
+      if (names && typeof code === 'number' && code >= 400 && code < 500) forget();
+      // Sem resposta (queda, prazo) ao enviar pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
+      // Falha ao subir anexo nunca chegou: a mensagem nem saiu.
+      if (names && typeof code !== 'number') {
         const latest = await load();
-        if (latest?.some((x) => x.kind === 'owner' && x.text === body && !known.has(x.id))) { delivered(); return; }
-        haptic.error(); setNotice(m.assistant_send_uncertain()); return;
+        if (latest?.some((x) => x.kind === 'owner' && x.text === body && sameFiles(x.attachments, names!) && !known.has(x.id))) { delivered(); return true; }
+        haptic.error(); setNotice(m.assistant_send_uncertain()); return false;
       }
-      haptic.error(); setNotice(errorText(e));
-    } finally { setSending(false); }
+      haptic.error(); setNotice(errorText(e)); return false;
+    } finally { patchAssistantDraft(server.id, { sending: false }); }
   };
-  // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
-  const connect = () => {
-    const servers = useServers.getState();
-    if (servers.activeId !== server.id) servers.setActive(server.id);
-    router.push('/config/integrations' as never);
-  };
+  const connect = () => openIntegrations(router, server.id);
 
   // Cartão citado por link numa mensagem não aparece de novo solto.
   const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
   const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
-  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length
+    || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
   const renderItem = useCallback(({ item }: { item: AssistantMessage }) => <Animated.View entering={takeEnter(item.id)}>
     <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : undefined}
@@ -419,7 +531,6 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow names={names} /> : null;
-  const canSend = !!text.trim() && !sending;
 
   const body = messages === null
     ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>
@@ -451,25 +562,31 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
         </Pressable> : null}
       </View>
       {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
-      <ComposerDock style={styles.dock}>
-        <ComposerBox focused={focused}
-          field={<ComposerInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} editable={!sending}
-            accessibilityLabel={m.assistant_placeholder()} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-            recording={false} rms={rms} onCancelRecording={() => {}} />}
-          footer={<View style={styles.actions}>
-            <Pressable onPress={() => void send()} disabled={!canSend} hitSlop={5} accessibilityRole="button" accessibilityLabel={m.assistant_send()}
-              accessibilityState={{ disabled: !canSend, busy: sending }}
-              style={({ pressed }) => [styles.send, { backgroundColor: canSend ? theme.tokens.text.primary : theme.tokens.border.default }, pressed && canSend && styles.pressed]}>
-              {sending ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
-                : <Icon name="ArrowUp" size={18} color={canSend ? theme.tokens.bg.base : theme.tokens.text.muted} />}
-            </Pressable>
-          </View>} />
-      </ComposerDock>
+      <AssistantComposer server={server} sending={sending} onSend={send} />
     </ComposerViewport>
   );
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
+/** `Promise.all` com no máximo `limit` em curso, na ordem da entrada; depois da primeira falha nenhum outro começa, e a
+ * falha só sobe quando os que já subiam terminam: o envio segue travado enquanto um deles ainda pode publicar. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try { out[i] = await run(items[i]); } catch (e) { failed = true; throw e; }
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker));
+  const failure = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failure) throw failure.reason;
+  return out;
+}
+const sameFiles = (got: readonly string[] | undefined, sent: readonly string[]) =>
+  (got ?? []).length === sent.length && sent.every((f, i) => got![i] === f);
 const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;
 const Muted = ({ children }: { children: React.ReactNode }) => <Text style={styles.muted}>{children}</Text>;
 
@@ -479,7 +596,8 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 1, borderBottomColor: theme.tokens.border.default },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -theme.base.space[2] },
-  avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
+  // Cabe o anel do radar sem cortar.
+  avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
   headerTexts: { flex: 1 },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
@@ -496,8 +614,4 @@ const styles = StyleSheet.create((theme) => ({
     shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
   newerText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   noticeRow: { paddingHorizontal: theme.base.space[3] },
-  dock: { paddingBottom: theme.base.space[2] },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end' },
-  send: { width: 34, height: 34, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.8 },
 }));

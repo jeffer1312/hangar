@@ -19,10 +19,12 @@ const BREATH = 1500;
 /**
  * A marca do Hangar viva. Parada, o arco de fora respira com halo roxo; `running`, os arcos giram em
  * sentidos opostos com um anel de cor; `pulse` que sobe solta um pulso circular uma vez.
+ * `breathe` falso: parada é a marca simples, e a troca é suave (o anel aparece, os arcos aceleram do
+ * repouso e, na volta, assentam no ângulo de repouso enquanto o anel some).
  * `active` falso (tela coberta) congela; movimento reduzido deixa tudo parado.
  */
-export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = false, active = true, pulse = 0, halo = true }: {
-  size: number; color: string; inner?: string; running?: boolean; active?: boolean; pulse?: number; halo?: boolean;
+export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = false, active = true, pulse = 0, halo = true, breathe = true }: {
+  size: number; color: string; inner?: string; running?: boolean; active?: boolean; pulse?: number; halo?: boolean; breathe?: boolean;
 }) {
   const reduced = useReducedMotion();
   const animate = active && !reduced;
@@ -30,23 +32,31 @@ export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = f
   const outer = useSharedValue(0);
   const innerTurn = useSharedValue(0);
   const ring = useSharedValue(1);
+  const ringIn = useSharedValue(running ? 1 : 0);
 
   useEffect(() => {
     if (!animate) {
-      breath.value = 0; outer.value = 0; innerTurn.value = 0;
+      breath.value = 0; outer.value = 0; innerTurn.value = 0; ringIn.value = running ? 1 : 0;
       return;
     }
     if (running) {
       breath.value = withTiming(0, { duration: 200 });
-      outer.value = withRepeat(withTiming(outer.value + 360, { duration: OUTER_TURN, easing: Easing.linear }), -1, false);
-      innerTurn.value = withRepeat(withTiming(innerTurn.value - 360, { duration: INNER_TURN, easing: Easing.linear }), -1, false);
-    } else {
+      outer.value = spin(outer.value, 360, OUTER_TURN, !breathe);
+      innerTurn.value = spin(innerTurn.value, -360, INNER_TURN, !breathe);
+      ringIn.value = breathe ? 1 : withTiming(1, { duration: SETTLE });
+    } else if (breathe) {
       outer.value = withTiming(0, { duration: 300 });
       innerTurn.value = withTiming(0, { duration: 300 });
+      ringIn.value = 0;
       breath.value = withRepeat(withTiming(1, { duration: BREATH, easing: Easing.inOut(Easing.sin) }), -1, true);
+    } else {
+      breath.value = 0;
+      outer.value = settle(outer.value);
+      innerTurn.value = settle(innerTurn.value);
+      ringIn.value = withTiming(0, { duration: SETTLE });
     }
-    return () => { cancelAnimation(breath); cancelAnimation(outer); cancelAnimation(innerTurn); };
-  }, [animate, running, breath, outer, innerTurn]);
+    return () => { cancelAnimation(breath); cancelAnimation(outer); cancelAnimation(innerTurn); cancelAnimation(ringIn); };
+  }, [animate, running, breathe, breath, outer, innerTurn, ringIn]);
 
   const seenPulse = useRef(pulse);
   useEffect(() => {
@@ -63,7 +73,7 @@ export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = f
   }));
   const innerStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${innerTurn.value % 360}deg` }] }));
   const haloStyle = useAnimatedStyle(() => ({ opacity: 0.14 + 0.2 * breath.value, transform: [{ scale: 0.92 + 0.12 * breath.value }] }));
-  const ringStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${outer.value % 360}deg` }] }));
+  const ringStyle = useAnimatedStyle(() => ({ opacity: ringIn.value, transform: [{ rotate: `${outer.value % 360}deg` }, { scale: 0.85 + 0.15 * ringIn.value }] }));
   const pulseStyle = useAnimatedStyle(() => ({ opacity: ring.value < 1 ? 0.8 * (1 - ring.value) : 0, transform: [{ scale: 1 + 1.2 * ring.value }] }));
 
   const haloSize = size * 1.5;
@@ -72,8 +82,9 @@ export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = f
   const [outerArc, innerArc] = HANGAR_MARK_ARCS;
   return (
     <View style={{ width: size, height: size }} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants">
-      {halo && !running ? <Animated.View style={[centered(haloSize), { borderRadius: haloSize / 2, backgroundColor: ASSISTANT_GLOW }, haloStyle]} /> : null}
-      {running ? <Animated.View style={[centered(ringSize), ringStyle]}>
+      {halo && breathe && !running ? <Animated.View style={[centered(haloSize), { borderRadius: haloSize / 2, backgroundColor: ASSISTANT_GLOW }, haloStyle]} /> : null}
+      {/* Sem respirar, o anel fica montado para sumir aos poucos na volta ao repouso. */}
+      {running || !breathe ? <Animated.View style={[centered(ringSize), ringStyle]}>
         <Svg width={ringSize} height={ringSize} viewBox="0 0 24 24" fill="none">
           <Circle cx={12} cy={12} r={11} stroke={ASSISTANT_GLOW} strokeOpacity={0.25} strokeWidth={1.2} />
           <Circle cx={12} cy={12} r={11} stroke={ASSISTANT_GLOW} strokeWidth={1.6} strokeLinecap="round" strokeDasharray="22 47" />
@@ -88,6 +99,23 @@ export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = f
       </Animated.View>
     </View>
   );
+}
+
+const SETTLE = 450;
+
+/** Giro sem fim a partir de `from`; `ease` começa do repouso e chega na velocidade do giro em um quarto de volta. */
+function spin(from: number, turn: number, ms: number, ease: boolean) {
+  const loop = (start: number) => withRepeat(withTiming(start + turn, { duration: ms, easing: Easing.linear }), -1, false);
+  if (!ease) return loop(from);
+  // Partindo do zero, a velocidade final de um trecho com Easing.in(quad) é o dobro da média: metade do tempo do giro.
+  return withSequence(withTiming(from + turn / 4, { duration: ms / 2, easing: Easing.in(Easing.quad) }), loop(from + turn / 4));
+}
+
+/** Volta ao ângulo de repouso mais perto, sem desenrolar as voltas já dadas. */
+function settle(value: number) {
+  const angle = value % 360;
+  const target = Math.abs(angle) > 180 ? Math.sign(angle) * 360 : 0;
+  return withSequence(withTiming(angle, { duration: 0 }), withTiming(target, { duration: SETTLE, easing: Easing.out(Easing.cubic) }));
 }
 
 /** Número que pulsa uma vez quando `value` sobe. */

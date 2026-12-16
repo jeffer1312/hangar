@@ -12,8 +12,8 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, RoundStatus, RoundTrigger, Settings,
-    Status,
+    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
+    Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -60,6 +60,9 @@ async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo
         if let Err(refused) = routes.st.edge().owner_only(peer, &req, OWNER_ONLY).await {
             break 'r refused;
         }
+        if let Some(rest) = req.uri().path().strip_prefix("/api/assistant/uploads").map(str::to_owned) {
+            break 'r uploads(&routes.st, &rest, req).await;
+        }
         match handle(&routes, req).await {
             Ok(value) => hangar_core::http::json_response(StatusCode::OK, value),
             Err(error) => failure(&error),
@@ -82,12 +85,17 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Post {
+                #[serde(default)]
                 text: String,
+                /// Nomes devolvidos por `POST /uploads`; só os que estão no cofre do Assistente.
+                #[serde(default)]
+                attachments: Vec<String>,
             }
             let post: Post = body(req).await?;
+            check_attachments(st, &post.attachments).await?;
             let message = with_store(st, move |store| {
                 active(store)?;
-                store.add_message(MessageKind::Owner, &post.text, None, None, Utc::now())
+                store.add_owner_message(&post.text, post.attachments, Utc::now())
             })
             .await?;
             st.assistant.mark_changed();
@@ -99,7 +107,20 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             Ok(json!(message))
         }
         ("POST", ["cards", id, "hide"]) => change(st, id, CardState::Hidden).await,
-        ("POST", ["cards", id, "start"]) => change(st, id, CardState::Started).await,
+        ("POST", ["cards", id, "start"]) => {
+            // Corpo opcional: cliente antigo inicia sem dizer a sessão.
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Start {
+                #[serde(default)]
+                session: Option<String>,
+            }
+            let id = (*id).to_owned();
+            let start: Start = optional_body(req).await?;
+            let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref())).await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
         ("POST", ["cards", id, "approve"]) => approve(routes, id).await,
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
@@ -123,7 +144,7 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             with_store(st, move |store| super::enable::set_beta(&state, store, beta, Utc::now())).await?;
             // Ligar o Beta não liga o Assistente: o liga-sozinho confere se pode.
             if beta {
-                super::enable::integration_ready(st.clone());
+                super::enable::integrations_changed(st.clone());
             }
             status(st).await
         }
@@ -194,9 +215,8 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             return featured(IntegrationState::Error);
         }
     };
-    let mut rest = Vec::with_capacity(configs.len());
-    // ponytail: o cofre de segredos não lê em lote; uma leitura por integração.
-    for config in configs {
+    // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
+    let rows = configs.into_iter().map(|config| async move {
         let url = match &config.transport {
             Transport::RemoteHttp { url, .. } => Some(url.as_str()),
             Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
@@ -207,20 +227,17 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             "slack" => Some(IntegrationLogo::Slack),
             _ => None,
         });
-        let status = match checked::integration_status(st, &config).await {
+        // O ✓ é o mesmo teste do liga-sozinho: a integração que a rodada lê.
+        let (status, reads) = checked::assistant_reads(st, &config, false).await;
+        let status = match status {
             Ok(IntegrationStatus::Ready) => IntegrationState::Connected,
             Ok(IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired) => IntegrationState::AuthRequired,
             Ok(IntegrationStatus::Disabled) => IntegrationState::Disabled,
-            Ok(IntegrationStatus::Error) => IntegrationState::Error,
-            Err(reason) => {
-                tracing::warn!(code = "assistant_integration_secrets_unreadable", "{reason}");
-                IntegrationState::Error
-            }
+            Ok(IntegrationStatus::Error) | Err(_) => IntegrationState::Error,
         };
-        // A restrita a projetos fica fora da rodada (`integrations_list` do MCP): o Assistente não lê por ela.
-        let readable = config.projects.is_empty() && checked::has_read_tool(st, &config) == Some(true);
-        rest.push(Integration { id: config.id, name: config.name, logo, status, readable });
-    }
+        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true) }
+    });
+    let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
     for placeholder in featured(IntegrationState::NotConnected) {
         let (found, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row.logo == placeholder.logo);
@@ -411,6 +428,83 @@ fn active(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::new(409, "assistant_disabled", "O Assistente está desligado."))
     }
+}
+
+/// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e
+/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o teto, o nome publicado e a
+/// poda são os do anexo de sessão; o anexo do Assistente não tem sessão, por isso a rota é outra.
+async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
+    let query: std::collections::HashMap<String, String> =
+        form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()).into_owned().collect();
+    let file = rest.strip_prefix('/').filter(|name| !name.is_empty() && !name.contains('/'));
+    match (req.method().as_str(), rest, file) {
+        ("POST", "" | "/", _) => upload(st, query, req).await,
+        ("GET" | "HEAD", _, Some(file)) => match percent_encoding::percent_decode_str(file).decode_utf8() {
+            Ok(file) => serve_upload(st, &file, &query, req).await,
+            Err(_) => failure(&Error::invalid("nome de anexo inválido")),
+        },
+        _ => failure(&Error::new(404, "not_found", "rota do Assistente desconhecida")),
+    }
+}
+
+async fn upload(st: &Arc<AppState>, query: std::collections::HashMap<String, String>, req: Request) -> Response {
+    use crate::uploads::http::{publish, retention, storage_error, upload_body, upload_name};
+    let filename = upload_name(&req, &query);
+    let store = match super::uploads(st) {
+        Ok(store) => store,
+        Err(error) => return storage_error(error, false),
+    };
+    let retention = retention(st).await;
+    let (length, stream) = upload_body(req);
+    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, length, stream).await {
+        Ok(path) => {
+            let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))
+        }
+        Err(response) => response,
+    }
+}
+
+async fn serve_upload(st: &Arc<AppState>, file: &str, query: &std::collections::HashMap<String, String>, req: Request) -> Response {
+    let media = mime_guess::from_path(file).first_or_octet_stream().to_string();
+    let (st, name) = (st.clone(), file.to_owned());
+    crate::uploads::http::serve(req, query, &media, move || super::uploads(&st)?.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, &name))
+        .await
+}
+
+/// Cada anexo precisa estar no cofre do Assistente: o nome publicado, nunca um caminho.
+async fn check_attachments(st: &Arc<AppState>, names: &[String]) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    // Antes de abrir arquivo do cofre: lista enorme ou Assistente desligado não custam uma leitura por nome.
+    if names.len() > MAX_ATTACHMENTS {
+        return Err(Error::invalid(format!("A mensagem leva até {MAX_ATTACHMENTS} anexos.")));
+    }
+    with_store(st, |store| active(store)).await?;
+    let (st, names) = (st.clone(), names.to_vec());
+    super::blocking(move || {
+        let store = super::uploads(&st).map_err(|_| Error::unavailable())?;
+        for name in &names {
+            store.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name).map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => {
+                    Error::new(400, "assistant_attachment_unknown", format!("O anexo '{name}' não foi enviado ao Assistente."))
+                }
+                _ => Error::unavailable(),
+            })?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Corpo JSON que pode faltar: vazio vale o padrão.
+async fn optional_body<T: DeserializeOwned + Default>(req: Request) -> Result<T, Error> {
+    let raw = axum::body::to_bytes(req.into_body(), BODY_MAX).await.map_err(|_| Error::invalid("corpo grande demais ou ilegível"))?;
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(&raw).map_err(|_| Error::invalid("corpo inválido"))
 }
 
 async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
