@@ -12,7 +12,8 @@ Trabalhe no checkout do Hangar. Use os caminhos a partir da raiz. Respeite o ped
    - **Tutorial** — para repetir uma tarefa, como instalar o Hangar ou conectar o celular, siga a [direção de tutorial](references/tutorial.md) e veja a amostra de movimento. Use o exemplo do passo 3 apenas como referência para os dados dos clipes.
 2. **Selecione as cenas.** Abra o [catálogo](../../../site/tools/video/catalog.json). Confira na gravação a interação e a versão da interface. Se não houver uma tomada adequada, [grave uma nova](references/capture.md). Um desenho pode explicar o fluxo. Identifique o que foi ilustrado ao entregar.
 3. **Monte uma prévia.** Comece pelo [exemplo de desktop](../../../site/tools/video/examples/desktop.json). A [receita de produção](references/production.md) inclui os comandos, o formato do roteiro, Remotion, clipes do HyperFrames, áudio e solução de falhas. Mostre uma proposta visual nova antes de exportar a série toda. Se a pessoa pediu para escolher antes, aguarde a escolha.
-4. **Finalize.** Só gere narração paga quando solicitada ou autorizada. Escolha a voz pela [tabela de vozes](references/production.md#voz-e-trilha): ElevenLabs (`--voice`) ou OmniVoice com a Thalia (`--omnivoice thalia`), no estilo `calmo` para tutorial e `animado` para apresentação. Com a Thalia, credite a voz na publicação. Use a grafia oficial na imagem e a pronúncia aprovada no áudio. Confira o arquivo final nos formatos pedidos, incluindo cortes, dados pessoais, ritmo das legendas, sons e fim das falas. Apresente os caminhos dos MP4 e indique as limitações reais da conferência. Publicação é uma ação separada.
+4. **Narre com a Lia natural (VoxCPM2).** Essa é a voz padrão dos vídeos do Hangar neste perfil, tanto em tutoriais quanto em apresentações. Use o [perfil pessoal e o comando de produção](references/production.md#voz-e-trilha) com `--lia` para garantir que a voz esteja disponível. Preserve o timbre, a altura, os formantes, a cadência e a velocidade. Ajuste somente o volume e as pausas. Não mude de voz por conta própria. Thalia (OmniVoice) e ElevenLabs são alternativas explícitas. Só use síntese paga com autorização.
+5. **Finalize.** Confira a pronúncia e as falas completas, o ritmo das legendas, a trilha, os cortes e os dados sensíveis nos dois formatos. Apresente os caminhos dos MP4 e diga o que conseguiu conferir. Publicação é uma ação separada.
 
 ## Primeiro uso do modelo de divulgação
 
@@ -23,6 +24,6 @@ npm --prefix site/tools/video ci
 npm --prefix site/tools/video run preview
 ```
 
-O resultado são dois vídeos de 13 segundos em `site/tools/video/out/preview-*/`. A primeira execução pode baixar o navegador do Remotion. A prévia padrão usa só os recursos do checkout, sem voz, música ou chave.
+O resultado são dois vídeos de 13 segundos em `site/tools/video/out/preview-*/`. A primeira execução pode baixar o navegador do Remotion. A prévia padrão usa só os recursos do checkout, sem voz, música ou chave. Para exportar sem gerar narração nem usar o Colab, rode `npm --prefix site/tools/video run render -- --no-voice`.
 
 Se o cliente não reconhecer o atalho do Claude, inclusive no Windows sem suporte a links simbólicos, abra `.agents/skills/hangar-video/SKILL.md` diretamente.

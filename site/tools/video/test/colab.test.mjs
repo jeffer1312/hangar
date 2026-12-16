@@ -70,6 +70,29 @@ test('antes de ligar, desliga só a sobra de execução morta desta máquina', a
   assert.equal(leftover({ name: 'treino' }, 'maquina', () => false), false);
 });
 
+test('síntese pessoal só encerra a própria sessão mesmo se outra GPU surgir sem nome', async () => {
+  const other = 'hangar-voz-111-abcd-maquina';
+  const colab = fakeColab({ live: { [other]: { account: 'padrão', hardware: 'L4' } } });
+  const messages = [];
+  let timedOut;
+  const run = async (account, args) => {
+    if (args[0] === 'new' && !timedOut) {
+      timedOut = args[2];
+      colab.sessions['?'] = { account: 'padrão', hardware: 'L4' };
+      return { ok: false, timedOut: true, out: 'tempo esgotado' };
+    }
+    return colab.run(account, args);
+  };
+  const own = await withGpu(async session => session.name, {
+    ...quiet, run, ownSessionOnly: true, alive: () => false, settle: 0, log: line => messages.push(line),
+  });
+  const stops = colab.calls.filter(([, command]) => command === 'stop').map(call => call[3]);
+  assert.ok(stops.includes(own));
+  assert.ok(stops.every(name => name === own || name === timedOut));
+  assert.ok(colab.sessions[other]);
+  assert.ok(messages.some(line => line.includes('m-s-?') && line.includes('padrão')));
+});
+
 test('interrupção pelo terminal desliga a GPU antes de sair', async () => {
   const colab = fakeColab();
   const signals = new EventEmitter();

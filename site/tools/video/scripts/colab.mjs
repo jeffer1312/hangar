@@ -71,11 +71,11 @@ export function leftover(session, host = sessionHost(), alive = isAlive) {
   return Boolean(match) && match[2] === host && !alive(Number(match[1]));
 }
 
-async function sweep(account, { run, log, host, alive }) {
+async function sweep(account, { run, log, host, alive, ownSessionOnly }) {
   const listed = await run(account, ['sessions']);
   if (!listed.ok) return false;
   for (const session of parseSessions(listed.out)) {
-    if (leftover(session, host, alive)) {
+    if (!ownSessionOnly && leftover(session, host, alive)) {
       log(`Desligando sessão esquecida ${session.name} (${account.name})`);
       const stopped = await run(account, ['stop', '-s', session.name]);
       if (!stopped.ok) log(`Aviso: não consegui desligar ${session.name}. Rode colab stop -s ${session.name}`);
@@ -169,7 +169,7 @@ export async function runRemote(session, { files, script, args = [], result, loc
 export async function withGpu(work, {
   run = runColab, list = accounts(), gpus = ['L4', 'G4', 'T4'], minUnits = 2,
   log = console.log, host = sessionHost(), alive = isAlive, signals = process, stopSync = stopNow,
-  settle = 10000,
+  settle = 10000, ownSessionOnly = false,
 } = {}) {
   const reasons = [];
   const doubtful = [];
@@ -186,7 +186,7 @@ export async function withGpu(work, {
   for (const signal of names) signals.on(signal, onSignal);
   try {
     for (const account of list) {
-      if (!await sweep(account, { run, log, host, alive })) {
+      if (!await sweep(account, { run, log, host, alive, ownSessionOnly })) {
         reasons.push(`${account.name}: sem acesso à CLI`);
         continue;
       }
@@ -233,18 +233,23 @@ export async function withGpu(work, {
   } finally {
     for (const { account, name, gpu, before } of doubtful) {
       let clear = false;
+      let candidates = [];
       for (let check = 0; check < 3 && !clear; check++) {
         if (check) await sleep(settle);
         const listed = await run(account, ['sessions']);
         if (!listed.ok) continue;
-        // Só é desta execução o nome dela ou um [?] com a GPU pedida que não existia antes do new.
-        const ours = parseSessions(listed.out).filter(s => s.name === name ||
-          (s.name === '?' && s.hardware === gpu && !before.has(s.endpoint)));
+        // Em produções simultâneas uma GPU sem nome pode ter sido criada por outra sessão.
+        const sessions = parseSessions(listed.out);
+        candidates = sessions.filter(s => s.name === '?' && s.hardware === gpu && !before.has(s.endpoint));
+        const ours = sessions.filter(s => s.name === name || (!ownSessionOnly && candidates.includes(s)));
         for (const session of ours) {
           if ((await run(account, ['stop', '-s', session.name === '?' ? session.endpoint : session.name])).ok) clear = true;
         }
       }
-      if (!clear) log(`Aviso: a alocação de ${name} (conta ${account.name}) não respondeu a tempo. Confira com colab sessions e rode colab stop -s ${name}`);
+      if (!clear) {
+        const possible = candidates.length ? ' Possíveis identificadores: ' + candidates.map(s => s.endpoint).join(', ') + '.' : '';
+        log(`Aviso: a alocação de ${name} (conta ${account.name}) não respondeu a tempo.${possible} Confira colab sessions nessa conta e use colab stop -s <identificador> apenas na máquina confirmada como sua.`);
+      }
     }
     for (const signal of names) signals.off(signal, onSignal);
   }
