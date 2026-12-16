@@ -859,7 +859,8 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.record.effective.effort = usage.effective.effort;
                 let tier = usage::check_tier(self.competitor.service_tier, usage.effective.service_tier.as_deref());
                 self.record.effective.service_tier = usage.effective.service_tier;
-                if tier == EffortCheck::NotApplied && graded(self.record.status) {
+                // Só o Codex aplica a velocidade pedida; no Claude sem motor o servidor a descarta, e o transcript mostra a do usuário.
+                if self.competitor.harness == Harness::Codex && tier == EffortCheck::NotApplied && graded(self.record.status) {
                     self.record.status = "invalid";
                     self.record.invalid_reason = Some(usage::TIER_NOT_APPLIED.to_owned());
                 }

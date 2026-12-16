@@ -70,7 +70,11 @@ pub(crate) fn list_text(suite: &Suite) -> String {
 }
 
 /// Commits já tratados: casos, rascunhos e descartes.
-pub(crate) fn known(suite: &Suite) -> Known {
+///
+/// # Errors
+///
+/// `discarded.toml` que existe e não lê: sem ele, o `scan` voltaria a propor o que foi descartado.
+pub(crate) fn known(suite: &Suite) -> Result<Known, String> {
     let mut known = Known::new();
     if let Ok(entries) = std::fs::read_dir(suite.dir.join("cases")) {
         for entry in entries.flatten() {
@@ -88,21 +92,26 @@ pub(crate) fn known(suite: &Suite) -> Known {
             known.insert(info.commit, format!("drafts/{id}"));
         }
     }
-    for item in read_discarded(suite).discarded {
+    for item in read_discarded(suite)?.discarded {
         known.insert(item.commit, format!("drafts/{DISCARDED} ({})", item.id));
     }
-    known
+    Ok(known)
 }
 
-fn read_discarded(suite: &Suite) -> DiscardedFile {
-    std::fs::read_to_string(draft::drafts_dir(suite).join(DISCARDED)).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+fn read_discarded(suite: &Suite) -> Result<DiscardedFile, String> {
+    let file = draft::drafts_dir(suite).join(DISCARDED);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => toml::from_str(&text).map_err(|error| format!("{}: {}", file.display(), error.to_string().trim_end())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DiscardedFile::default()),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
 }
 
 /// Apaga o rascunho e grava o commit em `discarded.toml`, para o `scan` não propô-lo de novo.
 pub(crate) fn discard(suite: &Suite, dir: &Path, reason: Option<String>) -> Result<String, String> {
     let info = draft::read_info(dir)?;
     let id = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut file = read_discarded(suite);
+    let mut file = read_discarded(suite)?;
     file.discarded.push(Discarded { commit: info.commit, id: id.clone(), reason });
     let path = draft::drafts_dir(suite).join(DISCARDED);
     let text = toml::to_string(&file).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -172,10 +181,13 @@ mod tests {
     #[test]
     fn discarded_draft_is_gone_and_its_commit_stays_known() {
         let (_root, suite, dir) = suite_with_draft();
-        assert_eq!(known(&suite).get(&"c".repeat(40)).map(String::as_str), Some("drafts/pr-7"));
+        assert_eq!(known(&suite).unwrap().get(&"c".repeat(40)).map(String::as_str), Some("drafts/pr-7"));
         assert_eq!(discard(&suite, &dir, Some("teste preso a detalhe".to_owned())).unwrap(), "pr-7");
         assert!(!dir.exists());
-        assert_eq!(known(&suite).get(&"c".repeat(40)).map(String::as_str), Some("drafts/discarded.toml (pr-7)"));
+        assert_eq!(known(&suite).unwrap().get(&"c".repeat(40)).map(String::as_str), Some("drafts/discarded.toml (pr-7)"));
+        let file = suite.dir.join("drafts").join(DISCARDED);
+        std::fs::write(&file, "[[discarded]]\ncommit = \"x\"\nid = \"x\"\nnota = \"campo a mais\"\n").unwrap();
+        assert!(known(&suite).unwrap_err().contains("nota"));
     }
 
     #[test]

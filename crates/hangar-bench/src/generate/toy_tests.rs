@@ -126,7 +126,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn scan_toy(toy: &Toy) -> scan::Scan {
-    let known = review::known(&toy.suite);
+    let known = review::known(&toy.suite).unwrap();
     let repo = &toy.generator.repos["app"];
     let naming = scan::Naming { repo_name: "app", pattern: repo.id_pattern.as_ref(), prefix_repo: false };
     runtime().block_on(scan::scan(&toy.clone, repo, &naming, &known, &Range::default(), None)).unwrap()
@@ -208,5 +208,5 @@ fn draft_of_the_merge_validates_and_turns_the_route_family_into_a_wildcard() {
     let patch = std::fs::read_to_string(dir.join("solution.patch")).unwrap();
     assert!(patch.contains("b/soma.txt") && !patch.contains("tests/"), "{patch}");
     assert_eq!((info.new, info.passing), (1, 1));
-    assert_eq!(review::known(&toy.suite).get(&merge.commit).map(String::as_str), Some("drafts/5"));
+    assert_eq!(review::known(&toy.suite).unwrap().get(&merge.commit).map(String::as_str), Some("drafts/5"));
 }

@@ -55,14 +55,29 @@ pub(crate) fn previous_mean(suite: &crate::suite::Suite) -> Option<(f64, usize)>
 /// # Errors
 ///
 /// Cópia, abertura, sessão que não termina ou resposta fora do formato.
-pub(crate) async fn generate<D: Driver>(driver: &D, clone: &Path, case: &Case, info: &mut DraftInfo, competitor: &Competitor, pricing: &Pricing, work: &Path) -> Result<(), String> {
+/// Nome da sessão da interface de um caso: quem interrompe fecha por ele.
+pub(crate) fn session_name(case: &Case) -> String {
+    format!("bench-iface-{}", crate::record::session_safe(&case.id))
+}
+
+#[allow(clippy::too_many_arguments, reason = "um passo só, chamado de um lugar")]
+pub(crate) async fn generate<D: Driver>(
+    driver: &D,
+    clone: &Path,
+    case: &Case,
+    info: &mut DraftInfo,
+    competitor: &Competitor,
+    pricing: &Pricing,
+    forbidden: &[String],
+    work: &Path,
+) -> Result<(), String> {
     let copy = copy::prepare(clone, case, &work.join("agent")).await.map_err(|error| error.to_string())?;
     let side = copy.dir.join(SIDE).join("tests");
     std::fs::create_dir_all(&side).map_err(|error| format!("{}: {error}", side.display()))?;
     copy::overlay(&case.dir.join("hidden"), &case.hidden, &copy.dir.join(SIDE).join("tests")).map_err(|error| error.to_string())?;
     let patch = case.solution_patch();
     std::fs::copy(&patch, copy.dir.join(SIDE).join("solution.patch")).map_err(|error| format!("{}: {error}", patch.display()))?;
-    let name = format!("bench-iface-{}", crate::record::session_safe(&case.id));
+    let name = session_name(case);
     let cwd = copy.dir.to_string_lossy().into_owned();
     let prompt = prompt();
     let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor, env: BenchEnv::Clean, prompt: &prompt });
@@ -81,6 +96,9 @@ pub(crate) async fn generate<D: Driver>(driver: &D, clone: &Path, case: &Case, i
     let text = &text[at..];
     if text.contains(SIDE) {
         return Err(format!("a resposta cita a pasta {SIDE}; rode de novo ou escreva à mão"));
+    }
+    if let Some(term) = forbidden.iter().find(|term| text.contains(term.as_str())) {
+        return Err(format!("a resposta contém {term:?}, proibido por forbidden_in_prompt; rode de novo ou escreva à mão"));
     }
     let file = case.dir.join("interface.md");
     std::fs::write(&file, format!("{text}\n")).map_err(|error| format!("{}: {error}", file.display()))?;

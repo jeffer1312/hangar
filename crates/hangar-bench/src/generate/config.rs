@@ -88,7 +88,7 @@ impl Default for Statement {
 pub(crate) struct Globs(Vec<Regex>);
 
 impl Globs {
-    fn parse(field: &str, patterns: &[String]) -> Result<Self, String> {
+    pub(crate) fn parse(field: &str, patterns: &[String]) -> Result<Self, String> {
         patterns.iter().map(|pattern| glob_regex(pattern).map_err(|error| format!("{field}: {pattern:?}: {error}"))).collect::<Result<_, _>>().map(Self)
     }
 

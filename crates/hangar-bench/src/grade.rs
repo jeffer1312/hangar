@@ -235,6 +235,11 @@ pub fn group_families(start: &Results, solution: &Results, rule: &FamilyRule) ->
         if same_variants && !in_solution.iter().any(|id| lists.passing.contains(id)) {
             continue;
         }
+        // Um curinga que também casaria um teste de fora da família contaria esse teste duas vezes.
+        let foreign = solution.keys().chain(start.keys()).any(|id| entry_matches(wildcard, id) && rule.family_of(id).as_deref() != Some(wildcard.as_str()));
+        if foreign {
+            continue;
+        }
         members.extend(in_solution.iter().map(|id| id.as_str()));
         let passed_with_solution = in_solution.iter().all(|id| solution[*id]);
         let passed_at_start = !in_start.is_empty() && in_start.iter().all(|id| start[*id]);
@@ -378,6 +383,14 @@ pub(crate) mod tests {
         let solution = results_of(&[("src/a.test.ts::soma 1 + 1", true), ("src/a.test.ts::soma 2 + 2", true), ("src/a.test.ts::outro", true)]);
         let lists = group_families(&Results::new(), &solution, &rule);
         assert_eq!(lists.new, ["src/a.test.ts::outro", "src/a.test.ts::soma*"]);
+    }
+
+    #[test]
+    fn family_whose_wildcard_would_catch_a_sibling_stays_separate() {
+        let rule = FamilyRule { known: Vec::new(), name_pattern: Some(regex::Regex::new(r"^(.*?) \d+$").unwrap()) };
+        let solution = results_of(&[("a.ts::adds 1", true), ("a.ts::adds 2", true), ("a.ts::adds negative numbers", true)]);
+        let lists = group_families(&Results::new(), &solution, &rule);
+        assert_eq!(lists.new, ["a.ts::adds 1", "a.ts::adds 2", "a.ts::adds negative numbers"]);
     }
 
     #[test]

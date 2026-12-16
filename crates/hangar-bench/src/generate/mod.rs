@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use hangar_costs::pricing::{Pricing, default_dir};
 
 use self::config::{Generator, RepoConfig};
-use self::scan::{Naming, Range, Scan, Verdict};
+use self::scan::{Naming, Range, Scan};
 use crate::cli::WorkEnd;
 use crate::suite::{Category, Suite, load_case, load_case_unvalidated};
 
@@ -137,7 +137,7 @@ fn load_repo(parsed: &Args) -> Result<(Suite, Generator, String, PathBuf), Strin
 fn run_scan(suite: &Suite, generator: &Generator, name: &str, clone: &Path, range: &Range, wanted: Option<&[String]>) -> Result<Scan, String> {
     let repo: &RepoConfig = &generator.repos[name];
     let naming = Naming { repo_name: name, pattern: repo.id_pattern.as_ref(), prefix_repo: generator.repos.len() > 1 };
-    let known = review::known(suite);
+    let known = review::known(suite)?;
     crate::cli::runtime()?.block_on(scan::scan(clone, repo, &naming, &known, range, wanted))
 }
 
@@ -206,13 +206,13 @@ fn draft_command(parsed: &Args) -> Result<ExitCode, String> {
     let mut chosen = Vec::new();
     for wanted in &parsed.commits {
         let matches = |id: &str, commit: &str| id == wanted || (wanted.len() >= 7 && commit.starts_with(wanted.as_str()));
-        match scan.items.iter().find(|item| match item {
-            Verdict::Candidate(candidate) => matches(&candidate.id, &candidate.commit),
-            Verdict::Skipped(skipped) => matches(&skipped.id, &skipped.commit),
-        }) {
-            Some(Verdict::Candidate(candidate)) => chosen.push(candidate.clone()),
-            Some(Verdict::Skipped(skipped)) => eprintln!("hangar-server bench gen: {wanted} não vira caso: {}", skipped.reason),
-            None => eprintln!("hangar-server bench gen: {wanted} não está na linha principal do período"),
+        // O mesmo id em dois commits (um revert que cita o PR, por exemplo): vale o que vira caso.
+        if let Some(candidate) = scan.candidates().find(|candidate| matches(&candidate.id, &candidate.commit)) {
+            chosen.push(candidate.clone());
+        } else if let Some(skipped) = scan.skipped().find(|skipped| matches(&skipped.id, &skipped.commit)) {
+            eprintln!("hangar-server bench gen: {wanted} não vira caso: {}", skipped.reason);
+        } else {
+            eprintln!("hangar-server bench gen: {wanted} não está na linha principal do período");
         }
     }
     if parsed.commits.is_empty() {
@@ -285,12 +285,18 @@ fn interface_command(dir: &Path, parsed: &Args, server: impl FnOnce() -> Result<
     let (_, clone) = parsed.repo.clone().filter(|(name, _)| *name == case.repo).ok_or_else(|| format!("falta --repo {}=<clone>", case.repo))?;
     let driver = crate::cli::connect(server)?;
     let runtime = crate::cli::runtime()?;
-    let (driver, case_ref, info_ref, competitor, pricing, clone) = (driver.as_ref(), &case, &mut info, &competitor, &pricing, &clone);
-    let job = move |work: PathBuf| async move { interface::generate(driver, clone, case_ref, info_ref, competitor, pricing, &work).await };
+    let forbidden = suite.forbidden_in_prompt.clone();
+    let (driver_ref, case_ref, info_ref, competitor, pricing, clone, forbidden) = (driver.as_ref(), &case, &mut info, &competitor, &pricing, &clone, &forbidden);
+    let job = move |work: PathBuf| async move { interface::generate(driver_ref, clone, case_ref, info_ref, competitor, pricing, forbidden, &work).await };
     match crate::cli::in_work_dir(&runtime, "gen", job)? {
         WorkEnd::Done(()) => {}
         WorkEnd::Failed { error, kept } => return Err(with_kept(error, kept)),
-        WorkEnd::Interrupted { kept } => return Err(with_kept("interrompido pelo Ctrl+C".to_owned(), kept)),
+        WorkEnd::Interrupted { kept } => {
+            // A espera foi largada no meio: a sessão seguiria trabalhando e gastando cota.
+            let _ = runtime.block_on(crate::driver::Driver::close(driver.as_ref(), &interface::session_name(&case)));
+            eprintln!("hangar-server bench gen: {}", with_kept("interrompido pelo Ctrl+C; a sessão da interface foi fechada".to_owned(), kept));
+            return Ok(ExitCode::from(130));
+        }
     }
     let cost = info.interface.as_ref().and_then(|interface| interface.cost_usd).map_or_else(|| "custo desconhecido".to_owned(), |usd| format!("US$ {usd:.2}"));
     println!("interface gravada em {} ({cost}); revise antes de aprovar", case.dir.join("interface.md").display());

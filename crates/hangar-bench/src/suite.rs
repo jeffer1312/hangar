@@ -267,6 +267,14 @@ impl Case {
         if let Some(term) = suite.forbidden_in_prompt.iter().find(|term| prompt.contains(term.as_str())) {
             return Err(Error::ForbiddenInPrompt { file: prompt_file, term: term.clone() });
         }
+        // O `interface.md` entra no pedido junto do enunciado: vale a mesma proibição.
+        let interface_file = dir.join("interface.md");
+        if interface_file.is_file() {
+            let interface = read_text(&interface_file)?;
+            if let Some(term) = suite.forbidden_in_prompt.iter().find(|term| interface.contains(term.as_str())) {
+                return Err(Error::ForbiddenInPrompt { file: interface_file, term: term.clone() });
+            }
+        }
         let hidden_dir = dir.join("hidden");
         case.hidden = list_files(&hidden_dir)?;
         if case.hidden.is_empty() {
@@ -527,6 +535,14 @@ mod tests {
         let error = load_with(&valid_case().replace("id = \"CASE-1\"", "id = \"CASE-2\"")).unwrap_err();
         assert!(matches!(&error, Error::IdNotFolder { id, folder, .. } if id == "CASE-2" && folder == "CASE-1"), "{error}");
         assert!(error.to_string().ends_with("case.toml: id \"CASE-2\" precisa ser o nome da pasta do caso (\"CASE-1\")"), "{error}");
+    }
+
+    #[test]
+    fn forbidden_text_in_the_interface_is_refused() {
+        let (_root, dir) = fixture(&valid_case());
+        std::fs::write(dir.join("interface.md"), "## Interface esperada\nResumo das alterações: …\n").unwrap();
+        let error = load_case(&dir).unwrap_err();
+        assert!(matches!(&error, Error::ForbiddenInPrompt { file, .. } if file.ends_with("interface.md")), "{error}");
     }
 
     #[test]

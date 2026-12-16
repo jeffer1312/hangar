@@ -372,8 +372,28 @@ async fn lfs_paths(clone: &Path, commit: &str, changes: &[Change]) -> Result<BTr
     }
     let mut args = vec!["check-attr".to_owned(), "-z".to_owned(), format!("--source={commit}"), "filter".to_owned(), "--".to_owned()];
     args.extend(changes.iter().map(|change| change.path.clone()));
-    let out = copy::git(clone, &args).await.map_err(|error| error.to_string())?;
+    let Ok(out) = copy::git(clone, &args).await else {
+        // `check-attr --source` nasceu no git 2.40; antes dele, o `.gitattributes` da raiz do commit.
+        return lfs_by_root_attributes(clone, commit, changes).await;
+    };
     let text = String::from_utf8_lossy(&out);
     let fields: Vec<&str> = text.split('\0').collect();
     Ok(fields.chunks(3).filter(|chunk| chunk.len() == 3 && chunk[2] == "lfs").map(|chunk| chunk[0].to_owned()).collect())
+}
+
+async fn lfs_by_root_attributes(clone: &Path, commit: &str, changes: &[Change]) -> Result<BTreeSet<String>, String> {
+    let spec = format!("{commit}:.gitattributes");
+    let Ok(text) = copy::git(clone, ["show", spec.as_str()]).await else { return Ok(BTreeSet::new()) };
+    let patterns: Vec<String> = String::from_utf8_lossy(&text)
+        .lines()
+        .filter(|line| line.split_whitespace().skip(1).any(|attribute| attribute == "filter=lfs"))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(|pattern| match pattern.strip_prefix('/') {
+            Some(rooted) => rooted.to_owned(),
+            None if pattern.contains('/') => pattern.to_owned(),
+            None => format!("**/{pattern}"),
+        })
+        .collect();
+    let globs = super::config::Globs::parse("filter=lfs do .gitattributes", &patterns)?;
+    Ok(changes.iter().filter(|change| globs.matches(&change.path)).map(|change| change.path.clone()).collect())
 }

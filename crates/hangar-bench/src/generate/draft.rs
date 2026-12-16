@@ -62,7 +62,9 @@ pub(crate) async fn draft(suite: &Suite, repo_name: &str, repo: &RepoConfig, clo
     let taken = |id: &str| drafts.join(id).exists() || suite.dir.join("cases").join(id).exists();
     let mut id = candidate.id.clone();
     if taken(&id) {
-        id = case_id(&format!("{id}-{}", candidate.commit.get(..7).unwrap_or(&candidate.commit)), &candidate.commit);
+        let suffix = format!("-{}", candidate.commit.get(..7).unwrap_or(&candidate.commit));
+        let base: String = id.chars().take(crate::suite::MAX_ID - suffix.len()).collect();
+        id = case_id(&format!("{base}{suffix}"), &candidate.commit);
         if taken(&id) {
             return Err(format!("o id {id} já existe em drafts/ ou cases/"));
         }
