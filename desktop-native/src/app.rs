@@ -1494,6 +1494,7 @@ pub struct Hangar {
     // que traz a aba ativa para a vista quando a seleção muda.
     tab_focus: HashMap<String, FocusHandle>,
     tabs_scroll: ScrollHandle,
+    tab_group_scroll: ScrollHandle,
     pending_tab_reveal: Option<sidebar::Target>,
     /// Aba-mãe com a janela das filhas aberta.
     tab_group_open: Option<sidebar::Target>,
@@ -1944,7 +1945,7 @@ impl Hangar {
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
             controls: controls::Controls::default(),
-            settings: None, settings_ui, tab_focus: HashMap::new(), tabs_scroll: ScrollHandle::new(), pending_tab_reveal: None, tab_group_open: None, tab_reveal_scheduled: false,
+            settings: None, settings_ui, tab_focus: HashMap::new(), tabs_scroll: ScrollHandle::new(), tab_group_scroll: ScrollHandle::new(), pending_tab_reveal: None, tab_group_open: None, tab_reveal_scheduled: false,
             tab_preview: None, tab_hover: None, tab_hover_epoch: 0, tab_hover_moved: Instant::now(), tab_preview_seq: 0, tab_preview_parked: None, in_tab_preview: false,
             tab_preview_wallpaper: None, tab_preview_wallpaper_loading: false,
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
