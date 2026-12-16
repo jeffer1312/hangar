@@ -7811,7 +7811,9 @@ compartilhada: a sessão pareada ficava sem as notas justo enquanto trabalhava. 
 vê o que a conversa recebe, por escolha dele. Continua fora da memória só a sessão que o convidado
 cria para si. A mudança de máquina não precisa de trava porque a memória já se replica entre as
 máquinas do dono. As ferramentas, o resumo e a captura deixam de recusar a sessão com convite
-ativo. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
+ativo. Isso vale também para o convidado que vê todas as sessões do dono, e quem escreve na
+sessão pode pedir ao agente as ferramentas de memória (ler e gravar notas): o dono só convida
+quem pode alcançar a memória dele. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
 volta à memória se a marca for apagada.
 
 ## Camadas da memória privada (15/12/2026)
