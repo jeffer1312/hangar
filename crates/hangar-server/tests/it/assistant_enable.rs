@@ -14,12 +14,15 @@ use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings, Status};
 use hangar_assistant::{Next, next_round};
-use hangar_integrations::{AuthConfig, DiscoveredTool, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport};
+use hangar_integrations::{
+    AuthConfig, DiscoveredTool, IntegrationConfig, IntegrationSecrets, MemoryKeyStore, OAuthTokens, PermissionPolicy, Transport,
+};
 use hangar_server::assistant::enable::{Machine, Probe, auto_disable, auto_enable, run, save, set_beta, settle_conflict};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::AppState;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::fake::config;
 
@@ -346,5 +349,27 @@ async fn assistant_enable_reads_only_integrations_with_a_valid_login() {
 
     gmail(&state, "pronta", AuthConfig::None);
     assert_eq!(machine.read_integration().await, Ok(true));
+    state.integrations.shutdown().await;
+}
+
+/// O login OAuth que venceu de madrugada não é certeza de que não há o que ler: o Assistente fica ligado e a rodada
+/// diz que não conseguiu ler.
+#[tokio::test]
+async fn assistant_enable_expired_login_keeps_it_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = app_state(dir.path());
+    state.integrations = Arc::new(IntegrationsService::with_key_store(dir.path(), Arc::new(MemoryKeyStore::new())));
+    let state = Arc::new(state);
+    let machine = Machine { st: state.clone() };
+
+    gmail(&state, "vencida", AuthConfig::OAuthDcr);
+    let expired = OAuthTokens { access_token: Zeroizing::new("tok".to_owned()), auth_expired: true, ..OAuthTokens::default() };
+    state.integrations.secrets.set("vencida", IntegrationSecrets { oauth: Some(expired), ..IntegrationSecrets::default() }).await.unwrap();
+    assert!(machine.read_integration().await.is_err(), "login vencido não é o mesmo que nunca ter conectado");
+
+    beta_on(&state);
+    assert!(auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap());
+    assert!(!auto_disable(&state, &machine).await.unwrap(), "o login venceu: fica ligado");
+    assert!(settings(&state).enabled);
     state.integrations.shutdown().await;
 }

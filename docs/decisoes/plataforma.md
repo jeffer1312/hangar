@@ -896,7 +896,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
-  sessão abre nesta máquina pela mesma rota da tela (`POST /api/sessions`) e fica num cartão de tarefa já iniciado. O anexo
+  sessão abre nesta máquina pela mesma rota da tela (`POST /api/sessions`) e fica num cartão de tarefa já iniciado. O
+  servidor confere o cartão antes de abrir, só abre em pasta recente desta máquina e recusa a abertura depois de qualquer
+  `integration_call` da mesma rodada (conteúdo de terceiros no contexto): aí o pedido vira cartão que o dono inicia. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`); só imagem chega ao
   modelo, como turno `--input-format stream-json`, até 5 por rodada e 5 MB cada. Das rodadas
   fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no

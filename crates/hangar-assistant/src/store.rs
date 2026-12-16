@@ -644,7 +644,12 @@ fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
         .ok_or_else(|| Error::missing("A mensagem"))
 }
 
-fn validate_card(body: &CardBody) -> Result<(), Error> {
+/// Os limites do cartão que o banco grava; quem age antes de gravar (abrir a sessão) confere aqui primeiro.
+///
+/// # Errors
+///
+/// `assistant_invalid` para campo vazio ou grande demais.
+pub fn validate_card(body: &CardBody) -> Result<(), Error> {
     let ok = match body {
         CardBody::Task {
             title,

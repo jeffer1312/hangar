@@ -140,6 +140,7 @@ fn only_the_owner_round_offers_to_open_a_session_and_tells_about_attachments() {
         unopened: &unopened,
     });
     assert!(text.contains("Use assistant_open_session só quando"), "{text}");
+    assert!(text.contains("depois de qualquer integration_call, assistant_open_session é recusada"), "{text}");
     assert!(text.contains("vão junto deste pedido: 1-a.png"), "{text}");
     assert!(text.contains("não foram abertos") && text.contains("2-b.pdf: não é imagem"), "{text}");
 }

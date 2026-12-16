@@ -94,7 +94,7 @@ export const deleteAssistantNote = (server: Server, id: string) => apiFetchForSe
 /** Desligado: 409 `assistant_disabled`. */
 export const runAssistant = (server: Server) => apiFetchForServer<void>(server, `${root}/run`, { method: 'POST' });
 
-/** O servidor recusa mensagem com mais anexos que isso (`hangar_assistant::store::ATTACHMENTS_MAX`). */
+/** O servidor recusa mensagem com mais anexos que isso (`hangar_api::assistant::MAX_ATTACHMENTS`). */
 export const MAX_ATTACHMENTS = 10;
 
 /** A rodada lê pelo app: conectado e com ferramenta de leitura. */

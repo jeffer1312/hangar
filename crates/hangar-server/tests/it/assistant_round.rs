@@ -372,3 +372,31 @@ async fn assistant_owner_round_takes_the_owner_images_along() {
     run_round(&state, &sees, RoundTrigger::Schedule, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "rodada agendada não leva anexo");
 }
+
+/// O dono manda a imagem, uma rodada agendada escreve no meio e só então roda a dele: a imagem ainda vai. A que uma
+/// rodada do dono já respondeu não volta na seguinte.
+#[tokio::test]
+async fn assistant_owner_round_keeps_images_sent_while_another_round_wrote() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let scheduled = store.start_round(RoundTrigger::Schedule, None, now()).unwrap();
+    store.add_message(MessageKind::Assistant, "PR aprovado", Some(&scheduled.id), None, now()).unwrap();
+    store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1), "a rodada agendada não respondeu ao dono");
+
+    let owner = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    store.add_message(MessageKind::Assistant, "Vi a imagem", Some(&owner.id), None, now()).unwrap();
+    store.finish_round(&owner.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+    store.add_owner_message("e agora?", Vec::new(), now()).unwrap();
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "o que a rodada do dono respondeu não volta");
+}

@@ -171,6 +171,16 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 }
 
 /// O corpo de `GET /api/assistant/messages`.
+/// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
+/// lidas antes do envio, para uma igual mais antiga não passar por esta.
+struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String> }
+
+impl Sent {
+    fn matches(&self, message: &Message) -> bool {
+        message.kind == MessageKind::Owner && message.text == self.text && message.attachments == self.files && !self.known.contains(&message.id)
+    }
+}
+
 fn parse_messages(value: &Value) -> Result<Vec<Message>, String> {
     Vec::<Message>::deserialize(&value["messages"]).map_err(|_| tr("invalid_response"))
 }
@@ -466,13 +476,15 @@ impl Hangar {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let seq = self.assistant.messages.start();
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
-            move |this: &mut Self, result, _| {
-                let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
-                let before = this.assistant_ids();
-                if !this.assistant.messages.finish(seq, value) { return; }
-                this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
-                this.assistant_arrived(before);
-            });
+            move |this: &mut Self, result, _| this.finish_assistant_messages(seq, result));
+    }
+
+    fn finish_assistant_messages(&mut self, seq: u64, result: Result<Value, Failure>) {
+        let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
+        let before = self.assistant_ids();
+        if !self.assistant.messages.finish(seq, value) { return; }
+        self.assistant.cursor = self.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
+        self.assistant_arrived(before);
     }
 
     /// O evento da dona: pede só o que veio depois da última mensagem lida. Volta sem nada é mudança no lugar (estado
@@ -560,6 +572,8 @@ impl Hangar {
     /// Manda a mensagem com os anexos já no cofre; os que ela levou saem do compositor.
     fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = if files.is_empty() { json!({"text": text}) } else { json!({"text": text, "attachments": files}) };
+        let known = self.assistant_ids().unwrap_or_default();
+        let confirm = api.clone();
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
@@ -574,13 +588,30 @@ impl Hangar {
                         }
                     }
                     Err(error) => {
-                        // Pode ter chegado: a conversa relida diz; texto e anexos só voltam quando não saíram.
-                        if error.uncertain { this.load_assistant_messages(cx); this.drop_assistant_attachments(&ids, window, cx); }
+                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known }, window, cx); }
                         else { this.restore_assistant_text(text, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error));
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
+            });
+    }
+
+    /// Envio sem resposta pode ter chegado: a conversa relida diz. Com a mensagem lá, texto e anexos saem do compositor;
+    /// sem ela (ou sem releitura), o texto volta ao campo e os anexos ficam para mandar de novo.
+    fn confirm_assistant_message(&mut self, api: Api, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        // Até a releitura dizer, o mesmo texto e anexos não saem de novo.
+        self.assistant.busy.insert("send".into());
+        let seq = self.assistant.messages.start();
+        run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
+            move |this: &mut Self, result, window, cx| {
+                this.assistant.busy.remove("send");
+                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
+                this.finish_assistant_messages(seq, result);
+                if arrived {
+                    this.assistant.notice = None;
+                    this.drop_assistant_attachments(&sent.ids, window, cx);
+                } else { this.restore_assistant_text(sent.text, window, cx); }
             });
     }
 
@@ -704,9 +735,9 @@ impl Hangar {
 
     /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
     /// dela para o "Abrir sessão" do cartão.
-    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: String, cx: &mut Context<Self>) {
+    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: Option<String>, cx: &mut Context<Self>) {
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == server).map(|m| m.api.clone()).or_else(|| self.machine_api(server)) else { return };
-        self.assistant_card_action_on(api, card, "start", Some(json!({ "session": session })), cx);
+        self.assistant_card_action_on(api, card, "start", session.map(|session| json!({ "session": session })), cx);
     }
 
     /// "Abrir sessão" do cartão iniciado: a sessão na máquina dona, como o clique na lista; a página sai com a troca.

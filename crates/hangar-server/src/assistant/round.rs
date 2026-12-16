@@ -1,5 +1,6 @@
 //! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
 //! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
 use hangar_dream::run::ModelError;
@@ -103,13 +104,10 @@ impl Executor for Cli {
         let st = self.st.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                let folders = match crate::worktree_context::project_bases(&st) {
-                    Ok(bases) => {
-                        let mut recent = crate::archive_list::worktree_activities(&st, &bases, now);
-                        recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
-                        recent.sort_by(|a, b| b.1.total_cmp(&a.1));
-                        Some(recent.into_iter().take(FOLDERS_IN_PROMPT).map(|(cwd, _)| cwd).collect())
+                let folders = match recent_folders(&st) {
+                    Ok(mut folders) => {
+                        folders.truncate(FOLDERS_IN_PROMPT);
+                        Some(folders)
                     }
                     Err(code) => {
                         tracing::warn!(code, "pastas recentes ilegíveis; a rodada do Assistente segue sem elas");
@@ -130,6 +128,28 @@ impl Executor for Cli {
             })
         })
     }
+}
+
+/// As pastas onde o dono trabalhou nesta máquina nos últimos 30 dias (`RECENT_SECS`), da mais nova para a mais velha:
+/// as mesmas da lista de worktrees e do balanceamento. Lê o disco: fora do executor.
+pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let bases = crate::worktree_context::project_bases(st)?;
+    let mut recent = crate::archive_list::worktree_activities(st, &bases, now);
+    recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
+    recent.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(recent.into_iter().map(|(cwd, _)| cwd).collect())
+}
+
+/// `cwd` é uma pasta que existe e está entre as recentes (`recent_folders`), comparadas pelo caminho real. Lê o
+/// disco: fora do executor.
+pub(crate) fn is_recent_folder(st: &AppState, cwd: &str) -> Result<bool, &'static str> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return Ok(false);
+    }
+    let real = hangar_workspace::real(path);
+    Ok(recent_folders(st)?.iter().any(|folder| hangar_workspace::real(Path::new(folder)) == real))
 }
 
 enum Outcome {
@@ -246,12 +266,15 @@ struct Run<'a> {
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
     let Run { store, round, token, calls, stop, now } = *run;
     let store = store.clone();
+    let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
     let read = blocking(move || {
-        Ok((store.settings()?, store.messages(None, MESSAGES_IN_PROMPT)?, store.open_cards()?, store.last_summary()?))
+        let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
+        let answered = if by_owner { last_owner_reply(&store, &messages)? } else { None };
+        Ok((store.settings()?, messages, answered, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, cards, last_summary) = match read {
+    let (settings, messages, answered, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -262,8 +285,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
     });
-    let mut attached = if round.trigger == RoundTrigger::Owner {
-        let names = owner_attachments(&messages);
+    let mut attached = if by_owner {
+        let names = owner_attachments(&messages, answered);
         let vault = super::uploads(st);
         tokio::task::spawn_blocking(move || match vault {
             Ok(vault) => load_attachments(&vault, &names),
@@ -392,10 +415,36 @@ struct Attached {
     unopened: Vec<String>,
 }
 
-/// Os anexos das mensagens do dono ainda sem resposta: as do fim da conversa, depois da última que não é dele.
-fn owner_attachments(messages: &[hangar_api::assistant::Message]) -> Vec<String> {
-    let unanswered = messages.iter().rev().take_while(|m| m.kind == MessageKind::Owner).count();
-    messages[messages.len() - unanswered..].iter().flat_map(|m| m.attachments.iter().cloned()).collect()
+/// A última mensagem do modelo numa rodada pedida pelo dono: o que o dono mandou antes dela já foi respondido. A
+/// rodada já apagada do banco não conta como dele.
+fn last_owner_reply(store: &Store, messages: &[Message]) -> Result<Option<usize>, Error> {
+    let mut seen: HashMap<&str, bool> = HashMap::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        let Some(id) = message.round.as_deref().filter(|_| message.kind == MessageKind::Assistant) else { continue };
+        let by_owner = match seen.get(id) {
+            Some(by_owner) => *by_owner,
+            None => {
+                let by_owner = match store.round(id) {
+                    Ok(round) => round.trigger == RoundTrigger::Owner,
+                    Err(error) if error.code == "assistant_not_found" => false,
+                    Err(error) => return Err(error),
+                };
+                seen.insert(id, by_owner);
+                by_owner
+            }
+        };
+        if by_owner {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
+/// Os anexos das mensagens do dono depois de `answered` (`last_owner_reply`): a rodada agendada que escreveu no meio
+/// não responde ao dono e não os deixa para trás.
+fn owner_attachments(messages: &[Message], answered: Option<usize>) -> Vec<String> {
+    let start = answered.map_or(0, |index| index + 1);
+    messages[start..].iter().filter(|m| m.kind == MessageKind::Owner).flat_map(|m| m.attachments.iter().cloned()).collect()
 }
 
 /// O motivo do anexo que não abriu, inclusive com o cofre ilegível.
@@ -546,7 +595,10 @@ mod tests {
         };
         let messages = [message(MessageKind::Owner, &["velho.png"]), message(MessageKind::Assistant, &[]),
             message(MessageKind::Owner, &["a.png"]), message(MessageKind::Owner, &["b.pdf"])];
-        assert_eq!(owner_attachments(&messages), ["a.png", "b.pdf"]);
-        assert!(owner_attachments(&messages[..2]).is_empty());
+        // A mensagem 1 respondeu ao dono (`last_owner_reply`): as de antes dela ficam.
+        assert_eq!(owner_attachments(&messages, Some(1)), ["a.png", "b.pdf"]);
+        assert!(owner_attachments(&messages[..2], Some(1)).is_empty());
+        // Nenhuma resposta da rodada do dono (a do meio é de rodada agendada): todas vão.
+        assert_eq!(owner_attachments(&messages, None), ["velho.png", "a.png", "b.pdf"]);
     }
 }

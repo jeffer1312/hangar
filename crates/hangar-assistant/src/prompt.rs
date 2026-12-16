@@ -53,9 +53,12 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - assistant_remember só quando o dono pedir para lembrar algo.
 - Para citar um cartão num assistant_post, use o link markdown [título](assistant-card:<card_id>), com o card_id que assistant_suggest_task e assistant_propose_action devolvem. O app mostra o cartão citado no lugar do link, então não o descreva de novo fora dele.";
 
-/// Só na rodada pedida pelo dono: é a única que tem `assistant_open_session`.
+/// Só na rodada pedida pelo dono: é a única que tem `assistant_open_session`. O servidor recusa a pasta fora das recentes
+/// e a chamada depois de qualquer `integration_call` da rodada; o pedido diz isso para o modelo não tentar à toa.
 const OPEN_SESSION: &str = "\nUse assistant_open_session só quando a última mensagem do dono pedir, com essas palavras, para abrir, \
-criar ou começar uma sessão ou tarefa agora; cwd entre as pastas recentes e provider entre os agentes instalados. Depois diga \
+criar ou começar uma sessão ou tarefa agora; cwd copiado de uma das pastas recentes e provider entre os agentes instalados. Pasta \
+fora da lista é recusada. Nesta rodada, leia integrações só se o pedido do dono precisar delas: depois de qualquer \
+integration_call, assistant_open_session é recusada, e a sessão vira assistant_suggest_task, que o dono inicia. Depois diga \
 no assistant_post qual sessão abriu, citando o cartão devolvido. Sem esse pedido explícito, siga com assistant_suggest_task.";
 
 #[must_use]

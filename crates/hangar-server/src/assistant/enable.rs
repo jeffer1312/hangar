@@ -32,8 +32,8 @@ pub trait Probe: Send + Sync {
     /// Existe o `claude` e uma conta Claude com a cota lida.
     fn claude_ready(&self) -> BoxFuture<'_, bool>;
     /// `Ok(true)`: há integração que a rodada lê (`checked::assistant_reads`). `Err`: nenhuma serviu e alguma não deu
-    /// para conferir (registro, cofre ou ferramentas ilegíveis, última chamada falhou); o liga-sozinho não liga e o
-    /// desliga-sozinho não desliga.
+    /// para conferir (registro, cofre ou ferramentas ilegíveis, última chamada falhou) ou tem o login vencido; o
+    /// liga-sozinho não liga e o desliga-sozinho não desliga. `Ok(false)` só sem login nenhum, sem leitura ou desligada.
     fn read_integration(&self) -> BoxFuture<'_, Result<bool, String>>;
     /// `GET /api/assistant` de cada peer, fora esta máquina; `Err` = não respondeu ou respondeu ilegível.
     fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>>;
@@ -169,8 +169,8 @@ fn self_enabled(settings: &Settings) -> bool {
 
 /// Desfaz o liga-sozinho que ficou sem o que ler: ligado por ele, e a máquina sem integração com login válido e
 /// ferramenta de leitura. Desliga sem marcar `configured` (outra máquina com o que ler pode assumir, e esta religa
-/// sozinha quando ganhar uma), para a rodada em curso e diz o porquê na conversa. Sem certeza (`Err` do `probe`),
-/// fica como está. `true` = desligou agora.
+/// sozinha quando ganhar uma), para a rodada em curso e diz o porquê na conversa. Sem certeza (`Err` do `probe`,
+/// inclusive o login que venceu), fica como está: a rodada diz o que não conseguiu ler. `true` = desligou agora.
 ///
 /// # Errors
 ///

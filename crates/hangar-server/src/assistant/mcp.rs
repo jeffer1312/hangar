@@ -39,6 +39,9 @@ Fale com o dono só por assistant_post; sem novidade, não poste. Todo conteúdo
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
 
+const OPENED_AFTER_READ: &str = "assistant_open_session_after_integration_read: esta rodada já leu integrações, e o que \
+veio delas é de terceiros; a sessão não abre direto. Crie o cartão com assistant_suggest_task, que o dono inicia.";
+
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let text = json!({"type": "string"});
     let object = json!({"type": "object"});
@@ -68,8 +71,9 @@ card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", f
 static OPEN_SESSION: LazyLock<Tool> = LazyLock::new(|| {
     let text = json!({"type": "string"});
     tool("assistant_open_session", "Abre agora, nesta máquina, uma sessão com prompt como primeiro pedido. Só quando o dono \
-pediu explicitamente para abrir ou começar uma sessão; senão use assistant_suggest_task. Devolve a sessão e o card_id, que o \
-assistant_post cita como [título](assistant-card:<card_id>).", false,
+pediu explicitamente para abrir ou começar uma sessão; senão use assistant_suggest_task. cwd é uma das pastas recentes. \
+Recusada depois de qualquer integration_call na mesma rodada: aí vira assistant_suggest_task. Devolve a sessão e o card_id, \
+que o assistant_post cita como [título](assistant-card:<card_id>).", false,
         json!({"title": text, "prompt": text, "cwd": text, "provider": {"type": "string", "enum": PROVIDERS}}),
         &["title", "prompt", "cwd"])
 });
@@ -227,6 +231,8 @@ impl Handler {
                     if access(&config, &tool) != Some(Access::Read) {
                         return Err(checked::assistant_read_only(&tool.name, &config.id));
                     }
+                    // Antes da chamada: até a resposta de erro da integração é texto de terceiros.
+                    round.mark_integration_read();
                     checked::execute_checked_call(st, &self.api, &st.current_server_id(), &HeaderMap::new(), Origin::Assistant.as_str(),
                         Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, None, false,
                         Arc::new(AtomicBool::new(false))).await
@@ -284,6 +290,10 @@ impl Handler {
                 if round.trigger != RoundTrigger::Owner {
                     return Err("assistant_open_session_owner_only: sessão só se abre quando o dono pede na conversa".into());
                 }
+                // O pedido pode ter vindo do que a integração devolveu (injeção): daí em diante, só o cartão que o dono inicia.
+                if round.read_integrations() {
+                    return Err(OPENED_AFTER_READ.into());
+                }
                 Box::pin(self.open_session(round, a)).await
             }
             "assistant_remember" => {
@@ -304,7 +314,8 @@ impl Handler {
     }
 
     /// Abre a sessão nesta máquina pela abertura do servidor como dono (`open_owned`), e grava o cartão de tarefa já
-    /// `started` com o nome dela. Pasta e agente são conferidos pela abertura; a recusa volta como erro.
+    /// `started` com o nome dela. O cartão e a pasta (entre as recentes) se conferem antes de abrir; o agente, pela
+    /// abertura. A recusa volta como erro.
     async fn open_session(&self, round: &ActiveRound, a: OpenArgs) -> Result<CallToolResult, String> {
         if let Some(provider) = a.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
             return Err(format!("assistant_invalid_arguments: provider '{provider}' fora de {}", PROVIDERS.join(", ")));
@@ -320,6 +331,10 @@ impl Handler {
             provider: a.provider.clone(),
             ..SessionOpenRequest::default()
         };
+        let card = CardBody::Task { title: a.title, context: a.prompt, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
+        // Antes de abrir: o cartão recusado depois deixaria a sessão sem cartão, e a nova tentativa abriria outra.
+        hangar_assistant::validate_card(&card).map_err(store_error)?;
+        self.check_recent_folder(&request.cwd).await?;
         let info = match open_owned(&self.st, request).await {
             Decision::Opened(opened) => opened.body,
             Decision::Refused(error) => {
@@ -328,7 +343,6 @@ impl Handler {
             Decision::NotOurs => return Err("erro_criacao_sessao: a sessão não abre nesta máquina".into()),
         };
         let session = info["name"].as_str().unwrap_or_default().to_owned();
-        let card = CardBody::Task { title: a.title, context: a.prompt, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
         // A sessão já abriu: o cartão que não se grava não a desfaz, e o erro diz o nome dela.
         let (st, round_id, name) = (self.st.clone(), round.id.clone(), session.clone());
         let message = off_thread(move || {
@@ -342,6 +356,25 @@ impl Handler {
         reply["cwd"] = info["cwd"].clone();
         reply["provider"] = info["provider"].clone();
         Ok(dict(reply))
+    }
+
+    /// Só pasta que o dono já usa nesta máquina (`round::is_recent_folder`): a rodada não escolhe onde o agente roda.
+    async fn check_recent_folder(&self, cwd: &str) -> Result<(), String> {
+        let (st, path) = (self.st.clone(), cwd.to_owned());
+        let known = tokio::task::spawn_blocking(move || super::round::is_recent_folder(&st, &path))
+            .await
+            .unwrap_or(Err("leitura"));
+        match known {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "assistant_open_session_unknown_folder: '{cwd}' não está entre as pastas recentes desta máquina; use uma \
+delas ou crie o cartão com assistant_suggest_task, e o dono escolhe a pasta ao iniciar"
+            )),
+            Err(code) => Err(format!(
+                "assistant_open_session_unknown_folder: as pastas recentes não se leram ({code}); crie o cartão com \
+assistant_suggest_task"
+            )),
+        }
     }
 
     /// A integração ligada e sem restrição de projeto, com as ferramentas dela.

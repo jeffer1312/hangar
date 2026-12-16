@@ -304,7 +304,7 @@ pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option
 
 /// Se a rodada do Assistente lê esta integração: o estado do login e `reads`. `reads` é `Ok(true)` só para a
 /// ligada, fora de projeto, pronta (`Ready`) e com ferramenta só de leitura; `Err` quando não deu para saber
-/// (cofre ilegível, última chamada falhou, ferramentas ilegíveis). As ferramentas vêm do cache e, sem ele, da descoberta,
+/// (cofre ilegível, última chamada falhou, ferramentas ilegíveis) e quando o login que já valeu venceu (`AuthExpired`). As ferramentas vêm do cache e, sem ele, da descoberta,
 /// que o preenche: é o que a rodada faz (`discover_tools_checked`), então o ✓ da tela e o liga-sozinho dizem o mesmo
 /// que ela. Só a pronta sem cache fala com o servidor da integração.
 /// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
@@ -331,6 +331,9 @@ pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, d
         },
         // A pronta cuja última chamada falhou pode voltar sozinha: não se sabe se lê.
         Ok(IntegrationStatus::Error) => Err(format!("a última chamada de {} falhou", config.id)),
+        // Já conectada e o login venceu (token que expira de madrugada): o desliga-sozinho não a toma por nunca
+        // conectada, e a rodada diz que o login venceu. Sem login nenhum (`AuthRequired`) segue `Ok(false)`.
+        Ok(IntegrationStatus::AuthExpired) => Err(format!("o login de {} venceu", config.id)),
         Ok(_) => Ok(false),
         Err(reason) => Err(reason.clone()),
     };

@@ -7,6 +7,7 @@ pub mod round;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::assistant::RoundTrigger;
@@ -56,6 +57,20 @@ pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou
 pub struct ActiveRound {
     pub id: String,
     pub trigger: RoundTrigger,
+    /// Dividido por todos os pedidos da rodada: o token de cada um cai no mesmo `Grant`.
+    integration_read: Arc<AtomicBool>,
+}
+
+impl ActiveRound {
+    /// Uma `integration_call` chegou à integração: conteúdo de terceiros entrou no contexto da rodada.
+    pub(crate) fn mark_integration_read(&self) {
+        self.integration_read.store(true, Ordering::SeqCst);
+    }
+
+    /// A rodada já leu alguma integração: o que ela pedir dali em diante pode ter vindo de terceiros.
+    pub(crate) fn read_integrations(&self) -> bool {
+        self.integration_read.load(Ordering::SeqCst)
+    }
 }
 
 /// O que a rodada gravou pelo MCP: o fim dela decide entre a linha `quiet` e o push.
@@ -72,6 +87,7 @@ pub struct RoundWrites {
 struct Grant {
     token: String,
     trigger: RoundTrigger,
+    integration_read: Arc<AtomicBool>,
     /// `None` depois do `end_round`. Presa durante a gravação da rodada: o fim dela espera a que está em curso.
     writes: Arc<Mutex<Option<RoundWrites>>>,
 }
@@ -142,7 +158,8 @@ impl Assistant {
     pub fn begin_round(&self, round_id: &str, trigger: RoundTrigger) -> String {
         let token = hangar_core::ids::random_hex(32);
         let writes = Arc::new(Mutex::new(Some(RoundWrites::default())));
-        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, writes });
+        let integration_read = Arc::default();
+        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, integration_read, writes });
         token
     }
 
@@ -167,7 +184,7 @@ impl Assistant {
         let mut found = None;
         for (id, grant) in self.rounds().iter() {
             if bool::from(grant.token.as_bytes().ct_eq(token)) {
-                found = Some(ActiveRound { id: id.clone(), trigger: grant.trigger });
+                found = Some(ActiveRound { id: id.clone(), trigger: grant.trigger, integration_read: grant.integration_read.clone() });
             }
         }
         found

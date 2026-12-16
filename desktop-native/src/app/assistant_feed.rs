@@ -108,22 +108,23 @@ fn app_order(logo: Option<IntegrationLogo>) -> u8 {
     match logo { Some(IntegrationLogo::Gmail) => 0, Some(IntegrationLogo::GoogleCalendar) => 1, _ => 2 }
 }
 
-/// Os apps do catálogo do Assistente, na ordem do cartão; o cartão some quando todos estão conectados.
+/// Os apps do catálogo do Assistente, um de cada, na ordem do cartão; o cartão some quando todos estão conectados.
 pub(super) fn missing_apps(integrations: &[Integration]) -> Option<Vec<&Integration>> {
-    let mut apps: Vec<&Integration> = integrations.iter().filter(|i| i.logo.is_some()).collect();
-    apps.sort_by_key(|i| app_order(i.logo));
+    let apps = featured_apps(integrations);
     apps.iter().any(|i| i.status != IntegrationState::Connected).then_some(apps)
 }
 
 /// A integração que a rodada consegue ler: conectada, com login válido, e com ferramenta de leitura.
 pub(super) fn reads(integration: &Integration) -> bool { integration.status == IntegrationState::Connected && integration.readable }
 
-/// Um de cada app do catálogo, na ordem do cartão; com duas do mesmo app, fica a que a rodada lê.
+/// Um de cada app do catálogo, na ordem do cartão; com duas contas do mesmo app fica a que a rodada lê, senão a
+/// conectada, senão a primeira (a mesma regra do `featuredApps` do core).
 pub(super) fn featured_apps(integrations: &[Integration]) -> Vec<&Integration> {
+    let rank = |app: &Integration| if reads(app) { 2 } else if app.status == IntegrationState::Connected { 1 } else { 0 };
     let mut apps: Vec<&Integration> = Vec::new();
     for app in integrations.iter().filter(|i| i.logo.is_some()) {
         match apps.iter_mut().find(|kept| kept.logo == app.logo) {
-            Some(kept) => if !reads(kept) && reads(app) { *kept = app; },
+            Some(kept) => if rank(app) > rank(kept) { *kept = app; },
             None => apps.push(app),
         }
     }
@@ -279,7 +280,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, cited_ids, money, split_cited};
+    use super::{Block, cited_ids, featured_apps, missing_apps, money, split_cited};
+    use hangar_api::assistant::{Integration, IntegrationLogo, IntegrationState};
 
     fn cited(card: &str, title: &str, why: &[&str]) -> Block {
         Block::Cited { card: card.into(), title: title.into(), why: why.iter().map(|s| (*s).to_owned()).collect() }
@@ -318,5 +320,28 @@ mod tests {
         assert_eq!(money(0.5), "0,50");
         crate::i18n::english_in_this_thread(true);
         assert_eq!(money(0.5), "0.50");
+    }
+
+    fn app(id: &str, logo: IntegrationLogo, status: IntegrationState, readable: bool) -> Integration {
+        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable }
+    }
+
+    #[test]
+    fn two_accounts_of_one_app_show_once_preferring_the_one_the_round_reads() {
+        use IntegrationState::{Connected, NotConnected};
+        let list = [
+            app("slack", IntegrationLogo::Slack, NotConnected, false),
+            app("gmail-a", IntegrationLogo::Gmail, NotConnected, false),
+            app("gmail-b", IntegrationLogo::Gmail, Connected, false),
+            app("gmail-c", IntegrationLogo::Gmail, Connected, true),
+            app("agenda-a", IntegrationLogo::GoogleCalendar, NotConnected, false),
+            app("agenda-b", IntegrationLogo::GoogleCalendar, Connected, false),
+        ];
+        let ids = |apps: Vec<&Integration>| apps.into_iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(featured_apps(&list)), ["gmail-c", "agenda-b", "slack"]);
+        assert_eq!(missing_apps(&list).map(ids), Some(vec!["gmail-c".to_owned(), "agenda-b".to_owned(), "slack".to_owned()]));
+        // A conta desconectada a mais não segura o cartão quando cada app já tem uma conectada.
+        let connected = [app("gmail-a", IntegrationLogo::Gmail, NotConnected, false), app("gmail-b", IntegrationLogo::Gmail, Connected, true)];
+        assert!(missing_apps(&connected).is_none());
     }
 }
