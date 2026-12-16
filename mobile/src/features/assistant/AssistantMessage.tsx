@@ -7,9 +7,17 @@ import Animated, {
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage, type AssistantMessagePiece as MessagePiece, type AssistantRound } from '@hangar/core';
+import {
+  assistantUploadUrlNative, fileAuthHeader, fileKind, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage,
+  type AssistantMessagePiece as MessagePiece, type AssistantRound,
+} from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
+import { ImageThumb, type MediaItem } from '../../chat/ImageThumb';
+import { FileCard } from '../../chat/FileCard';
+import { thumbWidthFor } from '../../chat/thumbs';
+import { useRouteBase } from '../../net/routeBase';
+import { useServers } from '../../stores/servers';
 import { BubbleActions } from '../../chat/BubbleActions';
 import { openTextLink } from '../../chat/openTextLink';
 import { superficie } from '../../theme/superficie';
@@ -25,6 +33,8 @@ export interface CardHandlers {
   onHide: (card: AssistantCard) => void;
   onApprove: (card: AssistantCard) => void;
   onStart: (card: AssistantCard) => void;
+  /** Abre a sessão que o cartão de tarefa abriu (`card.session`). */
+  onOpenSession: (card: AssistantCard) => void;
 }
 type Markdown = ReturnType<typeof mkMarkdownStyle>;
 type Theme = ReturnType<typeof useUnistyles>['theme'];
@@ -62,7 +72,9 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
       {roundOpen ? <RoundCalls round={round} /> : null}
     </View>;
   }
-  if (message.kind === 'owner') return <UserBubble text={message.text} serverId={serverId} ts={ts} />;
+  if (message.kind === 'owner') return message.attachments?.length
+    ? <OwnerMessage text={message.text} files={message.attachments} serverId={serverId} ts={ts} />
+    : <UserBubble text={message.text} serverId={serverId} ts={ts} />;
   const card = message.card && !cardCited ? message.card : null;
   const text = message.text
     ? message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} />
@@ -78,6 +90,36 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
     {card && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
   </View>;
 });
+
+/** Mensagem do dono com anexos: o texto na bolha de sempre e, embaixo, miniaturas que abrem no visor e cartões de arquivo,
+ * como na conversa da sessão. Os anexos vêm do cofre do Assistente, não de uma sessão. */
+function OwnerMessage({ text, files, serverId, ts }: { text: string; files: readonly string[]; serverId: string; ts: number }) {
+  const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
+  // Recalcula as URLs quando a rota do servidor muda (rede local ↔ Tailscale).
+  useRouteBase(server);
+  const headers = useMemo(() => (server ? fileAuthHeader(server) : undefined), [server]);
+  const media: MediaItem[] = [];
+  const others: string[] = [];
+  if (server) for (const f of files) {
+    const kind = fileKind(f);
+    const uri = assistantUploadUrlNative(server, f);
+    if (kind === 'video') media.push({ uri, headers, name: f, kind: 'video' });
+    else if (kind === 'image') {
+      const width = thumbWidthFor(f);
+      media.push({ uri, thumbUri: width ? assistantUploadUrlNative(server, f, width) : undefined, headers, name: f, kind: 'image' });
+    } else others.push(f);
+  }
+  return <View style={styles.owner}>
+    {text ? <UserBubble text={text} serverId={serverId} ts={ts} /> : null}
+    {/* A URI muda com a rota; como chave, remontaria a miniatura e fecharia o visor. */}
+    {media.length ? <View style={styles.ownerThumbs}>
+      {media.map((_, i) => <ImageThumb key={i} items={media} index={i} style={styles.ownerThumb} />)}
+    </View> : null}
+    {server && others.length ? <View style={styles.ownerFiles}>
+      {others.map((f) => <FileCard key={f} uri={assistantUploadUrlNative(server, f)} headers={headers} name={f} />)}
+    </View> : null}
+  </View>;
+}
 
 /** Mensagem com `summary: true`: o resumo da manhã, com o desenho no canto e a saudação em destaque. */
 function SummaryCard({ text, cards, handlers, ts, serverId }: {
@@ -148,6 +190,12 @@ function ActionPill({ card, busy, handlers, approve = handlers.onApprove, approv
     onPress={() => (task ? handlers.onStart(card) : approve(card))} />;
 }
 
+/** Tarefa que já virou sessão nesta máquina: o cartão leva até ela. */
+const opensSession = (card: AssistantCard) => card.type === 'task' && card.state === 'started' && !!card.session;
+function OpenSessionPill({ card, handlers }: { card: AssistantCard; handlers: CardHandlers }) {
+  return <Pill label={m.assistant_open_session()} icon="SquareTerminal" onPress={() => handlers.onOpenSession(card)} />;
+}
+
 /** O cartão citado na mensagem: o título abre o cartão inteiro; a ação fica sempre à vista. */
 function CardLink({ title, bullet, card, handlers }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers }) {
   const { theme } = useUnistyles();
@@ -171,6 +219,7 @@ function CardLink({ title, bullet, card, handlers }: { title: string; bullet: bo
         <Text style={[styles.linkText, { color: card ? theme.tokens.accent.base : theme.tokens.text.primary }]}>{title}</Text>
       </Pressable>
       {card?.state === 'open' ? <ActionPill card={card} busy={busy} handlers={handlers} approve={approve} approveLabel={m.assistant_link_approve()} />
+        : card && opensSession(card) ? <OpenSessionPill card={card} handlers={handlers} />
         : card && status ? <Text style={[styles.linkState, { color: stateColor(card, theme, c.muted) }]}
           accessibilityLiveRegion="polite" numberOfLines={2}>{status}</Text> : null}
     </View>
@@ -199,6 +248,7 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
       <ActionPill card={card} busy={busy} handlers={handlers} />
     </View> : status ? <Text selectable accessibilityLiveRegion="polite"
       style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
+    {opensSession(card) ? <View style={styles.cardActions}><OpenSessionPill card={card} handlers={handlers} /></View> : null}
   </View>;
 }
 
@@ -232,6 +282,12 @@ function Dot({ index, still }: { index: number; still: boolean }) {
 
 const styles = StyleSheet.create((theme) => ({
   item: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.base.space[1] },
+  // A coluna da bolha do dono (82%, à direita), com as miniaturas e os arquivos embaixo do texto.
+  owner: { alignSelf: 'stretch', alignItems: 'flex-end', gap: theme.base.space[2] },
+  ownerThumbs: { maxWidth: '82%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.base.space[2] },
+  ownerThumb: { width: 96, height: 96, borderRadius: theme.base.radius.md, backgroundColor: superficie(theme, 0.8) },
+  // O cartão de arquivo estica até a largura do pai: com largura fixa ele não vaza pela esquerda.
+  ownerFiles: { width: '82%', gap: theme.base.space[2] },
   rich: { alignSelf: 'stretch', gap: theme.base.space[1] },
   pieces: { gap: theme.base.space[1.5] },
   system: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2] },

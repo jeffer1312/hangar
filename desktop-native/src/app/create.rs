@@ -3882,7 +3882,7 @@ impl Hangar {
             return;
         };
         self.tour_event(crate::tour::TourEvent::SessionCreated, cx);
-        if let Some(task) = entity.read(cx).assistant.clone() { self.assistant_task_started(&task.server, task.card, cx); }
+        if let Some(task) = entity.read(cx).assistant.clone() { self.assistant_task_started(&task.server, task.card, session.name.clone(), cx); }
         // A mensagem enviada da tela sem sessão segue na conversa da sessão nova; a chegada já começou no Enviar.
         let opening = if compact { self.opening.take() } else { None };
         // Criar não desfaz a escolha de outra conversa feita enquanto o pedido estava em voo.

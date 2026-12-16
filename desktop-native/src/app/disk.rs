@@ -244,7 +244,7 @@ fn safe_ext(filename: &str) -> String {
 
 /// `w` da miniatura pedida a outra máquina: só nas rotas que reduzem, e nunca para GIF.
 fn preview_width(source: &Source, width: u32) -> Option<u32> {
-    let name = match source { Source::Upload(name) | Source::Cited(name) | Source::Workspace(name) => name, _ => return None };
+    let name = match source { Source::Upload(name) | Source::Cited(name) | Source::Workspace(name) | Source::Assistant(name) => name, _ => return None };
     (composer::extension(name) != "gif").then_some(width)
 }
 
@@ -321,7 +321,7 @@ impl Uploads {
             },
             Source::Cited(path) => cited(&cwd, &path).map(|path| read_file(&path)),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(Ok),
-            Source::Remote(_) | Source::Workspace(_) => None,
+            Source::Remote(_) | Source::Workspace(_) | Source::Assistant(_) => None,
             Source::Memory(_, bytes) => Some(Ok(bytes.0.to_vec())),
         })).await?;
         match read { Some(result) => result, None => api.fetch(name, source).await }
@@ -344,7 +344,7 @@ impl Uploads {
         let real = match source {
             Source::Upload(file) => resolve(dir, file).ok()?,
             Source::Cited(path) | Source::Workspace(path) => cited(cwd, path)?,
-            Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) => return None,
+            Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) | Source::Assistant(_) => return None,
         };
         Some(real.to_str().map_or_else(|| real.clone(), |text| PathBuf::from(plain_path(text))))
     }
@@ -365,7 +365,7 @@ impl Uploads {
             },
             Source::Cited(path) => cited(&cwd, &path).map(|path| Ok(Here::File(path))),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(|bytes| Ok(Here::Bytes(bytes))),
-            Source::Remote(_) | Source::Workspace(_) | Source::Memory(..) => None,
+            Source::Remote(_) | Source::Workspace(_) | Source::Memory(..) | Source::Assistant(_) => None,
         })).await?;
         match here {
             Some(Ok(Here::File(path))) => crate::api::download::copy_file(path, target, report).await,

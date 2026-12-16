@@ -140,6 +140,11 @@ impl FeedCache {
 
 /// O que a volta do `after` acrescenta lê até este tanto; cheio, pode ter mais e a conversa é relida inteira.
 const NEWS_PAGE: usize = 50;
+/// Anexos por mensagem: o servidor recusa mais que isso.
+const MAX_ATTACHMENTS: usize = 10;
+
+/// Onde os anexos do compositor do Assistente ficam: fora de qualquer sessão, que sempre tem máquina.
+pub(super) fn assistant_key() -> SessionKey { SessionKey { server: String::new(), name: "assistant".into(), jsonl: String::new() } }
 
 /// O que a página mostra.
 enum View<'a> { Loading, NoMachine, Unreachable(Vec<String>), Off, Ready(&'a Machine, &'a Status) }
@@ -517,30 +522,115 @@ impl Hangar {
     fn send_assistant_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.input.clone() else { return };
         let text = input.read(cx).value().trim().to_owned();
-        let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
-        if text.is_empty() || self.assistant.busy.contains("send") { return; }
+        let Some(api) = self.assistant_api() else { return };
+        let key = assistant_key();
+        // Cada anexo com o que já se sabe dele: o nome no cofre, se subiu, ou a subida de fundo ainda em voo.
+        let batch: Vec<_> = self.attachments.get(&key).map(|list| list.iter().map(|a| {
+            let saved = match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None };
+            let background = a.upload.as_ref().filter(|_| a.state == AttachState::Uploading).map(|b| b.result.clone());
+            (a.id, a.name.clone(), a.bytes.clone(), saved, background)
+        }).collect()).unwrap_or_default();
+        if text.is_empty() && batch.is_empty() || self.assistant.busy.contains("send") || self.uploading.contains_key(&key) { return; }
+        if batch.len() > MAX_ATTACHMENTS {
+            self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()));
+            return cx.notify();
+        }
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
+        self.action_feedback.remove(&key);
         input.update(cx, |input, cx| input.set_value("", window, cx));
-        let body = json!({"text": text});
-        run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
+        let ids: Vec<u64> = batch.iter().map(|(id, ..)| *id).collect();
+        if !ids.is_empty() { self.uploading.insert(key.clone(), ids.iter().copied().collect()); }
+        let (connection, tx, sent) = (self.connection, self.tx.clone(), text.clone());
+        run(&self.runtime, async move {
+            let mut files = Vec::new();
+            for (id, name, bytes, saved, background) in batch {
+                if let Some(file) = saved { files.push(file); continue; }
+                // O que ainda sobe desde o anexo é esperado; o que falhou sobe de novo aqui, uma vez.
+                let waited = match background {
+                    Some(mut done) => done.wait_for(Option::is_some).await.ok().and_then(|done| (*done).clone()).and_then(Result::ok),
+                    None => None,
+                };
+                let result = match waited {
+                    Some(uploaded) => Ok(uploaded),
+                    None => {
+                        let _ = tx.send(Envelope { connection, selection: None, payload: Payload::UploadStep(key.clone(), id, None) }).await;
+                        api.assistant_upload(&name, bytes.to_vec(), upload_reporter(tx.clone(), connection, key.clone(), id)).await
+                    }
+                };
+                let _ = tx.send(Envelope { connection, selection: None, payload: Payload::UploadStep(key.clone(), id, Some(result.clone())) }).await;
+                // Anexo que não subiu segura a mensagem inteira: nada sai pela metade.
+                let Ok(uploaded) = result else { return Ok(None) };
+                files.push(uploaded.path);
+            }
+            let body = if files.is_empty() { json!({"text": sent}) } else { json!({"text": sent, "attachments": files}) };
+            api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await.map(Some)
+        }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
+                this.uploading.remove(&assistant_key());
+                let restore = |window: &mut Window, cx: &mut Context<Self>| {
+                    if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+                };
                 match result {
-                    Ok(value) => if let Ok(message) = serde_json::from_value::<Message>(value)
-                        && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
-                        Rc::make_mut(list).push(message);
-                        this.assistant.scroll.scroll_to_bottom();
-                    },
+                    Ok(Some(value)) => {
+                        this.drop_assistant_attachments(&ids, window, cx);
+                        if let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
+                            Rc::make_mut(list).push(message);
+                            this.assistant.scroll.scroll_to_bottom();
+                        }
+                    }
+                    Ok(None) => {
+                        this.assistant.notice = Some(tr("attach_not_sent"));
+                        restore(window, cx);
+                    }
                     Err(error) => {
-                        // Pode ter chegado: a conversa relida diz; o texto só volta ao campo quando não saiu.
-                        if error.uncertain { this.load_assistant_messages(cx); }
-                        else if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+                        // Pode ter chegado: a conversa relida diz; texto e anexos só voltam quando não saíram.
+                        if error.uncertain { this.load_assistant_messages(cx); this.drop_assistant_attachments(&ids, window, cx); }
+                        else { restore(window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error));
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
             });
+    }
+
+    /// Os anexos que a mensagem levou saem do compositor, com as imagens soltas da memória da janela.
+    fn drop_assistant_attachments(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        let key = assistant_key();
+        let Some(list) = self.attachments.get_mut(&key) else { return };
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|a| ids.contains(&a.id));
+        *list = kept;
+        if list.is_empty() { self.attachments.remove(&key); }
+        for attachment in gone {
+            if let Some(upload) = attachment.upload { upload.task.abort(); }
+            if let Some(image) = attachment.image { release_image(image, window, cx); }
+        }
+    }
+
+    /// A conexão da máquina dona, onde o Assistente guarda a conversa e os anexos.
+    pub(super) fn assistant_api(&self) -> Option<Api> { self.assistant_owner().map(|m| m.api.clone()) }
+
+    /// O anexo do compositor sobe ao entrar, como o da sessão, para o cofre do Assistente na máquina dona.
+    pub(super) fn assistant_background_upload(&self, id: u64, name: &str, bytes: &Arc<Vec<u8>>) -> Option<Background> {
+        let api = self.assistant_api()?;
+        let (connection, tx, key) = (self.connection, self.tx.clone(), assistant_key());
+        let (name, bytes) = (name.to_owned(), bytes.clone());
+        let (done, result) = tokio::sync::watch::channel(None);
+        let task = self.runtime.spawn(async move {
+            let outcome = api.assistant_upload(&name, bytes.to_vec(), upload_reporter(tx.clone(), connection, key.clone(), id)).await;
+            // A tela recebe antes do envio que espera: quando ele junta os nomes, o estado já está no anexo.
+            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::UploadStep(key, id, Some(outcome.clone())) }).await;
+            let _ = done.send(Some(outcome));
+        }).abort_handle();
+        Some(Background { task, result })
+    }
+
+    /// O atalho do ditado escreve no campo do Assistente enquanto a conversa dele está à vista.
+    pub(super) fn assistant_dictation_field(&self) -> Option<AnyInputState> {
+        if !self.assistant.open || !matches!(self.assistant_view(), View::Ready(..)) { return None; }
+        self.assistant.input.clone().map(AnyInputState::Textarea)
     }
 
     fn assistant_failure(error: &Failure) -> String {
@@ -574,14 +664,14 @@ impl Hangar {
     /// mostra como ficou.
     fn assistant_card_action(&mut self, card: String, action: &'static str, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
-        self.assistant_card_action_on(api, card, action, cx);
+        self.assistant_card_action_on(api, card, action, None, cx);
     }
 
-    fn assistant_card_action_on(&mut self, api: Api, card: String, action: &'static str, cx: &mut Context<Self>) {
+    fn assistant_card_action_on(&mut self, api: Api, card: String, action: &'static str, body: Option<Value>, cx: &mut Context<Self>) {
         if !self.assistant.busy.insert(card.clone()) { return; }
         self.assistant.card_errors.remove(&card);
         let id = card.clone();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], None, TIMEOUT).await }, cx,
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], body, TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&card);
                 match result {
@@ -629,10 +719,21 @@ impl Hangar {
         self.open_assistant_task(super::create::AssistantTask { server, card: id.to_owned(), prompt }, cwd, provider, window, cx);
     }
 
-    /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada).
-    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, cx: &mut Context<Self>) {
+    /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
+    /// dela para o "Abrir sessão" do cartão.
+    pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: String, cx: &mut Context<Self>) {
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == server).map(|m| m.api.clone()).or_else(|| self.machine_api(server)) else { return };
-        self.assistant_card_action_on(api, card, "start", cx);
+        self.assistant_card_action_on(api, card, "start", Some(json!({ "session": session })), cx);
+    }
+
+    /// "Abrir sessão" do cartão iniciado: a sessão na máquina dona, como o clique na lista; a página sai com a troca.
+    fn open_assistant_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.assistant.owner.clone() else { return };
+        let target = super::sidebar::Target::new(&server, &name);
+        if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
+        else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
+        // Lista de outra máquina ainda não lida: abre quando ela chegar.
+        else { self.open_remote(&server, name, window, cx); }
     }
 
     /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
@@ -711,21 +812,6 @@ impl Hangar {
                     Err(error) => if let Some(form) = this.assistant.form.as_mut() { form.error = Some(Self::assistant_failure(&error)); },
                 }
             });
-    }
-
-    /// O seletor de modelo do compositor grava direto na configuração da dona.
-    fn set_assistant_model(&mut self, model: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((api, settings)) = self.assistant_owner().and_then(|m| Some((m.api.clone(), m.status.ready()?.settings.clone()))) else { return };
-        if settings.model == model || !self.assistant.busy.insert("model".into()) { return; }
-        self.assistant.notice = None;
-        let settings = Settings { model: model.into(), ..settings };
-        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
-            this.assistant.busy.remove("model");
-            match result {
-                Ok(()) => this.reload_assistant_owner(cx),
-                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-            }
-        });
     }
 
     fn open_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1027,13 +1113,16 @@ impl Hangar {
     fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
-        if !m.text.trim().is_empty() {
+        let attached = user && !m.attachments.is_empty();
+        if !m.text.trim().is_empty() || attached {
             let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
             let blocks = feed.blocks.get(&m.id).map(Vec::as_slice).unwrap_or_default();
             let plain = !m.summary && blocks.iter().all(|b| matches!(b, Block::Text(_)));
             let content = if user || plain {
-                let view = self.assistant_text_view(&m.id, &m.text, cx);
-                conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx))
+                // Os anexos do dono como na bolha da sessão: miniaturas acima do texto e os outros arquivos embaixo.
+                let (thumbs, files) = if attached { self.render_assistant_attachments(m, cx) } else { (None, Vec::new()) };
+                let text = (!m.text.trim().is_empty()).then(|| { let view = self.assistant_text_view(&m.id, &m.text, cx); chat_text(&view, cx) });
+                conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 let body = self.render_assistant_blocks(&m.id, blocks, feed, cx);
                 // O resumo da manhã vai no cartão dele, com o desenho no canto.
@@ -1052,6 +1141,18 @@ impl Hangar {
         }
         if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
         out
+    }
+
+    /// Os anexos de uma mensagem do dono, lidos do cofre do Assistente: imagens em miniatura, que abrem no visor, e os
+    /// outros arquivos no cartão de arquivo, com Abrir e Baixar.
+    fn render_assistant_attachments(&mut self, m: &Message, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<AnyElement>) {
+        let (row, key) = (format!("assistant-{}", m.id), assistant_key());
+        let (images, files): (Vec<&String>, Vec<&String>) = m.attachments.iter().partition(|name| composer::previewable(name));
+        let images = images.into_iter().map(|name| Source::Assistant(name.clone())).collect();
+        let thumbs = self.render_thumbs_for(&row, Some(key.clone()), self.assistant_api(), images, cx);
+        let files = files.into_iter().enumerate()
+            .map(|(n, name)| self.session_file_card(&row, n, Some(&key), Source::Assistant(name.clone()), name.clone(), cx)).collect();
+        (thumbs, files)
     }
 
     /// Rodadas sem novidade seguidas: uma faixa só, no cartão da faixa do grupo, que abre e mostra as chamadas de cada uma.
@@ -1105,16 +1206,27 @@ impl Hangar {
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
-        card_view(card, busy, error, |hide_button, go| [
+        let open = match (&card.body, card.state, card.session.clone()) {
+            (CardBody::Task { .. }, CardState::Started, Some(session)) if !session.is_empty() =>
+                Some(Button::new(SharedString::from(format!("assistant-open-{}", card.id))).small().primary().label(tr("assistant_open_session"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_assistant_session(session.clone(), window, cx)))),
+            _ => None,
+        };
+        card_view_with(card, busy, error, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
             go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
-        ])
+        ], open)
     }
 }
 
 /// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
 /// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique.
 pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
+    card_view_with(card, busy, error, wire, None)
+}
+
+/// `open`: o "Abrir sessão" da tarefa iniciada, que leva à sessão que ela abriu.
+fn card_view_with(card: &Card, busy: bool, error: Option<String>, wire: impl FnOnce(Button, Button) -> [Button; 2], open: Option<Button>) -> AnyElement {
     let (title, body, primary) = match &card.body {
         CardBody::Task { title, context, cwd, provider, links } => {
             let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
@@ -1145,50 +1257,61 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
     ));
     let footer = div().flex().flex_wrap().items_center().gap_2()
         .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
-        .children(buttons.into_iter().flatten());
+        .children(buttons.into_iter().flatten())
+        .children(open);
     interaction_card_view(title, body.into_any_element(), footer.into_any_element())
 }
 
 impl Hangar {
-    /// O compositor da sessão (cartão, campo, seletor de modelo e Enviar) sem o que o Assistente não tem: pasta,
-    /// organização, permissão, anexo e ditado. O rodapé troca pasta, branch e contexto pela agenda dele.
+    /// O compositor da sessão (cartão, anexos, campo, anexar, ditado e Enviar) sem o que é só de sessão: comandos,
+    /// recentes, modelo, permissão e fila. O rodapé troca pasta, branch e contexto pela agenda do Assistente.
     fn render_assistant_composer(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
+        let key = assistant_key();
         let beta = appearance::conversation_beta();
-        let empty = input.read(cx).value().trim().is_empty();
         let sending = self.assistant.busy.contains("send");
+        let uploading = self.uploading.contains_key(&key);
+        let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
+        let empty = input.read(cx).value().trim().is_empty() && !attached;
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        let field = div().id("assistant-composer-field").text_base().child(Textarea::new(&input).appearance(false).disabled(sending));
-        let model_id = status.settings.model.clone();
-        let model = MODELS.iter().find(|(id, _)| *id == model_id).map(|(_, name)| (*name).to_owned()).unwrap_or_else(|| model_id.clone());
-        let pill = if beta { beta_pill("assistant-model", "claude", None, model.clone(), None, cx) }
-            else { model_pill("assistant-model", "claude", model.clone(), None, None, cx) };
-        let weak = cx.entity().downgrade();
-        let pill = pill.disabled(self.assistant.busy.contains("model")).tooltip(tr("assistant_model"))
-            .accessibility_label(format!("{}: {model}", tr("assistant_model")))
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                MODELS.into_iter().fold(sidebar::menu_style(menu), |menu, (id, name)| {
-                    let weak = weak.clone();
-                    menu.item(PopupMenuItem::new(name).checked(model_id == id)
-                        .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.set_assistant_model(id, window, cx)); }))
-                })
-            });
+        let paste_target = cx.entity().downgrade();
+        let textarea = Textarea::new(&input).appearance(false).disabled(sending)
+            .on_paste(move |item, _, cx| paste_target.update(cx, |this, cx| this.paste_into(assistant_key(), item, cx)).unwrap_or(false));
+        let field = div().id("assistant-composer-field").text_base().child(textarea);
+        let dictated = AnyInputState::Textarea(input.clone());
+        let mic = self.field_mic(&dictated, cx);
+        let mic_label = tr(if mic.recording { "dictation_stop" } else if mic.transcribing { "dictation_working" } else { "dictation_start" });
+        let microphone = if mic.recording { super::dictation::stop_button() } else { composer_mic(mic_label.clone(), cx) }
+            .accessibility_label(mic_label.clone()).tooltip(format!("{mic_label} · {}", tr("dictation_shortcut")))
+            .loading(mic.transcribing).disabled(!mic.ready)
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_field_dictation(dictated.clone(), window, cx)));
+        let [_, attach, _] = composer_icons(cx);
+        let attach = attach.disabled(sending || uploading).on_click(cx.listener(|this, _, _, cx| this.pick_files_into(assistant_key(), cx)));
         let use_pill_button = match appearance::get().composer_button {
             appearance::ComposerButton::Auto => beta,
             appearance::ComposerButton::Pill => true,
             appearance::ComposerButton::Circle => false,
         };
+        let ready = !empty && !sending && !uploading;
         let label = tr(if sending { "sending" } else { "send" });
-        let action = if use_pill_button { beta_send_button(!empty && !sending, label, cx) } else { send_button("assistant-send", !empty && !sending, label, cx) }
+        let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .children(self.render_attachments(&key, cx))
             .child(field)
-            .child(composer_control_row(Vec::<AnyElement>::new(), [pill.into_any_element()], action));
+            .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
+        // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.
+        let problems = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
+            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text));
         div().id("assistant-composer").relative().flex_shrink_0().w_full().px(px(12.)).pb(px(10.)).flex().justify_center()
-            .child(column_box().relative().flex().flex_col()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths_into(assistant_key(), paths.paths().to_vec(), cx)))
+            // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
+            .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .children(self.render_assistant_notice())
+                .children(problems)
                 .child(panel)
                 .child(self.render_assistant_footer(status)))
             .into_any_element()

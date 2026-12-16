@@ -7,9 +7,13 @@ import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string> }));
+const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string>,
+  created: null as null | ((serverId: string, session: string) => void) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true }));
-vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: () => null }));
+vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: ({ onCreated }: { onCreated: (serverId: string, session: string) => void }) => {
+  h.created = onCreated;
+  return null;
+} }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 // Módulos nativos que o compositor e as bolhas reais puxam; aqui não importam.
@@ -20,6 +24,33 @@ vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-nati
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn() }));
+vi.mock('expo-image-picker', () => ({}));
+vi.mock('expo-document-picker', () => ({}));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
+vi.mock('../ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: false }) }) }));
+vi.mock('../ditado/EstiloPill', () => ({ DictationStyleMenu: () => null, useDictationStyleLabel: () => 'estilo' }));
+// O microfone do aparelho: tocar grava, tocar de novo entrega o áudio.
+vi.mock('../ditado/useDitado', async () => {
+  const { useState } = await import('react');
+  return { useDitado: ({ onFim }: { onFim: (file: File, motivo: string, uri: string, stop: { stoppedAt: number; fileAt: number }) => void }) => {
+    const [gravando, setGravando] = useState(false);
+    return { gravando, rms: { value: 0 }, iniciar: async () => setGravando(true), parar: async () => {
+      setGravando(false);
+      onFim(new File(['audio'], 'fala.m4a', { type: 'audio/mp4' }), 'botao', 'file:///fala.m4a', { stoppedAt: 0, fileAt: 0 });
+    } };
+  } };
+});
+// A folha do + com os seletores do aparelho; escolher devolve um anexo fixo.
+vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }: { open: boolean; onPick: (a: unknown) => void; onClose: () => void }) => open
+  ? createElement('div', null,
+    createElement('button', { 'aria-label': 'pick-image', onClick: () => { onPick({ uri: 'file:///foto.png', name: 'foto.png', mime: 'image/png', kind: 'image', size: 10 }); onClose(); } }),
+    createElement('button', { 'aria-label': 'pick-file', onClick: () => { onPick({ uri: 'file:///notas.zip', name: 'notas.zip', mime: 'application/zip', kind: 'file', size: 20 }); onClose(); } }))
+  : null }));
+// O envio nativo lê o arquivo do disco; aqui vai pelo mesmo fetch falso, com o caminho no corpo.
+vi.mock('../../net/uploadFromDisk', () => ({
+  sendFromDisk: (uri: string) => (url: string, init?: RequestInit) => globalThis.fetch(url, { ...init, body: uri }),
+  diskFileSize: async () => 4096,
+}));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMutedMarkdownStyle: () => ({}),
@@ -39,7 +70,7 @@ vi.mock('../../stores/servers', async () => {
 import { useServers } from '../../stores/servers';
 import { AssistantScreen } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
-import { applyAssistantEvent, clearPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
+import { applyAssistantEvent, clearPendingStart, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -66,7 +97,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {};
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null;
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
@@ -86,6 +117,8 @@ beforeEach(() => {
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const route = routes[`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`];
+    // O tempo do ditado vai para o diário da máquina; aqui não importa.
+    if (!route && new URL(String(url)).pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
     if (!route) throw new Error(`Rota inesperada: ${init?.method ?? 'GET'} ${String(url)}`);
     return route(init, new URL(String(url)));
   });
@@ -300,4 +333,87 @@ it('Iniciar sem o cartão na memória (rota restaurada) volta ao Assistente', as
   clearPendingStart();
   await act(async () => { root.render(createElement(AssistantStart)); });
   expect(h.replace).toHaveBeenCalledWith('/assistant');
+});
+
+const typeIn = (value: string) => act(async () => {
+  const input = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_placeholder()}"]`)!;
+  input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const attach = async (label: string) => {
+  await act(async () => button(m.composer_adicionar_ao_chat())!.click());
+  await act(async () => button(label)!.click());
+};
+const uploadName = (init?: RequestInit) => decodeURIComponent(new Headers(init?.headers).get('X-Filename') ?? '');
+const postedBody = (i = 0) => JSON.parse(String(calls('/api/assistant/messages', 'POST')[i][1]?.body));
+
+it('anexo sem texto sobe pelo Assistente, vai na mensagem na ordem da escolha e aparece na conversa', async () => {
+  const uploads: string[] = [];
+  routes['POST /api/assistant/uploads'] = (init) => { uploads.push(uploadName(init)); return json({ file: `up-${uploadName(init)}` }); };
+  routes['POST /api/assistant/messages'] = (init) => {
+    const body = JSON.parse(String(init?.body));
+    return json({ id: 'm9', at, round: null, kind: 'owner', text: body.text, card: null, summary: false, attachments: body.attachments });
+  };
+  await mount(); await opened();
+  await attach('pick-image'); await attach('pick-file');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  expect(uploads).toEqual(['foto.png', 'notas.zip']);
+  expect(postedBody()).toEqual({ text: '', attachments: ['up-foto.png', 'up-notas.zip'] });
+  // Entregue, o campo solta os anexos; a conversa mostra a miniatura e o cartão do arquivo publicado.
+  await until(() => expect(button(m.board_remover_anexo())).toBeUndefined());
+  expect(host.textContent).toContain('up-notas.zip');
+  expect(host.querySelector('img')).not.toBeNull();
+});
+
+it('anexo que não subiu deixa texto e anexos no campo sem mandar a mensagem; de novo, sobe só o que faltou', async () => {
+  const uploads: string[] = [];
+  let failZip = true;
+  routes['POST /api/assistant/uploads'] = (init) => {
+    uploads.push(uploadName(init));
+    if (uploadName(init) === 'notas.zip' && failZip) return json({ detail: { code: 'too_large', msg: 'grande demais' } }, 413);
+    return json({ file: `up-${uploadName(init)}` });
+  };
+  routes['POST /api/assistant/messages'] = (init) => json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null });
+  await mount(); await opened();
+  await typeIn('olha isso');
+  await attach('pick-image'); await attach('pick-file');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+  expect(calls('/api/assistant/messages', 'POST')).toHaveLength(0);
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('olha isso');
+  expect(host.textContent).toContain('notas.zip');
+  failZip = false;
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  expect(uploads).toEqual(['foto.png', 'notas.zip', 'notas.zip']);
+  expect(postedBody()).toEqual({ text: 'olha isso', attachments: ['up-foto.png', 'up-notas.zip'] });
+});
+
+it('o microfone transcreve sem sessão e põe o texto no campo', async () => {
+  routes['POST /api/dictation/transcribe'] = () => json({ text: 'lembra da reunião' });
+  await mount(); await opened();
+  await act(async () => button(m.composer_gravar_audio())!.click());
+  await until(() => expect(button(m.composer_parar_gravacao())).toBeTruthy());
+  await act(async () => button(m.composer_parar_gravacao())!.click());
+  await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('lembra da reunião'));
+});
+
+it('tarefa que já virou sessão abre a sessão na máquina do Assistente', async () => {
+  messages = [{ ...base[3], card: { ...task, state: 'started', session: 'revisar-pr' } }];
+  await mount();
+  await until(() => expect(button(m.assistant_open_session())).toBeTruthy());
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
+});
+
+it('a sessão criada pelo Iniciar fica ligada ao cartão; criada em outra máquina, o cartão só é marcado', async () => {
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started' });
+  setPendingStart({ serverId: 'casa', card: task as never });
+  await act(async () => { root.render(createElement(AssistantStart)); });
+  await act(async () => h.created!('casa', 'revisar-pr'));
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'revisar-pr' });
+  await act(async () => h.created!('outra', 'revisar-pr'));
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(2));
+  expect(calls('/api/assistant/cards/k1/start', 'POST')[1][1]?.body).toBeUndefined();
 });

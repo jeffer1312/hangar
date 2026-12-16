@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import Animated, { useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import Animated, { useReducedMotion } from 'react-native-reanimated';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
-  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant,
+  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant, uploadAssistantFile,
   type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
+import { ComposerViewport } from '../../chat/ComposerField';
+import { diskFileSize, sendFromDisk } from '../../net/uploadFromDisk';
+import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
@@ -20,6 +22,7 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
+import { AssistantComposer } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
@@ -243,11 +246,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
   const [rounds, setRounds] = useState<Record<string, RoundView>>({});
   const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
-  const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [unseen, setUnseen] = useState(0);
-  const rms = useSharedValue(0);
   const listRef = useRef<FlatList<AssistantMessage>>(null);
   const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
@@ -406,6 +406,10 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     onHide: (c) => void cardAction(c, hideAssistantCard),
     onApprove: (c) => void cardAction(c, approveAssistantCard),
     onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
+    // A sessão do cartão nasce na máquina dona, a mesma desta conversa.
+    onOpenSession: (card) => {
+      if (card.session) router.push(`/s/${encodeURIComponent(server.id)}/${encodeURIComponent(card.session)}` as never);
+    },
   }), [busyCards, cardAction, server.id, router]);
   const toggleRound = useCallback(async (id: string) => {
     const opening = !openRoundsRef.current.has(id);
@@ -417,31 +421,47 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
     catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
   }, [server]);
-  const send = async () => {
-    const body = text.trim();
-    if (!body || sending) return;
+  // Nome publicado de cada anexo já subido: tentar de novo depois de uma falha não sobe o mesmo arquivo outra vez.
+  const uploaded = useRef(new Map<string, string>());
+  const send = async (body: string, files: readonly PickedAttachment[]): Promise<boolean> => {
+    if ((!body && !files.length) || sending) return false;
     setSending(true); setNotice('');
     const known = new Set((messagesRef.current ?? []).map((x) => x.id));
     const delivered = () => {
-      setText('');
+      for (const f of files) uploaded.current.delete(f.uri);
       atEnd.current = true;
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
       roundAsked.current = true;
       haptic.success();
     };
+    let names: string[] | null = null;
     try {
-      const sent = await postAssistantMessage(server, body);
+      // Um de cada vez: a mensagem cita os anexos na ordem da escolha.
+      const list: string[] = [];
+      for (const f of files) {
+        let name = uploaded.current.get(f.uri);
+        if (!name) {
+          const size = f.size ?? await diskFileSize(f.uri);
+          name = (await uploadAssistantFile(server, { name: f.name, type: f.mime, size }, undefined, sendFromDisk(f.uri))).file;
+          uploaded.current.set(f.uri, name);
+        }
+        list.push(name);
+      }
+      names = list;
+      const sent = await postAssistantMessage(server, body, names);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();
+      return true;
     } catch (e) {
-      if (errorCode(e) === 'assistant_disabled') { onDisabled(); return; }
-      // Sem resposta (queda, prazo) pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
-      if (typeof errorStatus(e) !== 'number') {
+      if (errorCode(e) === 'assistant_disabled') { onDisabled(); return false; }
+      // Sem resposta (queda, prazo) ao enviar pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
+      // Falha ao subir anexo nunca chegou: a mensagem nem saiu.
+      if (names && typeof errorStatus(e) !== 'number') {
         const latest = await load();
-        if (latest?.some((x) => x.kind === 'owner' && x.text === body && !known.has(x.id))) { delivered(); return; }
-        haptic.error(); setNotice(m.assistant_send_uncertain()); return;
+        if (latest?.some((x) => x.kind === 'owner' && x.text === body && sameFiles(x.attachments, names!) && !known.has(x.id))) { delivered(); return true; }
+        haptic.error(); setNotice(m.assistant_send_uncertain()); return false;
       }
-      haptic.error(); setNotice(errorText(e));
+      haptic.error(); setNotice(errorText(e)); return false;
     } finally { setSending(false); }
   };
   const connect = () => openIntegrations(router, server.id);
@@ -449,7 +469,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // Cartão citado por link numa mensagem não aparece de novo solto.
   const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
   const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
-  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length
+    || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
   const renderItem = useCallback(({ item }: { item: AssistantMessage }) => <Animated.View entering={takeEnter(item.id)}>
     <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : undefined}
@@ -459,7 +480,6 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow names={names} /> : null;
-  const canSend = !!text.trim() && !sending;
 
   const body = messages === null
     ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>
@@ -491,25 +511,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
         </Pressable> : null}
       </View>
       {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
-      <ComposerDock style={styles.dock}>
-        <ComposerBox focused={focused}
-          field={<ComposerInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} editable={!sending}
-            accessibilityLabel={m.assistant_placeholder()} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-            recording={false} rms={rms} onCancelRecording={() => {}} />}
-          footer={<View style={styles.actions}>
-            <Pressable onPress={() => void send()} disabled={!canSend} hitSlop={5} accessibilityRole="button" accessibilityLabel={m.assistant_send()}
-              accessibilityState={{ disabled: !canSend, busy: sending }}
-              style={({ pressed }) => [styles.send, { backgroundColor: canSend ? theme.tokens.text.primary : theme.tokens.border.default }, pressed && canSend && styles.pressed]}>
-              {sending ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
-                : <Icon name="ArrowUp" size={18} color={canSend ? theme.tokens.bg.base : theme.tokens.text.muted} />}
-            </Pressable>
-          </View>} />
-      </ComposerDock>
+      <AssistantComposer server={server} sending={sending} onSend={send} />
     </ComposerViewport>
   );
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
+const sameFiles = (got: readonly string[] | undefined, sent: readonly string[]) =>
+  (got ?? []).length === sent.length && sent.every((f, i) => got![i] === f);
 const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;
 const Muted = ({ children }: { children: React.ReactNode }) => <Text style={styles.muted}>{children}</Text>;
 
@@ -537,8 +546,4 @@ const styles = StyleSheet.create((theme) => ({
     shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
   newerText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   noticeRow: { paddingHorizontal: theme.base.space[3] },
-  dock: { paddingBottom: theme.base.space[2] },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end' },
-  send: { width: 34, height: 34, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  pressed: { opacity: 0.8 },
 }));
