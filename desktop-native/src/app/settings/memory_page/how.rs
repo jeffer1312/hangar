@@ -144,7 +144,6 @@ impl Hangar {
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = this.update(cx, |this, cx| {
                 this.apply_appearance(appearance::Appearance { memory_video_seen: true, ..appearance::get() }, true, cx);
-                cx.notify();
             });
         }).detach();
     }
@@ -160,6 +159,7 @@ impl Hangar {
     /// O botão sem estilo do vídeo, com o ponteiro e o aperto guardados para as animações.
     fn memory_video_press(&self, id: &'static str, label: String, cx: &mut Context<Self>) -> Press {
         Press::new(id).relative().cursor_pointer().accessibility_label(label)
+            .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| { this.settings_ui.memory_page.video_hover = *hovered; cx.notify(); }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = true; cx.notify(); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = false; cx.notify(); }))
@@ -201,7 +201,6 @@ impl Hangar {
         self.memory_video_press("memory-page-video", label, cx)
             .map(|el| if wide { el.w_full() } else { el.w(px(320.)).min_w(px(220.)).self_start() })
             .aspect_ratio(16. / 9.).rounded(px(12.))
-            .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
             .child(frame)
     }
 
@@ -213,7 +212,6 @@ impl Hangar {
         self.memory_video_press("memory-page-video-pill", label, cx).group(group)
             .gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(6.)).rounded_full().whitespace_nowrap()
             .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
-            .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
             // Borda e não anel de sombra: o fundo é translúcido e a sombra apareceria através dele.
             .child(div().absolute().left(inset).right(inset).top(inset).bottom(inset).rounded_full().bg(s2())
                 .border_1().border_color(theme::border_strong())
