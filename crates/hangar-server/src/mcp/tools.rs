@@ -466,8 +466,7 @@ fn remote_account(rows: &[Value], conta: &str) -> Option<String> {
     }).map(|(path, _)| path.to_owned())
 }
 
-/// A resposta da criação, igual para esta e para outra máquina. `asked`: a ligação foi pedida (`link: true`), e a
-/// falha dela é erro; a ligação padrão que não coube só aparece em `avisos`.
+/// A resposta da criação, igual para esta e para outra máquina. `asked`: `link: true`, o único cuja falha é erro.
 fn created(info: &Value, server: Option<&str>, asked: bool) -> Outcome {
     let mut out = json!({"name": info["name"], "cwd": info["cwd"], "provider": info["provider"], "headless": info["headless"],
         // Volta na resposta para que herdar errado nunca passe despercebido.
@@ -1492,9 +1491,8 @@ impl Tools {
                 }
                 PeerTarget::Remote(server) => {
                     a.nome = name;
-                    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação. Sem
-                    // `link: true`, vai direto para lá, solta: pelo servidor daqui, sessão em grupo `orq` ou convidada seria
-                    // recusada (`placement_not_here`) e a pasta seria trocada pela do mesmo projeto lá.
+                    // Só o `link: true` passa pelo servidor daqui, onde a criadora existe; sem ele, a sessão em grupo `orq` ou
+                    // convidada seria recusada aqui (`placement_not_here`).
                     if a.link == Some(true) {
                         a.machine = Some(server);
                     } else {
@@ -2817,15 +2815,12 @@ mod tests {
         assert!(body(json!({"link": null})).get("link").is_none());
     }
 
-    /// Só a ligação pedida que falhou é erro; a padrão que não coube chega como aviso, e a sessão abriu.
+    /// Só a ligação pedida que falhou é erro.
     #[test]
     fn only_the_asked_link_fails_the_creation() {
         let info = json!({"name": "f", "provider": "claude", "link_error": {"code": "erro_link_grupo", "detail": "erro_link_orq"}});
         assert!(created(&info, None, true).is_err_and(|e| e.contains("abriu SEM a ligação")));
         assert!(created(&info, None, false).is_ok());
-        let warned = json!({"name": "f", "provider": "claude", "avisos": ["f abriu solta, sem ligação a 'pai' (x): a resposta final dela não volta sozinha"]});
-        let out = created(&warned, None, false).unwrap().structured_content.unwrap();
-        assert!(out["avisos"][0].as_str().is_some_and(|a| a.contains("abriu solta")), "{out}");
     }
 
     #[test]

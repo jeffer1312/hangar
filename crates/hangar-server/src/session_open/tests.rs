@@ -104,8 +104,7 @@ fn link_is_decided_before_opening() {
     }
     let orphan = link_plan(&parse(r#"{"name":"f","cwd":"/x","link":true}"#), &owner).unwrap();
     assert_eq!(orphan, LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"));
-    // O padrão que não cabe abre solto, sem recusa nem `link_error`: sem criadora, convidado, bancada, nome ou
-    // criadora de outra máquina.
+    // O padrão que não cabe abre solto, sem recusa nem `link_error`.
     for (body, caller) in [
         (r#"{"name":"f","cwd":"/x"}"#, &owner),
         (r#"{"name":"f","cwd":"/x","creator":"pai"}"#, &guest),
@@ -120,17 +119,28 @@ fn link_is_decided_before_opening() {
 #[test]
 fn the_default_link_opens_loose_when_the_parent_group_refuses_it() {
     let default = LinkPlan::Join { parent: "pai".into(), asked: false };
-    assert_eq!(default.clone().settled(Some(false), false), default, "pai fora de grupo `orq`: liga");
-    // Grupo `orq`, grupos fora ou ilegíveis, e quem conduz uma orquestração viva: solta, sem erro.
-    for (parent_orq, orchestrates) in [(Some(true), false), (None, false), (Some(false), true)] {
-        assert_eq!(default.clone().settled(parent_orq, orchestrates), LinkPlan::No, "{parent_orq:?} {orchestrates}");
+    assert_eq!(default.clone().settled(Some(false), false, false), default, "pai fora de grupo `orq`: liga");
+    // Grupo `orq`, grupos fora ou ilegíveis, quem conduz uma orquestração viva e grupo visto de fora: solta, sem erro.
+    for (parent_orq, orchestrates, outsiders) in [(Some(true), false, false), (None, false, false), (Some(false), true, false), (Some(false), false, true)] {
+        assert_eq!(default.clone().settled(parent_orq, orchestrates, outsiders), LinkPlan::No, "{parent_orq:?} {orchestrates} {outsiders}");
     }
     // A ligação pedida segue e falha com `link_error`; o que já não liga fica como está.
     let asked = LinkPlan::Join { parent: "pai".into(), asked: true };
-    assert_eq!(asked.clone().settled(Some(true), true), asked);
-    assert_eq!(LinkPlan::No.settled(Some(false), false), LinkPlan::No);
+    assert_eq!(asked.clone().settled(Some(true), true, true), asked);
+    assert_eq!(LinkPlan::No.settled(Some(false), false, false), LinkPlan::No);
     let orphan = LinkPlan::Unlinked("erro_link_sem_criador", "x");
-    assert_eq!(orphan.clone().settled(None, false), orphan);
+    assert_eq!(orphan.clone().settled(None, false, false), orphan);
+}
+
+#[test]
+fn only_a_lost_reply_leaves_the_link_uncertain() {
+    use super::server::link_uncertain;
+    // A rota agiu e a resposta se perdeu: a filha pode ter ficado ligada.
+    assert!(link_uncertain("groups_bridge_reply") && link_uncertain("erro_grupo_dono_indisponivel"));
+    // Recusa recebida: abriu solta.
+    for code in ["erro_link_orq", "erro_link_ja_tem_pai", "groups_bridge_invalid_request", "http_500"] {
+        assert!(!link_uncertain(code), "{code}");
+    }
 }
 
 #[test]

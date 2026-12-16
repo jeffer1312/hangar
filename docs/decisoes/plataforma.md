@@ -350,8 +350,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Sessão filha ligada: a sessão aberta por outra nasce filha dela por padrão (ou pelo `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.**
   `link` é tri-estado: omitido, liga quando há `creator` e a ligação cabe, e senão abre solta, sem
   `link_error` (convidado, `bench_env`, criadora ou nome de outra máquina, criadora em grupo `orq` ou
-  conduzindo orquestração viva, grupos ilegíveis; falha do `pair` vira aviso em `avisos`); `false` nunca
-  liga; `true` é o estrito. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
+  conduzindo orquestração viva, grupo da criadora visto por alguém de fora pela guarda da mudança de
+  máquina, grupos ilegíveis; falha do `pair` só vai ao log); `false` nunca liga; `true` é o estrito. A
+  filha que já leu a linha de filha e ficou sem a ligação (padrão ou `true`) recebe pela fila dela o
+  recado de mandar a resposta final ao pai por `hangar-send`. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
   e o corpo encaminhado a outra máquina vão com `link: false`. Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
@@ -6015,8 +6017,10 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
   continua estrito (`link_error`, saída 1 no `hangar-send`, erro no MCP); `false` nunca liga. O padrão
   só liga onde cabe e abre solto sem erro onde não cabe, porque quem não pediu a ligação não deve ver
   falha por ela: convidado, `bench_env`, criadora ou nome `srv::`, criadora em grupo `orq` ou que
-  conduz orquestração viva (o grupo `orq` recusa filha), grupos ilegíveis, e o `pair` que falha (vira
-  `tracing::warn` e aviso). As exceções do item anterior ficam assim: a voz e o app não mandam
+  conduz orquestração viva (o grupo `orq` recusa filha), grupo da criadora com convite, convidado ou
+  par de fora (a filha ficaria visível a essa pessoa pelo `grant_members`), grupos ilegíveis, e o
+  `pair` que falha (só `tracing::warn`, que distingue recusa de resposta perdida; aviso na tela é para
+  falha ou bloqueio de quem pediu, e quem não pediu a ligação não tem o que fazer com ele). As exceções do item anterior ficam assim: a voz e o app não mandam
   `creator`; o árbitro da `orquestrar` abre executor e revisor antes do `--pair --orq` e por isso abre
   com `--no-link`; o conserto de aviso (`notice_actions`) tem retorno próprio e vai com `link: false`;
   o corpo encaminhado a outra máquina leva `link: false`, para lá não ligar de novo. `servidor::nome`

@@ -4,10 +4,16 @@ Read when planning or opening research, review, final-review, or verification se
 
 ## Opening and proof
 
-Add `--read-only` to the contract's opening command (+ authorized account/engine flags):
+Add `--read-only` to the contract's opening command (+ authorized account/engine flags). Team roles of the `orq` group (review, final review, verification) open with `--no-link`, because the `orq` group refuses linked children:
 
 ```bash
 hangar-send --new <name> <repo> --no-link --provider <provider> --model <model> --effort <effort> --read-only
+```
+
+Phase-0 planner research opens before `orq init`, as the planner's linked child (no `--no-link`):
+
+```bash
+hangar-send --new <name> <repo> --provider <provider> --model <model> --effort <effort> --read-only
 ```
 
 - Protects `cwd` repo (including subfolders/worktrees); write reports outside that tree.

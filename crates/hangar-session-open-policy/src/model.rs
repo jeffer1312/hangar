@@ -271,8 +271,7 @@ pub struct SessionOpenRequest {
     pub creator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherit: Option<bool>,
-    /// Liga a sessão nova à criadora (entra no grupo dela). `true`: ligação pedida, e a que falha vira
-    /// `link_error`. `false`: nunca liga. Omitido: liga quando há criadora e a ligação cabe; senão abre solta, sem erro.
+    /// Liga a sessão nova à criadora: `true` exige (a falha vira `link_error`), `false` nunca liga, omitido liga onde cabe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<bool>,
     /// A conta pedida (`config_dir`/`codex_account`) fica mesmo com 95% ou mais de uso.

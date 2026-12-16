@@ -197,6 +197,12 @@ pub(crate) async fn ensure_movable(st: &Arc<AppState>, me: &str) -> Result<(), O
         .map_err(move_refusal)
 }
 
+/// Alguém de fora (convite, convidado com login, par externo) vê `me` ou o grupo dela; o que não se confere conta como visto.
+/// A mesma guarda da mudança de máquina: a filha que entrasse no grupo ficaria visível a essa pessoa.
+pub(crate) async fn seen_from_outside(st: &AppState, me: &str) -> bool {
+    ensure(st, None, me, MACHINE_MOVE, RemotePolicy::OutsideOnly).await.is_err()
+}
+
 /// O texto da guarda como recusa da rota: compartilhada é 409, não conferida é 503; o código é o mesmo.
 fn move_refusal(text: String) -> OpenError {
     let code = MACHINE_MOVE.check_failed_prefix;
@@ -887,9 +893,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut st = Arc::try_unwrap(crate::telemetry_hooks::test_state(home.path(), false)).ok().unwrap();
         (st.groups, st.share, st.share_unavailable) = (None, None, true);
-        let error = ensure_movable(&Arc::new(st), "eu").await.unwrap_err();
+        let st = Arc::new(st);
+        let error = ensure_movable(&st, "eu").await.unwrap_err();
         assert_eq!((error.status, error.code), (503, Some("machine_move_shared_session")));
         assert!(error.msg.starts_with("estado de compartilhamento indisponível"), "{}", error.msg);
+
+        // A filha pelo padrão não entra em grupo que não se sabe se é visto de fora.
+        assert!(seen_from_outside(&st, "eu").await);
 
         let shared = move_refusal(MACHINE_MOVE.shared_refusal.to_owned());
         assert_eq!((shared.status, shared.code), (409, Some("machine_move_shared_session")));

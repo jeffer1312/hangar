@@ -134,7 +134,8 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  servidor::nome (ou --machine) a filha abre lá pelo servidor daqui,
                                  que faz a ligação; a resposta volta como [de: servidor::filha].
                                  Quando a ligação não cabe (fora de sessão, bancada, grupo de
-                                 orquestração), abre solta, sem erro; falha ao ligar vira aviso.
+                                 orquestração ou com alguém de fora), abre solta, sem erro e sem
+                                 retorno sozinho: peça no --prompt o resultado por hangar-send.
                                  --no-link abre solta: sessão sem relação com o seu trabalho
                                  (o usuário pediu uma sessão para ele usar, num assunto que você
                                  não acompanha). --link exige a ligação: sessão aberta sem ela =

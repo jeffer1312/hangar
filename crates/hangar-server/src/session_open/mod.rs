@@ -49,9 +49,7 @@ pub use hangar_session_open_policy::{
     Surface, WorktreeSpec,
 };
 
-/// O vínculo, decidido antes de abrir; `Err` recusa a abertura. `link: true` é estrito: o que não cabe recusa ou
-/// vira `link_error`. `link` omitido é o padrão: a sessão aberta por outra sessão nasce filha dela quando a ligação
-/// cabe, e abre solta, sem erro, quando não cabe. `link: false` nunca liga.
+/// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
     let remote = [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote);
     let guest = matches!(caller, OpenCaller::Guest { .. });
@@ -80,8 +78,7 @@ pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Re
 }
 
 /// O que fazer com o vínculo depois de abrir: nada, entrar no grupo da criadora, ou só avisar
-/// (código e detalhe do `link_error`). `asked`: `link: true` explícito, em que a falha vira `link_error`; sem ele (o
-/// padrão), a ligação que não cabe deixa a sessão solta.
+/// (código e detalhe do `link_error`). `asked`: `link: true`, cuja falha vira `link_error`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkPlan { No, Join { parent: String, asked: bool }, Unlinked(&'static str, &'static str) }
 
@@ -96,12 +93,11 @@ impl LinkPlan {
         }
     }
 
-    /// O padrão depois de ler o grupo da criadora: só liga quando ela está fora de grupo `orq` e não conduz uma
-    /// orquestração viva (o grupo `orq` recusa filha ligada) e os grupos foram lidos; senão a sessão abre solta. A
-    /// ligação pedida segue como está, e a falha dela é dita.
-    pub fn settled(self, parent_orq: Option<bool>, orchestrates: bool) -> LinkPlan {
+    /// O padrão abre solto quando o grupo da criadora recusaria a filha (`orq`, orquestração viva) ou a mostraria a
+    /// quem é de fora (`outsiders`), e quando não se leu; o `link: true` segue e acusa a falha.
+    pub fn settled(self, parent_orq: Option<bool>, orchestrates: bool, outsiders: bool) -> LinkPlan {
         match self {
-            LinkPlan::Join { asked: false, .. } if parent_orq != Some(false) || orchestrates => LinkPlan::No,
+            LinkPlan::Join { asked: false, .. } if parent_orq != Some(false) || orchestrates || outsiders => LinkPlan::No,
             plan => plan,
         }
     }

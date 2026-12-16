@@ -211,9 +211,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !remote.is_empty() && !options.machine.is_empty() {
         return fail(err, "erro: use servidor::nome ou --machine, não os dois", 2);
     }
-    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação. Sem --link, o
-    // servidor::nome vai direto para lá, solto: pelo servidor daqui, sessão em grupo `orq` ou convidada seria recusada
-    // (`placement_not_here`) e a pasta seria trocada pela do mesmo projeto lá.
+    // Só o --link passa pelo servidor daqui, onde a criadora existe; sem ele, a sessão em grupo `orq` ou convidada
+    // seria recusada aqui (`placement_not_here`).
     if options.link && !remote.is_empty() {
         options.machine = std::mem::take(&mut remote);
     }

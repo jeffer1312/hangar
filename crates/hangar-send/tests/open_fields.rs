@@ -106,14 +106,13 @@ fn new_sends_the_link_as_asked() {
     assert!(both.stderr.contains("use só um entre --link e --no-link"), "{}", both.stderr);
     assert_eq!(server.requests().len(), before, "erro de uso não chega ao servidor");
 
-    // O padrão que não ligou chega como aviso, e a saída é 0; com --link, a falha é erro e saída 1.
-    let answer = r#"{"name": "s", "provider": "claude", "avisos": ["s abriu solta, sem ligação a 'eu' (x)"],
-        "link_error": {"code": "erro_link_grupo", "detail": "x"}}"#;
+    // Só com --link a falha da ligação é erro e saída 1.
+    let answer = r#"{"name": "s", "provider": "claude", "link_error": {"code": "erro_link_grupo", "detail": "x"}}"#;
     let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, answer)]);
     let home = Home::new(server.port, "");
     let loose = home.run(&["--new", "s", "/p"], inside, &host);
     assert_eq!(loose.code, 0, "{}", loose.stderr);
-    assert!(loose.stderr.contains("aviso: s abriu solta") && !loose.stderr.contains("erro:"), "{}", loose.stderr);
+    assert!(!loose.stderr.contains("erro:"), "{}", loose.stderr);
     let asked = home.run(&["--new", "s", "/p", "--link"], inside, &host);
     assert_eq!(asked.code, 1, "{}", asked.stderr);
     assert!(asked.stderr.contains("abriu SEM a ligação"), "{}", asked.stderr);
