@@ -1,8 +1,110 @@
 //! Cartões dos anéis do compositor. O de contexto mostra a ocupação e o uso da sessão. O de uso (o `account_usage` do
-//! Zeron) mostra as contas Claude e Codex, a que a sessão usa
-//! primeiro, com plano e as janelas de sessão e semana. Lê a mesma lista da página Contas e só quando abre: o servidor
-//! devolve a cota guardada, sem releitura periódica daqui.
+//! Zeron) mostra as contas dos agentes agrupadas por harness, com ícone da marca, filtro rápido, plano e as janelas
+//! compactas de sessão e semana. Lê a mesma lista da página Contas e só quando abre: o servidor devolve a cota guardada,
+//! sem releitura periódica daqui.
 use super::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UsageBarView {
+    pub label: String,
+    pub pct: f64,
+    pub short_reset: String,
+    pub tooltip: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum UsageQuotaView {
+    Bars { bars: Vec<UsageBarView>, stale: Option<String>, cause: Option<String> },
+    Note(String),
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UsageRowView {
+    pub id: String,
+    pub provider: String,
+    pub title: String,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    pub in_use: bool,
+    pub exhausted: bool,
+    pub quota: UsageQuotaView,
+}
+
+const HARNESS_ORDER: [&str; 5] = ["chatgpt", "claude", "codex", "antigravity", "other"];
+
+fn usage_group_key(c: &Credential, proxy: bool) -> &'static str {
+    if proxy && matches!(c.kind.as_str(), "codex" | "cliproxy") {
+        "chatgpt"
+    } else {
+        match c.kind.as_str() {
+            "claude" => "claude",
+            "codex" => "codex",
+            "antigravity" => "antigravity",
+            _ => "other",
+        }
+    }
+}
+
+fn usage_group_icon(group: &str) -> &'static str {
+    match group {
+        "chatgpt" | "codex" => "codex",
+        "claude" => "claude",
+        "antigravity" => "antigravity",
+        _ => "",
+    }
+}
+
+fn usage_group_label(group: &str) -> String {
+    match group {
+        "chatgpt" => "ChatGPT".to_owned(),
+        "claude" | "codex" | "antigravity" => side::agent_label(group),
+        _ => tr("accounts_list_filter_other"),
+    }
+}
+
+fn effective_quota(c: &Credential, proxy: bool) -> Option<&Quota> {
+    if proxy && c.kind == "codex" { c.cliproxy_quota.as_ref() } else { c.quota.as_ref() }
+}
+
+/// Maior uso nas janelas gerais ainda ativas da cota: exclui janelas por modelo e janelas cujo reset já passou.
+fn active_quota_max_pct(quota: Option<&Quota>, current_ts: f64) -> Option<f64> {
+    let quota = quota.filter(|q| q.state == "lida")?;
+    quota.windows.iter()
+        .filter(|w| !w.por_modelo && w.pct.is_finite() && w.reset_at.is_none_or(|at| at.is_finite() && at > current_ts))
+        .map(|w| w.pct)
+        .reduce(f64::max)
+}
+
+fn account_available(c: &Credential, quota: Option<&Quota>, max_pct: Option<f64>) -> bool {
+    let login_ok = c.login.as_ref().is_none_or(|l| {
+        l.logged_in != Some(false) && l.reason.as_deref() != Some("cli-ausente")
+    });
+    let quota_ok = quota.is_none_or(|q| !matches!(q.state.as_str(), "expirada" | "sem_credencial"));
+    login_ok && quota_ok && max_pct.is_none_or(|p| p < 99.)
+}
+
+/// Agrupa as credenciais por harness na ordem canônica, promovendo o grupo da conta em uso para o topo.
+fn group_credentials<'a>(list: Vec<&'a Credential>, current: Option<&str>, proxy: bool) -> Vec<(&'static str, Vec<&'a Credential>)> {
+    let mut buckets: HashMap<&'static str, Vec<&'a Credential>> = HashMap::new();
+    for c in list {
+        buckets.entry(usage_group_key(c, proxy)).or_default().push(c);
+    }
+    let active_group = current.and_then(|id| {
+        buckets.iter().find_map(|(key, items)| items.iter().any(|c| c.id == id).then_some(*key))
+    });
+    let mut ordered = Vec::with_capacity(buckets.len());
+    if let Some(active) = active_group && let Some(mut items) = buckets.remove(active) {
+        items.sort_by_key(|c| Some(c.id.as_str()) != current);
+        ordered.push((active, items));
+    }
+    for key in HARNESS_ORDER {
+        if let Some(items) = buckets.remove(key) {
+            ordered.push((key, items));
+        }
+    }
+    ordered
+}
 
 fn account_in_use<'a>(list: &'a [Credential], session: Option<&SessionInfo>) -> Option<&'a Credential> {
     let provider = session.map(|s| s.provider.as_str()).filter(|p| !p.is_empty()).unwrap_or("claude");
@@ -23,14 +125,26 @@ fn proxy_windows(credential: &Credential) -> Option<&[QuotaWindow]> {
     (quota.state == "lida" && !quota.windows.is_empty()).then_some(quota.windows.as_slice())
 }
 
+struct UsageActionCtx<'a> {
+    session: Option<&'a SessionInfo>,
+    proxy: bool,
+    movable: bool,
+    idle: bool,
+    transfer: Option<(super::sidebar::Target, String, String)>,
+    fill: f32,
+}
+
 impl Hangar {
     /// Abre ou fecha o cartão, fechando o painel que estiver aberto sobre o compositor.
     pub(in crate::app) fn toggle_usage_card(&mut self, cx: &mut Context<Self>) {
         let open = !self.accounts.card || self.accounts.card_top;
         self.close_popups();
         (self.accounts.card, self.accounts.card_top) = (open, false);
-        if open { self.accounts.card_since = Some(Instant::now()); }
-        if open { self.load_session_accounts(cx); }
+        if open {
+            self.accounts.card_filter = None;
+            self.accounts.card_since = Some(Instant::now());
+            self.load_session_accounts(cx);
+        }
         cx.notify();
     }
 
@@ -81,8 +195,11 @@ impl Hangar {
         let open = !(self.accounts.card && self.accounts.card_top);
         self.close_popups();
         (self.accounts.card, self.accounts.card_top) = (open, open);
-        if open { self.accounts.card_since = Some(Instant::now()); }
-        if open { self.load_session_accounts(cx); }
+        if open {
+            self.accounts.card_filter = None;
+            self.accounts.card_since = Some(Instant::now());
+            self.load_session_accounts(cx);
+        }
         cx.notify();
     }
 
@@ -134,6 +251,97 @@ impl Hangar {
             .map(|w| format!("{} {}%", w.label, w.pct.round())).collect::<Vec<_>>().join(" · ")
     }
 
+    fn render_usage_filter_bar(&self, groups: &[(&'static str, Vec<&Credential>)], total_count: usize,
+        active_filter: Option<&str>, cx: &mut Context<Self>) -> Div
+    {
+        let all_active = active_filter.is_none();
+        let all_label = tr("accounts_list_filter_all");
+        let all_btn = Button::new("usage-filter-all").ghost().small().h_auto().p_0().rounded_full()
+            .toggled(all_active).accessibility_label(format!("{all_label} ({total_count})"))
+            .child(usage_filter_chip(None, all_label, total_count, all_active))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.accounts.card_filter = None;
+                cx.notify();
+            }));
+        let group_btns = groups.iter().map(|(key, items)| {
+            let key = *key;
+            let label = usage_group_label(key);
+            let icon = usage_group_icon(key);
+            let active = active_filter == Some(key);
+            let count = items.len();
+            Button::new(SharedString::from(format!("usage-filter-{key}"))).ghost().small().h_auto().p_0().rounded_full()
+                .toggled(active).accessibility_label(format!("{label} ({count})"))
+                .child(usage_filter_chip((!icon.is_empty()).then_some(icon), label, count, active))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.accounts.card_filter = Some(key.to_owned());
+                    cx.notify();
+                }))
+        });
+        div().px(px(6.)).pb(px(6.)).flex().flex_wrap().items_center().gap(px(5.))
+            .child(all_btn)
+            .children(group_btns)
+    }
+
+    fn render_usage_action_row(&self, c: &Credential, view: &UsageRowView, pct: Option<f64>,
+        action: &UsageActionCtx<'_>, cx: &mut Context<Self>) -> AnyElement
+    {
+        let target = c.id.strip_prefix("claude:").map(str::to_owned)
+            .filter(|_| action.movable && action.idle && c.kind == "claude" && !view.in_use && pct.is_none_or(|p| p < 99.));
+        let chatgpt = action.proxy && matches!(c.kind.as_str(), "codex" | "cliproxy");
+        let row = usage_account_row_view(view, action.fill);
+        if chatgpt && action.movable && !view.in_use {
+            let account = self.session_engine().filter(|e| e.cliproxy_error.is_none()).and_then(|e|
+                e.cliproxy_accounts.as_ref()?.iter().find(|a| a.credential_id == c.id
+                    && (e.cliproxy_binding.is_none() || e.cliproxy_bound_account.as_ref().is_some_and(|bound| bound.account == a.account))))
+                .map(|a| a.account.clone());
+            let available = action.idle && account.is_some() && pct.is_none_or(|p| p < 99.);
+            let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
+            let aria = tr("sidebar_proxy_title").replace("{n}", &label);
+            let warn = pct.filter(|p| *p >= 95.);
+            return Button::new(SharedString::from(format!("usage-proxy-{}", c.id))).ghost().w_full().h_auto().p_0().rounded(px(9.))
+                .disabled(!available).accessibility_label(aria).child(row)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let (Some(owner), Some(account)) = (this.selected_target(), account.as_ref()) {
+                        this.close_popups();
+                        this.confirm_engine_account(owner, account.clone(), label.clone(), warn, window, cx);
+                    }
+                })).into_any_element();
+        }
+        if action.movable && !action.proxy && (c.kind == "codex" || (c.kind == "claude" && action.session.is_some_and(|s| s.provider == "antigravity"))) {
+            let account = if c.kind == "claude" { Some(c.id.clone()) } else { c.codex_account.clone() };
+            let connected = c.login.as_ref().is_some_and(|l| l.logged_in == Some(true));
+            let source = action.transfer.clone();
+            let available = source.is_some() && account.is_some() && connected && (c.id.starts_with("codex:") || c.id.starts_with("claude:"));
+            let title = tr("session_transfer_account_aria").replace("{name}", &action.session.map(|s| s.name.clone()).unwrap_or_default())
+                .replace("{account}", c.alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(&c.name));
+            return Button::new(SharedString::from(format!("usage-transfer-{}", c.id))).ghost().w_full().h_auto().p_0().rounded(px(9.))
+                .disabled(!available).accessibility_label(title).child(row)
+                .when(!connected, |b| b.tooltip(tr("create_codex_disconnected")))
+                .when(!available && connected, |b| b.tooltip(tr("session_transfer_unavailable")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let (Some((target, life, jsonl)), Some(account)) = (&source, &account) else { return };
+                    this.close_popups();
+                    this.open_transfer(target.clone(), life.clone(), jsonl.clone(), account.clone(), window, cx);
+                })).into_any_element();
+        }
+        match target {
+            Some(path) => {
+                let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
+                let warn = pct.filter(|p| *p >= 95.);
+                let aria = tr(if action.proxy { "sidebar_return_claude_account" } else { "sidebar_same_title" }).replace("{n}", &label);
+                Button::new(SharedString::from(format!("usage-move-{path}"))).ghost().w_full().h_auto().p_0().rounded(px(9.))
+                    .accessibility_label(aria).child(row)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_popups();
+                        if let Some(owner) = this.selected_target() {
+                            this.confirm_account(owner, path.clone(), label.clone(), warn, window, cx);
+                        }
+                    })).into_any_element()
+            }
+            None => row.into_any_element(),
+        }
+    }
+
     pub(in crate::app) fn render_usage_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let session = self.selected.as_ref();
         let current = self.session_accounts().ok().and_then(|list| account_in_use(list, session)).map(|c| c.id.as_str());
@@ -151,6 +359,11 @@ impl Hangar {
         let transfer = session.and_then(super::sidebar::transfer_source).zip(self.selected_target())
             .filter(|(_, target)| !self.accounts.card_top && !self.sidebar.moving.contains_key(target))
             .map(|((life, jsonl), target)| (target, life.to_owned(), jsonl.to_owned()));
+        let action_ctx = UsageActionCtx { session, proxy, movable, idle, transfer, fill };
+
+        let mut filter_bar: Option<Div> = None;
+        let mut footer_summary: Option<String> = None;
+
         let body = match (&list.value, list.ok()) {
             (_, Some(list)) => {
                 let mut mine: Vec<&Credential> = list.iter().filter(|c| c.kind == "claude" || c.kind == "antigravity" || (c.kind == "codex" && !proxy)
@@ -159,141 +372,275 @@ impl Hangar {
                 if session.is_some_and(|s| s.engine_binding.is_some()) {
                     mine.retain(|c| session.and_then(|s| s.conta.as_deref()) != Some(c.id.as_str()));
                 }
-                mine.sort_by_key(|c| !in_use(c));
-                if mine.is_empty() { note(tr("usage_card_empty"), theme::muted()) } else {
-                    let (engines, now) = (HashMap::new(), now());
-                    let rows = mine.into_iter().map(|c| {
-                        let proxy_credential;
-                        let c = if proxy && c.kind == "codex" {
-                            proxy_credential = Credential { quota: c.cliproxy_quota.clone(), ..c.clone() };
-                            &proxy_credential
-                        } else { c };
-                        let quota = build_row(c, &engines, false, now).quota;
-                        // A janela mais cheia, como a lista do backend: a partir de 95% pede confirmação, a partir de 99% não aceita.
-                        let pct = match &quota { QuotaView::Bars { bars, .. } => bars.iter().map(|b| b.pct).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))), _ => None };
-                        let target = c.id.strip_prefix("claude:").map(str::to_owned)
-                            .filter(|_| movable && idle && c.kind == "claude" && !in_use(c) && pct.is_none_or(|p| p < 99.));
-                        let chatgpt = proxy && matches!(c.kind.as_str(), "codex" | "cliproxy");
-                        let row = account_row(c, in_use(c), chatgpt, quota, fill);
-                        if chatgpt && movable && !in_use(c) {
-                            let account = self.session_engine().filter(|e| e.cliproxy_error.is_none()).and_then(|e|
-                                e.cliproxy_accounts.as_ref()?.iter().find(|a| a.credential_id == c.id
-                                    && (e.cliproxy_binding.is_none() || e.cliproxy_bound_account.as_ref().is_some_and(|bound| bound.account == a.account))))
-                                .map(|a| a.account.clone());
-                            let available = idle && account.is_some() && pct.is_none_or(|p| p < 99.);
-                            let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
-                            let aria = tr("sidebar_proxy_title").replace("{n}", &label);
-                            let warn = pct.filter(|p| *p >= 95.);
-                            return Button::new(SharedString::from(format!("usage-proxy-{}", c.id))).ghost().w_full().h_auto()
-                                .disabled(!available).accessibility_label(aria).child(row)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let (Some(owner), Some(account)) = (this.selected_target(), account.as_ref()) {
-                                        this.close_popups();
-                                        this.confirm_engine_account(owner, account.clone(), label.clone(), warn, window, cx);
-                                    }
-                                })).into_any_element();
+                if mine.is_empty() {
+                    note(tr("usage_card_empty"), theme::muted())
+                } else {
+                    let (engines, current_ts) = (HashMap::new(), now());
+                    let total_count = mine.len();
+                    let groups = group_credentials(mine, current, proxy);
+                    let active_filter = self.accounts.card_filter.as_deref()
+                        .filter(|selected| groups.iter().any(|(key, _)| key == selected));
+
+                    if groups.len() > 1 {
+                        filter_bar = Some(self.render_usage_filter_bar(&groups, total_count, active_filter, cx));
+                    }
+
+                    let mut total_free = 0usize;
+                    let mut group_elements = Vec::new();
+                    for (group_key, items) in groups {
+                        let group_total = items.len();
+                        let pcts: Vec<Option<f64>> = items.iter()
+                            .map(|c| active_quota_max_pct(effective_quota(c, proxy), current_ts))
+                            .collect();
+                        let group_free = items.iter().zip(&pcts)
+                            .filter(|(c, pct)| account_available(c, effective_quota(c, proxy), **pct))
+                            .count();
+                        total_free += group_free;
+
+                        if active_filter.is_some_and(|selected| selected != group_key) {
+                            continue;
                         }
-                        if movable && !proxy && (c.kind == "codex" || (c.kind == "claude" && session.is_some_and(|s| s.provider == "antigravity"))) {
-                            let account = if c.kind == "claude" { Some(c.id.clone()) } else { c.codex_account.clone() };
-                            let connected = c.login.as_ref().is_some_and(|l| l.logged_in == Some(true));
-                            let source = transfer.clone();
-                            let available = source.is_some() && account.is_some() && connected && (c.id.starts_with("codex:") || c.id.starts_with("claude:"));
-                            let title = tr("session_transfer_account_aria").replace("{name}", &session.map(|s| s.name.clone()).unwrap_or_default())
-                                .replace("{account}", c.alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(&c.name));
-                            return Button::new(SharedString::from(format!("usage-transfer-{}", c.id))).ghost().w_full().h_auto()
-                                .disabled(!available).accessibility_label(title).child(row)
-                                .when(!connected, |b| b.tooltip(tr("create_codex_disconnected")))
-                                .when(!available && connected, |b| b.tooltip(tr("session_transfer_unavailable")))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let (Some((target, life, jsonl)), Some(account)) = (&source, &account) else { return };
-                                    this.close_popups();
-                                    this.open_transfer(target.clone(), life.clone(), jsonl.clone(), account.clone(), window, cx);
-                                })).into_any_element();
-                        }
-                        match target {
-                            Some(path) => {
-                                let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
-                                let warn = pct.filter(|p| *p >= 95.);
-                                let aria = tr(if proxy { "sidebar_return_claude_account" } else { "sidebar_same_title" }).replace("{n}", &label);
-                                Button::new(SharedString::from(format!("usage-move-{path}"))).outline().w_full().h_auto()
-                                    .accessibility_label(aria).child(row)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_popups();
-                                        if let Some(owner) = this.selected_target() {
-                                            this.confirm_account(owner, path.clone(), label.clone(), warn, window, cx);
-                                        }
-                                    })).into_any_element()
-                            }
-                            None => row.when(movable && c.kind == "claude" && !in_use(c) && pct.is_some_and(|p| p >= 99.), |el| el.opacity(0.55))
-                                .into_any_element(),
-                        }
-                    });
-                    div().flex().flex_col().gap(px(2.))
+
+                        let icon = usage_group_icon(group_key);
+                        let rows = items.into_iter().zip(pcts).map(|(c, pct)| {
+                            let proxy_credential;
+                            let effective = if proxy && c.kind == "codex" {
+                                proxy_credential = Credential { quota: c.cliproxy_quota.clone(), ..c.clone() };
+                                &proxy_credential
+                            } else { c };
+                            let quota = build_row(effective, &engines, false, current_ts).quota;
+                            let view = build_usage_row_view(c, icon, in_use(c), pct, quota, current_ts);
+                            self.render_usage_action_row(c, &view, pct, &action_ctx, cx)
+                        });
+
+                        let header = usage_group_header(icon, usage_group_label(group_key), group_free, group_total);
+                        group_elements.push(div().flex().flex_col().gap(px(3.)).child(header).children(rows).into_any_element());
+                    }
+
+                    footer_summary = Some(usage_footer_summary(total_free, total_count));
+
+                    div().flex().flex_col().gap(px(8.))
                         .when(proxy, |el| el.child(note(tr("usage_card_proxy_hint"), theme::faint())))
                         .when_some(self.session_engine().and_then(|e| e.cliproxy_error.as_ref()), |el, error|
                             el.child(note(tr("create_proxy_error").replace("{reason}", error), theme::warning())))
                         .when(engine_session && self.accounts.session_engines.loading, |el| el.child(note(tr("loading"), theme::muted())))
                         .when_some(self.accounts.session_engines.value.as_ref().and_then(|e| e.as_ref().err()).filter(|_| engine_session), |el, error|
                             el.child(note(tr("create_proxy_error").replace("{reason}", error), theme::warning())))
-                        .when(movable, |el| el.child(note(tr(if transfer.is_some() { "session_transfer_accounts_hint" }
+                        .when(movable, |el| el.child(note(tr(if action_ctx.transfer.is_some() { "session_transfer_accounts_hint" }
                             else if !idle { "usage_card_move_busy" } else if proxy { "usage_card_proxy_move_hint" } else { "usage_card_move_hint" }), theme::faint())))
-                        .children(rows)
+                        .children(group_elements)
                         .into_any_element()
                 }
             }
             (Some(Err(error)), _) => note(tr("accounts_failed").replace("{reason}", error), theme::warning()),
             _ => popup::skeleton("usage-card-loading", 1).into_any_element(),
         };
-        div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(2.))
+
+        let header = div().flex().flex_col().gap(px(2.))
+            .when(filter_bar.is_some(), |el| el.border_b_1().border_color(theme::border()).mb(px(4.)))
             .child(popup::title(tr(if proxy { "usage_card_proxy_title" } else { "usage_card_title" }), None))
-            .child(div().id("usage-card-scroll").max_h((window.viewport_size().height - px(180.)).max(px(120.))).overflow_y_scroll().child(body))
-            // Rodapé do web: atalho para a tela de contas. As configurações são do servidor ativo, então com sessão de
-            // outra máquina o atalho levaria às contas erradas e some.
-            .when(self.open_api.is_none(), |el| el.child(div().px(px(4.)).pt(px(4.)).border_t_1().border_color(theme::border()).flex()
-                .child(Button::new("usage-card-accounts").ghost().small().label(crate::app::activity::web("contas_titulo"))
+            .children(filter_bar);
+
+        let show_footer = self.open_api.is_none() || footer_summary.is_some();
+        div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(4.))
+            .child(header)
+            .child(div().id("usage-card-scroll").max_h((window.viewport_size().height - px(200.)).max(px(140.))).overflow_y_scroll().child(body))
+            // Rodapé: atalho para a tela de contas (apenas no servidor ativo) e resumo de contas com folga.
+            .when(show_footer, |el| el.child(div().px(px(4.)).pt(px(6.)).mt(px(2.)).border_t_1().border_color(theme::border())
+                .flex().items_center().justify_between().gap(px(8.))
+                .when(self.open_api.is_none(), |f| f.child(Button::new("usage-card-accounts").ghost().small()
+                    .icon(chrome::small_icon(IconName::Settings, 13., theme::muted()))
+                    .label(tr("usage_card_manage"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_popups();
                         this.open_settings(super::settings::Page::Accounts, window, cx);
-                    })))))
+                    }))))
+                .when(self.open_api.is_some(), |f| f.child(div()))
+                .when_some(footer_summary, |f, summary| f.child(div().px(px(4.)).text_size(px(11.)).text_color(theme::faint()).child(summary)))))
             .into_any_element()
     }
 }
 
-fn account_row(c: &Credential, in_use: bool, chatgpt: bool, quota: QuotaView, fill: f32) -> Div {
+fn build_usage_row_view(c: &Credential, icon_provider: &str, in_use: bool, max_pct: Option<f64>, quota: QuotaView, current_ts: f64) -> UsageRowView {
     let login = c.login.as_ref().filter(|l| l.logged_in == Some(true));
-    let email = login.and_then(|l| l.email.clone()).filter(|e| !e.is_empty());
-    let title = c.alias.clone().filter(|a| !a.is_empty()).or_else(|| login.and_then(|l| l.email.clone())).unwrap_or_else(|| c.name.clone());
+    let email = login.and_then(|l| l.email.as_deref()).filter(|e| !e.is_empty()).map(str::to_owned);
+    let title = c.alias.clone().filter(|a| !a.is_empty()).or_else(|| email.clone()).unwrap_or_else(|| c.name.clone());
     // O servidor manda o plano cru ("max", "pro").
     let plan = login.and_then(|l| l.plan.as_deref()).and_then(|p| {
         let mut chars = p.chars();
         chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
     });
-    let meta = div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
-        .child(if chatgpt { "ChatGPT".to_owned() } else { side::agent_label(&c.kind) })
-        .when(plan.is_some(), |el| el.child(div().text_color(theme::faint()).child("·")))
-        .when_some(plan.clone(), |el, plan| el.child(plan))
-        .when(in_use, |el| el.child(div().text_color(theme::faint()).child("·")))
-        .when(in_use, |el| el.child(div().text_color(theme::accent()).child(tr("usage_card_in_use"))));
-    let meters = match quota {
-        QuotaView::Bars { bars, stale, cause } => div().flex().flex_col().gap(px(4.)).when(stale.is_some(), |el| el.opacity(0.6))
-            .children(bars.iter().take(2).map(|bar| meter(bar, fill)))
-            .children(stale.map(|text| div().text_size(px(11.)).text_color(theme::faint()).child(text)))
-            .children(cause.map(|text| div().text_size(px(11.)).text_color(theme::warning()).whitespace_normal().child(text))),
-        QuotaView::Note(text) => div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text),
-        QuotaView::Nothing => div(),
+    let quota_view = match quota {
+        QuotaView::Bars { bars, stale, cause } => UsageQuotaView::Bars {
+            bars: bars.iter().take(2).map(|bar| UsageBarView {
+                label: if bar.label == "5h" { tr("usage_card_session") } else { window_label(&bar.label) },
+                pct: bar.pct,
+                short_reset: short_reset_text(bar, current_ts),
+                tooltip: full_reset_tooltip(bar),
+            }).collect(),
+            stale,
+            cause,
+        },
+        QuotaView::Note(text) => UsageQuotaView::Note(text),
+        QuotaView::Nothing => UsageQuotaView::Nothing,
     };
-    div().flex().items_center().gap(px(12.)).px(px(8.)).py(px(7.)).rounded(px(7.)).when(in_use, |el| el.bg(theme::accent_dim()))
+    UsageRowView {
+        id: c.id.clone(),
+        provider: if icon_provider.is_empty() { c.kind.clone() } else { icon_provider.to_owned() },
+        email: email.filter(|e| *e != title),
+        title,
+        plan,
+        in_use,
+        exhausted: !in_use && max_pct.is_some_and(|p| p >= 99.),
+        quota: quota_view,
+    }
+}
+
+pub(crate) fn usage_footer_summary(free: usize, total: usize) -> String {
+    tr("usage_card_footer_summary").replace("{free}", &free.to_string()).replace("{total}", &total.to_string())
+}
+
+/// Pílula de filtro por harness no cabeçalho do cartão de contas.
+pub(crate) fn usage_filter_chip(provider: Option<&str>, label: String, count: usize, active: bool) -> Div {
+    let icon = provider.and_then(|name| chrome::provider_logo(name, 12.5, theme::provider(name).0));
+    div().px(px(9.)).py(px(3.)).rounded_full().border_1()
+        .border_color(if active { theme::accent() } else { theme::border() })
+        .bg(if active { theme::accent_dim() } else { transparent_black() })
+        .text_color(if active { theme::accent_text() } else { theme::muted() })
+        .text_size(px(11.5)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .flex().items_center().gap(px(5.))
+        .children(icon)
+        .child(label)
+        .child(div().text_size(px(10.5)).opacity(0.78).child(count.to_string()))
+}
+
+/// Cabeçalho de seção de um harness: ícone da marca + nome em caixa alta e quantas contas ainda têm folga.
+pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, total: usize) -> Div {
+    let icon = chrome::provider_logo(provider, 13., theme::provider(provider).0);
+    let availability = tr("usage_card_group_available")
+        .replace("{free}", &free.to_string())
+        .replace("{total}", &total.to_string());
+    div().px(px(6.)).pt(px(3.)).pb(px(1.)).flex().items_center().justify_between().gap(px(8.))
+        .child(div().flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::muted())
+            .children(icon)
+            .child(label.to_uppercase()))
+        .child(div().text_size(px(11.)).text_color(theme::faint()).child(availability))
+}
+
+fn pill_badge(label: String, bg: Hsla, fg: Hsla, bold: bool) -> Div {
+    div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full().bg(bg).text_color(fg)
+        .text_size(px(10.)).font_weight(if bold { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .child(label)
+}
+
+/// Uma linha do cartão de contas: selo do harness, identificação em duas linhas (evitando cortar email) e barras compactas.
+pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32) -> Div {
+    let has_alias = row.email.is_some();
+    let (plan_bg, plan_fg) = theme::pill("");
+    let (in_use_bg, in_use_fg) = theme::pill("working");
+    let (exhausted_bg, exhausted_fg) = theme::pill("dead");
+
+    let status_badge = || {
+        if row.in_use {
+            Some(pill_badge(tr("usage_card_in_use"), in_use_bg, in_use_fg, true))
+        } else if row.exhausted {
+            Some(pill_badge(tr("usage_card_exhausted"), exhausted_bg, exhausted_fg, true))
+        } else {
+            None
+        }
+    };
+
+    let inline_stale = match &row.quota {
+        UsageQuotaView::Bars { stale: Some(text), .. } if !has_alias => Some(text.clone()),
+        _ => None,
+    };
+
+    let title_line = div().flex().items_center().gap(px(6.)).min_w_0()
+        .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(row.title.clone()))
+        .when(has_alias, |el| el.children(status_badge()));
+
+    let has_meta = row.email.is_some() || row.plan.is_some() || (!has_alias && (row.in_use || row.exhausted)) || inline_stale.is_some();
+    let meta_line = has_meta.then(|| div().flex().items_center().gap(px(6.)).min_w_0()
+        .when_some(row.email.clone(), |el, email| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(email)))
+        .when_some(row.plan.clone(), |el, plan| el.child(pill_badge(plan, plan_bg, plan_fg, false)))
+        .when(!has_alias, |el| el.children(status_badge()))
+        .when_some(inline_stale.clone(), |el, stale| el.child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint()).child(stale))));
+
+    let meters = match &row.quota {
+        UsageQuotaView::Bars { bars, stale, cause } => {
+            let extra_stale = stale.as_ref().filter(|_| inline_stale.is_none()).cloned();
+            div().flex().flex_col().gap(px(5.)).when(stale.is_some(), |el| el.opacity(0.68))
+                .children(bars.iter().enumerate().map(|(ix, bar)| usage_meter(&row.id, ix, bar, fill)))
+                .children(extra_stale.map(|text| div().text_size(px(10.5)).text_color(theme::faint()).child(text)))
+                .children(cause.clone().map(|text| div().text_size(px(10.5)).text_color(theme::warning()).whitespace_normal().child(text)))
+        }
+        UsageQuotaView::Note(text) => div().text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(text.clone()),
+        UsageQuotaView::Nothing => div(),
+    };
+
+    div().w_full().flex().items_center().gap(px(10.)).px(px(9.)).py(px(7.)).rounded(px(9.)).border_1()
+        .border_color(if row.in_use { theme::accent().alpha(0.36) } else { transparent_black() })
+        .when(row.in_use, |el| el.bg(theme::accent_dim()))
+        .when(row.exhausted, |el| el.opacity(0.62))
+        .child(chrome::provider_glyph(&row.provider, 26.))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title.clone()))
-            // Apelido não diz qual login é: o email vem embaixo, a menos que já seja o próprio título.
-            .when_some(email.filter(|e| *e != title), |el, email| el.child(div().truncate().text_size(px(11.5)).text_color(theme::faint()).child(email)))
-            .child(meta))
-        .child(div().w(px(236.)).flex_shrink_0().child(meters))
+            .child(title_line)
+            .children(meta_line))
+        .child(div().w(px(222.)).flex_shrink_0().child(meters))
+}
+
+/// Reset compacto para caber na mesma linha da barra (`↺ 13m`, `↺ 22h`, `↺ 3d`, ou `—`).
+fn short_reset_text(bar: &Bar, current_ts: f64) -> String {
+    if let Some(at) = bar.reset_at.filter(|at| at.is_finite() && *at > current_ts) {
+        let left = at - current_ts;
+        if left >= 86_400. {
+            return format!("↺ {}d", (left / 86_400.).floor() as u64);
+        }
+        let minutes = (left / 60.).floor() as u64;
+        return if minutes >= 60 {
+            format!("↺ {}h", minutes / 60)
+        } else {
+            format!("↺ {minutes}m")
+        };
+    }
+    "—".to_owned()
+}
+
+fn full_reset_tooltip(bar: &Bar) -> String {
+    if bar.reset.is_empty() {
+        return String::new();
+    }
+    let label = if bar.label == "5h" { tr("usage_card_session") } else { window_label(&bar.label) };
+    if bar.label == "7d" && !bar.reset_days.is_empty() && bar.reset_days != "—" {
+        format!("{label} · ↺ {} · {}", bar.reset, bar.reset_days)
+    } else {
+        format!("{label} · ↺ {}", bar.reset)
+    }
+}
+
+/// Uma janela numa única linha: rótulo, barra, % e reset curto; o reset completo aparece no tooltip ao passar o mouse.
+fn usage_meter(row_id: &str, ix: usize, bar: &UsageBarView, fill: f32) -> AnyElement {
+    let tip = bar.tooltip.clone();
+    div().id(SharedString::from(format!("usage-meter-{row_id}-{ix}")))
+        .flex().items_center().gap(px(6.)).text_size(px(11.5))
+        .child(div().w(px(46.)).flex_shrink_0().truncate().text_size(px(11.)).text_color(theme::muted()).child(bar.label.clone()))
+        .child(div().flex_1().h(px(5.)).rounded_full().bg(theme::border_strong()).overflow_hidden()
+            .when(bar.pct > 0., |track| track.child(
+                div().h_full().rounded_full().bg(level(bar.pct)).w(relative((bar.pct.clamp(0., 100.) / 100.) as f32 * fill))
+            )))
+        .child(div().w(px(33.)).flex_shrink_0().flex().justify_end().font_weight(FontWeight::SEMIBOLD)
+            .text_color(if bar.pct > 80. { level(bar.pct) } else { theme::muted() })
+            .child(format!("{}%", bar.pct.round())))
+        .child(div().w(px(52.)).flex_shrink_0().flex().justify_end().truncate().text_size(px(10.5)).text_color(theme::faint())
+            .child(bar.short_reset.clone()))
+        .when(!tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Credential;
+    use super::super::{Credential, QuotaView};
     use crate::api::dto::SessionInfo;
     use serde_json::json;
 
@@ -331,6 +678,119 @@ mod tests {
         let claude = super::agy_group(bars(), Some("claude-opus-5-5"));
         assert_eq!(super::fullest(&claude, None).map(|b| (b.label.as_str(), b.pct)), Some(("5h", 60.)));
     }
+
+    #[test]
+    fn groups_by_harness_with_active_group_and_active_account_first() {
+        let list: Vec<Credential> = serde_json::from_value(json!([
+            {"id":"claude:/a", "tipo":"claude", "nome":"A"},
+            {"id":"codex:/x", "tipo":"codex", "nome":"X"},
+            {"id":"codex:/y", "tipo":"codex", "nome":"Y"},
+            {"id":"antigravity:/g", "tipo":"antigravity", "nome":"G"}
+        ])).unwrap();
+        let refs: Vec<&Credential> = list.iter().collect();
+        let grouped = super::group_credentials(refs, Some("codex:/y"), false);
+        let summary: Vec<(&str, Vec<&str>)> = grouped.iter()
+            .map(|(k, v)| (*k, v.iter().map(|c| c.id.as_str()).collect()))
+            .collect();
+        assert_eq!(summary, vec![
+            ("codex", vec!["codex:/y", "codex:/x"]),
+            ("claude", vec!["claude:/a"]),
+            ("antigravity", vec!["antigravity:/g"]),
+        ]);
+    }
+
+    #[test]
+    fn proxy_mode_groups_codex_and_cliproxy_under_chatgpt() {
+        let list: Vec<Credential> = serde_json::from_value(json!([
+            {"id":"claude:/a", "tipo":"claude", "nome":"A"},
+            {"id":"codex:/x", "tipo":"codex", "nome":"X"},
+            {"id":"cliproxy:z", "tipo":"cliproxy", "nome":"Z"}
+        ])).unwrap();
+        let refs: Vec<&Credential> = list.iter().collect();
+        let grouped = super::group_credentials(refs, Some("cliproxy:z"), true);
+        let summary: Vec<(&str, Vec<&str>)> = grouped.iter()
+            .map(|(k, v)| (*k, v.iter().map(|c| c.id.as_str()).collect()))
+            .collect();
+        assert_eq!(summary, vec![
+            ("chatgpt", vec!["cliproxy:z", "codex:/x"]),
+            ("claude", vec!["claude:/a"]),
+        ]);
+    }
+
+    #[test]
+    fn short_reset_formats_minutes_hours_days_and_empty() {
+        let now = 1_700_000_000.;
+        let bar = |reset_at: Option<f64>, reset: &str| super::super::Bar {
+            label: "5h".into(), reset: reset.into(), reset_days: String::new(),
+            pct: 50., reset_at, per_model: false,
+        };
+        assert_eq!(super::short_reset_text(&bar(Some(now + 13. * 60.), "13m"), now), "↺ 13m");
+        assert_eq!(super::short_reset_text(&bar(Some(now + 22. * 3600. + 13. * 60.), "22h13"), now), "↺ 22h");
+        assert_eq!(super::short_reset_text(&bar(Some(now + 3. * 86_400. + 1200.), "dom 20/12 4h"), now), "↺ 3d");
+        assert_eq!(super::short_reset_text(&bar(None, ""), now), "—");
+    }
+
+    #[test]
+    fn active_quota_ignores_per_model_and_expired_windows() {
+        let now = 1_700_000_000.;
+        let cred: Credential = serde_json::from_value(json!({
+            "id": "antigravity:default",
+            "tipo": "antigravity",
+            "nome": "Google",
+            "cota": {
+                "estado": "lida",
+                "janelas": [
+                    {"rotulo": "5h", "pct": 100.0, "reset_ts": now - 60.0, "por_modelo": false},
+                    {"rotulo": "7d", "pct": 12.0, "reset_ts": now + 3600.0, "por_modelo": false},
+                    {"rotulo": "Claude/GPT 5h", "pct": 100.0, "reset_ts": now + 3600.0, "por_modelo": true}
+                ]
+            }
+        })).unwrap();
+        let pct = super::active_quota_max_pct(super::effective_quota(&cred, false), now);
+        assert_eq!(pct, Some(12.0));
+        assert!(super::account_available(&cred, super::effective_quota(&cred, false), pct));
+    }
+
+    #[test]
+    fn account_availability_excludes_exhausted_disconnected_expired_and_missing_cli() {
+        let connected: Credential = serde_json::from_value(json!({
+            "id":"claude:/ok", "tipo":"claude", "nome":"Ok", "login":{"loggedIn":true},
+            "cota":{"estado":"lida", "janelas":[]}
+        })).unwrap();
+        let disconnected: Credential = serde_json::from_value(json!({
+            "id":"codex:/off", "tipo":"codex", "nome":"Off", "login":{"loggedIn":false}
+        })).unwrap();
+        let missing_cli: Credential = serde_json::from_value(json!({
+            "id":"codex:/nocli", "tipo":"codex", "nome":"NoCLI", "login":{"estado":"indisponivel", "motivo":"cli-ausente"}
+        })).unwrap();
+        let expired: Credential = serde_json::from_value(json!({
+            "id":"claude:/exp", "tipo":"claude", "nome":"Exp", "login":{"loggedIn":true},
+            "cota":{"estado":"expirada", "janelas":[]}
+        })).unwrap();
+        let no_cred: Credential = serde_json::from_value(json!({
+            "id":"claude:/nocred", "tipo":"claude", "nome":"NoCred",
+            "cota":{"estado":"sem_credencial", "janelas":[]}
+        })).unwrap();
+        assert!(super::account_available(&connected, super::effective_quota(&connected, false), Some(80.)));
+        assert!(!super::account_available(&connected, super::effective_quota(&connected, false), Some(99.)));
+        assert!(!super::account_available(&disconnected, None, Some(10.)));
+        assert!(!super::account_available(&missing_cli, None, None));
+        assert!(!super::account_available(&expired, super::effective_quota(&expired, false), None));
+        assert!(!super::account_available(&no_cred, super::effective_quota(&no_cred, false), None));
+    }
+
+    #[test]
+    fn empty_email_falls_back_to_credential_name() {
+        let cred: Credential = serde_json::from_value(json!({
+            "id": "cliproxy:work",
+            "tipo": "cliproxy",
+            "nome": "ChatGPT Work",
+            "login": {"loggedIn": true, "email": ""}
+        })).unwrap();
+        let view = super::build_usage_row_view(&cred, "codex", false, None, QuotaView::Nothing, 1_700_000_000.);
+        assert_eq!(view.title, "ChatGPT Work");
+        assert_eq!(view.email, None);
+    }
 }
 
 /// No `agy` a cota é por grupo de modelos: o do Gemini nas janelas gerais e o "Claude/GPT" nas por modelo. A sessão
@@ -354,22 +814,4 @@ fn fullest<'a>(bars: &'a [Bar], model: Option<&str>) -> Option<&'a Bar> {
             Some(best) if b.pct == best.pct && b.reset_at.is_some_and(|at| best.reset_at.is_none_or(|was| at < was)) => Some(b),
             best => best,
         })
-}
-
-/// Uma janela numa linha: rótulo, barra, % e, embaixo, quando ela renova ("↺ 1h20" na curta, "↺ sáb 27/09 15h · 3 dias"
-/// na semanal, com os dias da coluna "Reset semanal" das Contas). `fill` (0 a 1) é quanto da barra já subiu ao abrir.
-fn meter(bar: &Bar, fill: f32) -> Div {
-    let label = if bar.label == "5h" { tr("usage_card_session") } else { window_label(&bar.label) };
-    div().flex().flex_col().gap(px(1.))
-        .child(div().flex().items_center().gap(px(8.)).text_size(px(12.))
-            .child(div().w(px(52.)).flex_shrink_0().truncate().text_color(theme::muted()).child(label))
-            .child(div().flex_1().h(px(4.)).rounded_full().bg(theme::border_strong())
-                .child(div().h_full().rounded_full().bg(level(bar.pct)).w(relative((bar.pct.clamp(0., 100.) / 100.) as f32 * fill))))
-            .child(div().w(px(34.)).flex_shrink_0().flex().justify_end().text_color(if bar.pct > 80. { level(bar.pct) } else { theme::muted() })
-                .child(format!("{}%", bar.pct.round()))))
-        .when(!bar.reset.is_empty(), |el| el.child(div().pl(px(60.)).truncate().text_size(px(11.)).text_color(theme::faint())
-            .child(match bar.reset_days.as_str() {
-                days if bar.label == "7d" && days != "—" => format!("↺ {} · {days}", bar.reset),
-                _ => format!("↺ {}", bar.reset),
-            })))
 }

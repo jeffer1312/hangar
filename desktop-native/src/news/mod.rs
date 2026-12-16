@@ -92,6 +92,7 @@ mod tour;
 mod tours_by_area;
 mod tree_actions;
 mod updates_manual;
+mod usage_card_harnesses;
 mod tutorial_gallery;
 mod visual_card_dismiss;
 mod visual_screens;
@@ -237,6 +238,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "contas-por-harness" => Some(usage_card_harnesses::render),
         _ => None,
     }
 }
