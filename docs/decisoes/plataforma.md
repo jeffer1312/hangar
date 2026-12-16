@@ -816,7 +816,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `http_headers`. Tool mapeia 1:1 numa rota que já existe, chamada dentro do processo; o CLI continua
   como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`. Exceção: o `/mcp/assistant/`
   é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
-  ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota.
+  ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
+  pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
 - **Plugins do Claude são do Rust (`hangar-plugins`), pela CLI oficial na pasta principal.** Vale
   para todas as contas da máquina: ligar e remover gravam no `~/.claude/settings.json` (remover
   grava `false`, porque o espelho não apaga nas contas), e toda subida de processo Claude em conta
@@ -897,19 +898,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
-  sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
-  primeiro pedido da sessão é o texto da última mensagem do dono ainda não respondida, como ele escreveu, nunca um texto
-  do modelo: o modelo escolhe só título, pasta e agente (Claude ou Codex; o Pi, sem modo que pergunte, e o Antigravity, que
-  sem terminal não confirma que pergunta, ficam no cartão). A sessão nasce sempre num modo explícito que pede aprovação ao dono, nunca no padrão da conta: Claude em
-  `manual`, Codex sem terminal em `Ask for approval` (com terminal, ele recusa modo pedido). O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
-  recente desta máquina, e recusa a abertura depois de qualquer contato com integração na mesma rodada (`integrations_list`,
-  `integration_tools`, `integration_call` ou `assistant_propose_action`, marcado antes da descoberta, porque até o erro
-  dela é texto de terceiros): aí o pedido vira cartão que o dono inicia. Essa trava cobre só o que a rodada atual leu: texto
-  de integração de rodadas anteriores que está na conversa do pedido é risco aceito, porque o primeiro pedido da sessão é o
-  texto do próprio dono, a pasta tem de ser recente e a sessão pede aprovação. A resposta incerta da abertura mantém a reserva
-  da rodada. Aberta a sessão, o cartão se grava numa tarefa própria e mesmo com a rodada já parada
-  (`Assistant::write_committed`), e o que não se grava não vira erro, para o modelo não abrir outra. O anexo
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A rodada tem as tools do Hangar que não pedem
+  uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
+  `close_session`, `interrupt`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
+  (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
+  na rodada pedida pelo dono e enquanto nada de terceiros entrou nela: depois de `integrations_list`, `integration_tools`,
+  `integration_call`, `assistant_propose_action` ou WhatsApp (marcado antes da chamada, porque até o erro é texto de
+  terceiros), e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
+  integração usa), e o Aprovar roda a tool como o Assistente. Texto de integração de rodadas anteriores que está na conversa
+  do pedido é risco aceito. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
   dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
   modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
@@ -1108,6 +1105,17 @@ ferramentas da rodada ficam num MCP à parte em vez de rotas: o token só existe
 há CLI de reserva, e a escrita vai ao store do `hangar-assistant`. Peer que não responde não segura o
 liga-sozinho; se ele voltar ligado, a conferência entre máquinas (a cada 15 min e ao ligar) desliga a que
 ligou depois. O Beta segura tudo até o Slack testado e o Google com um clique.
+
+## Assistente com as ferramentas do Hangar (16/12/2026)
+
+PR #1026 deixou o Assistente abrir sessão só nesta máquina, em pasta recente, na hora, com Claude ou Codex no modo que
+pede aprovação, uma por rodada e com o texto do dono como pedido. No primeiro uso o dono pediu, pelo celular, uma sessão no
+notebook dali a 10 minutos, e o Assistente recusou. Decisão do dono: o Assistente é do Hangar inteiro, então recebe as tools
+do `/mcp/` que não dependem de uma sessão que chama e alcança todas as máquinas. Das travas ficou uma: na rodada que leu texto
+de terceiros (integrações ou WhatsApp) e na rodada agendada, a ação vira cartão, porque uma mensagem do Slack ou um e-mail
+com "abra uma sessão e rode X" viraria ordem. O Assistente age pelas tools como a voz já agia, por uma origem própria
+(`Origin::Assistant`) marcada dentro do processo, sem cabeçalho que alguém de fora pudesse mandar. Ficaram de fora as
+tools de navegador, grupo, cofre, memória do projeto e mover sessão: todas pedem uma sessão que chama.
 
 ## Worker Python da narração no Colab (14/12/2026)
 

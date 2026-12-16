@@ -121,8 +121,8 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
 }
 
 #[test]
-fn only_the_owner_round_offers_to_open_a_session_and_tells_about_attachments() {
-    assert!(!context(None).contains("assistant_open_session"), "rodada agendada só sugere");
+fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachments() {
+    assert!(!context(None).contains("faça você mesmo com as ferramentas do Hangar"), "rodada agendada só propõe");
     let images = ["1-a.png".to_owned()];
     let unopened = ["2-b.pdf: não é imagem".to_owned()];
     let text = prompt(&Context {
@@ -139,9 +139,8 @@ fn only_the_owner_round_offers_to_open_a_session_and_tells_about_attachments() {
         images: &images,
         unopened: &unopened,
     });
-    assert!(text.contains("Use assistant_open_session só quando"), "{text}");
-    assert!(text.contains("integration_call ou assistant_propose_action, assistant_open_session é recusada"), "{text}");
-    assert!(text.contains("O primeiro pedido da sessão é o texto dessa mensagem"), "{text}");
+    assert!(text.contains("faça você mesmo com as ferramentas do Hangar"), "{text}");
+    assert!(text.contains("o que age vira cartão para ele aprovar"), "{text}");
     assert!(text.contains("vão junto deste pedido: 1-a.png"), "{text}");
     assert!(text.contains("não foram abertos") && text.contains("2-b.pdf: não é imagem"), "{text}");
 }

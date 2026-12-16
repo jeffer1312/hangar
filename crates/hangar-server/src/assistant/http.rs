@@ -1,6 +1,7 @@
 //! Rotas `/api/assistant/*` das telas: conversa, cartões, rodadas, configuração e notas. Só o dono; o
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
-//! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido.
+//! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
+//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,6 +296,9 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
         return Err(Error::invalid("só cartão de ação se aprova"));
     };
+    if integration == super::mcp::HANGAR {
+        return approve_hangar(routes, id, tool, arguments).await;
+    }
     let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
@@ -339,6 +343,31 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
             Ok(json!(card))
         }
     }
+}
+
+/// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
+async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
+    let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
+    routes.st.assistant.mark_changed();
+    let (st, api, approved) = (routes.st.clone(), routes.api.clone(), card.clone());
+    // Tarefa própria, como no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+    let ran = tokio::spawn(async move {
+        let Value::Object(raw) = arguments else { return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos".into())).await };
+        let result = crate::mcp::tools::Tools::new(st.clone(), api).call_as_assistant(&tool, raw).await;
+        let reason = (result.is_error == Some(true)).then(|| serde_json::to_value(&result).ok()
+            .and_then(|value| value["content"][0]["text"].as_str().map(str::to_owned)).unwrap_or_else(|| "a tool recusou".into()));
+        let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
+        finish_card(&st, &card, state, reason).await
+    })
+    .await;
+    Ok(json!(match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(_) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "a tool do Hangar do cartão caiu no meio");
+            let reason = "A ação caiu no meio. Confira no Hangar antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }))
 }
 
 /// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco

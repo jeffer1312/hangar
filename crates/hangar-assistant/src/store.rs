@@ -147,45 +147,6 @@ impl Store {
         self.insert(message)
     }
 
-    /// Cartão de tarefa que já nasce `started`, com a sessão que a rodada abriu (`assistant_open_session`).
-    ///
-    /// # Errors
-    ///
-    /// `assistant_invalid` para cartão ou nome de sessão fora dos limites.
-    pub fn add_opened_task(
-        &self,
-        round: Option<&str>,
-        body: CardBody,
-        session: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Message, Error> {
-        if !matches!(body, CardBody::Task { .. }) || !short(session, 256) {
-            return Err(Error::invalid("A sessão aberta precisa de um cartão de tarefa e de um nome."));
-        }
-        let mut message = new_message(MessageKind::Assistant, "", round, Some(body), false, now);
-        if let Some(card) = message.card.as_mut() {
-            card.state = CardState::Started;
-            card.session = Some(session.to_owned());
-        }
-        check_message(&message)?;
-        self.transaction(move |tx| {
-            insert_row(tx, &message)?;
-            // O pedido que a rodada levou já virou sessão: outra rodada com o mesmo texto não abre a segunda, mesmo com
-            // esta terminando parada (que não marca o respondido).
-            // Rodada já apagada não tem o que marcar; o cartão entra assim mesmo.
-            let owner = match round.map(|id| read_round(tx, id)) {
-                Some(Ok(found)) => found.last_owner_message,
-                Some(Err(error)) if error.code == "assistant_not_found" => None,
-                Some(Err(error)) => return Err(error),
-                None => None,
-            };
-            if let Some(owner) = owner {
-                advance_mark(tx, OPENED_MARK, &owner)?;
-            }
-            Ok(message)
-        })
-    }
-
     fn insert_message(
         &self,
         kind: MessageKind,
@@ -469,18 +430,6 @@ impl Store {
                 [current],
                 |row| row.get(0),
             )
-            .optional()?)
-    }
-
-    /// A mensagem do dono mais nova que já virou sessão pelo `assistant_open_session` (`Store::add_opened_task`).
-    ///
-    /// # Errors
-    ///
-    /// `assistant_unavailable` quando o banco falha.
-    pub fn opened_owner_message(&self) -> Result<Option<String>, Error> {
-        let connection = self.lock()?;
-        Ok(connection
-            .query_row("SELECT value FROM marks WHERE name = ?1", [OPENED_MARK], |row| row.get(0))
             .optional()?)
     }
 
@@ -891,8 +840,6 @@ fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
 
 /// A última mensagem do dono respondida por uma rodada `done`.
 const ANSWERED_MARK: &str = "answered_owner_message";
-/// A última mensagem do dono que já virou sessão (`Store::add_opened_task`).
-const OPENED_MARK: &str = "opened_owner_message";
 
 /// Avança a marca `name` para `message`; nunca volta para uma mensagem mais velha.
 fn advance_mark(tx: &Transaction<'_>, name: &str, message: &str) -> Result<(), Error> {

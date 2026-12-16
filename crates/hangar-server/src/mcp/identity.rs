@@ -9,7 +9,8 @@
 //!   mais de uma sessão (o psmux numera por sessão) não resolve: nome errado é pior que nenhum.
 //! - `X-Hangar-Session`: o carimbo do nascimento, só se a sessão ainda se chama assim.
 //!
-//! O Assistente não é sessão: a origem dele vem do token da rodada em `/mcp/assistant/` (`assistant::mcp`).
+//! O Assistente não é sessão: a rodada dele chama as tools por dentro do processo (`as_assistant`), depois de o
+//! token dela valer em `/mcp/assistant/` (`assistant::mcp`).
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -20,6 +21,15 @@ use subtle::ConstantTimeEq;
 use crate::list::mux::Mux;
 
 pub const VOICE: &str = "voz";
+pub const ASSISTANT: &str = "assistente";
+
+tokio::task_local! {
+    /// Marcado só por `as_assistant`, dentro do processo: cabeçalho de fora não chega aqui.
+    static ACTING_ASSISTANT: ();
+}
+
+/// Roda `call` como o Assistente: `resolve` responde `(assistente, Origin::Assistant)` lá dentro.
+pub async fn as_assistant<F: std::future::Future>(call: F) -> F::Output { ACTING_ASSISTANT.scope((), call).await }
 pub const HINT: &str = "nenhum cabeçalho de identidade resolveu uma sessão viva — mande X-Hangar-Key \
 (CP_SESSION_KEY), X-Hangar-Pane (TMUX_PANE) ou X-Hangar-Session (CP_SESSION_NAME)";
 
@@ -46,6 +56,7 @@ pub fn presented(headers: &HeaderMap) -> bool {
 
 /// `(nome, origem)`; o erro é a frase de por que nada resolveu. Nunca um chamador padrão.
 pub async fn resolve(headers: &HeaderMap, local: &Local<'_>, secret: &str) -> Result<(String, Origin), String> {
+    if ACTING_ASSISTANT.try_with(|()| ()).is_ok() { return Ok((ASSISTANT.to_owned(), Origin::Assistant)); }
     if let Some(value) = header(headers, "x-hangar-voice") {
         if voice_signature_valid(value, secret) { return Ok((VOICE.to_owned(), Origin::Voice)); }
         return Err("assinatura da voz inválida (o hangar-server reiniciou ou não é a voz)".into());

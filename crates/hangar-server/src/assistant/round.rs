@@ -140,17 +140,6 @@ pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str>
     Ok(recent.into_iter().map(|(cwd, _)| cwd).collect())
 }
 
-/// `cwd` é uma pasta que existe e está entre as recentes (`recent_folders`), comparadas pelo caminho real. Lê o
-/// disco: fora do executor.
-pub(crate) fn is_recent_folder(st: &AppState, cwd: &str) -> Result<bool, &'static str> {
-    let path = Path::new(cwd);
-    if !path.is_absolute() || !path.is_dir() {
-        return Ok(false);
-    }
-    let real = hangar_workspace::real(path);
-    Ok(recent_folders(st)?.iter().any(|folder| hangar_workspace::real(Path::new(folder)) == real))
-}
-
 enum Outcome {
     Done,
     Limited,
@@ -270,40 +259,31 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     let round_id = round.id.clone();
     let read = blocking(move || {
         let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
-        let (pending, left_out, owner_request) = if by_owner {
+        let (pending, left_out) = if by_owner {
             // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
             let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
             if let Some(last) = last {
                 store.set_last_owner_message(&round_id, &last.id)?;
             }
             let answered = store.answered_owner_message(&round_id)?;
-            let opened = store.opened_owner_message()?;
-            // A mensagem já respondida, ou que já virou sessão, não autoriza outra: um despertar repetido não reabre o
-            // mesmo pedido.
-            let owner_request = last
-                .filter(|m| ![answered.as_deref(), opened.as_deref()].contains(&Some(m.id.as_str())))
-                .map(|m| m.text.clone());
             // Até a última mensagem lida: a imagem que chegou depois vai com o texto dela, na rodada seguinte.
             let until = messages.last().map(|m| m.id.as_str());
             let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), until, MESSAGES_IN_PROMPT)?;
             // Da mensagem mais nova para a mais velha: passando do teto de imagens, quem fica de fora é a mais antiga.
-            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
+            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out)
         } else {
-            (Vec::new(), 0, None)
+            (Vec::new(), 0)
         };
-        Ok((store.settings()?, messages, pending, left_out, owner_request, store.open_cards()?, store.last_summary()?))
+        Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, owner_request, cards, last_summary) = match read {
+    let (settings, messages, names, left_out, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
             return Outcome::Failed(error.message);
         }
     };
-    if let Some(text) = &owner_request {
-        st.assistant.set_owner_request(&round.id, text);
-    }
     let rows = rows.unwrap_or_else(|e| {
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
