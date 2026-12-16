@@ -107,7 +107,7 @@
         "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
         "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
         "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
-        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, siga em Avançado → Acessar (nome do projeto)."
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
       "docs_url": "https://console.cloud.google.com/auth/clients",
@@ -137,7 +137,7 @@
         "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
         "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
         "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
-        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, siga em Avançado → Acessar (nome do projeto)."
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
       "docs_url": "https://console.cloud.google.com/auth/clients",
@@ -167,7 +167,7 @@
         "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
         "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
         "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
-        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, siga em Avançado → Acessar (nome do projeto)."
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
       "docs_url": "https://console.cloud.google.com/auth/clients",

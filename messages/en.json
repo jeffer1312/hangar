@@ -14114,7 +14114,7 @@
   "integrations_added": "Added",
   "integrations_add_token": "Add token",
   "integrations_google_testing_hint": "In Google Testing mode, tokens expire every 7 days; use Reconnect when it expires.",
-  "integrations_google_app_warning": "Google will show “Google hasn’t verified this app”: it is the Hangar app, continue with Advanced → Go to Hangar. If Google refuses the sign-in (the app’s account limit or a blocked work account), use the “(projeto próprio)” option with your own Google project.",
+  "integrations_google_app_warning": "Google will show “Google hasn’t verified this app”: it is the Hangar app, click “Go to Hangar (unsafe)”. If Google refuses the sign-in (the app’s account limit or a blocked work account), use the “(projeto próprio)” option with your own Google project.",
   "integrations_setup_video": "Watch video",
   "integrations_field_id": "Identifier (slug)",
   "integrations_field_id_hint": "Lowercase letters, digits, and hyphens (e.g. gmail-personal)",

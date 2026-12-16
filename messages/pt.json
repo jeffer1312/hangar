@@ -14114,7 +14114,7 @@
   "integrations_added": "Adicionada",
   "integrations_add_token": "Adicionar token",
   "integrations_google_testing_hint": "Em modo Testing no Google, o token expira a cada 7 dias; quando vencer, use Reconectar.",
-  "integrations_google_app_warning": "O Google vai mostrar “O Google não verificou este app”: é o app do Hangar, siga em Avançado → Acessar Hangar. Se o Google recusar o login (limite de contas do app ou conta de empresa bloqueada), use o “(projeto próprio)”.",
+  "integrations_google_app_warning": "O Google vai mostrar “O Google não verificou este app”: é o app do Hangar, clique em “Acessar Hangar (não seguro)”. Se o Google recusar o login (limite de contas do app ou conta de empresa bloqueada), use o “(projeto próprio)”.",
   "integrations_setup_video": "Ver vídeo",
   "integrations_field_id": "Identificador (slug)",
   "integrations_field_id_hint": "Letras minúsculas, números e hífen (ex.: gmail-pessoal)",
