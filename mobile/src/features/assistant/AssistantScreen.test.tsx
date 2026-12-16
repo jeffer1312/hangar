@@ -8,12 +8,22 @@ import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string> }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true }));
 vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
+// Módulos nativos que o compositor e as bolhas reais puxam; aqui não importam.
+// A abertura do Assistente já vista: a conversa aparece direto.
+vi.mock('./AssistantIntro', () => ({ AssistantIntro: () => null, introSeen: () => true }));
+vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
+vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
+vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
+vi.mock('expo-clipboard', () => ({}));
+vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn() }));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
-vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
+vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMutedMarkdownStyle: () => ({}),
+  AssistantBubble: ({ text }: { text: string }) => createElement('article', null, text) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../machines/parts', () => ({ Notice: ({ text }: { text: string }) => (text ? createElement('p', { role: 'alert' }, text) : null) }));
@@ -102,9 +112,9 @@ it('a linha "nada novo" mostra as chamadas da rodada; rodada apagada mostra só 
   await mount(); await opened();
   const quiet = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.includes(m.assistant_quiet_show()));
   expect(quiet).toHaveLength(2);
-  await act(async () => quiet[0].click());
+  // A lista invertida põe a rodada mais nova antes no DOM: abre as duas, sem depender da ordem.
+  await act(async () => { quiet[0].click(); quiet[1].click(); });
   await until(() => expect(host.textContent).toContain('search_messages({"query":"to:me"})'));
-  await act(async () => quiet[1].click());
   await until(() => expect(host.textContent).toContain(m.assistant_round_gone()));
 });
 
