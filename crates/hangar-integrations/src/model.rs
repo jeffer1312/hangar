@@ -103,7 +103,8 @@ pub enum AuthConfig {
         #[serde(default)]
         scopes: Vec<String>,
     },
-    /// App público do Hangar no provedor: Client ID e endpoints vêm do preset, PKCE sem segredo.
+    /// App público do Hangar no provedor: Client ID e endpoints vêm do preset, com PKCE; o segredo, quando o provedor
+    /// o exige, vem do build.
     #[serde(rename = "oauth_hangar_app")]
     OAuthHangarApp,
 }
@@ -194,25 +195,31 @@ impl IntegrationConfig {
         }
         self.transport.validate()?;
         self.auth.validate()?;
-        let builtin = match self.transport {
-            Transport::Builtin { service } => Some(service),
-            _ => None,
-        };
         let hangar_app = matches!(self.auth, AuthConfig::OAuthHangarApp);
-        if builtin.is_some() != hangar_app {
-            return Err(ValidationError::InvalidAuth(
-                "serviço nativo do Hangar e login pelo app do Hangar só andam juntos".into(),
-            ));
+        match (&self.transport, hangar_app) {
+            (Transport::Builtin { .. }, false) | (Transport::LocalStdio { .. }, true) => {
+                return Err(ValidationError::InvalidAuth(
+                    "serviço nativo do Hangar só entra pelo login do app do Hangar, que não vale para MCP local".into(),
+                ));
+            }
+            _ => {}
         }
-        // Client ID e endpoints do login vêm do preset, do mesmo serviço; e preset com app do Hangar só entra por ele,
-        // senão app antigo que não conhece o tipo grava uma integração que nunca conecta.
-        let preset_service = self
+        // Client ID e endpoints do login vêm do preset, do mesmo serviço ou do mesmo endereço; e preset com app do
+        // Hangar só entra por ele, senão app antigo que não conhece o tipo grava uma integração que nunca conecta.
+        let preset_app = self
             .preset
             .as_deref()
             .and_then(crate::catalog::find_preset)
-            .and_then(|preset| preset.hangar_app.as_ref())
-            .map(|app| app.service);
-        if preset_service != builtin {
+            .and_then(|preset| preset.hangar_app.as_ref().map(|app| (preset, app)));
+        let fits_preset = match (preset_app, hangar_app, &self.transport) {
+            (None, uses_app, _) => !uses_app,
+            (Some(_), false, _) | (Some(_), true, Transport::LocalStdio { .. }) => false,
+            (Some((_, app)), true, Transport::Builtin { service }) => app.service == Some(*service),
+            (Some((preset, app)), true, Transport::RemoteHttp { url, .. }) => {
+                app.service.is_none() && preset.url == *url
+            }
+        };
+        if !fits_preset {
             return Err(ValidationError::InvalidPreset);
         }
         if let Some(label) = &self.account_label

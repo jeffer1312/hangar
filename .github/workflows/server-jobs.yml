@@ -256,7 +256,15 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ]; then
             bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ env.SCCACHE_RW != 'true' && '--read-only' || '' }}
           fi
+      - name: Release exige o segredo do Google
+        if: inputs.branch == 'main' || inputs.branch == 'beta'
+        env:
+          HANGAR_GOOGLE_CLIENT_SECRET: ${{ secrets.HANGAR_GOOGLE_CLIENT_SECRET }}
+        run: test -n "$HANGAR_GOOGLE_CLIENT_SECRET" || { echo "::error::sem HANGAR_GOOGLE_CLIENT_SECRET: a release sairia sem o login de um clique do Google"; exit 1; }
       - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
+        # Segredo do cliente Desktop do Google (login de um clique), fora do git; build sem ele só tem o projeto próprio.
+        env:
+          HANGAR_GOOGLE_CLIENT_SECRET: ${{ secrets.HANGAR_GOOGLE_CLIENT_SECRET }}
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'

@@ -723,11 +723,35 @@ fn query_params(url: &str) -> HashMap<String, String> {
 }
 
 #[test]
-fn catalog_exposes_all_13_presets_with_expected_urls_auth_and_guides() {
+fn catalog_exposes_all_16_presets_with_expected_urls_auth_and_guides() {
     let items = catalog();
-    assert_eq!(items.len(), 13, "catálogo completo deve conter 13 presets");
+    assert_eq!(items.len(), 16, "catálogo completo deve conter 16 presets");
 
     let expected = [
+        (
+            "google-gmail-app",
+            "https://gmailmcp.googleapis.com/mcp/v1self",
+            PresetAuthKind::OAuthHangarApp,
+            false,
+            true,
+            false,
+        ),
+        (
+            "google-drive-app",
+            "https://drivemcp.googleapis.com/mcp/v1self",
+            PresetAuthKind::OAuthHangarApp,
+            false,
+            true,
+            false,
+        ),
+        (
+            "google-calendar-app",
+            "https://calendarmcp.googleapis.com/mcp/v1self",
+            PresetAuthKind::OAuthHangarApp,
+            false,
+            true,
+            false,
+        ),
         (
             "google-gmail",
             "https://gmailmcp.googleapis.com/mcp/v1self",
@@ -882,7 +906,7 @@ fn catalog_exposes_all_13_presets_with_expected_urls_auth_and_guides() {
                     "descrição do Google Agenda com calendar.readonly deve ser somente leitura"
                 );
             }
-            if id.starts_with("google-") {
+            if id.starts_with("google-") && !id.ends_with("-app") {
                 assert!(joined.contains("is_agentic") && joined.contains("@gmail.com"));
                 assert!(joined.contains("7 dias"));
                 assert!(
@@ -968,7 +992,7 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
     assert_eq!(
         preset.hangar_app,
         Some(HangarAppOAuth {
-            service: BuiltinService::Slack,
+            service: Some(BuiltinService::Slack),
             client_id: "12894633499463.12909866880946".to_owned(),
             authorize_url: "https://slack.com/oauth/v2/authorize".to_owned(),
             token_url: "https://slack.com/api/oauth.v2.access".to_owned(),
@@ -987,6 +1011,7 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
             ]
             .map(str::to_owned)
             .to_vec(),
+            client_secret: None,
         })
     );
     // O Slack manual antigo continua resolvível para quem já o tem.
@@ -1014,6 +1039,80 @@ fn catalog_served_lists_slack_once_through_the_hangar_app() {
     assert!(slack[0].get("setup_guide").is_none());
     assert_eq!(slack[0]["hangar_app"]["redirect_uri"], "hangar://slack/callback");
     assert_eq!(slack[0]["hangar_app"]["service"], "slack", "o cliente monta o transporte por ele");
+}
+
+#[test]
+fn catalog_google_app_presets_carry_the_hangar_google_client() {
+    let google = "https://www.googleapis.com/auth/";
+    let cases = [
+        ("google-gmail-app", "Gmail", "google-gmail", vec!["gmail.readonly", "gmail.compose"]),
+        ("google-drive-app", "Google Drive", "google-drive", vec!["drive.readonly", "drive.file"]),
+        (
+            "google-calendar-app",
+            "Google Agenda",
+            "google-calendar",
+            vec![
+                "calendar.calendarlist.readonly",
+                "calendar.events.freebusy",
+                "calendar.events.readonly",
+                "calendar.events",
+            ],
+        ),
+    ];
+    for (id, name, manual_id, scopes) in cases {
+        let preset = find_preset(id).unwrap_or_else(|| panic!("preset {id} ausente"));
+        let manual = find_preset(manual_id).unwrap_or_else(|| panic!("preset {manual_id} ausente"));
+        assert_eq!(preset.name, name);
+        assert_eq!(preset.url, manual.url, "{id} fala com o mesmo MCP do projeto próprio");
+        assert_eq!(preset.brand, manual.brand, "{id} tem a marca do projeto próprio");
+        assert!(preset.requires_loopback_redirect && !preset.hidden && !preset.url_editable);
+        let app = preset.hangar_app.as_ref().unwrap_or_else(|| panic!("{id} sem app do Hangar"));
+        assert_eq!(app.service, None, "{id} usa o provedor OAuth padrão, não um serviço nativo");
+        assert_eq!(app.client_id, "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com");
+        assert_eq!(app.authorize_url, "https://accounts.google.com/o/oauth2/v2/auth");
+        assert_eq!(app.token_url, "https://oauth2.googleapis.com/token");
+        assert_eq!(app.redirect_uri, "", "{id}: o servidor monta o retorno de loopback");
+        assert_eq!(app.scope_param, "scope");
+        let mut expected = vec!["openid".to_owned(), format!("{google}userinfo.email")];
+        expected.extend(scopes.into_iter().map(|scope| format!("{google}{scope}")));
+        assert_eq!(app.scopes, expected, "escopos de {id}");
+    }
+}
+
+#[test]
+fn catalog_lists_the_own_project_google_presets_after_the_one_click_ones() {
+    let position = |id: &str| catalog().iter().position(|p| p.id == id).unwrap_or_else(|| panic!("{id} ausente"));
+    for (app, manual, name) in [
+        ("google-gmail-app", "google-gmail", "Gmail (projeto próprio)"),
+        ("google-drive-app", "google-drive", "Google Drive (projeto próprio)"),
+        ("google-calendar-app", "google-calendar", "Google Agenda (projeto próprio)"),
+    ] {
+        let preset = find_preset(manual).unwrap();
+        assert_eq!(preset.name, name);
+        assert!(!preset.hidden, "{manual} continua na grade de adicionar");
+        assert!(position(app) < position(manual), "{app} vem antes de {manual}");
+    }
+}
+
+#[test]
+fn catalog_served_google_app_presets_never_carry_the_hangar_app() {
+    let served = catalog_for_port(8765);
+    let raw = serde_json::to_string(&served).expect("serializar catálogo servido");
+    assert!(!raw.contains("client_secret"), "o segredo do cliente nunca sai no /catalog");
+    let build_has_secret = option_env!("HANGAR_GOOGLE_CLIENT_SECRET").is_some_and(|s| !s.trim().is_empty());
+    for id in ["google-gmail-app", "google-drive-app", "google-calendar-app"] {
+        match served.iter().find(|p| p.id == id) {
+            Some(preset) => {
+                assert!(build_has_secret, "{id} só é servido com o segredo no build");
+                assert_eq!(preset.auth_kind, PresetAuthKind::OAuthHangarApp);
+                assert_eq!(preset.hangar_app, None, "{id} sai sem hangar_app: o desktop publicado exige service");
+            }
+            None => assert!(!build_has_secret, "{id} precisa ser servido quando o build tem o segredo"),
+        }
+    }
+    for id in ["google-gmail", "google-drive", "google-calendar"] {
+        assert!(served.iter().any(|p| p.id == id), "{id} (projeto próprio) é servido sempre");
+    }
 }
 
 #[test]

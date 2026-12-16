@@ -1,7 +1,96 @@
 [
   {
+    "id": "google-gmail-app",
+    "name": "Gmail",
+    "category": "productivity",
+    "description": "Leitura, busca e rascunhos de e-mail no Gmail com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose"
+      ]
+    },
+    "brand": {
+      "icon": "gmail",
+      "color": "#EA4335"
+    }
+  },
+  {
+    "id": "google-drive-app",
+    "name": "Google Drive",
+    "category": "productivity",
+    "description": "Busca e leitura de arquivos, documentos e pastas no Google Drive com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://drivemcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file"
+      ]
+    },
+    "brand": {
+      "icon": "googledrive",
+      "color": "#4285F4"
+    }
+  },
+  {
+    "id": "google-calendar-app",
+    "name": "Google Agenda",
+    "category": "productivity",
+    "description": "Consulta e criação de compromissos no Google Agenda com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://calendarmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.events.freebusy",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+        "https://www.googleapis.com/auth/calendar.events"
+      ]
+    },
+    "brand": {
+      "icon": "googlecalendar",
+      "color": "#4285F4"
+    }
+  },
+  {
     "id": "google-gmail",
-    "name": "Google Gmail",
+    "name": "Gmail (projeto próprio)",
     "category": "productivity",
     "description": "Leitura, busca e gerenciamento de e-mails no Gmail via servidor MCP oficial do Google.",
     "url": "https://gmailmcp.googleapis.com/mcp/v1self",
@@ -30,7 +119,7 @@
   },
   {
     "id": "google-drive",
-    "name": "Google Drive",
+    "name": "Google Drive (projeto próprio)",
     "category": "productivity",
     "description": "Busca e leitura de arquivos, documentos e pastas no Google Drive via servidor MCP oficial do Google (endpoint /mcp/v1self da própria conta, sem formulários interativos).",
     "url": "https://drivemcp.googleapis.com/mcp/v1self",
@@ -59,7 +148,7 @@
   },
   {
     "id": "google-calendar",
-    "name": "Google Agenda",
+    "name": "Google Agenda (projeto próprio)",
     "category": "productivity",
     "description": "Consulta de compromissos no Google Agenda via servidor MCP oficial do Google (somente leitura com calendar.readonly; endpoint /mcp/v1self da própria conta, sem formulários interativos).",
     "url": "https://calendarmcp.googleapis.com/mcp/v1self",

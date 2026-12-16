@@ -693,6 +693,52 @@ async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
 }
 
 #[tokio::test]
+async fn integrations_google_app_keeps_its_login_and_address() {
+    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let (status, body, raw) = call_owner(srv.addr, Method::GET, "/api/integrations/catalog", None).await;
+    assert_eq!(status, 200);
+    assert!(!raw.contains("client_secret"), "o segredo do cliente nunca sai no /catalog");
+    let presets = body["presets"].as_array().unwrap();
+    for preset in presets.iter().filter(|p| p["auth_kind"] == "oauth_hangar_app") {
+        // O desktop publicado exige `service` em `hangar_app`: sem ele, o preset sai só com o `auth_kind`.
+        assert!(preset.get("hangar_app").is_none_or(|app| app.get("service").is_some()), "{preset}");
+    }
+    for (id, name) in [
+        ("google-gmail", "Gmail (projeto próprio)"),
+        ("google-drive", "Google Drive (projeto próprio)"),
+        ("google-calendar", "Google Agenda (projeto próprio)"),
+    ] {
+        assert!(presets.iter().any(|p| p["id"] == id && p["name"] == name), "{id}: {body}");
+    }
+
+    let url = "https://gmailmcp.googleapis.com/mcp/v1self";
+    let create = json!({
+        "id": "gmail", "name": "Gmail", "preset": "google-gmail-app",
+        "transport": { "kind": "remote_http", "url": url },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, created, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create)).await;
+    assert_eq!(status, 201, "{raw}");
+    assert_eq!(created["integration"]["status"], "auth_required");
+    assert_eq!(created["integration"]["brand"]["icon"], "gmail");
+
+    for patch in [
+        json!({ "auth": { "kind": "none" } }),
+        json!({ "auth": { "kind": "oauth_manual_client", "client_id": "meu-cliente" } }),
+        json!({ "transport": { "kind": "remote_http", "url": "https://drivemcp.googleapis.com/mcp/v1self" } }),
+        json!({ "preset": "google-gmail" }),
+    ] {
+        let (status, _, raw) = call_owner(srv.addr, Method::PATCH, "/api/integrations/gmail", Some(patch.clone())).await;
+        assert_eq!(status, 422, "{patch}: {raw}");
+    }
+    let (status, _, raw) = call_owner(srv.addr, Method::PATCH, "/api/integrations/gmail", Some(json!({ "name": "Gmail pessoal" }))).await;
+    assert_eq!(status, 200, "{raw}");
+    let stored = srv.state.integrations.registry.get("gmail").unwrap().unwrap();
+    assert_eq!(stored.preset.as_deref(), Some("google-gmail-app"));
+    assert_eq!(stored.auth, hangar_integrations::AuthConfig::OAuthHangarApp);
+}
+
+#[tokio::test]
 async fn integrations_slack_app_oauth_start_opens_slack_from_the_phone() {
     let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
     let create = json!({

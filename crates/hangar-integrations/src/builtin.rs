@@ -56,8 +56,8 @@ impl BuiltinApi {
     /// Endpoint de token do app do Hangar: o do preset, ou o da base trocada.
     pub(crate) fn token_url(&self, app: &HangarAppOAuth) -> String {
         match (app.service, &self.slack_base) {
-            (BuiltinService::Slack, Some(base)) => format!("{base}/oauth.v2.access"),
-            (BuiltinService::Slack, None) => app.token_url.clone(),
+            (Some(BuiltinService::Slack), Some(base)) => format!("{base}/oauth.v2.access"),
+            _ => app.token_url.clone(),
         }
     }
 }

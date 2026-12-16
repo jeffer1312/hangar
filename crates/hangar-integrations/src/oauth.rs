@@ -314,7 +314,7 @@ impl OAuthManager {
                         is_dcr: false,
                     },
                     app.scope_param,
-                    Some(app.service),
+                    app.service,
                 ),
                 LoginTarget::Mcp(mcp_url) => {
                     let redirect = resolve_redirect(&config, &input)?;
@@ -663,7 +663,7 @@ impl OAuthManager {
         };
 
         let (token_endpoint, resource_uri, hangar_app) = match &target {
-            LoginTarget::HangarApp(app) => (app.token_url.clone(), None, Some(app.service)),
+            LoginTarget::HangarApp(app) => (app.token_url.clone(), None, app.service),
             LoginTarget::Mcp(mcp_url) => {
                 let canonical_resource = canonical_resource_uri(mcp_url, false)?;
                 let mcp_is_https = parse_http_url(mcp_url, false)?.scheme == "https";

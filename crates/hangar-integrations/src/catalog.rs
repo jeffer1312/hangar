@@ -8,6 +8,10 @@ use crate::model::BuiltinService;
 
 const RAW_CATALOG: &str = include_str!("catalog.json");
 
+/// Segredo do cliente "Desktop app" do Google do Hangar, posto pelo CI no build de release: o repositório é público
+/// e o segredo não entra no git. Build sem ele não oferece o login de um clique do Google.
+const GOOGLE_CLIENT_SECRET: Option<&str> = option_env!("HANGAR_GOOGLE_CLIENT_SECRET");
+
 static CATALOG: OnceLock<Vec<CatalogPreset>> = OnceLock::new();
 
 /// Modelo de autenticação esperado por um preset do catálogo.
@@ -28,11 +32,13 @@ pub enum PresetAuthKind {
     OAuthHangarApp,
 }
 
-/// OAuth do app público do Hangar: PKCE S256 sem segredo, com retorno pelo esquema `hangar://` dos apps.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// OAuth do app público do Hangar no provedor, com PKCE S256. Com `service`, serviço nativo (Slack: sem segredo,
+/// retorno pelo esquema `hangar://` dos apps); sem ele, provedor OAuth padrão falando com o MCP remoto do preset.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HangarAppOAuth {
-    /// Serviço nativo que a integração criada por este preset usa.
-    pub service: BuiltinService,
+    /// Serviço nativo que a integração criada por este preset usa; `None` = `RemoteHttp` no endereço do preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<BuiltinService>,
     pub client_id: String,
     pub authorize_url: String,
     pub token_url: String,
@@ -40,6 +46,9 @@ pub struct HangarAppOAuth {
     /// Parâmetro da URL de autorização que leva os escopos (o Slack pede `user_scope` para token de usuário).
     pub scope_param: String,
     pub scopes: Vec<String>,
+    /// Segredo do cliente instalado, só sem `service`; vem do build, nunca do JSON, e nunca sai numa resposta.
+    #[serde(skip)]
+    pub client_secret: Option<String>,
 }
 
 /// Guia curto de configuração em português para provedores com `Client ID` manual.
@@ -90,38 +99,48 @@ pub struct CatalogPreset {
     pub hidden: bool,
 }
 
-/// Retorna todos os presets embutidos no catálogo pronto.
+impl std::fmt::Debug for HangarAppOAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HangarAppOAuth")
+            .field("service", &self.service)
+            .field("client_id", &self.client_id)
+            .field("authorize_url", &self.authorize_url)
+            .field("token_url", &self.token_url)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scope_param", &self.scope_param)
+            .field("scopes", &self.scopes)
+            .field("client_secret", &self.client_secret.as_ref().map(|_| "<oculto>"))
+            .finish()
+    }
+}
+
+/// Retorna todos os presets embutidos no catálogo pronto, com o segredo do build nos apps do Hangar sem serviço nativo.
 ///
 /// # Panics
 ///
 /// Entra em pânico somente se o arquivo embutido `catalog.json` estiver corrompido em build.
 pub fn catalog() -> &'static [CatalogPreset] {
     CATALOG.get_or_init(|| {
-        serde_json::from_str(RAW_CATALOG)
-            .expect("catalog.json embutido deve ser um JSON válido de CatalogPreset")
+        let mut presets: Vec<CatalogPreset> = serde_json::from_str(RAW_CATALOG)
+            .expect("catalog.json embutido deve ser um JSON válido de CatalogPreset");
+        let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
+        // O Google é o único provedor padrão do app do Hangar no catálogo (teste `standard_hangar_apps_are_google_and_get_the_build_secret_only`).
+        for app in presets.iter_mut().filter_map(|preset| preset.hangar_app.as_mut()) {
+            if app.service.is_none() {
+                app.client_secret = secret.map(str::to_owned);
+            }
+        }
+        presets
     })
 }
 
 /// Catálogo servido aos clientes, com os presets escondidos marcados, como a pessoa deve segui-lo nesta máquina: no
 /// guia de quem exige redirecionamento local, o `<porta>` do texto vira a porta do servidor e `redirect_uri` traz o
-/// endereço pronto para copiar. Porta 0 (ainda não ligada) devolve o catálogo como está.
+/// endereço pronto para copiar. Porta 0 (ainda não ligada) devolve o catálogo como está. O app do Hangar sem serviço
+/// nativo sai sem `hangar_app` (o desktop publicado exige `service` nele e derrubaria o catálogo inteiro), e só quando
+/// o build tem o segredo do cliente.
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
-    catalog()
-        .iter()
-        .cloned()
-        .map(|mut preset| {
-            if port != 0 && preset.requires_loopback_redirect {
-                let uri = crate::oauth::loopback_redirect_uri(Some(&preset.id), port);
-                if let Some(guide) = preset.setup_guide.as_mut() {
-                    for step in &mut guide.steps {
-                        *step = step.replace("<porta>", &port.to_string());
-                    }
-                    guide.redirect_uri = Some(uri);
-                }
-            }
-            preset
-        })
-        .collect()
+    served_presets(catalog(), port)
 }
 
 /// Marca de uma integração: a do preset dela; sem preset conhecido, a do serviço cujo endereço é o mesmo host ou, se
@@ -176,4 +195,93 @@ pub fn is_google_workspace_client(config: &crate::IntegrationConfig) -> bool {
             .into_iter()
             .filter_map(find_preset)
             .any(|preset| preset.url.as_str() == url.as_str())
+}
+
+fn served_presets(presets: &[CatalogPreset], port: u16) -> Vec<CatalogPreset> {
+    presets
+        .iter()
+        .filter(|preset| {
+            preset
+                .hangar_app
+                .as_ref()
+                .is_none_or(|app| app.service.is_some() || app.client_secret.is_some())
+        })
+        .cloned()
+        .map(|mut preset| {
+            if preset.hangar_app.as_ref().is_some_and(|app| app.service.is_none()) {
+                preset.hangar_app = None;
+            }
+            if port != 0 && preset.requires_loopback_redirect {
+                let uri = crate::oauth::loopback_redirect_uri(Some(&preset.id), port);
+                if let Some(guide) = preset.setup_guide.as_mut() {
+                    for step in &mut guide.steps {
+                        *step = step.replace("<porta>", &port.to_string());
+                    }
+                    guide.redirect_uri = Some(uri);
+                }
+            }
+            preset
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gmail_app_with(secret: Option<&str>) -> CatalogPreset {
+        let mut preset = find_preset("google-gmail-app").expect("preset google-gmail-app").clone();
+        preset.hangar_app.as_mut().expect("app do Hangar").client_secret = secret.map(str::to_owned);
+        preset
+    }
+
+    #[test]
+    fn served_standard_hangar_app_goes_without_hangar_app_and_without_the_secret() {
+        let served = served_presets(&[gmail_app_with(Some("segredo-de-teste"))], 8765);
+        assert_eq!(served.len(), 1);
+        assert_eq!(served[0].auth_kind, PresetAuthKind::OAuthHangarApp);
+        assert_eq!(served[0].hangar_app, None);
+        let raw = serde_json::to_string(&served).expect("serializar");
+        assert!(!raw.contains("segredo-de-teste") && !raw.contains("hangar_app"), "{raw}");
+    }
+
+    #[test]
+    fn served_catalog_drops_the_standard_hangar_app_when_the_build_has_no_secret() {
+        assert!(served_presets(&[gmail_app_with(None)], 8765).is_empty());
+        let slack = find_preset("slack-app").expect("preset slack-app").clone();
+        let served = served_presets(&[slack], 8765);
+        assert_eq!(
+            served[0].hangar_app.as_ref().and_then(|app| app.service),
+            Some(BuiltinService::Slack),
+            "o Slack não precisa de segredo e continua com o app do Hangar"
+        );
+    }
+
+    #[test]
+    fn hangar_app_secret_is_never_serialized_nor_read_from_json() {
+        let app = gmail_app_with(Some("segredo-de-teste")).hangar_app.expect("app do Hangar");
+        let encoded = serde_json::to_value(&app).expect("serializar");
+        assert!(encoded.get("client_secret").is_none(), "{encoded}");
+        assert!(encoded.get("service").is_none(), "sem serviço nativo, o campo não sai");
+        let mut with_secret = encoded;
+        with_secret["client_secret"] = "vindo-do-json".into();
+        let decoded: HangarAppOAuth = serde_json::from_value(with_secret).expect("ler");
+        assert_eq!(decoded.client_secret, None, "o segredo só vem do build");
+        assert!(!format!("{app:?}").contains("segredo-de-teste"));
+    }
+
+    #[test]
+    fn standard_hangar_apps_are_google_and_get_the_build_secret_only() {
+        let secret = GOOGLE_CLIENT_SECRET.filter(|secret| !secret.trim().is_empty());
+        for preset in catalog() {
+            let Some(app) = preset.hangar_app.as_ref() else { continue };
+            match app.service {
+                Some(_) => assert_eq!(app.client_secret, None, "{}: serviço nativo não leva segredo", preset.id),
+                None => {
+                    assert_eq!(app.authorize_url, "https://accounts.google.com/o/oauth2/v2/auth", "{}", preset.id);
+                    assert_eq!(app.client_secret.as_deref(), secret, "{}", preset.id);
+                }
+            }
+        }
+    }
 }
