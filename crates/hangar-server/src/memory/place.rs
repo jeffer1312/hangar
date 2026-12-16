@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::team::{self, ShareError};
-use super::{Action, SaveInput, denied, embedding, failure, layers, places, replication};
+use super::{Action, SaveInput, denied, embedding, failure, layers, replication};
 use crate::mcp::identity;
 use crate::routes::AppState;
 
@@ -115,7 +115,7 @@ impl Place {
     fn parse(raw: &str) -> Result<Self, Error> {
         if let Some(id) = raw.strip_prefix("projeto:") {
             // O id de uma camada tem o mesmo formato: pelo prefixo de projeto, ela não abre.
-            if !places::project_id(id) || Layer::from_id(id).is_some() {
+            if !team::valid_id(id) || Layer::from_id(id).is_some() {
                 return Err(Error::UnknownProject);
             }
             return Ok(Self::Project(id.to_owned()));
@@ -251,18 +251,9 @@ async fn execute(st: Arc<AppState>, place: Place, request: PlaceRequest, now: i6
     })
     .await
     .map_err(|_| Error::Unavailable)??;
+    // Esperado, não solto: a próxima leitura das últimas ações já mostra a ação do dono.
     if let Some(event) = event {
-        let root = st.hangar_dir.join("memory");
-        let recorded = tokio::task::spawn_blocking(move || usage::record(&root, &event)).await;
-        // A ação já valeu: falha ao registrá-la vai ao diário, sem mudar a resposta.
-        if !matches!(recorded, Ok(Ok(()))) {
-            st.diag.report(
-                "rust.memory_usage_unavailable",
-                "",
-                "memory_usage_unavailable",
-                "uso da memória não registrado",
-            );
-        }
+        super::usage::record(&st, event).await;
     }
     Ok(value)
 }
@@ -307,7 +298,7 @@ impl Job<'_> {
                 let clamped = limit.unwrap_or(10).clamp(1, store::PAGE_MAX);
                 let local = self.store.search_local_bounded(&query, clamped, clamped)?;
                 let mut result = embedding::local_results(local, &query, limit);
-                self.finish_notes(&mut result)?;
+                self.finish_notes(&mut result, None)?;
                 result
             }
             PlaceRequest::Read { id } => self.read(id)?,
@@ -442,13 +433,14 @@ impl Job<'_> {
 
     fn list(&self, sort: Sort, kind: Option<Kind>, query: &str, offset: usize, limit: Option<usize>) -> Result<Value, Error> {
         let which = self.place.layer();
+        // A ordem por uso já lê o uso de todas as notas; a página reaproveita a mesma leitura.
+        let mut loaded = None;
         let reads = |ids: &[String]| -> Result<BTreeMap<String, u64>, Error> {
             let qualified: Vec<String> = ids.iter().map(|id| layer::qualify(which, id)).collect();
-            Ok(self
-                .uses(&qualified)?
-                .into_iter()
-                .map(|(id, uses)| (layer::split(&id).1.to_owned(), uses.reads))
-                .collect())
+            let uses = self.uses(&qualified)?;
+            let counts = uses.iter().map(|(id, uses)| (layer::split(id).1.to_owned(), uses.reads)).collect();
+            loaded = Some(uses);
+            Ok(counts)
         };
         let limit = limit.unwrap_or(store::PAGE_MAX);
         let searching = !query.trim().is_empty();
@@ -477,19 +469,23 @@ impl Job<'_> {
         if next < page.total {
             result["next_offset"] = json!(next);
         }
-        self.finish_notes(&mut result)?;
+        self.finish_notes(&mut result, loaded)?;
         Ok(result)
     }
 
     /// Junta o uso de cada nota da lista, a pausa do projeto e os ids qualificados da camada.
-    fn finish_notes(&self, result: &mut Value) -> Result<(), Error> {
+    /// `loaded`: o uso já lido para ordenar, que cobre as notas da página.
+    fn finish_notes(&self, result: &mut Value, loaded: Option<BTreeMap<String, usage::NoteUses>>) -> Result<(), Error> {
         let which = self.place.layer();
         let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
         let ids: Vec<String> = notes
             .iter()
             .filter_map(|note| note["id"].as_str().map(|id| layer::qualify(which, id)))
             .collect();
-        let uses = self.uses(&ids)?;
+        let uses = match loaded {
+            Some(uses) => uses,
+            None => self.uses(&ids)?,
+        };
         for (note, id) in notes.iter_mut().zip(&ids) {
             let found = uses.get(id).cloned().unwrap_or_default();
             note["uses"] = json!({

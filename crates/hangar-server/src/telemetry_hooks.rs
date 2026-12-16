@@ -74,28 +74,24 @@ pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     crate::update::stop_intent::count_previous_exits(&telemetry);
     crate::list::mux::on_direct_off(report_psmux_off);
     crate::telemetry_ctx::start_cpu_sampler();
-    let memory = memory_use(telemetry.clone(), st.hangar_dir.join("memory"), st.diag.clone());
-    let turns = turns(st.list.clone(), telemetry);
-    Some(tokio::spawn(async move { tokio::join!(turns, memory); }))
+    Some(tokio::spawn(turns(st.list.clone(), telemetry)))
 }
 
 /// Marca do retrato do uso da memória no arquivo do dia UTC, gravada junto com as linhas dele.
 const MEMORY_USE_MARK: &str = "memory_use";
-const MEMORY_USE_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// O retrato diário do uso da memória pelos agentes: tenta de hora em hora até o dia UTC ter a marca.
-async fn memory_use(telemetry: Arc<Telemetry>, root: std::path::PathBuf, diag: crate::diag::DiagClient) {
-    loop {
-        if telemetry.enabled() {
-            let (telemetry, root) = (telemetry.clone(), root.clone());
-            let now = chrono::Utc::now();
-            match tokio::task::spawn_blocking(move || memory_use_snapshot(&telemetry, &root, now)).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(failure)) => diag.report("telemetry.memory_use", "", failure, "telemetria: retrato do uso da memória não saiu"),
-                Err(_) => diag.report("telemetry.memory_use", "", "telemetry_memory_use_panicked", "telemetria: retrato do uso da memória caiu"),
-            }
-        }
-        tokio::time::sleep(MEMORY_USE_EVERY).await;
+/// Uma tentativa do retrato diário do uso da memória pelos agentes; a volta de hora em hora dos
+/// retratos do servidor a repete até o dia UTC ter a marca.
+pub(crate) async fn memory_use(telemetry: &Arc<Telemetry>, root: &std::path::Path, diag: &crate::diag::DiagClient) {
+    if !telemetry.enabled() {
+        return;
+    }
+    let (telemetry, root) = (telemetry.clone(), root.to_path_buf());
+    let now = chrono::Utc::now();
+    match tokio::task::spawn_blocking(move || memory_use_snapshot(&telemetry, &root, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(failure)) => diag.report("telemetry.memory_use", "", failure, "telemetria: retrato do uso da memória não saiu"),
+        Err(_) => diag.report("telemetry.memory_use", "", "telemetry_memory_use_panicked", "telemetria: retrato do uso da memória caiu"),
     }
 }
 

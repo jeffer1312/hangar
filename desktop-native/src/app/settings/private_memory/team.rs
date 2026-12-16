@@ -65,20 +65,21 @@ struct Decision {
     content: Content,
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
-struct Content {
-    title: String,
-    body: String,
-    rationale: String,
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+pub(in crate::app::settings) struct Content {
+    pub(in crate::app::settings) title: String,
+    pub(in crate::app::settings) body: String,
+    pub(in crate::app::settings) rationale: String,
     applies_to: String,
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
-struct Draft {
+/// O rascunho de uma decisão, como o servidor manda e recebe de volta.
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+pub(in crate::app::settings) struct Draft {
     id: Option<String>,
     expected_revision: u64,
     #[serde(flatten)]
-    content: Content,
+    pub(in crate::app::settings) content: Content,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +100,7 @@ pub(in crate::app::settings) enum PageOpen {
     /// Quem pode ler e publicar.
     Access,
     /// O rascunho guardado, no formulário.
-    Edit(Value),
+    Edit(Draft),
 }
 
 pub(in crate::app::settings) struct Panel {
@@ -128,7 +129,16 @@ pub(in crate::app::settings) struct Panel {
 }
 
 impl Panel {
-    fn blank(close: Rc<dyn Fn(&mut Window, &mut App)>, api: Api, runtime: Arc<Runtime>, project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// O painel da equipe de um projeto pela página Memória, por `/api/memory/team` e sem sessão.
+    pub(in crate::app::settings) fn for_page(
+        api: Api,
+        runtime: Arc<Runtime>,
+        project: String,
+        open: PageOpen,
+        close: Rc<dyn Fn(&mut Window, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.epoch += 1;
@@ -137,7 +147,7 @@ impl Panel {
             }
         })
         .detach();
-        Panel {
+        let mut panel = Panel {
             close,
             api,
             runtime,
@@ -158,28 +168,11 @@ impl Panel {
             recoverable: false,
             selected: None,
             open_access: false,
-        }
-    }
-
-    /// O painel da equipe de um projeto pela página Memória, por `/api/memory/team` e sem sessão.
-    pub(in crate::app::settings) fn for_page(
-        api: Api,
-        runtime: Arc<Runtime>,
-        project: String,
-        open: PageOpen,
-        close: Rc<dyn Fn(&mut Window, &mut App)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut panel = Panel::blank(close, api, runtime, project, window, cx);
+        };
         match open {
             PageOpen::Status => {}
             PageOpen::Access => panel.open_access = true,
-            PageOpen::Edit(draft) => {
-                if let Ok(draft) = serde_json::from_value::<Draft>(draft) {
-                    panel.edit(draft, window, cx);
-                }
-            }
+            PageOpen::Edit(draft) => panel.edit(draft, window, cx),
         }
         panel.send(json!({"op":"status"}), window, cx);
         panel

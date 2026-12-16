@@ -3,6 +3,7 @@
 use super::*;
 use super::super::page_kit::{s2, s3, svg_icon};
 use super::explorer::PlaceKey;
+use super::notes::ring;
 
 pub(super) const ICON_USER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>"#;
 pub(super) const ICON_BULB: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"/></svg>"#;
@@ -47,7 +48,7 @@ fn place_row(id: SharedString, icon: &'static [u8], name: String, sub: Option<(S
     div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(8.)).rounded(px(9.)).cursor_pointer()
         .text_color(if current { theme::text() } else { theme::body_text() })
         .map(|el| if current {
-            el.bg(s3()).shadow(vec![BoxShadow { color: theme::border_strong(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }])
+            el.bg(s3()).shadow(vec![ring(theme::border_strong())])
         } else { el.hover(|s| s.bg(s2())) })
         .child(div().size(px(26.)).flex_shrink_0().rounded(px(8.)).flex().items_center().justify_center()
             .bg(if current { s3().blend(accent.opacity(0.14)) } else { s3() })
@@ -155,7 +156,7 @@ mod tests {
     use super::super::api::Project;
 
     fn project(label: &str) -> Project {
-        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0, paused: false, last_at: None }
+        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0 }
     }
 
     #[test]

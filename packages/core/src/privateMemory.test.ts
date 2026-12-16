@@ -1,51 +1,15 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { memoryScope, memoryCorrection, memorySummaryChoices, sameSummaryMode, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
+import { memoryCorrection, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
-import { memoryActivity, memoryDayText, memoryListCountText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
-  projectPlace, teamDraftExists, memoryClaudeImport, memoryClaudeSources, type MemoryPlaces, type MemoryStats } from './privateMemory';
-
-it('só o dono em sessão privada desta máquina pode abrir uma nota', () => {
-  const machine = {id:'a'};
-  const row = { serverId:'a', name:'p', lifecycle_id:'1' };
-  expect(memoryScope(machine,row)).toEqual({session:'p',lifecycle_id:'1'});
-  for(const other of [{serverId:'b'}, {shared:true}, {serverInvite:true}, {lifecycle_id:null}, {lifecycle_id:''}]) {
-    expect(memoryScope(machine,{...row,...other})).toBeNull();
-  }
-  expect(memoryScope({...machine,invite:true}, row)).toBeNull();
-});
+import { memoryActivity, memoryActivityLine, memoryDayText, memoryEvidenceText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
+  projectPlace, teamDraftExists, tildePath, memoryClaudeImport, memoryClaudeSources, type MemoryPlaces, type MemoryStats } from './privateMemory';
 
 it('corrigir preserva a revisão, evidência e classificação, sem copiar o índice', () => {
   const note = {id:'a',revision:3,title:'X',body:'antiga',pinned:true,kind:'decision' as const,validity:'current' as const,evidence:'fonte',links:['b'],backlinks:[],updated_at:'2026-12-10T12:00:00Z'};
   expect(memoryCorrection(note,'Y','nova')).toEqual({id:'a',expected_revision:3,title:'Y',body:'nova',pinned:true,kind:'decision',validity:'current',evidence:'fonte'});
-});
-
-it('só oferece API configurada e usa a conta do catálogo mesmo com apelido', () => {
-  const claude=[{label:'Teste',path:'C:\\projetos\\.claude-trabalho'}, {label:'Padrão',path:'/local/.claude'}];
-  expect(memorySummaryChoices({api_available:false},claude,[{id:'default'}]).map(c=>c.mode)).toEqual([
-    'manual','session',{account:{provider:'claude',account:'trabalho'}},{account:{provider:'codex',account:'default'}},
-  ]);
-  expect(memorySummaryChoices({api_available:true},[],[]).map(c=>c.mode)).not.toContain('api');
-  const destination = {api_available:true, api_id:'destino', api_label:'api.example · modelo'};
-  const option = memorySummaryChoices(destination,[],[]).find(c=>c.mode==='api');
-  expect(option?.label).toContain(destination.api_label);
-  expect(option?.api_id).toBe('destino');
-});
-
-it('oferece os modos novos só quando o servidor os anuncia e distingue harness de conta', () => {
-  const harness = {harness:{provider:'claude' as const}};
-  const account = {account:{provider:'claude' as const, account:'trabalho'}};
-  const modes = memorySummaryChoices({dream_api_available:true, openrouter_available:true,
-    claude_harness_available:true, codex_harness_available:false},[],[]).map(c=>c.mode);
-  expect(modes).toEqual(['manual','session','dream_api','openrouter',harness]);
-  expect(memorySummaryChoices({},[],[]).map(c=>c.mode)).toEqual(['manual','session']);
-  expect(sameSummaryMode(harness,{harness:{provider:'claude'}})).toBe(true);
-  expect(sameSummaryMode(harness,account)).toBe(false);
-  expect(sameSummaryMode(account,harness)).toBe(false);
-  expect(sameSummaryMode(account,{account:{provider:'claude', account:'trabalho'}})).toBe(true);
-  expect(sameSummaryMode('dream_api','openrouter')).toBe(false);
 });
 
 it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {
@@ -303,15 +267,6 @@ it('conta as leituras com o dia e o agente da última, sem inventar agente', () 
   expect(memoryDayText(at(1), now)).toBe(new Date(2026, 11, 1, 9).toLocaleDateString(intlLocale()));
 });
 
-it('diz quantas notas aparecem e em que ordem', () => {
-  expect(memoryListCountText(30, 42, 'recent')).toBe(m.memory_page_count_recent({ shown: 30, total: 42 }));
-  expect(memoryListCountText(30, 42, 'used')).toBe(m.memory_page_count_used({ shown: 30, total: 42 }));
-  expect(memoryListCountText(5, 5, 'never')).toBe(m.memory_page_count_never({ shown: 5, total: 5 }));
-  expect(memoryListCountText(3, 8, 'recent', true)).toBe(m.memory_page_count_relevant({ shown: 3, total: 8 }));
-  expect(memoryListCountText(30, 100, 'recent', true, true))
-    .toBe(m.memory_page_count_relevant({ shown: 30, total: m.memory_page_at_least({ n: 100 }) }));
-});
-
 it('a página lê a busca geral, os vínculos de equipe e o gasto por dia, e importa do Claude Code', async () => {
   const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
   _resetApiEnvForTests();
@@ -354,4 +309,45 @@ it('a página lê a busca geral, os vínculos de equipe e o gasto por dia, e imp
     timeout.mockRestore();
     _resetApiEnvForTests();
   }
+});
+
+it('de onde veio a nota: conversa, importação, texto livre e nada', () => {
+  expect(memoryEvidenceText(JSON.stringify({ provider: 'codex', conversation: 'hangar-x', first: 'a', last: 'b', sources: [] })))
+    .toBe(m.mobile_memory_from_conversation({ agent: 'Codex', conversation: 'hangar-x' }));
+  expect(memoryEvidenceText('Importação 20261216')).toBe(m.mobile_memory_from_import({ batch: '20261216' }));
+  expect(memoryEvidenceText('AGENTS.md')).toBe('AGENTS.md');
+  expect(memoryEvidenceText('{torto')).toBe('{torto');
+  expect(memoryEvidenceText(null)).toBe(m.mobile_memory_from_owner());
+});
+
+it('linha da atividade: a consulta diz o que buscou e quanto achou', () => {
+  const quoted = (text: string) => m.mobile_memory_act_quoted({ text });
+  expect(memoryActivityLine({ at: 1, kind: 'agent_search', provider: 'codex', title: 'token de pareamento', hits: 2 })).toEqual({
+    lead: m.mobile_memory_act_searched({ agent: 'Codex' }), sep: ' ',
+    rest: `${quoted('token de pareamento')} · ${m.mobile_memory_act_found({ n: 2 })}`,
+  });
+  expect(memoryActivityLine({ at: 1, kind: 'agent_search', provider: 'claude', title: 'x', hits: 0 }).rest)
+    .toBe(`${quoted('x')} · ${m.mobile_memory_act_found_none()}`);
+  // Agente desconhecido aparece pelo nome cru, não como Claude.
+  expect(memoryActivityLine({ at: 1, kind: 'agent_save', provider: 'novo-agente', title: 'Nota' }).lead)
+    .toBe(m.mobile_memory_act_saved({ agent: 'novo-agente' }));
+  expect(memoryActivityLine({ at: 1, kind: 'owner_taught', title: 'Nota' }))
+    .toEqual({ lead: m.mobile_memory_act_owner_taught(), sep: ' ', rest: quoted('Nota') });
+});
+
+it('linha da atividade: a rodada do sonho traz o projeto e o que mudou, quando o servidor manda', () => {
+  const dream = { at: 1, kind: 'dream' as const, project_label: 'hangar', run_id: 'r1' };
+  expect(memoryActivityLine({ ...dream, projects: 1, cost_usd: 0.1, notes: { new: 3, changed: 5, removed: 0 } })).toEqual({
+    lead: m.mobile_memory_act_dream(), sep: ' · ',
+    rest: `hangar: ${m.dream_notes_new({ n: 3 })}, ${m.dream_notes_changed({ n: 5 })}`,
+  });
+  // Servidor de antes do resumo na atividade: só o projeto.
+  expect(memoryActivityLine(dream).rest).toBe('hangar');
+});
+
+it('pasta da casa vira ~ em Linux, macOS e Windows', () => {
+  expect(tildePath('/home/jefferson/pessoal/hangar')).toBe('~/pessoal/hangar');
+  expect(tildePath('/Users/ana')).toBe('~');
+  expect(tildePath('C:\\Users\\ana\\proj')).toBe('~\\proj');
+  expect(tildePath('/srv/hangar')).toBe('/srv/hangar');
 });

@@ -38,8 +38,8 @@ fn the_week_counts_new_notes_searches_and_dreams_on_each_local_day() {
     let week = Week {
         dates,
         census: vec![
-            Census { count: 3, first_saves: vec![local(9, 12), local(12, 8), local(16, 9)] },
-            Census { count: 2, first_saves: vec![local(16, 10)] },
+            Census { count: 3, first_saves: vec![local(9, 12), local(12, 8), local(16, 9)], ..Census::default() },
+            Census { count: 2, first_saves: vec![local(16, 10)], ..Census::default() },
         ],
         days,
     };
@@ -143,9 +143,11 @@ async fn activity_mixes_agent_owner_and_dream_newest_first() {
         body,
         json!({"items": [
             {"at": T + 50, "kind": "agent_read", "provider": "codex", "project_label": "alpha", "title": "Fila"},
-            {"at": T + 40, "kind": "dream", "run_id": "20270115-080040-0002"},
+            {"at": T + 40, "kind": "dream", "run_id": "20270115-080040-0002", "projects": 1, "cost_usd": 0.2,
+                "notes": {"new": 1, "changed": 1, "removed": 0}},
             {"at": T + 30, "kind": "owner_taught", "project_label": "alpha", "title": "Regra"},
-            {"at": T + 20, "kind": "dream", "run_id": "20270115-080000-0001"},
+            {"at": T + 20, "kind": "dream", "run_id": "20270115-080000-0001", "projects": 1, "cost_usd": 0.2,
+                "notes": {"new": 0, "changed": 0, "removed": 0}},
             {"at": T + 10, "kind": "agent_search", "provider": "claude", "project_label": "alpha", "title": "fila", "hits": 2},
         ]})
     );

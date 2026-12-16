@@ -1,7 +1,7 @@
 import { Pressable, Text } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet } from 'react-native-unistyles';
-import { intlLocale, memorySemanticDescription, type MemoryConfig, type MemoryConfigChange, type MemorySemanticOverview, type Server } from '@hangar/core';
+import { intlLocale, memorySemanticDescription, tildePath, type MemoryConfig, type MemoryConfigChange, type MemorySemanticOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import { usePalette } from '../assistant/AssistantPageParts';
@@ -9,7 +9,7 @@ import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { TourAnchor } from '../tour/TourAnchor';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, ChoiceTile, Foot, Grid2, Group, Row, RowIcon, Section, StateRow, Switch, Value } from './pageParts';
-import { WRITERS, tildePath, writerAvailable, writerMode, writerModels, writerOf, type WriterId } from './memoryPageModel';
+import { WRITERS, writerAvailable, writerMode, writerModels, writerOf, type WriterId } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
 type Change = (patch: MemoryConfigChange) => Promise<boolean>;

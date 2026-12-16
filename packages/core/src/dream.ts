@@ -281,9 +281,6 @@ export const dreamFactsText = (machines: string, newSessions: number | null, pro
     ? m.memory_beta_new_items({ n: newSessions }) : m.dream_new_sessions({ n: newSessions })].filter(Boolean).join(' · ');
 export const dreamLastText = (at: string | null, cost: number) =>
   at ? m.dream_last({ when: fmtWhen(Date.parse(at) / 1000), cost: dreamUsd(cost) }) : m.dream_never();
-/** Gasto do mês; com teto, a chave mostra `gasto/teto`. */
-export const dreamMonthText = (month: DreamMonth, cap: number | null) =>
-  m.dream_month_value({ key: cap === null ? dreamUsd(month.key_usd) : `${dreamUsd(month.key_usd)}/${dreamUsd(cap)}`, account: dreamUsd(month.account_usd) });
 
 /** "próximo sonho hoje às 03:00" ou, passado o horário, "amanhã". Hora inválida: vazio. */
 export function dreamNextText(hour: string, now = new Date()): string {

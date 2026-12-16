@@ -112,12 +112,25 @@ pub(super) fn spawn(st: &Arc<AppState>, event: Event) {
     let st = st.clone();
     tokio::task::spawn_blocking(move || {
         if usage::record(&st.hangar_dir.join("memory"), &event).is_err() {
-            st.diag.report(
-                "rust.memory_usage_unavailable",
-                "",
-                "memory_usage_unavailable",
-                "uso da memória não registrado",
-            );
+            unrecorded(&st);
         }
     });
+}
+
+/// Grava e espera, para quem responde depois de a ação constar; a falha vai ao diário.
+pub(super) async fn record(st: &Arc<AppState>, event: Event) {
+    let root = st.hangar_dir.join("memory");
+    let recorded = tokio::task::spawn_blocking(move || usage::record(&root, &event)).await;
+    if !matches!(recorded, Ok(Ok(()))) {
+        unrecorded(st);
+    }
+}
+
+fn unrecorded(st: &AppState) {
+    st.diag.report(
+        "rust.memory_usage_unavailable",
+        "",
+        "memory_usage_unavailable",
+        "uso da memória não registrado",
+    );
 }

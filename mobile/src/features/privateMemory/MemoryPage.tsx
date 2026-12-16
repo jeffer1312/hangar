@@ -83,7 +83,7 @@ export function MemoryPage() {
           {syncProject ? <MemoryMachinesBlock key={`${server.id}:${syncProject}`} server={server} project={syncProject} labelOf={d.labelOf} /> : null}
           {storageDir ? <MemoryFilesBlock dir={storageDir} /> : null}
           {places ? <MemoryTransferBlock server={server} places={places} onChanged={page.reloadData} /> : null}
-          <MemoryActivityBlock activity={page.activity} runs={dreamRuns.runs} onRetry={page.reloadData} />
+          <MemoryActivityBlock activity={page.activity} onRetry={page.reloadData} />
         </>}
       </View>
     </Pagina>

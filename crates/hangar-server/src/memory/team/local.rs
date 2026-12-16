@@ -40,7 +40,8 @@ impl Card {
     }
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+/// Id local de projeto: 64 hexadecimais minúsculos.
+pub(in crate::memory) fn valid_id(id: &str) -> bool {
     id.len() == 64
         && id
             .bytes()

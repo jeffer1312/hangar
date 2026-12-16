@@ -714,10 +714,15 @@ pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("dream_io: {e}")),
     };
+    let cutoff = u64::try_from(since).ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let Some(run_id) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if !run::valid_input_name(&run_id) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // A pasta muda a cada registro gravado nela: mais velha que o corte, nenhum registro entra.
+        if cutoff.is_some_and(|cut| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut)) {
             continue;
         }
         let records: Vec<RunRecord> =

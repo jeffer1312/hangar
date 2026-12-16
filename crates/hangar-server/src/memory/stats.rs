@@ -1,8 +1,8 @@
 //! Números da semana e atividade recente da página da Memória, só para o dono. O Sonho vem da
 //! máquina que sonha; fora do ar, a parte dele sai `null` e o resto continua.
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -10,12 +10,14 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::Response;
 use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use hangar_core::auth::query_param;
 use hangar_core::http::json_response;
 use hangar_memory::layer::{self, Layer};
 use hangar_memory::store::Store;
 use hangar_memory::{Error, project, settings, usage};
 use serde_json::{Value, json};
 
+use super::places::{Census, census};
 use super::{denied, failure};
 use crate::dream::peers::{self, DreamerView, MonthSpend};
 use crate::dream::round::RunSummary;
@@ -33,18 +35,6 @@ const DREAMER_WAIT: Duration = Duration::from_secs(4);
 /// A atividade mostra as rodadas recentes; as mais velhas só pesariam na chamada.
 const ACTIVITY_DAYS: i64 = 14;
 
-type Stamp = (Option<(u64, u128)>, Option<(u64, u128)>);
-
-/// As notas de um lugar: quantas há e quando nasceram as que seguem na primeira revisão.
-#[derive(Clone, Debug, Default)]
-struct Census {
-    count: usize,
-    first_saves: Vec<DateTime<Utc>>,
-}
-
-// Contar exige ler todas as notas; o carimbo do store diz quando a contagem guardada envelheceu.
-static CENSUS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Census)>>> = LazyLock::new(Mutex::default);
-
 /// O que a semana lê desta máquina; `dates` vem do uso, para as séries andarem juntas.
 struct Week {
     dates: Vec<NaiveDate>,
@@ -52,16 +42,8 @@ struct Week {
     days: Vec<usage::Day>,
 }
 
-struct Places {
-    root: PathBuf,
-    stores: Vec<Store>,
-    labels: HashMap<String, String>,
-}
-
 fn number(parts: &Parts, key: &str) -> Option<usize> {
-    form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| v.parse().ok())
+    query_param(parts.uri.query(), key)?.parse().ok()
 }
 
 pub(super) async fn stats(State(st): State<Arc<AppState>>, req: Request) -> Response {
@@ -122,9 +104,16 @@ pub(super) async fn activity(State(st): State<Arc<AppState>>, req: Request) -> R
     let now = Utc::now();
     let hangar_dir = st.hangar_dir.clone();
     let local = tokio::task::spawn_blocking(move || -> Result<_, Error> {
-        let places = open_places(&hangar_dir)?;
+        let (root, labels) = with_memory(&hangar_dir, |root| {
+            let labels = project::list_projects(root)?
+                .into_iter()
+                .filter(|info| Layer::from_id(&info.id).is_none())
+                .map(|info| (info.id, info.label))
+                .collect::<HashMap<_, _>>();
+            Ok((root.to_path_buf(), labels))
+        })?;
         // Ações do dono que não entram na lista também vêm: buscar só `limit` encurtaria a lista.
-        Ok((usage::recent(&places.root, usage::RECENT_MAX)?, places.labels))
+        Ok((usage::recent(&root, usage::RECENT_MAX)?, labels))
     });
     let since = (now - chrono::Duration::days(ACTIVITY_DAYS)).timestamp();
     let (local, dreamer) = tokio::join!(local, from_dreamer(&st, since, now, tokio::time::sleep(DREAMER_WAIT)));
@@ -141,61 +130,35 @@ pub(super) async fn activity(State(st): State<Arc<AppState>>, req: Request) -> R
     json_response(StatusCode::OK, body)
 }
 
-fn open_places(hangar_dir: &Path) -> Result<Places, Error> {
+/// `work` sob a trava da memória ligada; desligada, `Disabled`.
+fn with_memory<T>(hangar_dir: &Path, work: impl FnOnce(&Path) -> Result<T, Error>) -> Result<T, Error> {
     let cfg = settings::read(hangar_dir)?;
     if !cfg.enabled {
         return Err(Error::Disabled);
     }
-    settings::with_enabled(hangar_dir, cfg.generation, |root| {
+    settings::with_enabled(hangar_dir, cfg.generation, work)
+}
+
+fn local_week(hangar_dir: &Path, days: usize, now: i64) -> Result<Week, Error> {
+    let (root, stores) = with_memory(hangar_dir, |root| {
         let mut stores = Vec::new();
         for which in Layer::EXTRA {
             stores.push(layer::open(root, which)?);
         }
-        let mut labels = HashMap::new();
         for info in project::list_projects(root)? {
-            if Layer::from_id(&info.id).is_some() {
-                continue;
+            if Layer::from_id(&info.id).is_none() {
+                stores.push(Store::with_project(&info.dir, info.id, Some(info.label)));
             }
-            stores.push(Store::with_project(&info.dir, info.id.clone(), Some(info.label.clone())));
-            labels.insert(info.id, info.label);
         }
-        Ok(Places { root: root.to_path_buf(), stores, labels })
-    })
-}
-
-fn local_week(hangar_dir: &Path, days: usize, now: i64) -> Result<Week, Error> {
-    let places = open_places(hangar_dir)?;
-    let census = places.stores.iter().map(census).collect::<Result<Vec<_>, _>>()?;
-    let days = usage::daily(&places.root, days, now)?;
+        Ok((root.to_path_buf(), stores))
+    })?;
+    let census = stores.iter().map(census).collect::<Result<Vec<_>, _>>()?;
+    let days = usage::daily(&root, days, now)?;
     let dates = days
         .iter()
         .map(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map_err(|_| Error::Invalid))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Week { dates, census, days })
-}
-
-fn census(store: &Store) -> Result<Census, Error> {
-    if !store.path().is_dir() {
-        return Ok(Census::default());
-    }
-    // O carimbo vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
-    let stamp = store.status_stamp();
-    let cache = || CENSUS.lock().unwrap_or_else(PoisonError::into_inner);
-    if stamp.0.is_some()
-        && let Some((seen, census)) = cache().get(store.path())
-        && *seen == stamp
-    {
-        return Ok(census.clone());
-    }
-    let notes = store.current_notes()?;
-    let census = Census {
-        count: notes.len(),
-        first_saves: notes.iter().filter(|n| n.revision == 1).map(|n| n.updated_at).collect(),
-    };
-    if stamp.0.is_some() {
-        cache().insert(store.path().to_path_buf(), (stamp, census.clone()));
-    }
-    Ok(census)
 }
 
 fn summarize(week: &Week, runs: Option<&[RunSummary]>, month: Option<&MonthSpend>) -> Value {
@@ -304,7 +267,12 @@ fn timeline(recent: &[usage::Recent], labels: &HashMap<String, String>, runs: &[
             Some((item.at, value))
         })
         .collect();
-    items.extend(runs.iter().map(|run| (run.at, json!({"at": run.at, "kind": "dream", "run_id": run.run_id}))));
+    // A rodada leva o resumo inteiro: a tela não precisa pedir as rodadas à parte.
+    items.extend(runs.iter().map(|run| {
+        let mut value = json!(run);
+        value["kind"] = json!("dream");
+        (run.at, value)
+    }));
     // Ordenação estável: no mesmo segundo vale a ordem do registro, já da mais nova.
     items.sort_by(|a, b| b.0.cmp(&a.0));
     items.truncate(limit);

@@ -1,6 +1,6 @@
-import { memoryDayText, providerName, type MemoryListSort, type MemoryNote, type MemoryPlaceId, type TeamDraft } from '@hangar/core';
+import { agentName, memoryDayText, tildePath, type MemoryListSort, type MemoryNote, type MemoryPlaceId } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { tildePath, type TagToneName } from './memoryPageModel';
+import type { TagToneName } from './memoryPageModel';
 
 /** O lugar vindo da rota; texto fora do formato não abre nada. */
 export function placeParam(raw: string | undefined): MemoryPlaceId | null {
@@ -66,31 +66,6 @@ export function validFor(place: MemoryPlaceId, name: string): string {
   return m.mobile_memory_valid_project({ name });
 }
 
-// providerName põe "Claude" em provider desconhecido; aqui o nome cru é mais honesto.
-function agentName(provider: string) {
-  const name = providerName(provider as Parameters<typeof providerName>[0]);
-  return name === providerName('claude') && provider !== 'claude' ? provider : name;
-}
-
-/**
- * "De onde veio": o resumo de uma conversa grava `{provider, conversation}` em JSON, a importação grava "Importação <lote>";
- * o resto é texto livre e aparece como está.
- */
-export function evidenceText(evidence: string | null | undefined): string {
-  const raw = evidence?.trim();
-  if (!raw) return m.mobile_memory_from_owner();
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as { provider?: unknown; conversation?: unknown };
-      if (typeof parsed.provider === 'string' && typeof parsed.conversation === 'string') {
-        return m.mobile_memory_from_conversation({ agent: agentName(parsed.provider), conversation: parsed.conversation });
-      }
-    } catch { /* texto livre que começa com chave */ }
-  }
-  const batch = /^Importação (.+)$/.exec(raw);
-  return batch ? m.mobile_memory_from_import({ batch: batch[1] }) : raw;
-}
-
 /** O arquivo relativo à pasta do lugar quando dá (`decisions/x.md`); fora dela, com `~`. */
 export function relativeFile(file: string, dir?: string): string {
   if (dir) {
@@ -109,18 +84,4 @@ export function taughtTitle(text: string): string {
 /** Quem preparou o rascunho da equipe: `null` = o dono. */
 export function draftSource(source: string | null): string {
   return source ? m.mobile_memory_draft_by_agent({ agent: agentName(source) }) : m.mobile_memory_draft_by_you();
-}
-
-/** O servidor recusa publicar sem título, decisão e justificativa. */
-export function draftReady(draft: Pick<TeamDraft, 'title' | 'body' | 'rationale'>): boolean {
-  return !!(draft.title.trim() && draft.body.trim() && draft.rationale.trim());
-}
-
-/** Texto do erro de uma ação da equipe, pelo código do servidor. */
-export function teamFailure(error: unknown): string {
-  const { code, status } = (error as { code?: string; status?: number } | null) ?? {};
-  if (code === 'memory_invalid') return m.memory_team_invalid();
-  if (code === 'memory_conflict' || code === 'memory_scope_changed' || status === 409) return m.memory_team_conflict();
-  if (code === 'memory_unknown_project' || status === 401 || status === 403) return m.memory_team_denied();
-  return m.memory_team_failure();
 }

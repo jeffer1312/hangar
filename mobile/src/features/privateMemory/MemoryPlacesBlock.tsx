@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { Text, TextInput, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { intlLocale, memoryPlaceName, projectPlace, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
+import { intlLocale, memoryPlaceName, projectPlace, tildePath, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { TourAnchor } from '../tour/TourAnchor';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { Badge, Foot, Group, LinkRow, Row, Section, SectionCount, StateRow, Value } from './pageParts';
-import { filterProjects, tildePath } from './memoryPageModel';
+import { filterProjects } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
 /** Quantos projetos aparecem antes do "Mostrar todos", como no mock. */

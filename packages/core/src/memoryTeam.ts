@@ -69,6 +69,20 @@ export function teamDraft(note?: Pick<MemoryNote, 'title' | 'body'> | null): Tea
   return {title:note?.title ?? '', body:note?.body ?? '', rationale:'', applies_to:'', id:null, expected_revision:0};
 }
 
+/** O servidor recusa publicar sem título, decisão e justificativa. */
+export function draftReady(draft: Pick<TeamDraft, 'title' | 'body' | 'rationale'>): boolean {
+  return !!(draft.title.trim() && draft.body.trim() && draft.rationale.trim());
+}
+
+/** Texto do erro de uma ação da equipe, pelo código do servidor. */
+export function teamFailure(error: unknown): string {
+  const { code, status } = (error as { code?: string; status?: number } | null) ?? {};
+  if (code === 'memory_invalid') return m.memory_team_invalid();
+  if (code === 'memory_conflict' || code === 'memory_scope_changed' || status === 409) return m.memory_team_conflict();
+  if (code === 'memory_unknown_project' || status === 401 || status === 403) return m.memory_team_denied();
+  return m.memory_team_failure();
+}
+
 export function reviseDecision(item: TeamDecision): TeamDraft {
   const { id, revision:expected_revision, title, body, rationale, applies_to } = item;
   return { id, expected_revision, title, body, rationale, applies_to };

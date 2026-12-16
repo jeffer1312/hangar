@@ -1,12 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { memoryTeamOwner, type TeamBinding, type TeamRequest } from '@hangar/core';
+import { memoryTeamOwner, teamFailure, type TeamBinding, type TeamRequest } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Pagina } from '../../src/features/config/Pagina';
 import { DecisionPanel } from '../../src/features/privateMemory/DecisionPanel';
 import { StateRow } from '../../src/features/privateMemory/pageParts';
 import { useMemoryServer } from '../../src/features/privateMemory/useMemoryPage';
-import { teamFailure } from '../../src/features/privateMemory/notesModel';
 import { toast } from '../../src/ui/Toast';
 
 // A equipe de um projeto pela página do dono: criar, entrar, quem vê e o que cada um pode, com o painel que já existia.

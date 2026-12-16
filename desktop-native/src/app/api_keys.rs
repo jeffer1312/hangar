@@ -1158,17 +1158,17 @@ impl Hangar {
         }
     }
 
+    /// A lista de chaves lida desta conexão; a de outra conexão não vale aqui.
+    fn api_keys_here(&self) -> Option<&Result<Snapshot, String>> {
+        (self.api_keys.connection == self.connection).then_some(self.api_keys.snapshot.as_ref()).flatten()
+    }
+
     /// O que o seletor sabe da chave do recurso, para quem desenha o próprio gatilho.
     pub(super) fn api_key_view(&self, feature: Feature) -> ApiKeyView {
-        let same_conn = self.api_keys.connection == self.connection;
-        let load_error = same_conn
-            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().err()).cloned())
-            .flatten();
-        let snapshot = same_conn
-            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().ok()))
-            .flatten();
-        let loading = self.api.is_some()
-            && (!same_conn || self.api_keys.loading || self.api_keys.snapshot.is_none());
+        let here = self.api_keys_here();
+        let load_error = here.and_then(|r| r.as_ref().err()).cloned();
+        let snapshot = here.and_then(|r| r.as_ref().ok());
+        let loading = self.api.is_some() && (self.api_keys.loading || here.is_none());
         let multi = feature.allowed().len() > 1;
         let bound = snapshot.and_then(|s| s.bound_entry(feature));
         let label = bound.map(|e| e.option_label(multi));
@@ -1186,12 +1186,9 @@ impl Hangar {
         on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let same_conn = self.api_keys.connection == self.connection;
-        let snapshot = same_conn
-            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().ok()))
-            .flatten();
-        let has_load_error = same_conn
-            && self.api_keys.snapshot.as_ref().is_some_and(|r| r.is_err());
+        let here = self.api_keys_here();
+        let snapshot = here.and_then(|r| r.as_ref().ok());
+        let has_load_error = here.is_some_and(|r| r.is_err());
         let current_id = snapshot.and_then(|s| s.bound_entry(feature)).map(|e| e.id.clone());
         let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
         let multi = feature.allowed().len() > 1;

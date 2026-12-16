@@ -5,8 +5,8 @@
 use super::*;
 use super::feed::{logo_image, money};
 use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
-use super::super::settings::page_kit::{Look, Save, card, count_progress, head_mark, head_meta, hold_button, hold_level, live_status, page_head, press, s2, s3,
-    save_indicator, since_change, spark, stat_tile, svg_icon, toast, toast_lasts, toggle, SAVED_FOR};
+use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
+    s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview, RoundStatus, RoundTrigger};
 use std::collections::VecDeque;
@@ -47,10 +47,6 @@ const ICON_ACTIVITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 
 #[derive(Clone)]
 enum Logo { Color(IntegrationLogo), Mono(&'static str), Glyph(&'static str), Letter(String) }
-
-/// Segurar para apagar uma nota: qual, em que máquina, desde quando, a espera que apaga ao fim e a escuta do foco (a tecla
-/// solta com o foco noutro lugar não chega ao botão).
-struct Hold { note: String, machine: String, since: Instant, _timer: Task<()>, _blur: Subscription }
 
 /// O que a resposta de uma gravação faz além de atualizar a configuração.
 enum After { Toast(String), Instructions(u64) }
@@ -99,14 +95,13 @@ pub(super) struct PageUi {
     moving: Option<String>,
     base_open: bool,
     notes_closed: bool,
-    hold: Option<Hold>,
-    /// A faixa vermelha voltando quando a pessoa solta antes do fim: nota, quando soltou e quanto tinha enchido.
-    released: Option<(String, Instant, f32)>,
+    /// Segurar para apagar uma nota, com a máquina dela.
+    hold: HoldState<String>,
     /// Notas com o DELETE em voo: a linha recolhe já.
     gone: HashMap<String, Instant>,
     /// Os avisos de erro em vigor, um por lugar da página.
     errors: Vec<(Field, String)>,
-    toast: Option<(String, Instant)>,
+    toast: Toast,
     was_running: bool,
     /// As gravações de cada máquina na ordem em que a pessoa mexeu; a primeira está em voo. Uma por vez: duas soltas
     /// podiam chegar trocadas e a mais velha desfazer a nova no servidor.
@@ -380,7 +375,8 @@ impl Hangar {
     /// Abrir a página relê as máquinas: o que outra tela mudou aparece.
     pub(in crate::app) fn assistant_page_opened(&mut self, cx: &mut Context<Self>) {
         let page = &mut self.assistant.page;
-        (page.moving, page.adding_time, page.hold, page.released) = (None, false, None, None);
+        (page.moving, page.adding_time) = (None, false);
+        page.hold.clear();
         page.errors.clear();
         page.gone.clear();
         page.overview_for = None;
@@ -404,11 +400,7 @@ impl Hangar {
     fn assistant_running(&self) -> bool { self.assistant_round_running() || self.assistant.busy.contains("run") }
 
     pub(super) fn page_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.assistant.page.toast = Some((text, Instant::now()));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(toast_lasts()).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }).detach();
+        self.assistant.page.toast.show(text, cx);
     }
 
     fn load_assistant_overview(&mut self, key: String, cx: &mut Context<Self>) {
@@ -799,36 +791,21 @@ impl Hangar {
 
     fn start_hold(&mut self, note: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         // A tecla segurada se repete: a espera que já corre segue.
-        if self.assistant.page.hold.as_ref().is_some_and(|h| h.note == note) { return; }
+        if self.assistant.page.hold.holding(&note) { return; }
         let Some(machine) = self.page_machine_key() else { return };
-        let id = note.clone();
-        let timer = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::PAGE_HOLD).await;
-            let _ = this.update(cx, |this, cx| this.finish_hold(&id, cx));
-        });
-        // O foco saiu do botão: a tecla solta lá fora não chegaria nele, então desiste já.
-        let blur = cx.on_blur(focus, window, |this, _, cx| this.stop_hold(cx));
-        let page = &mut self.assistant.page;
-        (page.hold, page.released) = (Some(Hold { note, machine, since: Instant::now(), _timer: timer, _blur: blur }), None);
-        cx.notify();
+        self.assistant.page.hold.start(note, machine, focus, window, cx, |this, note, cx| this.finish_hold(note, cx), |this, cx| this.stop_hold(cx));
     }
 
     fn stop_hold(&mut self, cx: &mut Context<Self>) {
-        let page = &mut self.assistant.page;
-        let Some(hold) = page.hold.take() else { return };
-        let level = (hold.since.elapsed().as_secs_f32() / motion::PAGE_HOLD.as_secs_f32()).min(1.);
-        page.released = Some((hold.note, Instant::now(), level));
-        cx.notify();
+        if self.assistant.page.hold.stop() { cx.notify(); }
     }
 
     fn finish_hold(&mut self, note: &str, cx: &mut Context<Self>) {
-        let page = &mut self.assistant.page;
-        if page.hold.as_ref().is_none_or(|h| h.note != note) { return; }
-        let Some(hold) = page.hold.take() else { return };
+        let Some(machine) = self.assistant.page.hold.finish(note) else { return };
         cx.notify();
         // Fora da página, ou com outra máquina nela, a nota segurada já não está à vista: não apaga.
-        if !self.assistant_page_open() || self.page_machine_key().as_deref() != Some(hold.machine.as_str()) { return; }
-        self.delete_assistant_note(hold.machine, note.to_owned(), cx);
+        if !self.assistant_page_open() || self.page_machine_key().as_deref() != Some(machine.as_str()) { return; }
+        self.delete_assistant_note(machine, note.to_owned(), cx);
     }
 
     /// Apaga na máquina `key`, de onde vêm as notas mostradas (apagar não pede o Assistente ligado). A linha só recolhe com
@@ -1052,9 +1029,8 @@ impl Hangar {
             let id = note.id.clone();
             let gone = page.gone.get(&note.id).map(|at| motion::ASSISTANT_COLLAPSE.ease(motion::ASSISTANT_COLLAPSE.raw(*at)));
             if gone.is_some_and(|t| t < 1.) { motion::request_frame(window, cx); }
-            let level = hold_level(page.hold.as_ref().filter(|h| h.note == note.id).map(|h| h.since),
-                page.released.as_ref().filter(|(held, _, _)| *held == note.id).map(|(_, at, level)| (*at, *level)), window, cx);
-            let holding = page.hold.as_ref().is_some_and(|h| h.note == note.id);
+            let level = page.hold.level(&note.id, window, cx);
+            let holding = page.hold.holding(&note.id);
             let button = hold_button(SharedString::from(format!("assistant-page-note-{id}")), tr("assistant_page_hold"),
                 tr("assistant_page_hold_label").replace("{nota}", &note.text), level, holding, window, cx,
                 move |this: &mut Hangar, focus, window, cx| this.start_hold(id.clone(), focus, window, cx), |this: &mut Hangar, cx| this.stop_hold(cx));
@@ -1330,8 +1306,7 @@ impl Hangar {
     }
 
     fn render_page_toast(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, at) = self.assistant.page.toast.clone()?;
-        toast(text, at, window, cx)
+        self.assistant.page.toast.render(window, cx)
     }
 }
 

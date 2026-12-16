@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use super::{AppState, Scope, replication};
 use crate::mcp::identity;
 pub(crate) use exchange::{guest_router, public_path};
+pub(super) use local::valid_id;
 use local::{Binding, Card, Local, Target};
 use transport::Directory;
 
@@ -374,24 +375,30 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: HttpRequest) -> 
     }
 }
 
-/// Empresa e memória de cada vínculo desta máquina, sem repetir; arquivo ilegível fica de fora.
-pub(super) fn bound(root: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
+/// Os vínculos desta máquina numa leitura só: quantos projetos têm rascunho guardado e a empresa
+/// e memória de cada vínculo, sem repetir. Arquivo ilegível fica de fora dos dois.
+pub(super) fn saved_summary(root: &std::path::Path) -> Result<(usize, Vec<(String, String)>), Error> {
     let (saved, _) = local::saved(root)?;
+    let drafts = saved.iter().filter(|(_, state)| state.draft.is_some()).count();
     let pairs: BTreeSet<_> = saved
         .into_iter()
         .filter_map(|(_, state)| state.binding)
         .map(|binding| (binding.card.org, binding.name))
         .collect();
-    Ok(pairs.into_iter().collect())
+    Ok((drafts, pairs.into_iter().collect()))
+}
+
+/// O nome de cada empresa pelo Connect, só quando há vínculo a nomear; sem o Connect, vazio.
+async fn org_names(st: &AppState, needed: bool) -> BTreeMap<String, String> {
+    if !needed {
+        return BTreeMap::new();
+    }
+    transport::orgs(st).await.unwrap_or_default().into_iter().collect()
 }
 
 /// Os vínculos com o nome da empresa; sem o Connect, a empresa aparece pelo identificador.
 pub(super) async fn bound_orgs(st: &AppState, bound: Vec<(String, String)>) -> Value {
-    let names: BTreeMap<String, String> = if bound.is_empty() {
-        BTreeMap::new()
-    } else {
-        transport::orgs(st).await.unwrap_or_default().into_iter().collect()
-    };
+    let names = org_names(st, !bound.is_empty()).await;
     let orgs = bound.into_iter().map(|(org, name)| {
         let org_name = names.get(&org).unwrap_or(&org).clone();
         json!({"org": org, "org_name": org_name, "name": name})
@@ -464,12 +471,8 @@ async fn published(
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    let names: BTreeMap<String, String> = if bound.is_empty() {
-        BTreeMap::new()
-    } else {
-        // Sem o Connect, a empresa aparece pelo identificador.
-        transport::orgs(st).await.unwrap_or_default().into_iter().collect()
-    };
+    // Sem o Connect, a empresa aparece pelo identificador.
+    let names = org_names(st, !bound.is_empty()).await;
     let searches = bound.into_iter().map(|(label, id, binding)| {
         let command = json!({"op":"search","project":binding.card.project,"query":query,"before":before.get(&id)});
         let org_name = names

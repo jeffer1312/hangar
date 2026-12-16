@@ -10,7 +10,7 @@ use futures_util::{FutureExt, future::BoxFuture};
 use hangar_memory::Error;
 use hangar_memory::semantic::{self, PROFILE};
 use hangar_memory::settings::{self, SemanticGrant};
-use hangar_memory::store::Store;
+use hangar_memory::store::{Stamp, Store};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -34,11 +34,9 @@ struct Block {
     version: Version,
 }
 
-type FileStamp = (Option<(u64, u128)>, Option<(u64, u128)>);
-
 #[derive(Clone, PartialEq, Eq)]
 struct StatusKey {
-    stamp: FileStamp,
+    stamp: Stamp,
     generation: u64,
     semantic_revision: u64,
     enabled: bool,
@@ -346,10 +344,23 @@ pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Va
 
 pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, available: bool) {
     // Falha no índice opcional não bloqueia o resultado do FTS ou a pausa.
-    let Ok(id) = store.project_id() else {
+    let Ok(config) = settings::read(&st.hangar_dir) else {
         return;
     };
-    let Ok(config) = settings::read(&st.hangar_dir) else {
+    attach_status_with(st, store, response, available, &config, store.status_stamp());
+}
+
+/// Como [attach_status], com a configuração e o carimbo que quem chama já leu: a lista de
+/// projetos não relê os dois a cada projeto.
+pub(super) fn attach_status_with(
+    st: &AppState,
+    store: &Store,
+    response: &mut Value,
+    available: bool,
+    config: &settings::Settings,
+    stamp: Stamp,
+) {
+    let Ok(id) = store.project_id() else {
         return;
     };
     let grant = config
@@ -357,7 +368,7 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
         .filter(|grant| grant.profile == PROFILE);
     let grant = grant.as_ref();
     let key = StatusKey {
-        stamp: store.status_stamp(),
+        stamp,
         generation: config.generation,
         semantic_revision: config.semantic_revision,
         enabled: grant.is_some(),

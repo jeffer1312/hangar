@@ -18,7 +18,7 @@ mod team;
 use super::*;
 use super::super::device::Remote;
 use super::memory_dream::DreamPage;
-use super::page_kit::{toast, toast_lasts};
+use super::page_kit::Toast;
 use super::private_memory::Panel;
 use api::{Activity, Runs, Stats};
 use std::cell::RefCell;
@@ -39,10 +39,10 @@ pub(super) struct PageUi {
     stats_for: Option<u64>,
     /// Cada leitura boa dos números: eles contam de novo a partir dela.
     stats_gen: u64,
-    /// As rodadas da semana na máquina que sonha (o gasto por dia) e a máquina de onde vieram.
+    /// As rodadas recentes na máquina que sonha (a mais nova diz o "Último:" do Sonho) e a máquina de onde vieram.
     runs: Remote<Runs>,
     runs_for: Option<String>,
-    toast: Option<(String, Instant)>,
+    toast: Toast,
     /// O interruptor esperando a resposta, com o estado pedido.
     switching: Option<bool>,
     was_dreaming: bool,
@@ -107,7 +107,7 @@ impl Hangar {
             .child(rise(div().mt(px(24.)), r2).child(dim(div().child(numbers))))
             .child(rise(div().mt(px(30.)), r3).child(dim(explorer)))
             .child(rise(div().mt(px(30.)), r4).child(dim(body)))
-            .children(self.settings_ui.memory_page.toast.clone().and_then(|(text, at)| toast(text, at, window, cx)));
+            .children(self.settings_ui.memory_page.toast.render(window, cx));
         SettingsPage::bare(page)
     }
 
@@ -183,11 +183,7 @@ impl Hangar {
     }
 
     pub(super) fn memory_page_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.settings_ui.memory_page.toast = Some((text, Instant::now()));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(toast_lasts()).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }).detach();
+        self.settings_ui.memory_page.toast.show(text, cx);
     }
 
     /// Liga ou desliga em todas as máquinas; o aviso sai quando o servidor confirma.
@@ -253,8 +249,7 @@ impl Hangar {
         });
     }
 
-    /// As rodadas dos últimos 14 dias na máquina que sonha: o gasto de cada dia no minigráfico do mês e os números de cada
-    /// sonho na Atividade, que olha 14 dias.
+    /// As rodadas dos últimos 14 dias na máquina que sonha: a mais nova diz o "Último:" do horário no cartão do Sonho.
     fn load_memory_runs(&mut self, api: Api, cx: &mut Context<Self>) {
         let page = &mut self.settings_ui.memory_page;
         page.runs_for = Some(api.identity());

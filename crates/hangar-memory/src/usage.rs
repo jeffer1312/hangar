@@ -2,7 +2,7 @@
 //! Memória e a telemetria. Mora em `memory/usage/`, fora da pasta privada: nunca replica, não entra
 //! no Sonho nem no export. Ações do dono entram só nas últimas ações, sem somar no uso.
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, NaiveDate, TimeZone};
@@ -185,15 +185,17 @@ pub fn record(root: &Path, event: &Event) -> Result<(), Error> {
     if event.action == Action::Forget {
         remove_notes(&dir, &event.project, &event.note_ids)?;
     }
+    let mut new_day = false;
     if event.provider != OWNER {
-        bump_day(&dir, &today, event)?;
+        new_day = bump_day(&dir, &today, event)?;
         bump_notes(&dir, &today, event)?;
         bump_last(&dir, event)?;
     }
     if listed(event) {
         append_recent(&dir, event)?;
     }
-    if event.provider != OWNER {
+    // Um dia só envelhece quando outro começa: varrer a pasta a cada ação seria à toa.
+    if new_day {
         prune_days(&dir, &today)?;
     }
     Ok(())
@@ -246,9 +248,10 @@ pub fn daily(root: &Path, days: usize, now: i64) -> Result<Vec<Day>, Error> {
 /// # Errors
 /// Pasta inválida ou falha de leitura; linha ilegível é pulada.
 pub fn recent(root: &Path, limit: usize) -> Result<Vec<Recent>, Error> {
-    let mut items = read_recent(&root.join("usage").join("recent.jsonl"))?;
+    let mut items = parse_recent(&read_recent(&root.join("usage").join("recent.jsonl"))?);
     items.reverse();
-    items.truncate(limit);
+    // O arquivo guarda até o dobro antes de compactar; quem lê vê só as mais novas.
+    items.truncate(limit.min(RECENT_MAX));
     Ok(items)
 }
 
@@ -327,8 +330,10 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
     Ok(())
 }
 
-fn bump_day(dir: &Path, today: &str, event: &Event) -> Result<(), Error> {
+/// Soma a ação no dia; `true` quando o arquivo do dia nasceu agora.
+fn bump_day(dir: &Path, today: &str, event: &Event) -> Result<bool, Error> {
     let path = dir.join("days").join(format!("{today}.json"));
+    let created = !path.exists();
     let mut file: DayFile = read_json(&path)?;
     let counts = file
         .entry(event.project.clone())
@@ -343,7 +348,8 @@ fn bump_day(dir: &Path, today: &str, event: &Event) -> Result<(), Error> {
         Outcome::Hit => counts.hit += 1,
         Outcome::Empty => counts.empty += 1,
     }
-    write_json(&path, &file)
+    write_json(&path, &file)?;
+    Ok(created)
 }
 
 /// Arquivo de uso das notas do lugar do ID e o ID local dentro dele.
@@ -427,22 +433,24 @@ fn listed(event: &Event) -> bool {
     )
 }
 
-fn read_recent(path: &Path) -> Result<Vec<Recent>, Error> {
-    let bytes = match read_replaced(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    Ok(bytes
+fn read_recent(path: &Path) -> Result<Vec<u8>, Error> {
+    match read_replaced(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn parse_recent(bytes: &[u8]) -> Vec<Recent> {
+    bytes
         .split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice(line).ok())
-        .collect())
+        .collect()
 }
 
 fn append_recent(dir: &Path, event: &Event) -> Result<(), Error> {
     let path = dir.join("recent.jsonl");
-    let mut items = read_recent(&path)?;
-    items.push(Recent {
+    let item = Recent {
         at: event.at,
         project: event.project.clone(),
         provider: event.provider.clone(),
@@ -456,7 +464,30 @@ fn append_recent(dir: &Path, event: &Event) -> Result<(), Error> {
             .map(|l| l.trim().chars().take(LABEL_CHARS).collect::<String>())
             .filter(|l| !l.is_empty()),
         note_ids: event.note_ids.clone(),
-    });
+    };
+    let current = read_recent(&path)?;
+    // Acrescentar uma linha evita regravar o arquivo a cada ação; ele só é reescrito no dobro.
+    // Atalho no lugar do arquivo é substituído pela regravação, como antes, e nunca seguido.
+    if !path.is_symlink() && current.iter().filter(|b| **b == b'\n').count() < 2 * RECENT_MAX {
+        let mut out = Vec::new();
+        // Linha cortada por uma queda não pode engolir a próxima.
+        if current.last().is_some_and(|b| *b != b'\n') {
+            out.push(b'\n');
+        }
+        serde_json::to_writer(&mut out, &item).map_err(|_| Error::Invalid)?;
+        out.push(b'\n');
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&path)?.write_all(&out)?;
+        return Ok(());
+    }
+    let mut items = parse_recent(&current);
+    items.push(item);
     let skip = items.len().saturating_sub(RECENT_MAX);
     let mut out = Vec::new();
     for item in &items[skip..] {

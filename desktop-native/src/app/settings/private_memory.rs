@@ -1,6 +1,7 @@
 //! A memória da máquina ativa: a configuração do `/api/memory/config` (quem anota, como buscam, a pasta) e a importação
 //! das memórias do Claude Code. A página Memória desenha os cartões; aqui ficam o estado confirmado e os pedidos.
-pub(in crate::app::settings) mod notes;
+/// A equipe de um projeto (rascunho, publicação e quem vê), aberta pela página Memória.
+pub(in crate::app::settings) mod team;
 
 use serde::Deserialize;
 

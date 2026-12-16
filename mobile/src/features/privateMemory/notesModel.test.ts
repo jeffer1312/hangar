@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MemoryClaudeGroup, MemoryClaudeImport } from '@hangar/core';
 import {
-  draftReady, draftSource, evidenceText, kindTag, moreText, placeParam, relativeFile, taughtTitle, teamFailure, usesShort, validFor,
+  draftSource, kindTag, moreText, placeParam, relativeFile, taughtTitle, usesShort, validFor,
 } from './notesModel';
 import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
 
@@ -36,15 +36,6 @@ describe('lista de notas', () => {
 });
 
 describe('nota aberta', () => {
-  it('de onde veio: conversa, importação, texto livre e nada', () => {
-    expect(evidenceText(JSON.stringify({ provider: 'codex', conversation: 'hangar-x', first: 'a', last: 'b', sources: [] })))
-      .toBe('conversa hangar-x · Codex');
-    expect(evidenceText('Importação 20261216')).toBe('importada · lote 20261216');
-    expect(evidenceText('AGENTS.md')).toBe('AGENTS.md');
-    expect(evidenceText('{torto')).toBe('{torto');
-    expect(evidenceText(null)).toBe('você escreveu');
-  });
-
   it('arquivo relativo à pasta do lugar; fora dela, com ~', () => {
     expect(relativeFile('/home/j/.hangar/memory/private/hangar/decisions/x.md', '/home/j/.hangar/memory/private/hangar/'))
       .toBe('decisions/x.md');
@@ -58,17 +49,9 @@ describe('nota aberta', () => {
 });
 
 describe('equipe', () => {
-  it('quem preparou o rascunho e quando dá para publicar', () => {
+  it('quem preparou o rascunho', () => {
     expect(draftSource(null)).toBe('você preparou');
     expect(draftSource('claude')).toBe('Claude preparou a partir de uma nota');
-    expect(draftReady({ title: 'T', body: 'B', rationale: ' ' })).toBe(false);
-    expect(draftReady({ title: 'T', body: 'B', rationale: 'R' })).toBe(true);
-  });
-
-  it('erro da equipe pelo código', () => {
-    expect(teamFailure({ code: 'memory_invalid' })).toBe('Confira os campos, o tamanho do texto e se há conteúdo privado.');
-    expect(teamFailure({ status: 403 })).toBe('Confira o vínculo e peça acesso ao administrador do projeto.');
-    expect(teamFailure(new Error('x'))).toBe('Não foi possível confirmar a ação. Atualize antes de tentar novamente.');
   });
 });
 

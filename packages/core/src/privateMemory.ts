@@ -1,12 +1,12 @@
 import { apiFetchForServer } from './api';
-import type { CodexAccount } from './credenciais';
-import { claudeAccountFolder, providerName } from './format';
+import { dreamNotesText, type DreamRunSummary } from './dream';
+import { providerName } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
-import type { AggSession, ConfigDirInfo } from './types';
+import type { AggSession } from './types';
 
 export type SummaryMode = 'manual' | 'session' | 'api' | 'dream_api' | 'openrouter'
   | {harness: {provider: 'claude' | 'codex'}}
@@ -102,62 +102,11 @@ export function memorySemanticDescription(status: MemorySemantic) {
 
 export interface MemoryScope { session: string; lifecycle_id: string }
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
-type Session = Pick<AggSession, 'serverId' | 'name' | 'lifecycle_id' | 'shared' | 'outside' | 'serverInvite'> &
-  {transfer_id?: string | null; transfer_phase?: string | null};
-
-export function memoryScope(server: Pick<Server, 'id' | 'invite' | 'disabled' | 'removed' | 'ephemeral'>, row: Session): MemoryScope | null {
-  if (server.invite || server.disabled || server.removed || server.ephemeral || row.serverId !== server.id
-      || row.serverInvite || row.outside || row.shared || !row.lifecycle_id?.trim() || !row.name.trim()
-      || (row.transfer_id && row.transfer_phase !== 'complete')) return null;
-  return { session: row.name, lifecycle_id: row.lifecycle_id };
-}
 
 export function memoryCorrection(note: MemoryNote | null, title: string, body: string) {
   if (!note) return {title, body};
   const {id, revision: expected_revision, pinned, kind, validity, evidence} = note;
   return {title, body, id, expected_revision, pinned, kind, validity, evidence};
-}
-
-export function sameSummaryMode(a: SummaryMode, b: SummaryMode) {
-  if (typeof a === 'string' || typeof b === 'string') return a === b;
-  if ('harness' in a) return 'harness' in b && a.harness.provider === b.harness.provider;
-  return 'account' in b && a.account.provider === b.account.provider && a.account.account === b.account.account;
-}
-
-export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' | 'api_id' | 'api_label'
-  | 'dream_api_available' | 'openrouter_available' | 'claude_harness_available' | 'codex_harness_available'>,
-  claude: Pick<ConfigDirInfo, 'label' | 'path'>[], codex: Pick<CodexAccount, 'id'>[]) {
-  const result: {label: string; mode: SummaryMode; api_id?: string}[] = [
-    { label: m.memory_beta_manual(), mode: 'manual' },
-    { label: m.memory_beta_session(), mode: 'session' },
-  ];
-  if (config.api_available && config.api_id && config.api_label?.trim()) {
-    result.push({ label: `${m.memory_beta_api()} · ${config.api_label}`, mode: 'api', api_id: config.api_id });
-  }
-  // Servidor antigo não informa estes modos e não os aceita.
-  if (config.dream_api_available === true) result.push({ label: m.memory_beta_dream_api(), mode: 'dream_api' });
-  if (config.openrouter_available === true) result.push({ label: m.memory_beta_openrouter(), mode: 'openrouter' });
-  if (config.claude_harness_available === true) {
-    result.push({ label: m.memory_beta_harness_claude(), mode: {harness: {provider: 'claude'}} });
-  }
-  if (config.codex_harness_available === true) {
-    result.push({ label: m.memory_beta_harness_codex(), mode: {harness: {provider: 'codex'}} });
-  }
-  for (const {path, label} of claude) {
-    const account = claudeAccountFolder(path);
-    if (account) result.push({ label: `Claude · ${label}`, mode: {account: {provider: 'claude', account}} });
-  }
-  for (const {id} of codex) {
-    result.push({ label: `Codex · ${id}`, mode: {account: {provider: 'codex', account: id}} });
-  }
-  return result;
-}
-
-export function memoryMetadata(note: MemoryNote) {
-  const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind, inbox: m.memory_beta_inbox};
-  const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
-  return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
-    m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})].filter(Boolean).join(' · ');
 }
 
 const configPath = '/api/memory/config';
@@ -277,6 +226,10 @@ export interface MemoryActivityItem {
   title?: string;
   hits?: number;
   run_id?: string;
+  /** Só na rodada do sonho: o resumo dela, como em `/api/dream/runs`. */
+  projects?: DreamRunSummary['projects'];
+  cost_usd?: DreamRunSummary['cost_usd'];
+  notes?: DreamRunSummary['notes'];
 }
 export interface MemoryActivity { items: MemoryActivityItem[]; dream_unavailable?: true }
 
@@ -413,17 +366,60 @@ export function memoryUsesText(uses: Pick<MemoryNoteUses, 'reads' | 'last_at' | 
     : m.memory_page_reads_last({ reads, when });
 }
 
-// providerName põe "Claude" em provider desconhecido; aqui o nome cru é mais honesto.
-function agentName(provider: string) {
+/** Nome do agente pelo provider; providerName põe "Claude" em provider desconhecido, e aqui o nome cru é mais honesto. */
+export function agentName(provider: string) {
   const name = providerName(provider as AggSession['provider']);
   return name === providerName('claude') && provider !== 'claude' ? provider : name;
 }
 
-/** "N de M · as mais recentes primeiro"; com texto na busca, a ordem é a de relevância. `capped` = `total_capped` da lista. */
-export function memoryListCountText(shown: number, total: number, sort: MemoryListSort, searching = false, capped = false) {
-  // Busca que bateu no teto: o total é um mínimo ("30 de pelo menos 100").
-  const n = { shown, total: capped ? m.memory_page_at_least({ n: total }) : total };
-  if (sort === 'never') return m.memory_page_count_never(n);
-  if (sort === 'used') return m.memory_page_count_used(n);
-  return searching ? m.memory_page_count_relevant(n) : m.memory_page_count_recent(n);
+/** Pasta da casa do usuário como `~` (`~/pessoal/hangar`); Linux, macOS e Windows. */
+export function tildePath(path: string): string {
+  return path.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[\\/])/, '~');
+}
+
+/**
+ * "De onde veio" a nota: o resumo de uma conversa grava `{provider, conversation}` em JSON, a importação grava
+ * "Importação <lote>"; o resto é texto livre e aparece como está.
+ */
+export function memoryEvidenceText(evidence: string | null | undefined): string {
+  const raw = evidence?.trim();
+  if (!raw) return m.mobile_memory_from_owner();
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { provider?: unknown; conversation?: unknown };
+      if (typeof parsed.provider === 'string' && typeof parsed.conversation === 'string') {
+        return m.mobile_memory_from_conversation({ agent: agentName(parsed.provider), conversation: parsed.conversation });
+      }
+    } catch { /* texto livre que começa com chave */ }
+  }
+  const batch = /^Importação (.+)$/.exec(raw);
+  return batch ? m.mobile_memory_from_import({ batch: batch[1] }) : raw;
+}
+
+/** Uma linha da atividade: `lead` em negrito, `sep` e o resto. A rodada do sonho traz o que mudou quando o servidor manda. */
+export function memoryActivityLine(item: MemoryActivityItem): { lead: string; sep: string; rest: string } {
+  return { ...activityParts(item), sep: item.kind === 'dream' ? ' · ' : ' ' };
+}
+
+function activityParts(item: MemoryActivityItem): { lead: string; rest: string } {
+  const quoted = item.title ? m.mobile_memory_act_quoted({ text: item.title }) : '';
+  const agent = item.provider ? agentName(item.provider) : m.mobile_memory_act_agent();
+  switch (item.kind) {
+    case 'dream': {
+      const notes = item.notes ? dreamNotesText(item.notes) : '';
+      const place = item.project_label ?? '';
+      return { lead: m.mobile_memory_act_dream(), rest: place && notes ? `${place}: ${notes}` : place || notes };
+    }
+    case 'agent_search': {
+      const hits = item.hits === undefined ? '' : item.hits > 0 ? m.mobile_memory_act_found({ n: item.hits }) : m.mobile_memory_act_found_none();
+      return { lead: m.mobile_memory_act_searched({ agent }), rest: [quoted, hits].filter(Boolean).join(' · ') };
+    }
+    case 'agent_recall': return { lead: m.mobile_memory_act_recalled({ agent }), rest: quoted };
+    case 'agent_read': return { lead: m.mobile_memory_act_read({ agent }), rest: quoted };
+    case 'agent_save': return { lead: m.mobile_memory_act_saved({ agent }), rest: quoted };
+    case 'agent_forget': return { lead: m.mobile_memory_act_forgot({ agent }), rest: quoted };
+    case 'owner_taught': return { lead: m.mobile_memory_act_owner_taught(), rest: quoted };
+    case 'owner_imported': return { lead: m.mobile_memory_act_owner_imported(), rest: quoted };
+    case 'owner_forgot': return { lead: m.mobile_memory_act_owner_forgot(), rest: quoted };
+  }
 }

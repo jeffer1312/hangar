@@ -1,8 +1,7 @@
 //! O painel do meio do explorador: o título do lugar com a quantidade, a frase do que vale, a pasta dos .md, a busca, a
 //! ordem, o filtro por tipo, a caixa "Ensinar algo" e a lista com o uso de cada nota, de 30 em 30.
 use super::*;
-use super::super::page_kit::{Look, press, s2, s3, svg_icon, toggle};
-use super::detail::when_short;
+use super::super::page_kit::{Day, Look, day_label, parse_local, press, s2, s3, svg_icon, toggle};
 use super::explorer::{Busy, KINDS, PlaceKey, Sort};
 use super::places::{ICON_FOLDER, home_short};
 
@@ -90,6 +89,7 @@ pub(super) fn shown_line(shown: usize, total: u64, capped: bool, sort: Sort) -> 
     tr(key).replace("{n}", &shown.to_string()).replace("{total}", &total.to_string())
 }
 
+/// "1 nota" ou "N notas", pelas chaves do singular e do plural.
 pub(super) fn counted(n: u64, one: &str, many: &str) -> String {
     if n == 1 { tr(one) } else { tr(many).replace("{n}", &n.to_string()) }
 }
@@ -263,7 +263,7 @@ impl Hangar {
                 draft: false,
                 pinned: item.note.pinned,
                 uses: Some(item.uses.reads),
-                when: parse_when(&item.note.updated_at).map(|at| when_short(at, now)).unwrap_or_default(),
+                when: parse_local(&item.note.updated_at).map(|at| day_label(at, now, Day::Ago)).unwrap_or_default(),
                 selected: ex.selected.as_deref() == Some(id.as_str()),
                 shown,
             }).on_click(cx.listener(move |this, _, _, cx| this.load_memory_note(id.clone(), cx)));
@@ -281,11 +281,6 @@ impl Hangar {
         });
         div().flex().flex_col().children(rows).children(more)
     }
-}
-
-/// O instante de `updated_at` (RFC 3339) no fuso daqui.
-pub(super) fn parse_when(at: &str) -> Option<chrono::DateTime<chrono::Local>> {
-    chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&chrono::Local))
 }
 
 #[cfg(test)]

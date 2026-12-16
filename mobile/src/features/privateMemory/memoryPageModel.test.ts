@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MemoryProject } from '@hangar/core';
 import {
-  WRITERS, activityLine, activityTime, filterProjects, linkState, tildePath, writerAvailable, writerMode, writerModels, writerOf,
+  WRITERS, activityTime, filterProjects, linkState, writerAvailable, writerMode, writerModels, writerOf,
 } from './memoryPageModel';
 
 const project = (id: string, label: string, path?: string): MemoryProject =>
@@ -46,34 +46,9 @@ it('máquina: aguardando o aceite, notas esperando ou em dia', () => {
 });
 
 describe('atividade', () => {
-  it('consulta do agente diz o que buscou e quanto achou', () => {
-    expect(activityLine({ at: 1, kind: 'agent_search', provider: 'codex', title: 'token de pareamento', hits: 2 }))
-      .toEqual({ lead: 'Codex consultou', sep: ' ', rest: '“token de pareamento” · achou 2' });
-    expect(activityLine({ at: 1, kind: 'agent_search', provider: 'claude', title: 'x', hits: 0 }).rest).toBe('“x” · não achou nada');
-  });
-
-  it('rodada do sonho traz o projeto e o que mudou, quando a lista de rodadas tem a rodada', () => {
-    const runs = [{ run_id: 'r1', at: 1, projects: 1, cost_usd: 0.1, notes: { new: 3, changed: 5, removed: 0 } }];
-    expect(activityLine({ at: 1, kind: 'dream', project_label: 'hangar', run_id: 'r1' }, runs))
-      .toEqual({ lead: 'Sonhou', sep: ' · ', rest: 'hangar: 3 notas novas, 5 notas mudaram' });
-    expect(activityLine({ at: 1, kind: 'dream', project_label: 'hangar', run_id: 'outra' }, runs).rest).toBe('hangar');
-  });
-
-  it('agente desconhecido aparece pelo nome cru, não como Claude', () => {
-    expect(activityLine({ at: 1, kind: 'agent_save', provider: 'novo-agente', title: 'Nota' }).lead).toBe('novo-agente guardou');
-    expect(activityLine({ at: 1, kind: 'owner_taught', title: 'Nota' })).toEqual({ lead: 'Você ensinou', sep: ' ', rest: '“Nota”' });
-  });
-
   it('hora no dia de hoje; ontem pelo nome', () => {
     const now = new Date(2026, 11, 16, 15, 0);
     expect(activityTime(new Date(2026, 11, 16, 1, 2).getTime() / 1000, now)).toBe('01:02');
     expect(activityTime(new Date(2026, 11, 15, 23, 0).getTime() / 1000, now)).toBe('ontem');
   });
-});
-
-it('pasta da casa vira ~ em Linux, macOS e Windows', () => {
-  expect(tildePath('/home/jefferson/pessoal/hangar')).toBe('~/pessoal/hangar');
-  expect(tildePath('/Users/ana')).toBe('~');
-  expect(tildePath('C:\\Users\\ana\\proj')).toBe('~\\proj');
-  expect(tildePath('/srv/hangar')).toBe('/srv/hangar');
 });

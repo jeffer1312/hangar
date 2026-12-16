@@ -1,6 +1,5 @@
-import { memoryPlaceName, projectPlace, type MemoryClaudeGroup, type MemoryClaudeImport, type MemoryPlaceId, type MemoryPlaces } from '@hangar/core';
+import { memoryPlaceName, projectPlace, tildePath, type MemoryClaudeGroup, type MemoryClaudeImport, type MemoryPlaceId, type MemoryPlaces } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { tildePath } from './memoryPageModel';
 
 /** Notas do Claude Code que ainda não estão aqui. */
 export const claudeNewNotes = (group: Pick<MemoryClaudeGroup, 'total_notes' | 'existing_notes'>) => Math.max(0, group.total_notes - group.existing_notes);

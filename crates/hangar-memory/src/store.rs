@@ -234,6 +234,9 @@ pub struct LocalSearch {
     pub identifier: bool,
 }
 
+/// Tamanho e mtime de `index.md` e do índice vetorial, de [Store::status_stamp].
+pub type Stamp = (Option<(u64, u128)>, Option<(u64, u128)>);
+
 pub struct Store {
     pub(crate) root: PathBuf,
     project: Option<String>,
@@ -317,7 +320,7 @@ impl Store {
     }
 
     /// Carimbo leve (tamanho e mtime de `index.md` e `.hangar/vectors.sqlite3`) para cache de status na UI.
-    pub fn status_stamp(&self) -> (Option<(u64, u128)>, Option<(u64, u128)>) {
+    pub fn status_stamp(&self) -> Stamp {
         let meta = |path: PathBuf| {
             let m = fs::symlink_metadata(path).ok()?;
             let modified = m

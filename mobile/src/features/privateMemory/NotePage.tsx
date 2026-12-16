@@ -6,7 +6,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  errorText, memoryCorrection, memoryPlace, memoryUsesText, teamDraftExists, type MemoryNote, type MemoryPlaceId, type MemoryPlaceRead,
+  errorText, memoryCorrection, memoryEvidenceText, memoryPlace, memoryUsesText, teamDraftExists, type MemoryNote, type MemoryPlaceId, type MemoryPlaceRead,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
@@ -16,7 +16,7 @@ import { Pagina } from '../config/Pagina';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { useSheet } from './MemorySheets';
 import { Foot, Group, HoldBar, Pill, Row, StateRow, Switch, Tag, WeekBars } from './pageParts';
-import { evidenceText, kindTag, noteWhen, relativeFile, validFor } from './notesModel';
+import { kindTag, noteWhen, relativeFile, validFor } from './notesModel';
 import { useMemoryServer } from './useMemoryPage';
 
 type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: MemoryPlaceRead };
@@ -119,7 +119,7 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
         <EnrichedMarkdownText markdown={note.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" />
       </View>
       <Group>
-        <Row title={m.mobile_memory_from()} description={evidenceText(note.evidence)} />
+        <Row title={m.mobile_memory_from()} description={memoryEvidenceText(note.evidence)} />
         <Row title={m.mobile_memory_file()} description={relativeFile(file, dir)}
           right={<Pressable hitSlop={12} accessibilityRole="button" accessibilityLabel={m.mobile_memory_copy_file()}
             onPress={() => { Clipboard.setStringAsync(file).then(() => toast.ok(m.mobile_memory_copied()), () => toast.erro(m.erro_desconhecido())); }}>

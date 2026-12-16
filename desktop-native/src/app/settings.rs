@@ -26,6 +26,11 @@ pub(super) use guide::Guide;
 // As partes que a animação da novidade `atualizacoes-e-manual` desenha.
 pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_kind_icon, kind_pill as news_kind_pill, markdown_block as news_markdown_block};
 
+/// A largura do corpo de uma página: a confortável, a larga das grades de cartões, a centrada e a toda (as desenhadas pelo
+/// dono, que têm o topo mais folgado).
+#[derive(Clone, Copy)]
+enum PageWidth { Comfortable, Wide, Centered, Full }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
@@ -49,6 +54,18 @@ impl Page {
             Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
+        }
+    }
+
+    /// Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; `roomy` diz se
+    /// Contas e Agentes estão no modo de grade.
+    fn width(self, roomy: bool) -> PageWidth {
+        match self {
+            Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
+            Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
+            Page::Assistant => PageWidth::Centered,
+            Page::Memory => PageWidth::Full,
+            _ => PageWidth::Comfortable,
         }
     }
 
@@ -1134,26 +1151,23 @@ impl Hangar {
             Page::Windows => self.render_computer(cx),
             Page::Devices => self.render_devices(cx),
         };
-        // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
-        // Manual, a de leitura; o resto, a confortável.
-        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
-            || (page == Page::Harnesses && self.harness.detail_open());
-        let centered = page == Page::Assistant;
-        let full = page == Page::Memory;
-        let column = move || match article {
-            Some(width) => reading_column(div(), width),
-            None if grid => wide_column(div()),
-            None if centered => centered_column(div()),
-            None if full => full_column(div()),
-            None => page_column(div()),
+        let roomy = match page { Page::Accounts => accounts_wide, Page::Harnesses => self.harness.detail_open(), _ => false };
+        let width = page.width(roomy);
+        let column = move || match (article, width) {
+            (Some(width), _) => reading_column(div(), width),
+            (None, PageWidth::Wide) => wide_column(div()),
+            (None, PageWidth::Centered) => centered_column(div()),
+            (None, PageWidth::Full) => full_column(div()),
+            (None, PageWidth::Comfortable) => page_column(div()),
         };
+        let open_top = matches!(width, PageWidth::Centered | PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         let header = header.map(|header| div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().map(|el| if centered || full { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
+            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()

@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { _resetApiEnvForTests, configureApi } from './apiEnv';
+import * as m from './paraglide/messages';
 import { projectMemory } from './privateMemory';
 import {
-  mayKeepRevision, memoryTeamOwner, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
+  draftReady, mayKeepRevision, memoryTeamOwner, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft, teamFailure,
   type TeamDecision, type TeamRegistry, type TeamStatus,
 } from './memoryTeam';
 
@@ -127,4 +128,16 @@ it('o dono fala com a equipe pelo id do projeto, e sem ele pede as visões de to
     fetch.mockRestore();
     _resetApiEnvForTests();
   }
+});
+
+it('publicar exige título, decisão e justificativa', () => {
+  expect(draftReady({ title: 'T', body: 'B', rationale: ' ' })).toBe(false);
+  expect(draftReady({ title: 'T', body: 'B', rationale: 'R' })).toBe(true);
+});
+
+it('erro da equipe pelo código do servidor', () => {
+  expect(teamFailure({ code: 'memory_invalid' })).toBe(m.memory_team_invalid());
+  expect(teamFailure({ status: 409 })).toBe(m.memory_team_conflict());
+  expect(teamFailure({ status: 403 })).toBe(m.memory_team_denied());
+  expect(teamFailure(new Error('x'))).toBe(m.memory_team_failure());
 });

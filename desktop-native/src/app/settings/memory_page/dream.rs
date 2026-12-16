@@ -4,11 +4,11 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::memory_dream::{self as mem, Field};
-use super::super::page_kit::{Look, card, money, press, s2, s3, toggle, toggle_scaled};
+use super::super::page_kit::{Day, Look, card, day_label, money, parse_local, press, s2, s3, toggle, toggle_scaled};
 use super::super::private_memory::Mark;
 use super::notes::focus_ring;
-use super::settings::{app_row, bar, hint, logo_tile, pill_menu, radio, set_row};
-use chrono::{DateTime, Local, TimeZone};
+use super::settings::{bar, hint, radio, set_row};
+use chrono::{Local, TimeZone};
 use serde_json::json;
 
 const ICON_MOON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>"#;
@@ -22,30 +22,16 @@ pub(super) struct DreamUi {
     seen: Option<(String, f64, Option<f64>, String)>,
 }
 
-/// "hoje 01:02", "ontem 23:10" ou "12/12 01:00".
-pub(super) fn when_at(at: DateTime<Local>, now: DateTime<Local>) -> String {
-    let hour = at.format("%H:%M").to_string();
-    match (now.date_naive() - at.date_naive()).num_days() {
-        0 => tr("memory_page_dream_today").replace("{hora}", &hour),
-        1 => tr("memory_page_dream_yesterday").replace("{hora}", &hour),
-        _ => at.format("%d/%m %H:%M").to_string(),
-    }
-}
-
-fn parse_at(at: &str) -> Option<DateTime<Local>> {
-    DateTime::parse_from_rfc3339(at).ok().map(|t| t.with_timezone(&Local))
-}
-
 /// O texto da "Último:" do horário, pela rodada mais nova; sem as rodadas, pelo projeto que sonhou por último.
 fn last_line(runs: Option<&api::Runs>, projects: &[super::super::memory_dream::Project]) -> String {
     let now = Local::now();
     if let Some(run) = runs.and_then(|r| r.runs.iter().max_by_key(|r| r.at))
         && let Some(at) = Local.timestamp_opt(run.at, 0).single() {
         let key = if run.projects == 1 { "memory_page_dream_last_one" } else { "memory_page_dream_last" };
-        return tr(key).replace("{quando}", &when_at(at, now)).replace("{n}", &run.projects.to_string()).replace("{valor}", &money(run.cost_usd));
+        return tr(key).replace("{quando}", &day_label(at, now, Day::Dated)).replace("{n}", &run.projects.to_string()).replace("{valor}", &money(run.cost_usd));
     }
-    match projects.iter().filter_map(|p| p.last_dream_at.as_deref().and_then(parse_at)).max() {
-        Some(at) => tr("memory_page_dream_last_when").replace("{quando}", &when_at(at, now)),
+    match projects.iter().filter_map(|p| p.last_dream_at.as_deref().and_then(parse_local)).max() {
+        Some(at) => tr("memory_page_dream_last_when").replace("{quando}", &day_label(at, now, Day::Dated)),
         None => tr("memory_page_dream_never"),
     }
 }
@@ -138,17 +124,12 @@ impl Hangar {
         let unconfirmed = unconfirmed.into_iter().map(|label| div().text_size(px(12.)).text_color(theme::danger_text())
             .child(tr_shared("dream_machine_unconfirmed", &[("server", &label)])));
         // O custo: a chave da Anthropic, o gasto do mês com a barra e os tetos.
-        let key = self.api_key_view(Feature::MemoryDream);
         let reload_dream = dream.clone();
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_dream.update(cx, |d, cx| d.load(window, cx)));
-        let menu = self.api_key_menu(Feature::MemoryDream, tr_shared("api_keys_select_none", &[]), Some(reload), cx);
+        let unset = if config.api_key.is_empty() { tr("memory_page_no_key") } else { config.api_key.clone() };
+        let (key_row, _) = self.memory_key_row("memory-dream-key", Feature::MemoryDream, Mark::Text("A\\"), tr("memory_page_dream_key"),
+            tr_shared("api_keys_select_none", &[]), unset, false, reload, cx);
         let manual = !self.blocks_manual_secret(Feature::MemoryDream);
-        let key_desc = if key.loading { tr("loading") } else {
-            key.short.clone().or_else(|| (!config.api_key.is_empty()).then(|| config.api_key.clone())).unwrap_or_else(|| tr("memory_page_no_key"))
-        };
-        let key_row = app_row(logo_tile(Mark::Text("A\\"), 40., 12., 15.), tr("memory_page_dream_key"), key_desc,
-            vec![pill_menu("memory-dream-key", tr(if key.label.is_some() { "memory_page_change" } else { "memory_page_choose" }), key.busy || key.loading)
-                .dropdown_menu_with_anchor(Anchor::TopRight, menu).into_any_element()]);
         let key_focused = key_input.read(cx).focus_handle(cx).contains_focused(window, cx);
         let manual_key = manual.then(|| div().mb(px(10.)).px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme::page_backdrop()).shadow(focus_ring(key_focused))
             .text_size(px(12.5)).child(Input::new(&key_input).appearance(false).xsmall().disabled(busy_config).aria_label(tr("memory_page_dream_key"))));
@@ -258,7 +239,7 @@ impl Hangar {
             let row_busy = busy.contains(&key);
             let live = dream_page.row_state(&project.id);
             let error = match live { Some(p) => p.error.clone(), None => project.last_error.clone() };
-            let when = project.last_dream_at.as_deref().and_then(parse_at).map(|at| super::detail::when_short(at, now));
+            let when = project.last_dream_at.as_deref().and_then(parse_local).map(|at| day_label(at, now, Day::Ago));
             // Durante a rodada, a linha de baixo diz o que ela está fazendo com o projeto.
             let (last, active) = match (live, when, project.mode.as_str()) {
                 (Some(p), _, _) if p.status == "queued" => (tr_shared("dream_row_queued", &[]), false),
@@ -356,19 +337,4 @@ impl Hangar {
 pub(super) fn divider(text: String) -> Div {
     div().mt(px(18.)).mb(px(10.)).flex().items_center().gap(px(8.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
         .child(text).child(div().flex_1().h(px(1.)).bg(theme::settings_card_border()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::when_at;
-    use chrono::{Local, TimeZone};
-
-    #[test]
-    fn the_last_dream_says_today_yesterday_or_the_date() {
-        crate::i18n::english_in_this_thread(false);
-        let now = Local.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap();
-        assert_eq!(when_at(Local.with_ymd_and_hms(2026, 12, 16, 1, 2, 0).unwrap(), now), "hoje 01:02");
-        assert_eq!(when_at(Local.with_ymd_and_hms(2026, 12, 15, 23, 10, 0).unwrap(), now), "ontem 23:10");
-        assert_eq!(when_at(Local.with_ymd_and_hms(2026, 12, 12, 1, 0, 0).unwrap(), now), "12/12 01:00");
-    }
 }

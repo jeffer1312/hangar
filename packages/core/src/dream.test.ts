@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamMonthText, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamProgress } from './dream';
 
@@ -102,12 +102,6 @@ it('classifica só os arquivos que mudaram, em ordem', () => {
     { file: 'a.md', kind: 'removed' }, { file: 'b.md', kind: 'changed' }, { file: 'd.md', kind: 'added' },
   ]);
   expect(dreamFileChanges({}, {})).toEqual([]);
-});
-
-it('mostra o gasto da chave contra o teto quando há teto', () => {
-  const month = { month: '2026-11', key_usd: 1.5, account_usd: 0.25 };
-  expect(dreamMonthText(month, 20)).toBe(m.dream_month_value({ key: '1.50/20.00', account: '0.25' }));
-  expect(dreamMonthText(month, null)).toBe(m.dream_month_value({ key: '1.50', account: '0.25' }));
 });
 
 it('valida horário e tetos antes de gravar', () => {

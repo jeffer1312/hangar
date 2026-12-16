@@ -103,7 +103,7 @@ pub(in crate::app::settings) struct ProjectProgress {
     pub(in crate::app::settings) notes: Option<NoteCounts>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub(in crate::app::settings) struct NoteCounts {
     pub(in crate::app::settings) new: usize,
     pub(in crate::app::settings) changed: usize,

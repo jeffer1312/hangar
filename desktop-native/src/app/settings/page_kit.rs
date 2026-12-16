@@ -1,6 +1,7 @@
 //! Peças das páginas de Configurações desenhadas pelo dono (Assistente e Memória): o topo com o brilho do destaque e a
 //! marca viva, os números que contam com o minigráfico de 7 barras, o cartão com ícone no cabeçalho, o interruptor que
-//! estica e acende, o "Salvo", segurar para apagar e o aviso no pé da janela. A página guarda o estado; aqui só o desenho.
+//! estica e acende, o "Salvo", segurar para apagar, o aviso no pé da janela e as datas curtas. A página guarda o estado;
+//! aqui o desenho e o tempo de cada um.
 use super::*;
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 
@@ -253,10 +254,30 @@ pub(in crate::app) fn stat_tile(label: String, value: impl IntoElement, sub: Str
 }
 
 /// Quanto tempo o aviso fica na tela, da entrada ao fim da saída.
-pub(in crate::app) fn toast_lasts() -> Duration { TOAST_FOR + motion::PAGE_TOAST.total() }
+fn toast_lasts() -> Duration { TOAST_FOR + motion::PAGE_TOAST.total() }
+
+/// O aviso no pé da janela da página: o texto e desde quando.
+#[derive(Default)]
+pub(in crate::app) struct Toast(Option<(String, Instant)>);
+
+impl Toast {
+    /// Mostra o aviso; ao fim do tempo a página desenha de novo para ele sumir.
+    pub(in crate::app) fn show<V: 'static>(&mut self, text: String, cx: &mut Context<V>) {
+        self.0 = Some((text, Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(toast_lasts()).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }).detach();
+    }
+
+    pub(in crate::app) fn render(&self, window: &mut Window, cx: &App) -> Option<AnyElement> {
+        let (text, at) = self.0.clone()?;
+        toast(text, at, window, cx)
+    }
+}
 
 /// O aviso no pé da janela: sobe, fica `TOAST_FOR` e some. Passado o tempo, nada.
-pub(in crate::app) fn toast(text: String, at: Instant, window: &mut Window, cx: &App) -> Option<AnyElement> {
+fn toast(text: String, at: Instant, window: &mut Window, cx: &App) -> Option<AnyElement> {
     let elapsed = at.elapsed();
     if elapsed >= toast_lasts() { return None; }
     motion::request_frame(window, cx);
@@ -270,9 +291,61 @@ pub(in crate::app) fn toast(text: String, at: Instant, window: &mut Window, cx: 
             .text_size(px(12.5)).text_color(theme::body_text()).opacity(t_in * (1. - t_out)).child(text))).with_priority(2).into_any_element())
 }
 
+/// Segurar para apagar: o que está segurado (`key`, com o que a página guarda junto), desde quando, a espera que conclui
+/// ao fim e a escuta do foco; e a faixa voltando quando a pessoa solta antes do fim: o que era, quando soltou e quanto
+/// tinha enchido.
+pub(in crate::app) struct HoldState<T> { held: Option<Held<T>>, released: Option<(String, Instant, f32)> }
+
+struct Held<T> { key: String, data: T, since: Instant, _timer: Task<()>, _blur: Subscription }
+
+impl<T> Default for HoldState<T> {
+    fn default() -> Self { Self { held: None, released: None } }
+}
+
+impl<T: 'static> HoldState<T> {
+    pub(in crate::app) fn holding(&self, key: &str) -> bool { self.held.as_ref().is_some_and(|h| h.key == key) }
+
+    /// Começa a segurar `key`: ao fim do tempo roda `finish` com ela; o foco saindo do botão roda `stop`, porque a tecla
+    /// solta lá fora não chegaria nele.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn start<V: 'static>(&mut self, key: String, data: T, focus: &FocusHandle, window: &mut Window, cx: &mut Context<V>,
+        finish: impl FnOnce(&mut V, &str, &mut Context<V>) + 'static, stop: impl Fn(&mut V, &mut Context<V>) + 'static) {
+        let held = key.clone();
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::PAGE_HOLD).await;
+            let _ = this.update(cx, |this, cx| finish(this, &held, cx));
+        });
+        let blur = cx.on_blur(focus, window, move |this, _, cx| stop(this, cx));
+        (self.held, self.released) = (Some(Held { key, data, since: Instant::now(), _timer: timer, _blur: blur }), None);
+        cx.notify();
+    }
+
+    /// Soltou antes do fim: a faixa volta de onde estava. `false` sem nada segurado.
+    pub(in crate::app) fn stop(&mut self) -> bool {
+        let Some(held) = self.held.take() else { return false };
+        let level = (held.since.elapsed().as_secs_f32() / motion::PAGE_HOLD.as_secs_f32()).min(1.);
+        self.released = Some((held.key, Instant::now(), level));
+        true
+    }
+
+    /// O tempo acabou com `key` ainda segurada: solta e devolve o que a página guardou junto.
+    pub(in crate::app) fn finish(&mut self, key: &str) -> Option<T> {
+        if !self.holding(key) { return None; }
+        self.held.take().map(|held| held.data)
+    }
+
+    pub(in crate::app) fn clear(&mut self) { (self.held, self.released) = (None, None); }
+
+    /// Quanto a faixa de `key` encheu.
+    pub(in crate::app) fn level(&self, key: &str, window: &mut Window, cx: &App) -> f32 {
+        hold_level(self.held.as_ref().filter(|h| h.key == key).map(|h| h.since),
+            self.released.as_ref().filter(|(k, _, _)| k == key).map(|(_, at, level)| (*at, *level)), window, cx)
+    }
+}
+
 /// Quanto a faixa vermelha do "Segure para apagar" encheu: segurando, pelo tempo; solta antes do fim, voltando de onde
 /// estava.
-pub(in crate::app) fn hold_level(holding: Option<Instant>, released: Option<(Instant, f32)>, window: &mut Window, cx: &App) -> f32 {
+fn hold_level(holding: Option<Instant>, released: Option<(Instant, f32)>, window: &mut Window, cx: &App) -> f32 {
     match (holding, released) {
         (Some(since), _) => { motion::request_frame(window, cx); (since.elapsed().as_secs_f32() / motion::PAGE_HOLD.as_secs_f32()).min(1.) }
         (_, Some(_)) if cx.reduce_motion() => 0.,
@@ -319,6 +392,52 @@ pub(in crate::app) fn hold_button<V: 'static>(id: SharedString, label: String, a
         .child(div().relative().child(label))
 }
 
+/// O instante de uma data RFC 3339 no fuso daqui.
+pub(in crate::app) fn parse_local(at: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&chrono::Local))
+}
+
+/// Como a data curta aparece: `Ago` do mais perto ao mais longe ("agora há pouco", "há 2 h", "ontem", "seg", "10/12" ou
+/// "10/12/25"); `Clock` igual, mas hoje é a hora ("01:02"); `Dated` sempre com a hora ("hoje 01:02", "ontem 23:10" ou
+/// "12/12 01:00").
+#[derive(Clone, Copy)]
+pub(in crate::app) enum Day { Ago, Clock, Dated }
+
+pub(in crate::app) fn day_label(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>, style: Day) -> String {
+    use chrono::{Datelike, Weekday};
+    let days = (now.date_naive() - at.date_naive()).num_days();
+    let hour = at.format("%H:%M").to_string();
+    match (style, days) {
+        (Day::Dated, 0) => return tr("memory_page_dream_today").replace("{hora}", &hour),
+        (Day::Dated, 1) => return tr("memory_page_dream_yesterday").replace("{hora}", &hour),
+        (Day::Dated, _) => return at.format("%d/%m %H:%M").to_string(),
+        (Day::Clock, 0) => return hour,
+        _ => {}
+    }
+    if (now - at).num_minutes() < 60 && days == 0 { return tr("memory_page_when_now"); }
+    if days == 0 { return tr("memory_page_when_hours").replace("{n}", &(now - at).num_hours().max(1).to_string()); }
+    if days == 1 { return tr("memory_page_when_yesterday"); }
+    if (2..7).contains(&days) {
+        return tr(match at.weekday() {
+            Weekday::Mon => "memory_page_when_mon", Weekday::Tue => "memory_page_when_tue", Weekday::Wed => "memory_page_when_wed",
+            Weekday::Thu => "memory_page_when_thu", Weekday::Fri => "memory_page_when_fri", Weekday::Sat => "memory_page_when_sat",
+            Weekday::Sun => "memory_page_when_sun",
+        });
+    }
+    if at.year() == now.year() { at.format("%d/%m").to_string() } else { at.format("%d/%m/%y").to_string() }
+}
+
+/// O texto sem as marcas (`**`, crases) e os trechos que elas cercavam, para destacar no meio da frase.
+pub(in crate::app) fn marked(text: &str, mark: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let (mut plain, mut ranges) = (String::new(), Vec::new());
+    for (n, part) in text.split(mark).enumerate() {
+        let start = plain.len();
+        plain.push_str(part);
+        if n % 2 == 1 && !part.is_empty() { ranges.push(start..plain.len()); }
+    }
+    (plain, ranges)
+}
+
 /// Colunas de uma grade de cartões pela largura da janela, como o desenho: 3, 2 abaixo de 1280 px e 1 abaixo de 900 px.
 pub(in crate::app) fn grid_columns(window: f32) -> u16 {
     if window <= 900. { 1 } else if window <= 1280. { 2 } else { 3 }
@@ -326,7 +445,8 @@ pub(in crate::app) fn grid_columns(window: f32) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{grid_columns, thousands};
+    use super::{Day, day_label, grid_columns, marked, thousands};
+    use chrono::{Local, TimeZone};
 
     #[test]
     fn thousands_are_grouped_by_three() {
@@ -337,5 +457,38 @@ mod tests {
     #[test]
     fn the_grid_follows_the_mock_breakpoints() {
         assert_eq!([grid_columns(1600.), grid_columns(1280.), grid_columns(1100.), grid_columns(900.), grid_columns(700.)], [3, 2, 2, 1, 1]);
+    }
+
+    #[test]
+    fn the_short_date_goes_from_now_to_the_year() {
+        crate::i18n::english_in_this_thread(false);
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 15, 0, 0).unwrap();
+        let at = |days: i64, hours: i64| now - chrono::Duration::days(days) - chrono::Duration::hours(hours);
+        assert_eq!(day_label(at(0, 0), now, Day::Ago), "agora há pouco");
+        assert_eq!(day_label(at(0, 2), now, Day::Ago), "há 2 h");
+        assert_eq!(day_label(at(1, 0), now, Day::Ago), "ontem");
+        assert_eq!(day_label(at(2, 0), now, Day::Ago), "seg");
+        assert_eq!(day_label(at(10, 0), now, Day::Ago), "06/12");
+        assert_eq!(day_label(at(400, 0), now, Day::Ago), "11/11/25");
+        assert_eq!(day_label(at(0, 2), now, Day::Clock), "13:00");
+        assert_eq!(day_label(at(1, 0), now, Day::Clock), "ontem");
+    }
+
+    #[test]
+    fn the_last_dream_says_today_yesterday_or_the_date() {
+        crate::i18n::english_in_this_thread(false);
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap();
+        assert_eq!(day_label(Local.with_ymd_and_hms(2026, 12, 16, 1, 2, 0).unwrap(), now, Day::Dated), "hoje 01:02");
+        assert_eq!(day_label(Local.with_ymd_and_hms(2026, 12, 15, 23, 10, 0).unwrap(), now, Day::Dated), "ontem 23:10");
+        assert_eq!(day_label(Local.with_ymd_and_hms(2026, 12, 12, 1, 0, 0).unwrap(), now, Day::Dated), "12/12 01:00");
+    }
+
+    #[test]
+    fn the_marks_turn_into_ranges() {
+        let (plain, ranges) = marked("Um agente pode **preparar** um rascunho; só você **publica**.", "**");
+        assert_eq!(&plain[ranges[0].clone()], "preparar");
+        assert_eq!(&plain[ranges[1].clone()], "publica");
+        assert_eq!(marked("sem marca", "**").1.len(), 0);
+        assert_eq!(marked("a `b` c", "`").0, "a b c");
     }
 }

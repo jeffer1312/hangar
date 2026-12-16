@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   errorText, getDreamRuns, memoryActivity, memoryPlaces, memorySettings, memoryStats, type DreamRunSummary, type MemoryActivity,
@@ -35,30 +35,40 @@ export function useMemoryPage(server: Server | null) {
   // Os blocos de dados têm contagem própria: gravar um ajuste não descarta a leitura deles em curso.
   const dataSeq = useRef(0);
 
-  const loadData = useCallback((target: Server) => {
+  /** `enabled`: as leituras saem já, mas o resultado só entra quando o ajuste confirma a memória ligada. */
+  const loadData = useCallback((target: Server, enabled: Promise<boolean> = Promise.resolve(true)) => {
     const id = ++dataSeq.current;
     const live = () => id === dataSeq.current;
-    const read = <T,>(run: () => Promise<T>, set: (l: Load<T>) => void) => {
-      set({ kind: 'loading' });
-      run().then((data) => { if (live()) set({ kind: 'ok', data }); }, (e: unknown) => { if (live()) set({ kind: 'error', text: failure(e) }); });
+    const read = <T,>(run: () => Promise<T>, set: Dispatch<SetStateAction<Load<T>>>) => {
+      const result = run().then((data): Load<T> => ({ kind: 'ok', data }), (e: unknown): Load<T> => ({ kind: 'error', text: failure(e) }));
+      void enabled.then(async (on) => {
+        if (!on || !live()) return;
+        // A releitura mantém o que já aparece; só o bloco sem dados mostra "carregando".
+        set((prev) => (prev.kind === 'ok' ? prev : { kind: 'loading' }));
+        const next = await result;
+        if (live()) set(next);
+      });
     };
     read(() => memoryPlaces(target), setPlaces);
     read(() => memoryStats(target), setStats);
     read(() => memoryActivity(target), setActivity);
   }, []);
 
-  const apply = useCallback((target: Server, next: MemoryConfig) => {
+  const apply = useCallback((target: Server, next: MemoryConfig, reload = true) => {
     setConfig({ kind: 'ok', data: next });
-    if (next.enabled) loadData(target);
-    else { ++dataSeq.current; setPlaces({ kind: 'off' }); setStats({ kind: 'off' }); setActivity({ kind: 'off' }); }
+    if (!next.enabled) { ++dataSeq.current; setPlaces({ kind: 'off' }); setStats({ kind: 'off' }); setActivity({ kind: 'off' }); }
+    else if (reload) loadData(target);
   }, [loadData]);
 
   const load = useCallback(async () => {
     if (!server) return;
     const id = ++seq.current;
+    const settings = memorySettings(server);
+    // Os dados não esperam o ajuste chegar para sair.
+    loadData(server, settings.then((c) => c.enabled, () => false));
     try {
-      const next = await memorySettings(server);
-      if (id === seq.current) apply(server, next);
+      const next = await settings;
+      if (id === seq.current) apply(server, next, false);
     } catch (e) {
       if (id === seq.current) setConfig({ kind: 'error', text: failure(e) });
     }

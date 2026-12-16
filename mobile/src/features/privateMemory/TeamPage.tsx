@@ -4,7 +4,7 @@ import { Stack, useRouter } from 'expo-router';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  errorText, memoryPlaces, memoryTeamOwner, type MemoryProject, type TeamDecision, type TeamDraft, type TeamDraftEntry, type TeamPublished,
+  draftReady, errorText, memoryPlaces, memoryTeamOwner, teamFailure, type MemoryProject, type TeamDecision, type TeamDraft, type TeamDraftEntry, type TeamPublished,
   type TeamRegistry, type TeamRequest,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -15,7 +15,7 @@ import { Collapse, usePalette } from '../assistant/AssistantPageParts';
 import { Pagina } from '../config/Pagina';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { Foot, Group, HoldBar, LinkRow, Pill, Row, Section, StateRow, Tag } from './pageParts';
-import { draftReady, draftSource, noteWhen, teamFailure } from './notesModel';
+import { draftSource, noteWhen } from './notesModel';
 import { useMemoryServer } from './useMemoryPage';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: T };

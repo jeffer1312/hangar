@@ -1,12 +1,12 @@
 import { Children, isValidElement, useEffect, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, interpolateColor, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming,
+  cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming,
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { EASE_OUT, Tap, usePalette } from '../assistant/AssistantPageParts';
+import { EASE_OUT, HoldButton, Tap, Toggle, usePalette } from '../assistant/AssistantPageParts';
 import { withAlpha } from '../config/colors';
 import type { TagToneName } from './memoryPageModel';
 
@@ -44,9 +44,6 @@ export function SectionCount({ text }: { text: string }) {
   return <Text style={[styles.shText, { color: p.ter }]}>{text}</Text>;
 }
 
-/** Linha que desenha a própria divisória (seletor de chave do app): o grupo não põe outra antes dela. */
-export function OwnDivider({ children }: { children: ReactNode }) { return <>{children}</>; }
-
 /** Grupo de linhas num fundo só, com a divisória recuada até o texto entre elas. */
 export function Group({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const p = usePalette();
@@ -55,7 +52,7 @@ export function Group({ children, style }: { children: ReactNode; style?: StyleP
     <View style={[styles.grp, { backgroundColor: p.s1 }, style]}>
       {items.map((child, i) => (
         <View key={child.key ?? i}>
-          {i > 0 && child.type !== OwnDivider ? <View style={[styles.divider, { backgroundColor: p.line }]} /> : null}
+          {i > 0 ? <View style={[styles.divider, { backgroundColor: p.line }]} /> : null}
           {child}
         </View>
       ))}
@@ -204,37 +201,10 @@ export function Tag({ text, tone = 'plain' }: { text: string; tone?: TagTone }) 
   return <View style={[styles.tag, { backgroundColor: bg }]}><Text style={[styles.tagText, { color: hue }]}>{text}</Text></View>;
 }
 
-/**
- * "Segure para esquecer": a faixa enche em 1,2 s e só então age; soltar antes desfaz. Leitor de tela: a ação de
- * acessibilidade chama `onConfirm`, que pergunta antes, porque segurar não é gesto de quem usa o leitor.
- */
-export function HoldBar({ label, onDone, onConfirm, disabled }: { label: string; onDone: () => void; onConfirm: () => void; disabled?: boolean }) {
-  const p = usePalette();
-  const reduced = useReducedMotion();
-  const fill = useSharedValue(0);
-  const press = useSharedValue(0);
-  const fillStyle = useAnimatedStyle(() => (reduced ? { width: '100%', opacity: fill.value } : { width: `${fill.value * 100}%`, opacity: 1 }));
-  const box = useAnimatedStyle(() => ({ transform: [{ scale: 1 - 0.03 * press.value }] }));
-  const release = () => {
-    fill.value = withTiming(0, { duration: 200, easing: EASE_OUT });
-    press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT });
-  };
-  return (
-    <Pressable disabled={disabled} delayLongPress={HOLD} accessibilityRole="button" accessibilityLabel={label}
-      accessibilityActions={[{ name: 'activate', label }]} onAccessibilityAction={(e) => { if (e.nativeEvent.actionName === 'activate') onConfirm(); }}
-      onPressIn={() => {
-        fill.value = withTiming(1, { duration: HOLD, easing: Easing.linear });
-        press.value = withTiming(1, { duration: reduced ? 0 : 150, easing: EASE_OUT });
-      }}
-      onPressOut={release} onLongPress={() => { release(); haptic.success(); onDone(); }}>
-      <Animated.View style={[styles.hold, { backgroundColor: p.s1 }, disabled && styles.disabled, box]}>
-        <Animated.View style={[styles.holdFill, { backgroundColor: withAlpha(p.danger, 0.25) }, fillStyle]} />
-        <Text style={[styles.holdText, { color: p.danger }]}>{label}</Text>
-      </Animated.View>
-    </Pressable>
-  );
+/** "Segure para esquecer": a faixa larga; o leitor de tela chama `onConfirm`, que pergunta antes. */
+export function HoldBar(props: { label: string; onDone: () => void; onConfirm: () => void; disabled?: boolean }) {
+  return <HoldButton {...props} wide />;
 }
-const HOLD = 1200;
 
 /** Frase pequena embaixo do grupo. */
 export function Foot({ children }: { children: ReactNode }) {
@@ -290,34 +260,10 @@ export function Grid2({ children }: { children: ReactNode }) {
   );
 }
 
-/** O interruptor do mock (51×31): o polegar estica ao apertar e o trilho acende no destaque. */
-export function Switch({ value, onChange, label, disabled }: { value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
-  const p = usePalette();
-  const reduced = useReducedMotion();
-  const on = useSharedValue(value ? 1 : 0);
-  const press = useSharedValue(0);
-  useEffect(() => { on.value = withTiming(value ? 1 : 0, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [value, reduced, on]);
-  const off = p.line2;
-  const lit = p.acc;
-  const track = useAnimatedStyle(() => ({ backgroundColor: interpolateColor(on.value, [0, 1], [off, lit]) }));
-  const thumb = useAnimatedStyle(() => ({
-    width: THUMB + STRETCH * press.value,
-    transform: [{ translateX: on.value * (TRAVEL - STRETCH * press.value) }],
-  }));
-  return (
-    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled: !!disabled }} disabled={disabled}
-      hitSlop={8} onPress={() => { haptic.selection(); onChange(!value); }}
-      onPressIn={() => { if (!reduced) press.value = withTiming(1, { duration: 160, easing: EASE_OUT }); }}
-      onPressOut={() => { press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT }); }}>
-      <Animated.View style={[styles.tog, disabled && styles.disabled, track]}>
-        <Animated.View style={[styles.thumb, thumb]} />
-      </Animated.View>
-    </Pressable>
-  );
+/** O interruptor do mock (51×31) da página. */
+export function Switch(props: { value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
+  return <Toggle {...props} large />;
 }
-const THUMB = 27;
-const STRETCH = 6;
-const TRAVEL = 20;
 
 /** As sete barrinhas da semana (22 pt); a de hoje no destaque claro. */
 export function WeekBars({ days }: { days: readonly number[] }) {
@@ -386,9 +332,6 @@ const styles = StyleSheet.create((theme) => ({
   chipText: { fontSize: theme.base.text.xs },
   tag: { paddingHorizontal: theme.base.space[1.5], paddingVertical: 2, borderRadius: theme.base.radius.full, alignSelf: 'flex-start' },
   tagText: { fontSize: theme.base.text.xxxs },
-  hold: { overflow: 'hidden', borderRadius: theme.base.radius.md, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-  holdFill: { position: 'absolute', top: 0, bottom: 0, left: 0 },
-  holdText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   pill: { minHeight: 44, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
   pillText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   tile: { borderRadius: theme.base.radius.md, borderWidth: 1, padding: theme.base.space[3], minHeight: 44 },
@@ -399,9 +342,6 @@ const styles = StyleSheet.create((theme) => ({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   cell: { flexBasis: '45%', flexGrow: 1 },
   fill: { flexGrow: 1 },
-  tog: { width: 51, height: 31, borderRadius: theme.base.radius.full },
-  thumb: { position: 'absolute', top: 2, left: 2, height: 27, borderRadius: theme.base.radius.full, backgroundColor: '#ffffff',
-    shadowColor: '#000000', shadowOpacity: 0.3, shadowRadius: 2, shadowOffset: { width: 0, height: 2 } },
   spark: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 22, marginTop: theme.base.space[1.5] },
   sparkBar: { width: 6, borderRadius: 2 },
   mark: { width: 48, height: 48, borderRadius: theme.base.radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center',

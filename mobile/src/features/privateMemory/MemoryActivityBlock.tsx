@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { DreamRunSummary, MemoryActivity } from '@hangar/core';
+import { memoryActivityLine, type MemoryActivity } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { Foot, Group, Section, SectionLink, StateRow } from './pageParts';
-import { activityLine, activityTime } from './memoryPageModel';
+import { activityTime } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
 /** Quantas linhas aparecem antes do "Ver tudo", como no mock. */
 const FIRST = 3;
 
 /** "Atividade recente": sonhos, o que os agentes consultaram e guardaram e o que você ensinou. */
-export function MemoryActivityBlock({ activity, runs, onRetry }: { activity: Load<MemoryActivity>; runs: DreamRunSummary[] | null; onRetry: () => void }) {
+export function MemoryActivityBlock({ activity, onRetry }: { activity: Load<MemoryActivity>; onRetry: () => void }) {
   const p = usePalette();
   const [all, setAll] = useState(false);
   const title = m.mobile_memory_activity();
@@ -28,7 +28,7 @@ export function MemoryActivityBlock({ activity, runs, onRetry }: { activity: Loa
       ? <SectionLink label={all ? m.mobile_memory_activity_less() : m.mobile_memory_activity_all()} onPress={() => setAll((v) => !v)} /> : null}>
       {!items.length ? <StateRow text={m.mobile_memory_activity_empty()} /> : <Group>
         {shown.map((item, i) => {
-          const line = activityLine(item, runs ?? []);
+          const line = memoryActivityLine(item);
           return (
             <View key={`${item.at}:${i}`} style={styles.row} accessible>
               <Text style={[styles.tm, { color: p.ter }]}>{activityTime(item.at)}</Text>

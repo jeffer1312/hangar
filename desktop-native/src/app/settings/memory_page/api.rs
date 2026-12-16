@@ -1,9 +1,8 @@
 //! As respostas das rotas da página Memória (`/api/memory/places`, `place`, `stats`, `activity` e `/api/dream/runs`), como o
 //! servidor manda, e as de `/api/memory/team` que o explorador usa. O nativo não usa o `packages/core`: estes tipos são a
-//! cópia em Rust do contrato.
-// Os campos ficam como o servidor manda, mesmo os que a tela ainda não mostra.
-#![allow(dead_code)]
-
+//! cópia em Rust do contrato, só com os campos que a tela lê.
+use super::super::memory_dream::NoteCounts;
+use super::super::private_memory::team::Draft;
 use serde::Deserialize;
 
 /// `GET /api/memory/places`: as camadas, a equipe e os projetos, do movimento mais novo para o mais velho.
@@ -57,8 +56,6 @@ pub(super) struct Project {
     /// Pasta dos .md na máquina do servidor.
     pub dir: String,
     pub count: u64,
-    pub paused: bool,
-    pub last_at: Option<String>,
 }
 
 /// Uma nota como a página mostra.
@@ -74,18 +71,12 @@ pub(super) struct Note {
     pub updated_at: String,
     #[serde(default)]
     pub evidence: Option<String>,
-    #[serde(default)]
-    pub links: Vec<String>,
-    #[serde(default)]
-    pub backlinks: Vec<String>,
 }
 
-/// O uso de uma nota pelos agentes: `reads` = leitura e acerto da consulta automática; `shown` = posta no começo da
-/// conversa. `last_at` em segundos Unix.
+/// O uso de uma nota pelos agentes: `reads` = leitura e acerto da consulta automática. `last_at` em segundos Unix.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct Uses {
     pub reads: u64,
-    pub shown: u64,
     pub last_at: Option<i64>,
     pub last_provider: Option<String>,
 }
@@ -105,7 +96,6 @@ pub(super) struct PlaceList {
     pub total: u64,
     #[serde(default)]
     pub next_offset: Option<u64>,
-    pub search_mode: String,
     #[serde(default)]
     pub paused: Option<bool>,
     /// Com texto, a busca para num teto: `total` é um mínimo.
@@ -139,8 +129,6 @@ pub(super) struct TeamBinding {
     pub name: String,
     pub org: String,
     pub project: String,
-    #[serde(default)]
-    pub hosted: bool,
 }
 
 /// `POST /api/memory/team` com `drafts`: o rascunho de cada projeto. `draft` volta inteiro na publicação.
@@ -154,7 +142,7 @@ pub(super) struct TeamDraftItem {
     pub label: String,
     #[serde(default)]
     pub binding: Option<TeamBinding>,
-    pub draft: serde_json::Value,
+    pub draft: Draft,
     /// O agente que preparou; `None`, o próprio dono.
     #[serde(default)]
     pub source: Option<String>,
@@ -167,7 +155,6 @@ pub(super) struct TeamPublished { pub items: Vec<TeamPublishedItem> }
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct TeamPublishedItem {
     pub project: String,
-    pub label: String,
     pub org_name: String,
     pub name: String,
     #[serde(default)]
@@ -228,15 +215,17 @@ pub(super) struct UseStats { pub search: u64, pub read: u64, pub empty: u64, pub
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct DreamStats { pub runs: u64, pub notes_changed: u64, pub daily: Vec<u64> }
 
-/// `cap_known: false`: a máquina que sonha é de versão anterior e o teto é desconhecido, não ausente.
+/// `cap_known: false`: a máquina que sonha é de versão anterior e o teto é desconhecido, não ausente. `daily` = o gasto
+/// de cada dia, do mais velho a hoje.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct MonthStats {
     pub key_usd: f64,
-    pub account_usd: f64,
     #[serde(default)]
     pub cap_known: bool,
     #[serde(default)]
     pub cap_usd: Option<f64>,
+    #[serde(default)]
+    pub daily: Vec<f64>,
 }
 
 /// `GET /api/memory/activity`.
@@ -248,7 +237,8 @@ pub(super) struct Activity {
 }
 
 /// `kind`: `dream`, `agent_read`, `agent_search`, `agent_save`, `agent_forget`, `agent_recall`, `owner_taught`,
-/// `owner_imported` ou `owner_forgot`. `at` em segundos Unix.
+/// `owner_imported` ou `owner_forgot`. `at` em segundos Unix. A rodada do Sonho traz os projetos e as notas dela; servidor
+/// de antes, não.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct ActivityItem {
     pub at: i64,
@@ -263,28 +253,23 @@ pub(super) struct ActivityItem {
     pub hits: Option<u64>,
     #[serde(default)]
     pub run_id: Option<String>,
+    #[serde(default)]
+    pub projects: Option<u64>,
+    #[serde(default)]
+    pub notes: Option<NoteCounts>,
 }
 
 /// `GET /api/dream/runs?since=<unix>`, da máquina que sonha, a mais nova primeiro.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Runs {
-    pub runs: Vec<Run>,
-    #[serde(default)]
-    pub month_cap_usd: Option<f64>,
-}
+pub(super) struct Runs { pub runs: Vec<Run> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Run {
-    pub run_id: String,
     /// Segundos Unix.
     pub at: i64,
     pub projects: u64,
     pub cost_usd: f64,
-    pub notes: RunNotes,
 }
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-pub(super) struct RunNotes { pub new: u64, pub changed: u64, pub removed: u64 }
 
 #[cfg(test)]
 mod tests {
@@ -314,24 +299,27 @@ mod tests {
         let stats: Stats = serde_json::from_value(json!({
             "notes": {"total": 414, "new_week": 23, "daily": [1, 2, 3, 4, 5, 6, 2]},
             "uses": {"search": 52, "read": 34, "empty": 9, "daily": [1, 2, 3, 4, 5, 6, 7]},
-            "dreams": null, "month": {"key_usd": 3.4, "account_usd": 0.0, "cap_known": true, "cap_usd": 20.0},
+            "dreams": null, "month": {"key_usd": 3.4, "account_usd": 0.0, "cap_known": true, "cap_usd": 20.0, "daily": [0, 0, 0, 0, 0, 1.2, 2.2]},
         })).unwrap();
         assert!(stats.dreams.is_none());
-        assert_eq!(stats.month.and_then(|m| m.cap_usd), Some(20.0));
+        assert_eq!(stats.month.as_ref().and_then(|m| m.cap_usd), Some(20.0));
+        assert_eq!(stats.month.map(|m| m.daily.len()), Some(7));
 
-        let activity: Activity = serde_json::from_value(json!({"items": [{"at": 1, "kind": "dream", "run_id": "r"},
+        let activity: Activity = serde_json::from_value(json!({"items": [{"at": 1, "kind": "dream", "run_id": "r", "projects": 3, "cost_usd": 0.42,
+            "notes": {"new": 3, "changed": 5, "removed": 0}},
             {"at": 2, "kind": "agent_search", "provider": "codex", "title": "token", "hits": 2}], "dream_unavailable": true})).unwrap();
         assert_eq!((activity.items[1].hits, activity.dream_unavailable), (Some(2), true));
+        assert_eq!((activity.items[0].projects, activity.items[0].notes.map(|n| n.changed)), (Some(3), Some(5)));
 
         let runs: Runs = serde_json::from_value(json!({"runs": [{"run_id": "r", "at": 1797000000, "projects": 3, "cost_usd": 0.42,
             "notes": {"new": 3, "changed": 5, "removed": 0}}], "month": {"month": "2026-12", "key_usd": 3.4, "account_usd": 0.0}, "month_cap_usd": null})).unwrap();
-        assert_eq!(runs.runs[0].notes.changed, 5);
+        assert_eq!(runs.runs[0].projects, 3);
 
         let drafts: TeamDrafts = serde_json::from_value(json!({"drafts": [{"project": "p1", "label": "hangar",
             "binding": {"name": "Web", "org": "pmedico", "project": "c1", "hosted": true, "card": "x"},
             "draft": {"id": null, "expected_revision": 0, "title": "t", "body": "b", "rationale": "", "applies_to": ""}, "source": null}],
             "unreadable": []})).unwrap();
-        assert_eq!((drafts.drafts[0].binding.as_ref().map(|b| b.project.as_str()), drafts.drafts[0].draft["title"].as_str()), (Some("c1"), Some("t")));
+        assert_eq!((drafts.drafts[0].binding.as_ref().map(|b| b.project.as_str()), drafts.drafts[0].draft.content.title.as_str()), (Some("c1"), "t"));
 
         let published: TeamPublished = serde_json::from_value(json!({"items": [{"project": "p1", "label": "hangar", "org": "pmedico",
             "org_name": "PMédico", "name": "Web", "online": true, "next_before": null, "decisions": [{"id": "d", "revision": 1, "author": "a",

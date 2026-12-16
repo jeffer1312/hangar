@@ -2,23 +2,7 @@
 //! dias. Carregando, os números ficam em "—"; com erro, o aviso e o "Tentar de novo" ficam embaixo deles.
 use super::*;
 use super::super::page_kit::{Look, count_progress, grid_columns, money, press, spark, stat_tile};
-use chrono::{Local, TimeZone};
-
-/// "1 busca" ou "N buscas", pelas chaves do singular e do plural.
-fn counted(n: u64, one: &str, many: &str) -> String {
-    if n == 1 { tr(one) } else { tr(many).replace("{n}", &n.to_string()) }
-}
-
-/// O gasto de cada um dos últimos 7 dias (do mais velho a hoje, no fuso daqui) pelas rodadas da máquina que sonha.
-fn daily_cost(runs: &[api::Run], today: chrono::NaiveDate) -> Vec<f64> {
-    let mut days = vec![0.; 7];
-    for run in runs {
-        let Some(day) = Local.timestamp_opt(run.at, 0).single().map(|at| at.date_naive()) else { continue };
-        let back = (today - day).num_days();
-        if (0..7).contains(&back) { days[6 - back as usize] += run.cost_usd; }
-    }
-    days
-}
+use super::notes::counted;
 
 impl Hangar {
     pub(super) fn render_memory_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -30,8 +14,6 @@ impl Hangar {
         let dash = || "—".to_owned();
         let series = |daily: &[u64]| daily.iter().map(|n| *n as f64).collect::<Vec<f64>>();
         let week = vec![0.; 7];
-        let today = Local::now().date_naive();
-        let costs = page.runs.ok().map(|runs| daily_cost(&runs.runs, today)).unwrap_or_else(|| week.clone());
         let dreamer_off = tr("memory_page_stat_dreamer_off");
         let tiles: [(String, String, String, Vec<f64>); 4] = match &stats {
             None => [
@@ -57,7 +39,9 @@ impl Hangar {
                             (true, None) => tr("memory_page_stat_no_cap"),
                             (false, _) => String::new(),
                         };
-                        (format!("US$ {}", money(m.key_usd * count)), sub, costs)
+                        // Servidor de antes não manda o gasto por dia: as barras ficam rentes ao chão.
+                        let daily = if m.daily.is_empty() { week.clone() } else { m.daily.clone() };
+                        (format!("US$ {}", money(m.key_usd * count)), sub, daily)
                     }
                     None => (dash(), dreamer_off, week.clone()),
                 };
@@ -82,26 +66,5 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().child(settings_alert_banner(theme::Alert::Warning, tr("memory_page_stats_failed").replace("{erro}", &error))))
                 .child(press("memory-page-stats-retry", Look::Plain).disabled(loading).child(tr("retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_memory_stats(cx))))))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{api::{Run, RunNotes}, daily_cost};
-    use chrono::{Local, TimeZone};
-
-    fn run(at: i64, cost_usd: f64) -> Run {
-        Run { run_id: String::new(), at, projects: 1, cost_usd, notes: RunNotes { new: 0, changed: 0, removed: 0 } }
-    }
-
-    #[test]
-    fn the_month_spark_sums_the_cost_of_each_local_day() {
-        let today = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
-        let at = |days: i64| (today - chrono::Duration::days(days)).timestamp();
-        let costs = daily_cost(&[run(at(0), 0.1), run(at(0), 0.2), run(at(6), 0.5), run(at(7), 9.)], today.date_naive());
-        assert_eq!(costs.len(), 7);
-        assert!((costs[6] - 0.3).abs() < 1e-9);
-        assert!((costs[0] - 0.5).abs() < 1e-9);
-        assert_eq!(costs[1..6].iter().sum::<f64>(), 0.);
     }
 }

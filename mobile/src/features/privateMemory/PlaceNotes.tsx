@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  errorText, intlLocale, memoryCorrection, memoryPlace, type MemoryListSort, type MemoryPlaceId, type MemoryPlaceNote,
+  errorText, intlLocale, memoryCorrection, memoryPlace, tildePath, type MemoryListSort, type MemoryPlaceId, type MemoryPlaceNote,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
@@ -13,7 +13,6 @@ import { Pagina } from '../config/Pagina';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { InputSheet, useSheet } from './MemorySheets';
 import { Chips, Group, Row, Seg, StateRow, Switch, Tag } from './pageParts';
-import { tildePath } from './memoryPageModel';
 import {
   KIND_FILTERS, SORTS, kindFilterLabel, kindTag, moreText, noteWhen, placeLead, sortLabel, taughtTitle, usesShort, type KindFilter,
 } from './notesModel';
@@ -62,12 +61,15 @@ export function PlaceNotes({ place, name, dir, team }: PlaceParams) {
     }
   }, [api, sort, kind, query]);
   useEffect(() => { void load(); }, [load]);
-  // A volta da nota aberta relê calado: ela pode ter sido corrigida, fixada ou esquecida.
+  // A volta da nota aberta relê calado: ela pode ter sido corrigida, fixada ou esquecida. Pela ref, a troca de filtro
+  // não dispara o foco de novo, e a lista sai num pedido só.
+  const loadRef = useRef(load);
+  loadRef.current = load;
   const focused = useRef(false);
   useFocusEffect(useCallback(() => {
-    if (focused.current) void load(true);
+    if (focused.current) void loadRef.current(true);
     focused.current = true;
-  }, [load]));
+  }, []));
 
   const loadMore = async () => {
     if (!api || list.kind !== 'ok' || list.next === undefined || more) return;

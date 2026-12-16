@@ -1,7 +1,7 @@
 //! "O que ela guardou": de onde ver à esquerda (as camadas, a empresa e os projetos), as notas do lugar no meio e a nota
 //! aberta à direita. Tudo pelas rotas do dono, sem sessão: `/api/memory/places`, `/api/memory/place` e `/api/memory/team`.
 use super::*;
-use super::super::page_kit::grid_columns;
+use super::super::page_kit::{HoldState, grid_columns};
 use super::api::{ListedNote, Note, PlaceList, PlaceRead, Places};
 use super::team::TeamView;
 use serde_json::{Value, json};
@@ -80,9 +80,6 @@ pub(super) struct Inputs {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Busy { Teach, Save, Pin, History, Share, Pause, Forget, Publish, Discard }
 
-/// Segurar para apagar: o que, desde quando, a espera que apaga ao fim e a escuta do foco.
-pub(super) struct Hold { pub(super) key: String, pub(super) since: Instant, _timer: Task<()>, _blur: Subscription }
-
 #[derive(Default)]
 pub(super) struct Explorer {
     pub(super) places: Remote<Places>,
@@ -105,8 +102,8 @@ pub(super) struct Explorer {
     pub(super) failure: Option<String>,
     /// O que deu errado ao ensinar: fica embaixo da caixa "Ensinar algo".
     pub(super) teach_failure: Option<String>,
-    pub(super) hold: Option<Hold>,
-    pub(super) released: Option<(String, Instant, f32)>,
+    /// Segurar para esquecer, descartar ou retirar.
+    pub(super) hold: HoldState<()>,
     /// A linha que sai depois de esquecida e a que acabou de entrar.
     pub(super) leaving: Option<(String, Instant)>,
     pub(super) fresh: Option<(String, Instant)>,
@@ -288,7 +285,8 @@ impl Hangar {
         ex.list = Listing { seq: ex.list.seq + 1, ..Default::default() };
         ex.selected = None;
         ex.read.reset();
-        (ex.editor, ex.history, ex.busy, ex.failure, ex.hold, ex.released) = (None, None, None, None, None, None);
+        (ex.editor, ex.history, ex.busy, ex.failure) = (None, None, None, None);
+        ex.hold.clear();
         (ex.ask_replace, ex.teach_failure) = (false, None);
         ex.team.reset();
         self.load_memory_list(false, cx);
@@ -358,7 +356,8 @@ impl Hangar {
     pub(super) fn load_memory_note(&mut self, id: String, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         ex.selected = Some(id.clone());
-        (ex.editor, ex.history, ex.failure, ex.hold, ex.released) = (None, None, None, None, None);
+        (ex.editor, ex.history, ex.failure) = (None, None, None);
+        ex.hold.clear();
         ex.ask_replace = false;
         if ex.busy.is_some_and(|b| b != Busy::Teach && b != Busy::Pause) { ex.busy = None; }
         let seq = ex.read.start();
@@ -471,31 +470,16 @@ impl Hangar {
     pub(super) fn memory_start_hold(&mut self, key: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         // A tecla segurada se repete: a espera que já corre segue.
-        if ex.hold.as_ref().is_some_and(|h| h.key == key) || ex.busy.is_some() { return; }
-        let held = key.clone();
-        let timer = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::PAGE_HOLD).await;
-            let _ = this.update(cx, |this, cx| this.memory_finish_hold(&held, cx));
-        });
-        // O foco saiu do botão: a tecla solta lá fora não chegaria nele, então desiste já.
-        let blur = cx.on_blur(focus, window, |this, _, cx| this.memory_stop_hold(cx));
-        let ex = &mut self.settings_ui.memory_page.explorer;
-        (ex.hold, ex.released) = (Some(Hold { key, since: Instant::now(), _timer: timer, _blur: blur }), None);
-        cx.notify();
+        if ex.hold.holding(&key) || ex.busy.is_some() { return; }
+        ex.hold.start(key, (), focus, window, cx, |this, key, cx| this.memory_finish_hold(key, cx), |this, cx| this.memory_stop_hold(cx));
     }
 
     pub(super) fn memory_stop_hold(&mut self, cx: &mut Context<Self>) {
-        let ex = &mut self.settings_ui.memory_page.explorer;
-        let Some(hold) = ex.hold.take() else { return };
-        let level = (hold.since.elapsed().as_secs_f32() / motion::PAGE_HOLD.as_secs_f32()).min(1.);
-        ex.released = Some((hold.key, Instant::now(), level));
-        cx.notify();
+        if self.settings_ui.memory_page.explorer.hold.stop() { cx.notify(); }
     }
 
     fn memory_finish_hold(&mut self, key: &str, cx: &mut Context<Self>) {
-        let ex = &mut self.settings_ui.memory_page.explorer;
-        if ex.hold.as_ref().is_none_or(|h| h.key != key) { return; }
-        ex.hold = None;
+        if self.settings_ui.memory_page.explorer.hold.finish(key).is_none() { return; }
         cx.notify();
         // Fora da página, a nota segurada já não está à vista: não apaga.
         if self.settings != Some(Page::Memory) { return; }

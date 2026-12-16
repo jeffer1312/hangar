@@ -2,12 +2,12 @@
 //! mostra antes quem vai ver; descartar e retirar são de segurar. "Editar", "Revisar" e "Quem vê" abrem o painel da equipe
 //! que já existia, agora pelo id do projeto.
 use super::*;
-use super::super::page_kit::{Look, hold_button, hold_level, s2, svg_icon};
-use super::super::private_memory::notes::team::{PageOpen, Panel as TeamPanel};
+use super::super::page_kit::{Day, Look, day_label, hold_button, parse_local, s2, svg_icon};
+use super::super::private_memory::team::{PageOpen, Panel as TeamPanel};
 use super::api::{TeamDraftItem, TeamDrafts, TeamPublished, TeamStatus};
-use super::detail::{confirm_box, entering, provider_name, small, what_can, when_short};
+use super::detail::{confirm_box, entering, provider_name, small, what_can};
 use super::explorer::{Busy, PlaceKey};
-use super::notes::{Row, kind_chip, note_row, parse_when, ring, tag};
+use super::notes::{Row, kind_chip, note_row, ring, tag};
 use super::places::ICON_TEAM;
 use serde_json::{Value, json};
 
@@ -159,8 +159,7 @@ impl Hangar {
         let query = ex.query.clone();
         let mut rows = Vec::new();
         for (n, item) in drafts.drafts.iter().enumerate() {
-            let title = item.draft["title"].as_str().unwrap_or_default().to_owned();
-            let body = item.draft["body"].as_str().unwrap_or_default().to_owned();
+            let (title, body) = (item.draft.content.title.clone(), item.draft.content.body.clone());
             if !kind_ok || !matches_query(&query, &title, &body) { continue; }
             let pick = TeamPick::Draft(item.project.clone());
             let selected = team.selected.as_ref() == Some(&pick);
@@ -173,7 +172,7 @@ impl Hangar {
                 if !kind_ok || !matches_query(&query, &decision.title, &decision.body) { continue; }
                 let pick = TeamPick::Decision(item.project.clone(), decision.id.clone());
                 let selected = team.selected.as_ref() == Some(&pick);
-                let when = parse_when(&decision.updated_at).map(|at| when_short(at, now)).unwrap_or_default();
+                let when = parse_local(&decision.updated_at).map(|at| day_label(at, now, Day::Ago)).unwrap_or_default();
                 rows.push(note_row(Row { id: SharedString::from(format!("memory-team-{}-{n}", item.project)), kind: "decision".into(),
                     title: decision.title.clone(), excerpt: decision.body.clone(), draft: false, pinned: false, uses: None, when, selected, shown: 1. })
                     .on_click(cx.listener(move |this, _, _, cx| this.memory_team_pick(pick.clone(), cx))));
@@ -191,7 +190,8 @@ impl Hangar {
     fn memory_team_pick(&mut self, pick: TeamPick, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         (ex.team.selected, ex.team.review, ex.team.panel) = (Some(pick), None, None);
-        (ex.failure, ex.hold, ex.released) = (None, None, None);
+        ex.failure = None;
+        ex.hold.clear();
         cx.notify();
     }
 
@@ -232,8 +232,7 @@ impl Hangar {
         match team.selected.clone() {
             Some(TeamPick::Draft(project)) => {
                 let Some(item) = team.draft(&project).cloned() else { return pane.child(team_empty()) };
-                let title = item.draft["title"].as_str().unwrap_or_default().to_owned();
-                let body = item.draft["body"].as_str().unwrap_or_default().to_owned();
+                let (title, body) = (item.draft.content.title.clone(), item.draft.content.body.clone());
                 let source = match item.source.as_deref() {
                     Some(agent) => tr("memory_page_team_from_agent").replace("{agente}", &provider_name(agent)).replace("{projeto}", &item.label),
                     None => tr("memory_page_team_from_you").replace("{projeto}", &item.label),
@@ -278,7 +277,7 @@ impl Hangar {
             Some(TeamPick::Decision(project, id)) => {
                 let Some((item, decision)) = team.published.ok().and_then(|p| p.items.iter().find(|i| i.project == project))
                     .and_then(|i| i.decisions.iter().find(|d| d.id == id).map(|d| (i.clone(), d.clone()))) else { return pane.child(team_empty()) };
-                let date = parse_when(&decision.updated_at).map(|d| d.format("%d/%m").to_string()).unwrap_or_default();
+                let date = parse_local(&decision.updated_at).map(|d| d.format("%d/%m").to_string()).unwrap_or_default();
                 let source = tr("memory_page_team_published_by").replace("{autor}", &decision.author).replace("{data}", &date);
                 let who = audience_line(&item.name, &item.org_name, team.audience.get(&project).copied());
                 let hold_key = format!("team:dec:{project}:{id}");
@@ -304,10 +303,8 @@ impl Hangar {
     }
 
     fn memory_team_hold(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> (bool, f32) {
-        let ex = &self.settings_ui.memory_page.explorer;
-        let level = hold_level(ex.hold.as_ref().filter(|h| h.key == key).map(|h| h.since),
-            ex.released.as_ref().filter(|(k, _, _)| k == key).map(|(_, at, level)| (*at, *level)), window, cx);
-        (ex.hold.as_ref().is_some_and(|h| h.key == key), level)
+        let hold = &self.settings_ui.memory_page.explorer.hold;
+        (hold.holding(key), hold.level(key, window, cx))
     }
 
     /// "Conferir e publicar": a prévia do servidor traz a prova e quem vai ver. Sem o porquê, o formulário abre antes.
@@ -315,7 +312,7 @@ impl Hangar {
         let ex = &self.settings_ui.memory_page.explorer;
         let Some(item) = ex.team.draft(&project).cloned() else { return };
         let Some(binding) = item.binding.clone() else { return };
-        if item.draft["rationale"].as_str().is_none_or(|r| r.trim().is_empty()) {
+        if item.draft.content.rationale.trim().is_empty() {
             self.settings_ui.memory_page.explorer.failure = Some(tr("memory_page_team_need_reason"));
             self.memory_team_panel(project, PageOpen::Edit(item.draft), window, cx);
             return;

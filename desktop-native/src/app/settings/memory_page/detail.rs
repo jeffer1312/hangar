@@ -1,39 +1,17 @@
 //! A nota aberta no explorador: de onde veio, o arquivo, para quem vale, o uso pelos agentes com o minigráfico dos 7 dias
 //! e as mudanças; Corrigir (no próprio texto), Fixar, Histórico, Compartilhar com a equipe e segurar para esquecer.
 use super::*;
-use super::super::page_kit::{Look, hold_button, hold_level, press, s2, s3, svg_icon};
+use super::super::page_kit::{Day, Look, day_label, hold_button, marked, parse_local, press, s2, s3, svg_icon};
 use super::api::{Note, PlaceHistory};
 use super::explorer::{Busy, PlaceKey};
-use super::notes::{focus_ring, kind_chip, parse_when, ring, tag};
+use super::notes::{focus_ring, kind_chip, ring, tag};
 use super::places::ICON_BULB;
-use chrono::{DateTime, Datelike, Local, Weekday};
+use chrono::{DateTime, Local};
 use serde_json::json;
 
-/// "agora há pouco", "há 2 h", "ontem", "seg", "10/12" ou "10/12/25", do mais perto ao mais longe.
-pub(super) fn when_short(at: DateTime<Local>, now: DateTime<Local>) -> String {
-    let days = (now.date_naive() - at.date_naive()).num_days();
-    if (now - at).num_minutes() < 60 && days == 0 { return tr("memory_page_when_now"); }
-    if days == 0 { return tr("memory_page_when_hours").replace("{n}", &(now - at).num_hours().max(1).to_string()); }
-    if days == 1 { return tr("memory_page_when_yesterday"); }
-    if (2..7).contains(&days) {
-        return tr(match at.weekday() {
-            Weekday::Mon => "memory_page_when_mon", Weekday::Tue => "memory_page_when_tue", Weekday::Wed => "memory_page_when_wed",
-            Weekday::Thu => "memory_page_when_thu", Weekday::Fri => "memory_page_when_fri", Weekday::Sat => "memory_page_when_sat",
-            Weekday::Sun => "memory_page_when_sun",
-        });
-    }
-    if at.year() == now.year() { at.format("%d/%m").to_string() } else { at.format("%d/%m/%y").to_string() }
-}
-
-/// O nome do agente como a tela mostra.
+/// O nome do agente como a tela mostra; o omp se escreve em minúsculas.
 pub(super) fn provider_name(provider: &str) -> String {
-    match provider {
-        "omp" => "omp".into(),
-        _ => {
-            let mut chars = provider.chars();
-            chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
-        }
-    }
+    if provider == "omp" { provider.into() } else { crate::app::side::agent_label(provider) }
 }
 
 /// Um nome de conversa legível; id (uuid, hex comprido) não diz nada a quem lê.
@@ -72,7 +50,7 @@ fn uses_line(reads: u64, last_at: Option<i64>, provider: Option<&str>, now: Date
     if reads == 0 { return tr("memory_page_uses_none"); }
     let mut text = if reads == 1 { tr("memory_page_uses_read_one") } else { tr("memory_page_uses_read").replace("{n}", &reads.to_string()) };
     if let Some(at) = last_at.and_then(|at| DateTime::from_timestamp(at, 0)) {
-        text.push_str(&tr("memory_page_uses_last").replace("{quando}", &when_short(at.with_timezone(&Local), now)));
+        text.push_str(&tr("memory_page_uses_last").replace("{quando}", &day_label(at.with_timezone(&Local), now, Day::Ago)));
         if let Some(provider) = provider.filter(|p| !p.is_empty()) {
             text.push_str(&tr("memory_page_uses_by").replace("{agente}", &provider_name(provider)));
         }
@@ -87,23 +65,12 @@ fn fact(label: String, value: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().text_color(theme::body_text()).whitespace_normal().child(value))
 }
 
-/// O texto sem os `**` e os trechos que eles marcavam, para destacar no meio da frase.
-pub(super) fn bold_marked(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
-    let (mut plain, mut ranges) = (String::new(), Vec::new());
-    for (n, part) in text.split("**").enumerate() {
-        let start = plain.len();
-        plain.push_str(part);
-        if n % 2 == 1 && !part.is_empty() { ranges.push(start..plain.len()); }
-    }
-    (plain, ranges)
-}
-
 /// As linhas de baixo da nota: o que cada botão faz, com o nome do botão destacado na frase.
 pub(super) fn what_can(lines: Vec<String>) -> Div {
     let strong = HighlightStyle { color: Some(theme::body_text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
     div().flex().flex_col().gap(px(4.)).pt(px(12.)).border_t_1().border_color(theme::settings_card_border()).text_size(px(12.)).text_color(theme::faint())
         .children(lines.into_iter().map(move |line| {
-            let (plain, ranges) = bold_marked(&line);
+            let (plain, ranges) = marked(&line, "**");
             div().whitespace_normal().child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, strong))))
         }))
 }
@@ -142,7 +109,7 @@ impl Hangar {
         let days: Vec<u32> = read.map(|r| r.uses.days.clone()).unwrap_or_default();
         let file = read.map(|r| r.file.clone());
         let now = Local::now();
-        let updated = parse_when(&note.updated_at);
+        let updated = parse_local(&note.updated_at);
         let place = ex.place.clone();
         let project_label = match &place { Some(PlaceKey::Project(id)) => ex.project(id).map(|p| p.label.clone()).unwrap_or_default(), _ => String::new() };
         let applies = match &place {
@@ -158,9 +125,8 @@ impl Hangar {
         let history = ex.history.clone();
         let editor = ex.editor.clone();
         let hold_key = format!("note:{}", note.id);
-        let holding = ex.hold.as_ref().is_some_and(|h| h.key == hold_key);
-        let level_hold = ex.hold.as_ref().filter(|h| h.key == hold_key).map(|h| h.since);
-        let level_released = ex.released.as_ref().filter(|(k, _, _)| *k == hold_key).map(|(_, at, level)| (*at, *level));
+        let holding = ex.hold.holding(&hold_key);
+        let level = ex.hold.level(&hold_key, window, cx);
         let local = file.as_deref().and_then(|f| self.memory_local_path(f)).is_some();
 
         let mut spark = None;
@@ -212,7 +178,6 @@ impl Hangar {
         let share_el = share.then(|| small("memory-detail-share", Look::Ghost).disabled(busy.is_some())
             .child(tr(if busy == Some(Busy::Share) { "memory_page_sharing" } else { "memory_page_share" }))
             .on_click(cx.listener(|this, _, _, cx| this.memory_share(false, cx))));
-        let level = hold_level(level_hold, level_released, window, cx);
         let forget = hold_button(SharedString::from(format!("memory-detail-forget-{}", note.id)), tr("memory_page_forget_hold"),
             tr("memory_page_forget_label").replace("{titulo}", &note.title), level, holding, window, cx,
             move |this: &mut Hangar, focus, window, cx| this.memory_start_hold(hold_key.clone(), focus, window, cx),
@@ -387,7 +352,7 @@ fn parse_note(result: Result<serde_json::Value, Failure>) -> Result<Note, String
 fn history_line(revision: u64, notes: &[Note]) -> String {
     let mut text = tr("memory_page_history_current").replace("{n}", &revision.to_string());
     if let Some(previous) = notes.iter().filter(|n| n.revision < revision).max_by_key(|n| n.revision) {
-        let date = parse_when(&previous.updated_at).map(|d| d.format("%d/%m").to_string()).unwrap_or_default();
+        let date = parse_local(&previous.updated_at).map(|d| d.format("%d/%m").to_string()).unwrap_or_default();
         text.push_str(&tr("memory_page_history_previous").replace("{n}", &previous.revision.to_string()).replace("{data}", &date));
     }
     text
@@ -404,22 +369,7 @@ fn empty_detail() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{bold_marked, evidence_line, file_label, provider_name, when_short};
-    use chrono::{Local, TimeZone};
-
-    #[test]
-    fn the_time_of_a_note_reads_from_near_to_far() {
-        crate::i18n::english_in_this_thread(false);
-        let now = Local.with_ymd_and_hms(2026, 12, 16, 15, 0, 0).unwrap();
-        let at = |d: i64, h: i64| now - chrono::Duration::days(d) - chrono::Duration::hours(h);
-        assert_eq!(when_short(at(0, 0), now), "agora há pouco");
-        assert_eq!(when_short(at(0, 2), now), "há 2 h");
-        assert_eq!(when_short(at(1, 0), now), "ontem");
-        // 16/12/2026 é quarta: dois dias antes, segunda.
-        assert_eq!(when_short(at(2, 0), now), "seg");
-        assert_eq!(when_short(at(10, 0), now), "06/12");
-        assert_eq!(when_short(at(400, 0), now), "11/11/25");
-    }
+    use super::{evidence_line, file_label, provider_name};
 
     #[test]
     fn where_it_came_from_translates_the_conversation_and_the_import() {
@@ -431,14 +381,6 @@ mod tests {
         assert_eq!(evidence_line(Some("Importação 4f2a"), Some("02/12".into())), "importada · 02/12");
         assert_eq!(evidence_line(Some("AGENTS.md"), None), "AGENTS.md");
         assert_eq!(evidence_line(None, None), "sem origem registrada");
-    }
-
-    #[test]
-    fn the_marked_words_are_highlighted_without_the_marks() {
-        let (plain, ranges) = bold_marked("Um agente pode **preparar** um rascunho; só você **publica**.");
-        assert_eq!(plain, "Um agente pode preparar um rascunho; só você publica.");
-        assert_eq!(ranges.iter().map(|r| &plain[r.clone()]).collect::<Vec<_>>(), ["preparar", "publica"]);
-        assert_eq!(bold_marked("sem marca").1.len(), 0);
     }
 
     #[test]
