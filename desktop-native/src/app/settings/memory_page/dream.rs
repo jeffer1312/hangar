@@ -144,7 +144,7 @@ impl Hangar {
         let menu = self.api_key_menu(Feature::MemoryDream, tr_shared("api_keys_select_none", &[]), Some(reload), cx);
         let manual = !self.blocks_manual_secret(Feature::MemoryDream);
         let key_desc = if key.loading { tr("loading") } else {
-            key.label.clone().or_else(|| (!config.api_key.is_empty()).then(|| config.api_key.clone())).unwrap_or_else(|| tr("memory_page_no_key"))
+            key.short.clone().or_else(|| (!config.api_key.is_empty()).then(|| config.api_key.clone())).unwrap_or_else(|| tr("memory_page_no_key"))
         };
         let key_row = app_row(logo_tile(Mark::Text("A\\"), 40., 12., 15.), tr("memory_page_dream_key"), key_desc,
             vec![pill_menu("memory-dream-key", tr(if key.label.is_some() { "memory_page_change" } else { "memory_page_choose" }), key.busy || key.loading)

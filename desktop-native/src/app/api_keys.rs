@@ -773,6 +773,8 @@ impl Render for ApiKeyDeleteDialog {
 pub(super) struct ApiKeyView {
     /// "nome (••••abcd)"; nenhuma ligada, `None`.
     pub(super) label: Option<String>,
+    /// "nome ••••abcd", para a linha que já diz o provedor no título.
+    pub(super) short: Option<String>,
     pub(super) loading: bool,
     pub(super) load_failed: bool,
     pub(super) busy: bool,
@@ -1168,10 +1170,12 @@ impl Hangar {
         let loading = self.api.is_some()
             && (!same_conn || self.api_keys.loading || self.api_keys.snapshot.is_none());
         let multi = feature.allowed().len() > 1;
-        let label = snapshot.and_then(|s| s.bound_entry(feature)).map(|e| e.option_label(multi));
+        let bound = snapshot.and_then(|s| s.bound_entry(feature));
+        let label = bound.map(|e| e.option_label(multi));
+        let short = bound.map(|e| format!("{} ••••{}", e.name, e.tail));
         let load_failed = load_error.is_some();
         let error = if self.api_keys.error_feature == Some(feature) { self.api_keys.error.clone() } else { load_error };
-        ApiKeyView { label, loading, load_failed, busy: self.api_keys.busy, error }
+        ApiKeyView { label, short, loading, load_failed, busy: self.api_keys.busy, error }
     }
 
     /// O menu do seletor: nenhuma, as chaves compatíveis, adicionar e gerenciar.

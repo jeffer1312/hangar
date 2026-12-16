@@ -358,9 +358,9 @@ impl Hangar {
             }));
             let done = if s.mode == "manual" { tr("memory_page_sum_nobody") } else { tr("memory_page_sum_now").replace("{nome}", &s.name) };
             let panel = panel.clone();
-            choice(SharedString::from(format!("memory-sum-{n}")), on, disabled, 8.)
-                .child(div().flex().items_center().gap(px(10.))
-                    .child(logo_tile(s.mark, 30., 9., 12.5))
+            choice(SharedString::from(format!("memory-sum-{n}")), on, disabled, 8.).px(px(10.))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(logo_tile(s.mark, 26., 8., 11.5))
                     .child(div().flex_1().min_w_0().whitespace_normal().text_size(px(13.5)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(s.name.clone()))
                     .child(radio(on)))
                 .child(div().text_size(px(12.)).line_height(relative(1.45)).text_color(theme::muted()).whitespace_normal().child(s.detail.clone()))
@@ -737,7 +737,7 @@ impl Hangar {
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_panel.update(cx, |p, cx| p.configure(None, window, cx)));
         let menu = self.api_key_menu(Feature::MemorySemantic, tr("memory_page_no_key"), Some(reload), cx);
         let bound = key.label.is_some();
-        let desc = if key.loading { tr("loading") } else { key.label.clone().unwrap_or_else(|| tr("memory_page_no_key")) };
+        let desc = if key.loading { tr("loading") } else { key.short.clone().unwrap_or_else(|| tr("memory_page_no_key")) };
         let trigger = pill_menu("memory-semantic-key", tr(if bound { "memory_page_change" } else { "memory_page_choose" }), key.busy || key.loading)
             .dropdown_menu_with_anchor(Anchor::TopRight, menu);
         let mut right = Vec::new();
