@@ -91,13 +91,13 @@ export function LoginExpiringAnimation({ width }: { width: number }) {
 function Reveal({ shown, still, children }: { shown: boolean; still: boolean; children: ReactNode }) {
   const height = useSharedValue(0);
   const style = useAnimatedStyle(() => {
-    if (still) return { height: shown ? height.value || undefined : 0, opacity: shown ? 1 : 0 };
+    if (still) return { height: shown ? height.value : 0, opacity: shown ? 1 : 0 };
     return { height: withTiming(shown ? height.value : 0, FADE), opacity: withTiming(shown ? 1 : 0, FADE) };
   }, [shown, still]);
   const measure = (e: LayoutChangeEvent) => { height.value = e.nativeEvent.layout.height; };
   return (
     <Animated.View style={[styles.reveal, style]}>
-      <View onLayout={measure}>{children}</View>
+      <View style={styles.revealContent} onLayout={measure}>{children}</View>
     </Animated.View>
   );
 }
@@ -124,5 +124,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6), overflow: 'hidden',
   },
   reveal: { overflow: 'hidden' },
+  // Fora do fluxo: dentro de um pai com altura 0 o conteúdo media 0 e a faixa nunca abria.
+  revealContent: { position: 'absolute', top: 0, left: 0, right: 0 },
   ring: { position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, borderWidth: 2, borderRadius: theme.base.radius.full },
 }));
