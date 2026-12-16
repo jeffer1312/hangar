@@ -40,20 +40,24 @@ pub(crate) fn exhausted(row: &Value) -> bool {
 
 /// Pastas de config na ordem de tentativa; `None` é a conta padrão (o ambiente do servidor). A
 /// padrão vai primeiro salvo leitura dela esgotada; as outras só com leitura boa e folga, pela
-/// menor semana gasta.
+/// menor semana gasta. Conta Pro, a padrão inclusive, vai depois das maiores.
 pub fn order(rows: &[Value]) -> Vec<Option<String>> {
     let claude: Vec<&Value> = rows.iter().filter(|r| r["provedor"] == "claude").collect();
     let default_exhausted = claude.iter().any(|r| r["ativa"] == true && exhausted(r));
-    let mut others: Vec<&Value> = claude.into_iter().filter(|r| r["ativa"] != true && r["estado"] == "lida"
+    let mut others: Vec<&Value> = claude.iter().copied().filter(|r| r["ativa"] != true && r["estado"] == "lida"
         && r["janelas"].as_array().is_some_and(|w| !w.is_empty()) && !exhausted(r)).collect();
     let week = |r: &Value| r["janelas"].as_array().into_iter().flatten().filter(|j| j["rotulo"] == "7d")
         .filter_map(|j| j["pct"].as_f64()).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).unwrap_or(0.0);
-    others.sort_by(|a, b| week(a).total_cmp(&week(b)));
-    let mut out: Vec<Option<String>> = if default_exhausted { Vec::new() } else { vec![None] };
-    out.extend(others.iter().map(|r| {
+    let small = |r: &Value| hangar_quota_priority::is_small_plan(r["plano"].as_str());
+    others.sort_by(|a, b| small(a).cmp(&small(b)).then(week(a).total_cmp(&week(b))));
+    let mut out: Vec<Option<String>> = others.iter().map(|r| {
         let id = r["id"].as_str().unwrap_or("");
         Some(id.strip_prefix("claude:").unwrap_or(id).to_owned())
-    }));
+    }).collect();
+    if !default_exhausted {
+        let default_small = claude.iter().any(|r| r["ativa"] == true && small(r));
+        out.insert(if default_small { others.iter().take_while(|r| !small(r)).count() } else { 0 }, None);
+    }
     if out.is_empty() { out.push(None); }
     out
 }
@@ -184,6 +188,17 @@ impl Runner for Cli {
 mod reading_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_pro_account_goes_after_the_larger_ones() {
+        let row = |id: &str, active: bool, plan: &str, week: f64| json!({"id": format!("claude:{id}"), "provedor": "claude",
+            "estado": "lida", "ativa": active, "plano": plan, "janelas": [{"rotulo": "5h", "pct": 10.0}, {"rotulo": "7d", "pct": week}]});
+        let some = |id: &str| Some(id.to_owned());
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0), row("/max", false, "max", 60.0)]), [some("/max"), None]);
+        assert_eq!(order(&[row("/max", true, "max", 60.0), row("/pro", false, "pro", 5.0), row("/b", false, "max", 70.0)]),
+            [None, some("/b"), some("/pro")]);
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0)]), [None], "só a Pro: ela continua valendo");
+    }
 
     #[test]
     fn choice_without_a_default_reading_or_with_an_old_one_is_logged() {

@@ -209,14 +209,15 @@ pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value 
         "idade_s":null,"reset_credits":null,"refresh_expires_at":null})
 }
 
-/// A conta Claude lida de maior `claude_priority` (a ativa no empate): mais folga por hora até o reset semanal.
+/// A conta Claude lida de maior `claude_row_priority` (a ativa no empate): mais folga por hora até o reset
+/// semanal, e a Pro só sem outra abaixo do limite.
 pub fn suggestion(rows: &[Value], now: f64) -> Option<Value> {
     rows.iter()
         .filter(|row| row["provedor"] == "claude" && row["estado"] == "lida")
         .filter_map(|row| {
             let windows = row["janelas"].as_array()?;
             let usage = hangar_quota_priority::general_usage(windows, now)?;
-            let priority = hangar_quota_priority::claude_priority(windows, now)?;
+            let priority = hangar_quota_priority::claude_row_priority(row, now)?;
             Some((priority, row["ativa"] == true, 100.0 - usage, row))
         })
         .reduce(|best, next| {
@@ -667,16 +668,20 @@ impl AccountService {
                 .as_f64()
                 .map(|at| json!(now() - at))
                 .unwrap_or(Value::Null);
-            value["refresh_expires_at"] = if let Origin::Account(Provider::Claude, account) = origin {
-                std::fs::read(account.home.join(".credentials.json"))
+            let oauth = match &origin {
+                Origin::Account(Provider::Claude, account) => std::fs::read(account.home.join(".credentials.json"))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .and_then(|v| v["claudeAiOauth"]["refreshTokenExpiresAt"].as_f64())
-                    .map(|ms| json!(ms / 1000.0))
-                    .unwrap_or(Value::Null)
-            } else {
-                Value::Null
+                    .map(|mut v| v["claudeAiOauth"].take()),
+                _ => None,
             };
+            value["refresh_expires_at"] = oauth.as_ref()
+                .and_then(|o| o["refreshTokenExpiresAt"].as_f64())
+                .map_or(Value::Null, |ms| json!(ms / 1000.0));
+            // Da credencial, fora do cache: o plano acompanha o login, e a escolha automática deixa a Pro por último.
+            if let Some(plan) = oauth.as_ref().and_then(|o| o["subscriptionType"].as_str()) {
+                value["plano"] = json!(plan);
+            }
             output.push(value);
         }
         Ok(json!(output))
@@ -1188,6 +1193,16 @@ mod tests {
         let result = suggestion(&rows, 0.0).unwrap();
         assert_eq!(result["id"], "claude:soon");
         assert_eq!(result["folga"], 30.0);
+    }
+    #[test]
+    fn suggestion_takes_the_pro_only_without_another_account_below_the_limit() {
+        let pro = json!({"id":"claude:pro","provedor":"claude","estado":"lida","ativa":true,"plano":"pro",
+            "janelas":[{"rotulo":"5h","pct":0},{"rotulo":"7d","pct":10,"reset_ts":2.0 * 3600.0}]});
+        let max = |pct: u32| json!({"id":"claude:max","provedor":"claude","estado":"lida","ativa":false,"plano":"max",
+            "janelas":[{"rotulo":"5h","pct":pct},{"rotulo":"7d","pct":80,"reset_ts":160.0 * 3600.0}]});
+        assert_eq!(suggestion(&[pro.clone(), max(50)], 0.0).unwrap()["id"], "claude:max");
+        assert_eq!(suggestion(&[pro.clone(), max(96)], 0.0).unwrap()["id"], "claude:pro");
+        assert_eq!(suggestion(&[pro], 0.0).unwrap()["id"], "claude:pro");
     }
     #[test]
     fn suggestion_counts_a_renewed_window_as_empty_in_the_room_too() {

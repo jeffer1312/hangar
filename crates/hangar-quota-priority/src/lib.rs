@@ -8,8 +8,9 @@ const WEEK_H: f64 = 168.0;
 
 /// Ordem de preferência de uma conta para sessão nova; a maior vence. Abaixo de `QUOTA_LIMIT` vale a
 /// folga da semana por hora até ela virar: a folga que vira logo se perde se ninguém a usar. Acima, só a folga.
+/// Abaixo do limite, a conta Pro fica atrás de qualquer outra: a janela de 5 h dela acaba com uma tarefa pesada.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub struct Priority { below_limit: bool, value: f64 }
+pub struct Priority { below_limit: bool, large_plan: bool, value: f64 }
 
 impl Priority {
     /// Sem reset semanal conhecido: a folga, como se a semana virasse daqui a sete dias.
@@ -17,9 +18,15 @@ impl Priority {
 
     fn new(usage: f64, room: f64, hours: f64) -> Self {
         let below_limit = usage < QUOTA_LIMIT;
-        Self { below_limit, value: if below_limit { room / hours } else { 100.0 - usage } }
+        Self { below_limit, large_plan: true, value: if below_limit { room / hours } else { 100.0 - usage } }
     }
+
+    /// A mesma prioridade numa conta Pro; acima do limite o plano não muda a ordem.
+    pub fn for_small_plan(self) -> Self { Self { large_plan: !self.below_limit, ..self } }
 }
+
+/// O `plano` de uma linha de `/api/cotas` (o `subscriptionType` da credencial) é o Pro.
+pub fn is_small_plan(plan: Option<&str>) -> bool { plan == Some("pro") }
 
 /// Uma janela de cota já lida: `rotulo` (`5h`, `7d`), uso, reset e se é a de um modelo só.
 #[derive(Clone, Copy, Debug)]
@@ -62,8 +69,14 @@ fn windows(values: &[Value]) -> Vec<Window<'_>> {
 /// `usage` sobre as `janelas` de `/api/cotas`.
 pub fn general_usage(values: &[Value], now: f64) -> Option<f64> { usage(&windows(values), now) }
 
-/// `priority` sobre as `janelas` de `/api/cotas`.
+/// `priority` sobre as `janelas` de `/api/cotas`, sem olhar o plano.
 pub fn claude_priority(values: &[Value], now: f64) -> Option<Priority> { priority(&windows(values), now) }
+
+/// A prioridade de uma linha Claude de `/api/cotas`: as janelas e o plano.
+pub fn claude_row_priority(row: &Value, now: f64) -> Option<Priority> {
+    let priority = claude_priority(row["janelas"].as_array()?, now)?;
+    Some(if is_small_plan(row["plano"].as_str()) { priority.for_small_plan() } else { priority })
+}
 
 #[cfg(test)]
 mod tests {
@@ -102,6 +115,21 @@ mod tests {
         assert_eq!(unknown, Priority::new(40.0, 60.0, WEEK_H));
         let no_week = claude_priority(&[json!({"rotulo": "5h", "pct": 30.0})], NOW).unwrap();
         assert_eq!(no_week, Priority::from_usage(30.0));
+    }
+
+    #[test]
+    fn a_pro_account_comes_after_any_larger_plan_below_the_limit() {
+        let pro = |five: f64, week: f64, reset_h: f64| {
+            claude_row_priority(&json!({"janelas": reading(five, week, Some(reset_h)), "plano": "pro"}), NOW).unwrap()
+        };
+        let max = |five: f64, week: f64, reset_h: f64| {
+            claude_row_priority(&json!({"janelas": reading(five, week, Some(reset_h)), "plano": "max"}), NOW).unwrap()
+        };
+        assert!(max(80.0, 90.0, 160.0) > pro(0.0, 10.0, 2.0), "a Pro com a semana quase toda livre ainda perde");
+        assert!(pro(10.0, 10.0, 2.0) > max(96.0, 10.0, 2.0), "Max acima do limite não é opção melhor que a Pro");
+        assert!(pro(96.0, 10.0, 2.0) > max(97.0, 10.0, 2.0), "acima do limite vale só a folga");
+        let unknown = claude_row_priority(&json!({"janelas": reading(10.0, 40.0, Some(24.0))}), NOW);
+        assert_eq!(unknown, claude_priority(&reading(10.0, 40.0, Some(24.0)), NOW), "sem plano lido, a conta conta como maior");
     }
 
     #[test]

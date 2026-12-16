@@ -3863,6 +3863,26 @@ fn an_unchosen_account_goes_to_the_week_that_resets_first() {
     assert!(resolved.warnings.is_empty());
 }
 
+/// A Pro que ninguém escolheu cede a vez a uma maior abaixo dos 95%, mesmo com mais folga por hora; escolhida, fica.
+#[test]
+fn an_unchosen_pro_account_goes_to_a_larger_plan() {
+    let row = |dir: &str, label: &str, active: bool, plan: &str, week: f64, reset_h: f64| json!({"id": format!("claude:<ROOT>/home/{dir}"),
+        "label": label, "provedor": "claude", "ativa": active, "estado": "lida", "plano": plan,
+        "janelas": [{"rotulo": "5h", "pct": 10.0}, {"rotulo": "7d", "pct": week, "reset_ts": reset_h * 3600.0}]});
+    let rows = json!([row(".claude", "default", true, "pro", 50.0, 6.0), row(".claude-b", "b", false, "max", 90.0, 150.0)]);
+    let mut fixture = fixture_named("create_quota_switch");
+    fixture["scenario"]["fakes"]["quotas"] = rows.clone();
+    let resolved = open_with(&fixture, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&fixture) }).unwrap();
+    assert_eq!((resolved.spec.account, resolved.spec.account_source),
+        (Account::Claude { config_dir: "<ROOT>/home/.claude-b".into() }, AccountSource::Quota));
+
+    let mut chosen = fixture_named("create_quota_explicit_account_moves");
+    chosen["scenario"]["fakes"]["quotas"] = rows;
+    let resolved = open_with(&chosen, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&chosen) }).unwrap();
+    assert_eq!((resolved.spec.account, resolved.spec.account_source),
+        (Account::Claude { config_dir: "<ROOT>/home/.claude".into() }, AccountSource::Explicit), "a Pro escolhida fica");
+}
+
 #[test]
 fn an_account_with_quota_after_its_limit_opens_without_switching() {
     use crate::session_write::limit_switch::SpentMark;

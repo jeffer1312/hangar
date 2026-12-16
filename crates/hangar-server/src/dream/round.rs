@@ -323,15 +323,19 @@ async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
     room
 }
 
-/// Conta Claude e o `pct` da semana; conta sem leitura boa da janela de 7 dias fica de fora.
+/// Conta Claude e o `pct` da semana; conta sem leitura boa da janela de 7 dias fica de fora, e a Pro
+/// só entra sem nenhuma maior.
 pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
     let bridge = crate::accounts::http::bridge(st).ok();
     let Ok(rows) = st.accounts.quotas(bridge, false, false).await else { return Vec::new() };
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
+    // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
+    let usable: Vec<&serde_json::Value> = rows.as_array().into_iter().flatten()
         .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
+        .collect();
+    let small = |r: &serde_json::Value| hangar_quota_priority::is_small_plan(r["plano"].as_str());
+    let larger = usable.iter().any(|r| !small(r));
+    usable.into_iter()
+        .filter(|r| !larger || !small(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
             let pct = r["janelas"].as_array()?.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).reduce(f64::max)?;
