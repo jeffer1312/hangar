@@ -14256,6 +14256,7 @@
   "integrations_how_side_body": "Use this page to connect services, choose what each one can do and fix what stopped working.",
   "integrations_how_hide": "Got it, hide",
   "integrations_attention_banner": "{name} stopped: it needs you to sign in again.",
+  "integrations_attention_broken": "{name} stopped working. See the error in its details.",
   "integrations_attention_view": "View",
   "integrations_login_again": "Sign in",
   "integrations_needs_login": "Needs sign-in",

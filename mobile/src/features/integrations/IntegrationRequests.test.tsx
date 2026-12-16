@@ -61,6 +61,7 @@ vi.mock('react-native', async (original) => {
   };
 });
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('expo-linking', () => ({ openURL: mocks.openURL }));
 vi.mock('@hangar/core', async (original) => ({
@@ -289,7 +290,7 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
     );
   });
 
-  const authBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`);
+  const authBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`);
   expect(authBtn).not.toBeNull();
   await act(async () => { authBtn!.click(); });
 
@@ -342,7 +343,7 @@ it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOn
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
   });
 
   expect(mocks.openURL).not.toHaveBeenCalled();
@@ -380,7 +381,7 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
   });
   expect(container.textContent).toContain(m.integrations_err_auth_expired());
   expect(onChanged).toHaveBeenCalled();
@@ -959,7 +960,7 @@ it('listagem de ferramentas antiga não sobrescreve ferramentas retornadas por t
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
   });
   expect(container.textContent).toContain('fresh_tool');
 
@@ -1136,7 +1137,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'read_free_ask_write', allowed_tools: ['create_issue'] }));
   mocks.listIntegrationTools.mockResolvedValueOnce([allowedTool]);
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_read_free_ask_write()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_ask_write_title()}"]`)!.click();
   });
   const revokeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} create_issue"]`);
   expect(revokeBtn).not.toBeNull();
@@ -1173,7 +1174,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
     );
   });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
   });
   expect(container.textContent).toContain('exige loopback');
   await act(async () => {

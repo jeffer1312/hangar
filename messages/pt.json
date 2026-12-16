@@ -14256,6 +14256,7 @@
   "integrations_how_side_body": "Use esta tela para ligar serviços, escolher o que cada um pode fazer e consertar o que parou.",
   "integrations_how_hide": "Entendi, esconder",
   "integrations_attention_banner": "{name} parou: precisa fazer login de novo.",
+  "integrations_attention_broken": "{name} parou de funcionar. Veja o erro no detalhe dela.",
   "integrations_attention_view": "Ver",
   "integrations_login_again": "Fazer login",
   "integrations_needs_login": "Precisa fazer login",

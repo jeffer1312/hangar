@@ -14,6 +14,7 @@ import {
   parseHeaders,
   parseLines,
   parseScopes,
+  suggestIntegrationId,
   updateIntegration,
   type AgentMcpServer,
   type AgentMcpValue,
@@ -46,16 +47,6 @@ type TransportKind = 'remote_http' | 'local_stdio';
 type AuthKind = IntegrationAuthConfig['kind'];
 
 const SLUG_RE = /^[a-z][a-z0-9-]{0,63}$/;
-
-function suggestPresetSlug(baseId: string, existingIds: string[]): string {
-  const used = new Set(existingIds);
-  if (!used.has(baseId)) return baseId;
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${baseId}-${i}`;
-    if (!used.has(candidate)) return candidate;
-  }
-  return baseId;
-}
 
 function headerErrorText(res: Extract<ParseHeadersResult, { ok: false }>): string {
   if (res.reason === 'invalid_name' || res.reason === 'reserved_name') {
@@ -113,7 +104,7 @@ export function IntegrationEditorSheet({
 }) {
   const [draft] = useState(() => (!editing && !preset && imported ? agentMcpEditorDraft(imported) : null));
   const initialSlug = useMemo(
-    () => (editing ? editing.id : preset ? suggestPresetSlug(preset.id, existingIds) : draft?.id ?? ''),
+    () => (editing ? editing.id : preset ? suggestIntegrationId(preset.id, existingIds) : draft?.id ?? ''),
     [editing, preset, existingIds, draft],
   );
   // Comando achado vale como o salvo: sem edição, o vetor do agente vai inteiro, sem passar pelo texto.

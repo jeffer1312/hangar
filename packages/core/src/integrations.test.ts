@@ -39,6 +39,18 @@ import {
   type IntegrationToolSummary,
   type IntegrationView,
 } from './integrations';
+import {
+  catalogCategories,
+  catalogGridPresets,
+  googleCardPresets,
+  groupIntegrations,
+  integrationNeedsAttention,
+  integrationsSummary,
+  presetConnection,
+  suggestIntegrationId,
+  youtubeThumbnailUrl,
+  youtubeVideoId,
+} from './integrations';
 
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
 
@@ -643,4 +655,81 @@ describe('integração pelo app do Hangar', () => {
       tools: [],
       account_label: 'Hangar Teste · contato',
     });  });
+});
+
+
+const view = (id: string, extra: Partial<IntegrationView> = {}): IntegrationView => ({
+  id, name: id, preset: id, enabled: true, transport: { kind: 'builtin', service: id }, auth: { kind: 'oauth_hangar_app' },
+  policy: 'read_free_ask_write', pinned: false, projects: [], allowed_tools: [], created_at: 1, updated_at: 1, status: 'ready', ...extra,
+});
+const preset = (id: string, category: string, extra: Partial<IntegrationPreset> = {}): IntegrationPreset => ({
+  id, name: id, category, description: `about ${id}`, url: 'https://x.test/mcp', url_editable: false, auth_kind: 'oauth_dcr',
+  default_scopes: [], requires_loopback_redirect: false, ...extra,
+});
+
+describe('página de integrações', () => {
+  it('agrupa Google primeiro, depois as categorias, e deixa sem título o que não tem rótulo', () => {
+    const presets = [preset('slack-app', 'productivity'), preset('linear', 'dev'), preset('odd', 'future')];
+    const groups = groupIntegrations([
+      view('linear'), view('google-gmail-app'), view('custom', { preset: null }), view('slack-app'), view('odd'), view('google-drive'),
+    ], presets);
+    expect(groups.map((g) => [g.key, g.items.map((i) => i.id)])).toEqual([
+      ['google', ['google-gmail-app', 'google-drive']],
+      ['productivity', ['slack-app']],
+      ['dev', ['linear']],
+      [null, ['custom', 'odd']],
+    ]);
+    expect(groups[0].label).toBe(m.integrations_google_title());
+    expect(groups[1].label).toBe(m.integrations_category_productivity());
+    expect(groups[3].label).toBeNull();
+  });
+
+  it('pede atenção no login vencido, no erro e no login pendente com falha registrada', () => {
+    expect(integrationNeedsAttention(view('a', { status: 'auth_expired' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'error' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required', last_error: 'oauth discovery' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'disabled', last_error: 'x' }))).toBe(false);
+    expect(integrationsSummary([view('a'), view('b', { status: 'error' }), view('c', { status: 'auth_required' })]))
+      .toEqual({ connected: 1, attention: 1 });
+  });
+
+  it('grade do catálogo tira o Google e os escondidos e filtra por busca e categoria', () => {
+    const presets = [
+      preset('google-gmail-app', 'productivity'), preset('google-gmail', 'productivity'), preset('slack', 'productivity', { hidden: true }),
+      preset('notion', 'productivity'), preset('linear', 'dev'), preset('figma', 'design'),
+    ];
+    expect(catalogGridPresets(presets).map((p) => p.id)).toEqual(['notion', 'linear', 'figma']);
+    expect(catalogGridPresets(presets, { category: 'dev' }).map((p) => p.id)).toEqual(['linear']);
+    expect(catalogGridPresets(presets, { query: ' NOTI ' }).map((p) => p.id)).toEqual(['notion']);
+    expect(catalogCategories(presets)).toEqual(['productivity', 'dev', 'design']);
+  });
+
+  it('cartão do Google usa os de um clique e, sem eles, os de projeto próprio', () => {
+    const own = ['google-calendar', 'google-gmail', 'google-drive'].map((id) => preset(id, 'productivity'));
+    const app = ['google-drive-app', 'google-gmail-app'].map((id) => preset(id, 'productivity', { auth_kind: 'oauth_hangar_app' }));
+    expect(googleCardPresets([...own, ...app])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
+    expect(googleCardPresets(own)).toMatchObject({ mode: 'own', presets: [{ id: 'google-gmail' }, { id: 'google-drive' }, { id: 'google-calendar' }] });
+    expect(googleCardPresets([preset('notion', 'productivity')])).toBeNull();
+  });
+
+  it('serviço conectado vence o login pendente, que vence o desligado', () => {
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' })]).kind).toBe('off');
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' }), view('y', { preset: 'gmail', status: 'auth_required' })]))
+      .toMatchObject({ kind: 'needs_login', integration: { id: 'y' } });
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('z', { preset: 'gmail' })]))
+      .toMatchObject({ kind: 'connected', integration: { id: 'z' } });
+    expect(presetConnection('gmail', []).kind).toBe('none');
+    expect(suggestIntegrationId('gmail', ['gmail', 'gmail-2'])).toBe('gmail-3');
+  });
+
+  it('tira o id e a miniatura só de link de vídeo do YouTube', () => {
+    expect(youtubeVideoId('https://youtu.be/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://www.youtube.com/watch?v=SbOWaGgGjTw&t=3')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://youtube.com/shorts/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('http://youtu.be/SbOWaGgGjTw')).toBeNull();
+    expect(youtubeVideoId('https://hangar.dev.br/video.mp4')).toBeNull();
+    expect(youtubeVideoId('https://youtu.be/curto')).toBeNull();
+    expect(youtubeThumbnailUrl('https://youtu.be/SbOWaGgGjTw')).toBe('https://i.ytimg.com/vi/SbOWaGgGjTw/hqdefault.jpg');
+  });
 });

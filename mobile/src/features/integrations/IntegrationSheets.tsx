@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Text, TextInput, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Linking from 'expo-linking';
 import {
   deleteIntegration,
+  integrationNeedsAttention,
   isGoogleHangarApp,
   isUnknownIntegration,
   supportsIntegrationOAuth,
   listIntegrationTools,
   openIntegrationOAuthOnDesktop,
+  parseLines,
   registrarDiag,
   resolveMobilePublicBaseUrl,
   startIntegrationOAuth,
@@ -19,22 +22,37 @@ import {
   type PermissionPolicy,
   type Server,
 } from '@hangar/core';
-import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { InfoNotice } from '../config/InfoNotice';
+import { Segmented } from '../config/Segmented';
+import { Disclosure, Tap, Toggle, usePalette } from '../assistant/AssistantPageParts';
 import {
-  IntegrationPolicyRows,
   ToolSummaryRow,
-  integrationProjectsLabel,
   integrationStatusLabel,
-  integrationStatusTone,
   integrationTransportSummary,
 } from './IntegrationRows';
+import { IntegrationIcon } from './IntegrationIcon';
+import { ActionButton, Card, Divider, Dot } from './IntegrationPageParts';
 import { integrationErrorText } from './errors';
 import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+const POLICIES: { v: PermissionPolicy; title: () => string; body: () => string }[] = [
+  { v: 'read_only', title: m.integrations_policy_read_only, body: m.integrations_policy_read_only_body },
+  { v: 'read_free_ask_write', title: m.integrations_policy_ask_write_title, body: m.integrations_policy_ask_write_body },
+  { v: 'allow_all', title: m.integrations_policy_allow_all, body: m.integrations_policy_allow_all_body },
+];
+// Ferramentas à vista antes do "Mostrar as outras".
+const TOOLS_SHOWN = 5;
+
+/** Frase amigável do estado que travou; erro sem tradução fica só com o texto cru. */
+function friendlyError(view: IntegrationView): string | null {
+  if (view.status === 'auth_expired') return m.integrations_err_auth_expired();
+  if (view.status === 'auth_required') return m.integrations_err_auth_required();
+  return null;
+}
 
 /**
  * Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
@@ -48,7 +66,8 @@ function googleHint(view: IntegrationView): string | null {
   return null;
 }
 
-/** Folha de detalhes, OAuth (mobile vs handoff desktop), ferramentas, política e remoção. */
+/** Folha de detalhes em cartões: estado e login (no aparelho ou repassado ao computador), política, ferramentas, onde vale,
+ * fixar, teste, edição e remoção. */
 export function IntegrationDetailSheet({
   server,
   integration,
@@ -76,16 +95,28 @@ export function IntegrationDetailSheet({
   const [desktopOpened, setDesktopOpened] = useState(false);
   const [testSummary, setTestSummary] = useState('');
   const [error, setError] = useState('');
+  const [allTools, setAllTools] = useState(false);
+  const [someProjects, setSomeProjects] = useState(integration.projects.length > 0);
+  const [projectsText, setProjectsText] = useState(integration.projects.join('\n'));
   const alive = useRef(true);
   const autoStartedFor = useRef<string | null>(null);
   const toolsVersionRef = useRef(0);
   const view = localIntegration.id === integration.id ? localIntegration : integration;
+  const p = usePalette();
+  const { theme } = useUnistyles();
   const currentTargetRef = useRef({ serverId: server.id, baseUrl: server.baseUrl, id: integration.id });
   currentTargetRef.current = { serverId: server.id, baseUrl: server.baseUrl, id: integration.id };
 
   useEffect(() => {
     setLocalIntegration(integration);
   }, [integration]);
+
+  // Projetos gravados (ou trocados no servidor) voltam a ser o texto do editor.
+  const savedProjects = view.projects.join('\n');
+  useEffect(() => {
+    setProjectsText(savedProjects);
+    if (savedProjects) setSomeProjects(true);
+  }, [savedProjects]);
 
   useEffect(() => {
     if (view.status === 'ready') {
@@ -350,130 +381,248 @@ export function IntegrationDetailSheet({
     ]);
   };
 
-  const oauthActionTitle = view.status !== 'auth_required'
-    ? m.integrations_reconnect()
-    : hangarApp ? m.integrations_connect() : m.integrations_authorize();
+  const attention = integrationNeedsAttention(view);
+  const needsLogin = view.status === 'auth_required' || view.status === 'auth_expired';
+  const friendly = friendlyError(view);
+  // Endereço e comando só mudam onde a conexão não vem do preset (app do Hangar) nem é de tipo desconhecido.
+  const addressEditable = !unknownKind && !hangarApp;
+  const bearerMissing = !unknownKind && view.auth.kind === 'bearer' && view.status === 'auth_required';
+  const loginAction = () => {
+    if (supportsOAuth) void startOAuth();
+    else onEdit(view);
+  };
+  const loginLabel = oauthOpening ? m.integrations_oauth_opening() : m.integrations_login_again();
+  const parsedProjects = parseLines(projectsText);
+  const projectsChanged = parsedProjects.join('\n') !== view.projects.join('\n');
+  const toolsShown = allTools ? tools : tools.slice(0, TOOLS_SHOWN);
 
   return (
     <MachineSheet title={view.name} onClose={onClose}>
-      <MachineGroup>
-        <MachineRow
-          title={view.id}
-          description={integrationTransportSummary(view)}
-          value={integrationStatusLabel(view.status)}
-          valueTone={integrationStatusTone(view.status)}
-        />
-        <MachineRow
-          title={m.integrations_enabled()}
-          value={view.enabled ? m.integrations_yes() : m.integrations_no()}
-          checked={view.enabled}
-          disabled={busy}
-          onPress={() => {
-            haptic.selection();
-            void patch({ enabled: !view.enabled });
-          }}
-        />
-        <MachineRow
-          title={m.integrations_field_pinned()}
-          description={m.integrations_field_pinned_hint()}
-          value={view.pinned ? m.integrations_yes() : m.integrations_no()}
-          checked={view.pinned}
-          disabled={busy}
-          onPress={() => {
-            haptic.selection();
-            void patch({ pinned: !view.pinned });
-          }}
-        />
-        <MachineRow
-          title={m.integrations_field_projects()}
-          value={integrationProjectsLabel(view.projects)}
-          disabled={busy || unknownKind}
-          onPress={() => onEdit(view)}
-        />
-      </MachineGroup>
+      <Card>
+        <View style={styles.top}>
+          <IntegrationIcon brand={view.brand} name={view.name} local={view.transport.kind === 'local_stdio'} />
+          <View style={styles.topTexts}>
+            <View style={styles.statusLine}>
+              <Dot color={statusColor(view, theme, p)} />
+              <Text style={[styles.status, { color: statusColor(view, theme, p) }]}>
+                {needsLogin ? m.integrations_needs_login() : integrationStatusLabel(view.status)}
+              </Text>
+            </View>
+            <Text style={[styles.account, { color: p.sub }]} numberOfLines={2} selectable>{integrationTransportSummary(view)}</Text>
+            {view.id !== view.name ? <Text style={[styles.id, { color: p.ter }]} numberOfLines={1} selectable>{view.id}</Text> : null}
+          </View>
+        </View>
+        <Divider />
+        <View style={styles.line}>
+          <Text style={[styles.lineTitle, { color: p.ink }]}>{view.enabled ? m.integrations_on() : m.integrations_status_disabled()}</Text>
+          <Toggle value={view.enabled} label={m.integrations_enabled()} disabled={busy} onChange={(enabled) => void patch({ enabled })} />
+        </View>
+      </Card>
 
-      {view.last_error ? <Notice text={view.last_error} error /> : null}
+      {unknownKind ? <InfoNotice text={m.integrations_unknown_kind()} /> : null}
+
+      {attention ? (
+        <Card tone={view.status === 'error' ? 'danger' : 'warning'}>
+          <Text style={[styles.blockTitle, { color: p.ink }]}>
+            {view.status === 'error' ? m.integrations_status_error() : m.integrations_error_title()}
+          </Text>
+          {friendly ? <Text style={[styles.blockBody, { color: p.sub }]}>{friendly}</Text> : null}
+          {view.last_error && friendly ? (
+            <Disclosure title={m.integrations_error_tech()}>
+              <Text selectable style={[styles.raw, { color: p.sub, backgroundColor: p.canvas }]}>{view.last_error}</Text>
+            </Disclosure>
+          ) : view.last_error ? (
+            <Text selectable style={[styles.raw, { color: p.sub, backgroundColor: p.canvas }]}>{view.last_error}</Text>
+          ) : null}
+          <View style={styles.buttons}>
+            {supportsOAuth || bearerMissing ? (
+              <ActionButton kind="primary" label={supportsOAuth ? loginLabel : m.integrations_add_token()}
+                disabled={busy || !view.enabled} onPress={loginAction} />
+            ) : null}
+            {addressEditable ? <ActionButton label={m.integrations_edit_address()} disabled={busy} onPress={() => onEdit(view)} /> : null}
+          </View>
+        </Card>
+      ) : view.last_error ? <Notice text={view.last_error} error /> : null}
       {googleNotice ? <InfoNotice text={googleNotice} /> : null}
-
-      <MachineGroup>
-        {supportsOAuth ? (
-          <MachineRow
-            title={oauthOpening ? m.integrations_oauth_opening() : oauthActionTitle}
-            action
-            disabled={busy || !view.enabled}
-            onPress={() => void startOAuth()}
-          />
-        ) : null}
-        {!unknownKind && view.auth.kind === 'bearer' && view.status === 'auth_required' ? (
-          <MachineRow title={m.integrations_add_token()} action disabled={busy} onPress={() => onEdit(view)} />
-        ) : null}
-        <MachineRow
-          title={testing ? m.integrations_testing() : m.integrations_test()}
-          action
-          disabled={busy || !view.enabled}
-          onPress={() => void runTest()}
-        />
-      </MachineGroup>
 
       {oauthStarted && view.status !== 'ready' ? <InfoNotice text={m.integrations_oauth_started()} /> : null}
       {handoff ? (
-        <>
-          <InfoNotice text={handoff.reason ? `${m.integrations_oauth_handoff_title()}: ${handoff.reason}` : m.integrations_oauth_handoff_title()} />
-          <MachineGroup>
-            <MachineRow
-              title={m.integrations_oauth_open_desktop()}
-              action
-              disabled={busy}
-              onPress={() => void openOnDesktop()}
-            />
-          </MachineGroup>
-        </>
+        <Card>
+          <Text style={[styles.blockBody, { color: p.ink }]}>
+            {handoff.reason ? `${m.integrations_oauth_handoff_title()}: ${handoff.reason}` : m.integrations_oauth_handoff_title()}
+          </Text>
+          <View style={styles.buttons}>
+            <ActionButton kind="primary" label={m.integrations_oauth_open_desktop()} disabled={busy} onPress={() => void openOnDesktop()} />
+          </View>
+        </Card>
       ) : null}
       {desktopOpened ? <InfoNotice text={m.integrations_oauth_desktop_opened()} /> : null}
       {testSummary ? <InfoNotice text={testSummary} /> : null}
       <Notice text={error} error />
 
-      <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
-      <MachineGroup>
-        <IntegrationPolicyRows value={view.policy} onChange={changePolicy} disabled={busy} />
-      </MachineGroup>
+      <Card>
+        <Text style={[styles.blockTitle, { color: p.ink }]} accessibilityRole="header">{m.integrations_can_do_heading()}</Text>
+        <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_can_do_hint()}</Text>
+        <View style={styles.options} accessibilityRole="radiogroup" accessibilityLabel={m.integrations_can_do_heading()}>
+          {POLICIES.map((opt) => {
+            const on = view.policy === opt.v;
+            return (
+              <Tap key={opt.v} role="radio" checked={on} label={opt.title()} disabled={busy} scale={0.98}
+                onPress={() => { if (!on) { haptic.selection(); changePolicy(opt.v); } }}
+                style={[styles.option, { borderColor: on ? p.accA(0.55) : p.line2, backgroundColor: on ? p.accA(0.1) : 'transparent' }]}>
+                <View style={styles.optionHead}>
+                  <Text style={[styles.optionTitle, { color: p.ink }]}>{opt.title()}</Text>
+                  <View style={[styles.radio, { borderColor: on ? p.acc : p.line2 }]}>
+                    {on ? <View style={[styles.radioDot, { backgroundColor: p.acc }]} /> : null}
+                  </View>
+                </View>
+                <Text style={[styles.optionBody, { color: p.sub }]}>{opt.body()}</Text>
+              </Tap>
+            );
+          })}
+        </View>
+      </Card>
 
-      <MachineHelp>{m.integrations_tools_heading()}</MachineHelp>
-      {toolsLoading && tools.length === 0 ? (
-        <InfoNotice text={m.integrations_loading()} />
-      ) : toolsError && tools.length === 0 ? (
-        <>
-          <Notice text={toolsError} error />
-          <MachineGroup>
-            <MachineRow
-              title={m.integrations_retry()}
-              action
-              disabled={busy}
-              onPress={() => void refreshTools()}
-            />
-          </MachineGroup>
-        </>
-      ) : tools.length === 0 ? (
-        <InfoNotice text={m.integrations_tools_empty()} />
-      ) : (
-        <MachineGroup>
-          {tools.map((tool) => (
-            <ToolSummaryRow
-              key={tool.name}
-              tool={tool}
-              policy={view.policy}
-              busy={busy}
-              onAllowAlways={allowToolAlways}
-              onRevokeAlways={revokeToolAlways}
-            />
-          ))}
-        </MachineGroup>
-      )}
+      <Card>
+        <Text style={[styles.blockTitle, { color: p.ink }]} accessibilityRole="header">{m.integrations_tools_heading()}</Text>
+        {toolsLoading && tools.length === 0 ? (
+          <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_loading()}</Text>
+        ) : toolsError && tools.length === 0 ? (
+          <>
+            <Notice text={toolsError} error />
+            <View style={styles.buttons}>
+              <ActionButton label={m.integrations_retry()} disabled={busy} onPress={() => void refreshTools()} />
+            </View>
+          </>
+        ) : tools.length === 0 ? (
+          <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_tools_empty()}</Text>
+        ) : (
+          <>
+            <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_tools_count_hint({ n: tools.length })}</Text>
+            <View style={[styles.table, { borderColor: p.line }]}>
+              <View style={styles.tableInner}>
+              {toolsShown.map((tool) => (
+                <ToolSummaryRow
+                  key={tool.name}
+                  tool={tool}
+                  policy={view.policy}
+                  busy={busy}
+                  onAllowAlways={allowToolAlways}
+                  onRevokeAlways={revokeToolAlways}
+                />
+              ))}
+              </View>
+            </View>
+            {!allTools && tools.length > TOOLS_SHOWN ? (
+              <ActionButton kind="ghost" label={m.integrations_tools_show_more({ n: tools.length - TOOLS_SHOWN })} onPress={() => setAllTools(true)} />
+            ) : null}
+          </>
+        )}
+      </Card>
 
-      <MachineGroup>
-        {unknownKind ? null : <MachineRow title={m.integrations_edit()} action disabled={busy} onPress={() => onEdit(view)} />}
-        <MachineRow title={m.integrations_remove()} danger disabled={busy} onPress={confirmRemove} />
-      </MachineGroup>
+      <Card>
+        <Text style={[styles.blockTitle, { color: p.ink }]} accessibilityRole="header">{m.integrations_where_title()}</Text>
+        <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_where_hint()}</Text>
+        <Segmented<'all' | 'some'>
+          label={m.integrations_where_title()}
+          value={someProjects ? 'some' : 'all'}
+          disabled={busy}
+          minHeight={44}
+          options={[
+            { v: 'all', label: m.integrations_projects_all() },
+            { v: 'some', label: m.integrations_where_some() },
+          ]}
+          onChange={(next) => {
+            haptic.selection();
+            setSomeProjects(next === 'some');
+            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] });
+          }}
+        />
+        {someProjects ? (
+          <>
+            <TextInput
+              value={projectsText}
+              onChangeText={setProjectsText}
+              editable={!busy}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+              accessibilityLabel={m.integrations_field_projects()}
+              placeholder={m.integrations_field_projects_hint()}
+              placeholderTextColor={p.ter}
+              style={[styles.input, { color: p.ink, borderColor: p.line2, backgroundColor: p.canvas }]}
+            />
+            <Text style={[styles.hint, { color: p.ter }]}>{m.integrations_field_projects_hint()}</Text>
+            <View style={styles.buttons}>
+              <ActionButton kind="primary" label={m.integrations_save()} a11yLabel={`${m.integrations_save()} ${m.integrations_field_projects()}`}
+                disabled={busy || !projectsChanged} onPress={() => void patch({ projects: parsedProjects })} />
+            </View>
+          </>
+        ) : null}
+        <Divider />
+        <View style={styles.line}>
+          <View style={styles.lineTexts}>
+            <Text style={[styles.lineTitle, { color: p.ink }]}>{m.integrations_pinned_title()}</Text>
+            <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_pinned_body()}</Text>
+          </View>
+          <Toggle value={view.pinned} label={m.integrations_pinned_title()} disabled={busy} onChange={(pinned) => void patch({ pinned })} />
+        </View>
+      </Card>
+
+      <View style={styles.footer}>
+        <View style={styles.buttons}>
+          <ActionButton label={testing ? m.integrations_testing() : m.integrations_test_connection()} disabled={busy || !view.enabled}
+            onPress={() => void runTest()} />
+          {supportsOAuth && !attention ? (
+            <ActionButton label={oauthOpening ? m.integrations_oauth_opening() : needsLogin ? m.integrations_login_again() : m.integrations_reconnect()}
+              kind={needsLogin ? 'primary' : 'plain'} disabled={busy || !view.enabled} onPress={() => void startOAuth()} />
+          ) : null}
+          {bearerMissing && !attention ? <ActionButton label={m.integrations_add_token()} disabled={busy} onPress={() => onEdit(view)} /> : null}
+          {unknownKind ? null : <ActionButton kind="ghost" label={m.integrations_edit()} disabled={busy} onPress={() => onEdit(view)} />}
+        </View>
+        <Divider />
+        <View style={styles.buttons}>
+          <ActionButton kind="ghost" danger label={m.integrations_remove()} disabled={busy} onPress={confirmRemove} />
+        </View>
+      </View>
     </MachineSheet>
   );
 }
+
+/** Cor do estado: verde conectada, aviso no login, erro no erro e apagada desligada. */
+function statusColor(view: IntegrationView, theme: ReturnType<typeof useUnistyles>['theme'], p: ReturnType<typeof usePalette>): string {
+  if (view.status === 'ready') return theme.tokens.status.success;
+  if (view.status === 'error') return theme.tokens.status.error;
+  if (view.status === 'disabled') return p.ter;
+  return theme.tokens.status.warning;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  top: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  topTexts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  statusLine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  status: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  account: { ...theme.type.meta },
+  id: { ...theme.type.mono },
+  line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3] },
+  lineTexts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  lineTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  blockTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  blockBody: { ...theme.type.meta },
+  hint: { ...theme.type.caption },
+  raw: { ...theme.type.mono, padding: theme.base.space[2], borderRadius: theme.base.radius.sm, overflow: 'hidden' },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
+  options: { gap: theme.base.space[2] },
+  option: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[1] },
+  optionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
+  optionTitle: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  optionBody: { ...theme.type.meta },
+  radio: { width: 18, height: 18, borderRadius: theme.base.radius.full, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
+  table: { borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
+  // A primeira linha traz o fio de cima: sobe 1 para não dobrar com a borda da tabela.
+  tableInner: { marginTop: -1 },
+  input: { minHeight: 88, borderWidth: 1, borderRadius: theme.base.radius.sm, padding: theme.base.space[3], fontSize: theme.base.text.sm,
+    textAlignVertical: 'top' },
+  footer: { gap: theme.base.space[3], paddingHorizontal: theme.base.space[1] },
+}));

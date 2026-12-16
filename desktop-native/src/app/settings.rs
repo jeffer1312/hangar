@@ -1134,7 +1134,7 @@ impl Hangar {
         // Manual, a de leitura; o resto, a confortável.
         let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
             || (page == Page::Harnesses && self.harness.detail_open());
-        let centered = page == Page::Assistant;
+        let centered = matches!(page, Page::Assistant | Page::Integrations);
         let column = move || match article {
             Some(width) => reading_column(div(), width),
             None if grid => wide_column(div()),
