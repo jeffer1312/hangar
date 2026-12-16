@@ -131,8 +131,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  filhas Claude, Codex e Antigravity; Pi/omp/Kimi não devolvem). O
                                  --prompt dessas filhas, nesta máquina, chega aberto por uma linha
                                  dizendo isso, e elas não mandam a resposta final por recado. Com
-                                 servidor::nome (ou --machine) a filha abre lá pelo servidor daqui,
-                                 que faz a ligação; a resposta volta como [de: servidor::filha].
+                                 --machine, ou servidor::nome com --link, a filha abre lá pelo
+                                 servidor daqui, que faz a ligação; a resposta volta como
+                                 [de: servidor::filha]. servidor::nome sem --link abre solta.
                                  Quando a ligação não cabe (fora de sessão, identidade só pelo
                                  cliente tmux anexado, bancada, grupo de orquestração ou com
                                  alguém de fora), abre solta, sem erro e sem retorno sozinho:
