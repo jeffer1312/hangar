@@ -67,7 +67,8 @@ vi.mock('../../stores/sessions', () => {
   const state = { retain: () => () => {}, rows: [], byServer: [], byServerRecord: {}, tags: {} };
   return { useSessions: Object.assign((pick: (s: typeof state) => unknown) => pick(state), { getState: () => state }) };
 });
-vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new Map(), loading: new Set() }) }));
+const ids = vi.hoisted(() => ({ map: new Map<string, string>() }));
+vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: ids.map, loading: new Set() }) }));
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
   const useServers = create(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string }[], activeId: null as string | null }));
@@ -84,6 +85,7 @@ import { useSuggestionState } from './suggestionState';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
+const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'note' };
 const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [],
   instructions: '', excluded_integrations: [] };
 const action = { id: 'k2', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: {}, preview: 'text: "Olho hoje à tarde."', config_fingerprint: 'f' };
@@ -108,7 +110,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = [];
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = []; ids.map = new Map();
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, sheet: null });
@@ -257,6 +259,44 @@ it('Mandar entrega o pedido à sessão sugerida e o cartão mostra entregue', as
   expect(calls('/api/assistant/cards/k1/send', 'POST')[0][1]?.body).toBeUndefined();
   await act(async () => button(m.assistant_suggest_view_session())!.click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/hangar-memoria');
+});
+
+it('Iniciar sem pasta abre o menu da pasta e não cria nada', async () => {
+  messages = [{ ...base[3], card: { ...task, cwd: null } }];
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_folder_title()));
+  expect(calls('/api/sessions', 'POST')).toHaveLength(0);
+  expect(button(m.assistant_start())).toBeTruthy();
+});
+
+it('Mandar que falha volta aberto: o erro aparece no cartão e o Mandar e o destino continuam', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/assistant/cards/k1/send'] = () => json({ ...send, state: 'open', error: 'a sessão não existe' });
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_send())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_state_failed({ error: 'a sessão não existe' })));
+  expect(button(m.assistant_suggest_send())).toBeTruthy();
+  expect(button(m.assistant_suggest_token_target({ value: 'hangar-memoria' }))).toBeTruthy();
+  expect(host.textContent).not.toContain(m.assistant_suggest_delivered());
+});
+
+it('cartão já aberto com erro de um Mandar anterior mostra o erro e deixa tentar de novo', async () => {
+  messages = [{ ...base[3], card: { ...task, send_to: 'hangar-memoria', error: 'sessão ocupada' } }];
+  await mount(); await opened_();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_state_failed({ error: 'sessão ocupada' }));
+  expect(button(m.assistant_suggest_send())).toBeTruthy();
+});
+
+it('Abrir sessão de tarefa aberta noutra máquina ("máquina::nome") vai para o servidor daquela máquina', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  messages = [{ ...base[3], card: { ...task, state: 'started', session: 'notebook::revisar-pr', opened: { machine: 'notebook' } } }];
+  await mount();
+  await until(() => expect(button(m.assistant_open_session())).toBeTruthy());
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/note/revisar-pr');
 });
 
 it('envia a mensagem do dono; falha mantém o texto', async () => {
@@ -723,4 +763,16 @@ it('a pendência em andamento pela tarefa iniciada leva à sessão, já que o ca
   expect(open).toHaveLength(2);
   await act(async () => open[0].click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/PM-9');
+});
+
+it('a pendência cuja tarefa abriu noutra máquina abre a sessão naquela máquina', async () => {
+  withPendings();
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  const started = { ...job, state: 'started', session: 'notebook::PM-9', opened: { machine: 'notebook' } };
+  messages = summary.map((x) => (x.id === 'c4' ? { ...x, card: started } : x));
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList().map((p) => (p.id === 'p1' ? { ...p, state: 'working' } : p)) });
+  await mount(); await pendingsShown();
+  await act(async () => buttons(m.assistant_open_session())[0].click());
+  expect(h.push).toHaveBeenCalledWith('/s/note/PM-9');
 });

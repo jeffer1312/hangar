@@ -79,6 +79,13 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
   };
 }
 
+/** A sessão que o `start` grava: `máquina::nome` quando abriu noutra máquina (o mesmo formato do `send_to`), senão `nome`.
+ * `machine` `null` ou a própria máquina = esta. */
+export function startSessionRef(ownMachine: string | null | undefined, machine: string | null | undefined, name: string): string {
+  const where = clean(machine);
+  return where && where !== clean(ownMachine) ? `${where}::${name}` : name;
+}
+
 /** A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`conta` = `claude:<dir>`), Codex
  * pelo id da conta. `null` quando a resposta não diz. */
 export function sessionAccount(session: Pick<SessionInfo, 'provider' | 'codex_account' | 'conta'>): string | null {

@@ -22,7 +22,7 @@ import { AppLogo } from './AssistantApps';
 import { Collapse, EASE_OUT, Tap } from './AssistantPageParts';
 import { useAssistantSnapshot } from './model';
 import { pendingWhen } from './page';
-import { serverForMachine, type LaunchOutcome } from './suggestion';
+import { serverForMachine, sessionTarget, splitSessionRef, type LaunchOutcome } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, modelsKey, useLoaded } from './suggestionData';
 import { currentLaunch, openSuggestionSheet, resetLaunch, setLaunchPhase, useSuggestionState, type SuggestionSheetPart } from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -212,8 +212,8 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
 
   const bornOn = serverId ?? handlers.ownerServerId;
   const action = started && card.session ? <ActionButton icon="ExternalLink" label={m.assistant_open_session()}
-      onPress={() => openSession(bornOn, card.session!)} />
-    : sent ? <ActionButton icon="ExternalLink" label={m.assistant_suggest_view_session()} onPress={() => openTarget(sendTo, handlers.ownerServerId, identities)} />
+      onPress={() => openRef(card.session!, bornOn, handlers.ownerServerId, identities)} />
+    : sent ? <ActionButton icon="ExternalLink" label={m.assistant_suggest_view_session()} onPress={() => openRef(sendTo, handlers.ownerServerId, handlers.ownerServerId, identities)} />
     : isOpen ? <>
       {edited.length || (target && target !== card.send_to) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
         accessibilityRole="button" style={styles.reset} disabled={busy}>
@@ -224,15 +224,16 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
     </> : null;
 
   const tint = started || sent;
+  // O Mandar que falha volta a "open" com o erro no cartão (antigo: "failed"); o erro do Iniciar desta tela vem antes.
+  const cardError = (isOpen || card.state === 'failed') && card.error ? m.assistant_state_failed({ error: card.error }) : null;
+  const failure = phase?.phase === 'error' && phase.error ? phase.error : cardError;
   return <View style={styles.launchWrap}>
     <View style={[styles.launch, { backgroundColor: tint ? withAlpha(theme.tokens.status.success, 0.06) : withAlpha(theme.tokens.text.primary, 0.035),
       borderColor: tint ? withAlpha(theme.tokens.status.success, 0.2) : c.border }]}>
       <View style={styles.sentence}>{sentence}</View>
       {action ? <View style={styles.actions}>{action}</View> : null}
     </View>
-    {phase?.phase === 'error' && card.state !== 'failed' ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{phase.error}</Text> : null}
-    {card.state === 'failed' ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>
-      {m.assistant_state_failed({ error: card.error ?? '' })}</Text> : null}
+    {failure ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{failure}</Text> : null}
   </View>;
 }
 
@@ -241,6 +242,8 @@ export async function launchCard(card: AssistantTaskSuggestion, handlers: Sugges
   const state = useSuggestionState.getState();
   const now = state.launch[card.id]?.phase;
   if (card.state !== 'open' || now === 'busy' || now === 'done') return;
+  // Sem pasta a sessão nasceria na home: o menu da pasta abre para escolher.
+  if (!card.send_to && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd'); return; }
   setLaunchPhase(card.id, { phase: 'busy' });
   const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? null) : await handlers.onLaunch(card, currentLaunch(card));
   if (!out.ok) { haptic.error(); setLaunchPhase(card.id, { phase: 'error', error: out.error }); return; }
@@ -249,12 +252,10 @@ export async function launchCard(card: AssistantTaskSuggestion, handlers: Sugges
   setTimeout(() => { handlers.commit(out.card); setLaunchPhase(card.id, null); }, reduced ? 0 : DONE_MS);
 }
 
-/** "nome" é sessão da dona; "servidor::nome", da máquina com aquele identificador. */
-function openTarget(target: string, ownerServerId: string, identities: ReadonlyMap<string, string>) {
-  const at = target.lastIndexOf('::');
-  if (at < 0) { openSession(ownerServerId, target); return; }
-  const serverId = serverForMachine(target.slice(0, at), ownerServerId, identities);
-  if (serverId) openSession(serverId, target.slice(at + 2));
+/** "servidor::nome" abre na máquina com aquele identificador; "nome", em `fallbackServerId`. */
+function openRef(ref: string, fallbackServerId: string, ownerServerId: string, identities: ReadonlyMap<string, string>) {
+  const to = sessionTarget(ref, fallbackServerId, ownerServerId, identities);
+  if (to) openSession(to.serverId, to.name);
 }
 
 /** Iniciar/Mandar: o rótulo sai, o giro entra, depois o ✓. A largura fica a do rótulo. */
@@ -293,15 +294,16 @@ function ActionButton({ label, icon, onPress }: { label: string; icon: IconName;
 function StateBadge({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const { serverId } = useChoiceServer(card.opened?.machine ?? card.machine ?? null, handlers.ownerServerId);
-  const state = useLiveSessionState(serverId ?? handlers.ownerServerId, card.session ?? '');
+  const ref = splitSessionRef(card.session ?? '');
+  const { serverId } = useChoiceServer(ref.machine ?? card.opened?.machine ?? card.machine ?? null, handlers.ownerServerId);
+  const state = useLiveSessionState(serverId ?? handlers.ownerServerId, ref.name);
   const ok = theme.tokens.status.success;
   if (card.state === 'sent') return <Animated.View entering={reduced ? undefined : popIn} style={[styles.badge, { backgroundColor: withAlpha(ok, 0.12) }]}>
     <Icon name="Check" size={12} color={ok} />
     <Text style={[styles.badgeText, { color: ok }]}>{m.assistant_suggest_delivered()}</Text>
   </Animated.View>;
   if (card.state !== 'started' || !card.session) return null;
-  const text = state ? `${card.session} · ${rotuloEstado(state).toLowerCase()}` : card.session;
+  const text = state ? `${ref.name} · ${rotuloEstado(state).toLowerCase()}` : ref.name;
   return <Animated.View entering={reduced ? undefined : popIn} style={[styles.badge, { backgroundColor: withAlpha(ok, 0.12) }]} accessibilityLiveRegion="polite">
     <LiveDot pulse={state === 'working'} />
     <Text style={[styles.badgeText, { color: ok }]} numberOfLines={1}>{text}</Text>

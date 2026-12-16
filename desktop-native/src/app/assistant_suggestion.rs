@@ -96,9 +96,31 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
     body
 }
 
-/// A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`conta` = `claude:<dir>`).
+/// A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`conta` = `claude:<dir>`), Codex
+/// pelo id da conta (`codex_account`).
 pub(super) fn session_account(session: &SessionInfo) -> Option<String> {
-    clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:")).filter(|_| session.provider != "codex"))
+    if session.provider == "codex" { return clean(session.codex_account.as_deref()); }
+    clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:")))
+}
+
+/// O nome que o `start` grava: noutra máquina, `máquina::nome` (o formato do `send_to`), para o "Abrir sessão" achar onde.
+pub(super) fn started_session(machine: Option<&str>, own: Option<&str>, name: &str) -> String {
+    match machine.filter(|m| Some(*m) != own) { Some(machine) => format!("{machine}::{name}"), None => name.to_owned() }
+}
+
+/// `máquina::nome` em máquina e nome; só o nome fica na máquina `fallback` (cartão antigo, que guardava a máquina à parte).
+pub(super) fn session_place<'a>(session: &'a str, fallback: Option<&'a str>) -> (Option<&'a str>, &'a str) {
+    match session.split_once("::") { Some((machine, name)) => (Some(machine), name), None => (fallback, session) }
+}
+
+/// O erro que o servidor deixou no cartão: o Mandar que falhou volta a aberto com ele, e o cartão falho o mantém.
+pub(super) fn card_failure(card: &Card) -> Option<String> {
+    matches!(card.state, CardState::Open | CardState::Failed).then(|| clean(card.error.as_deref())).flatten()
+}
+
+/// Cartões de tarefa abertos, sem os que estão saindo; resposta e aprovação não são sugestões.
+pub(super) fn open_suggestions<'a>(cards: impl Iterator<Item = &'a Card>, leaving: impl Fn(&str) -> bool) -> usize {
+    cards.filter(|c| matches!(c.body, CardBody::Task { .. }) && card_open(c) && !leaving(&c.id)).count()
 }
 
 /// O que vai no `start`: o que a frase pediu, com o que a sessão criada diz por cima (a conta real quando foi automática).
@@ -307,7 +329,7 @@ impl Hangar {
     /// Cartões abertos que a conversa mostra, sem os que estão saindo.
     pub(super) fn suggestion_open_count(&self) -> Option<usize> {
         let list = self.assistant.messages.ok()?;
-        Some(list.iter().filter_map(|m| m.card.as_ref()).filter(|c| card_open(c) && !self.assistant.suggest.leaving.contains_key(&c.id)).count())
+        Some(open_suggestions(list.iter().filter_map(|m| m.card.as_ref()), |id| self.assistant.suggest.leaving.contains_key(id)))
     }
 
     // ------------------------------------------------------------------------------------------------- desenho
@@ -390,8 +412,10 @@ impl Hangar {
             .text_color(theme::success_text()).bg(theme::success().opacity(0.12));
         match card.state {
             CardState::Started => {
-                let session = card.session.clone().filter(|s| !s.is_empty())?;
-                let key = machines.key(card.opened.as_ref().and_then(|o| o.machine.as_deref()));
+                let stored = card.session.as_deref().filter(|s| !s.is_empty())?;
+                let (machine, session) = session_place(stored, card.opened.as_ref().and_then(|o| o.machine.as_deref()));
+                let session = session.to_owned();
+                let key = machines.key(machine);
                 let state = key.as_deref().and_then(|key| self.target_session(&super::super::sidebar::Target::new(key, &session))).map(|s| s.state.clone());
                 let working = state.as_deref() == Some("working");
                 let dot = div().size(px(7.)).rounded_full().bg(theme::success());
@@ -479,7 +503,7 @@ impl Hangar {
         let changed_any = open && if send_to.is_some() { self.assistant.suggest.targets.contains_key(&card.id) }
             else { initial != current };
         let actions = self.render_suggestion_actions(place, card, send_to.is_some(), changed_any, busy, flash, cx);
-        let error = self.assistant.card_errors.get(&card.id).cloned().or_else(|| (card.state == CardState::Failed).then(|| card.error.clone()).flatten())
+        let error = self.assistant.card_errors.get(&card.id).cloned().or_else(|| card_failure(card))
             .map(|e| div().id(SharedString::from(format!("{place}-error"))).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(e));
         let state = (!open && !matches!(card.state, CardState::Started | CardState::Sent | CardState::Failed)).then(|| state_text(card)).flatten()
             .map(|text| div().text_xs().text_color(theme::muted()).child(text));
@@ -986,8 +1010,9 @@ impl Hangar {
             }
             let session = create::opened(&api, created, &name, &cwd, None, !remote).await.map_err(Failure::local)?.session;
             let opened = opened_of(&launch, Some(&session));
-            let marked = api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "start"], Some(json!({ "session": session.name, "opened": opened })), TIMEOUT).await;
-            Ok((session.name, marked))
+            let started = started_session(launch.machine.as_deref(), own.as_deref(), &session.name);
+            let marked = api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "start"], Some(json!({ "session": started, "opened": opened })), TIMEOUT).await;
+            Ok((started, marked))
         }, cx, move |this: &mut Self, result, cx| {
             this.assistant.busy.remove(&done_id);
             match result {
@@ -1056,7 +1081,8 @@ impl Hangar {
                             });
                         }).detach();
                     }
-                    Ok(Err(_)) => this.load_assistant_messages(cx),
+                    // Resposta ilegível: o cartão volta e a conversa relida mostra como ficou.
+                    Ok(Err(_)) => { this.assistant.suggest.leaving.remove(&id); this.load_assistant_messages(cx); }
                     Err(error) => {
                         // Volta para o lugar: nada mudou no servidor.
                         this.assistant.suggest.leaving.remove(&id);
@@ -1093,13 +1119,13 @@ impl Hangar {
         cx.notify();
     }
 
-    /// "Abrir sessão" / "Ver na sessão": a sessão na máquina onde ela nasceu (`machine`, id de peer) ou pelo
-    /// `servidor::nome`.
+    /// "Abrir sessão" / "Ver na sessão": `máquina::nome` abre naquela máquina; só o nome, na `machine` do cartão (id de
+    /// peer) ou, sem ela, na dona.
     fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if session.contains("::") || machine.is_none() { self.open_pending_session(session, window, cx); return; }
+        let (machine, name) = session_place(session, machine);
         match self.suggestion_machines().key(machine) {
-            Some(key) => self.open_assistant_session_on(key, session.to_owned(), window, cx),
-            None => window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", session)), cx),
+            Some(key) => self.open_assistant_session_on(key, name.to_owned(), window, cx),
+            None => window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", name)), cx),
         }
     }
 }
@@ -1120,9 +1146,10 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Launch, Token, edited, launch_from, open_count_text, opened_of, quick_body, session_account};
+    use super::{Launch, Token, card_failure, edited, launch_from, open_count_text, open_suggestions, opened_of, quick_body, session_account,
+        session_place, started_session};
     use crate::api::dto::SessionInfo;
-    use hangar_api::assistant::{CardBody, TaskReasons};
+    use hangar_api::assistant::{Card, CardBody, CardState, TaskReasons};
     use serde_json::json;
 
     fn task(machine: Option<&str>, account: Option<&str>) -> CardBody {
@@ -1178,6 +1205,50 @@ mod tests {
         assert_eq!(opened_of(&launch, None).account, None);
         let fixed = Launch { account: Some("/home/j/.claude".into()), ..launch };
         assert!(!opened_of(&fixed, Some(&session)).account_auto);
+    }
+
+    #[test]
+    fn assistant_suggestion_codex_account_comes_from_the_session() {
+        let codex = SessionInfo { name: "c".into(), provider: "codex".into(), codex_account: Some("work".into()), conta: Some("codex:/home/j/.codex-work".into()),
+            ..SessionInfo::default() };
+        assert_eq!(session_account(&codex).as_deref(), Some("work"));
+        let opened = opened_of(&Launch { provider: Some("codex".into()), ..Launch::default() }, Some(&codex));
+        assert_eq!(opened.account.as_deref(), Some("work"), "automática no Codex vira o id da conta real");
+        assert_eq!(session_account(&SessionInfo { codex_account: None, ..codex }), None, "conta padrão: a resposta não diz");
+        let parsed: SessionInfo = serde_json::from_value(json!({ "name": "c", "provider": "codex", "codex_account": "work" })).expect("sessão");
+        assert_eq!(parsed.codex_account.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn assistant_suggestion_session_on_another_machine_names_the_machine() {
+        assert_eq!(started_session(Some("casa"), Some("notebook"), "pmedico"), "casa::pmedico");
+        assert_eq!(started_session(Some("notebook"), Some("notebook"), "pmedico"), "pmedico", "a própria dona fica só com o nome");
+        assert_eq!(started_session(None, Some("notebook"), "pmedico"), "pmedico");
+        assert_eq!(session_place("casa::pmedico", Some("outra")), (Some("casa"), "pmedico"), "o que está no nome vence");
+        assert_eq!(session_place("pmedico", Some("casa")), (Some("casa"), "pmedico"), "cartão antigo: a máquina guardada à parte");
+        assert_eq!(session_place("pmedico", None), (None, "pmedico"));
+    }
+
+    fn card(id: &str, body: CardBody, state: CardState, error: Option<&str>) -> Card {
+        Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None }
+    }
+
+    #[test]
+    fn assistant_suggestion_failed_send_keeps_the_card_open_with_the_error() {
+        assert_eq!(card_failure(&card("t", task(None, None), CardState::Open, Some("sessão sumiu"))).as_deref(), Some("sessão sumiu"));
+        assert_eq!(card_failure(&card("t", task(None, None), CardState::Failed, Some("x"))).as_deref(), Some("x"));
+        assert_eq!(card_failure(&card("t", task(None, None), CardState::Open, Some("  "))), None);
+        assert_eq!(card_failure(&card("t", task(None, None), CardState::Sent, Some("velho"))), None, "entregue não mostra erro antigo");
+    }
+
+    #[test]
+    fn assistant_suggestion_count_is_only_open_tasks_not_leaving() {
+        let action: CardBody = serde_json::from_value(json!({ "type": "action", "integration": "slack", "tool": "send", "arguments": {}, "preview": "p",
+            "config_fingerprint": "f" })).expect("cartão de ação");
+        let cards = [card("a", task(None, None), CardState::Open, None), card("b", task(None, None), CardState::Open, None),
+            card("c", task(None, None), CardState::Started, None), card("d", action, CardState::Open, None)];
+        assert_eq!(open_suggestions(cards.iter(), |id| id == "b"), 1, "só a tarefa aberta que não está saindo");
+        assert_eq!(open_suggestions(cards.iter(), |_| false), 2);
     }
 
     #[test]

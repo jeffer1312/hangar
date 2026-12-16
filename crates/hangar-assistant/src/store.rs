@@ -293,8 +293,9 @@ impl Store {
     }
 
     /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
-    /// `uncertain` | `failed`; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
-    /// A tarefa que falha (só no Mandar) perde a sessão: ela não recebeu o pedido.
+    /// `uncertain` | `failed`, e a tarefa recusada no Mandar volta `approved` → `open` com o erro, para o dono trocar o
+    /// destino e mandar de novo; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
+    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido.
     ///
     /// # Errors
     ///
@@ -312,7 +313,7 @@ impl Store {
             check_transition(card, next)?;
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
-            if next == CardState::Failed && matches!(card.body, CardBody::Task { .. }) {
+            if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
                 card.session = None;
             }
             Ok(())
@@ -325,7 +326,7 @@ impl Store {
     ///
     /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão ou `opened` fora dos limites.
     pub fn start_task(&self, id: &str, session: Option<&str>, opened: Option<Opened>) -> Result<Card, Error> {
-        if session.is_some_and(|session| !short(session, CARD_SESSION_MAX)) {
+        if session.is_some_and(|session| !session_ref(session)) {
             return Err(Error::invalid("Nome de sessão inválido."));
         }
         if let Some(opened) = &opened {
@@ -365,6 +366,10 @@ impl Store {
     /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono.
     pub fn restore_card(&self, id: &str, now: DateTime<Utc>) -> Result<Card, Error> {
         self.change_card(id, now, |card| {
+            // A volta do Mandar recusado também é `→ open`; o Desfazer só vale para o descartado.
+            if card.dismissed.is_none() {
+                return Err(not_dismissed());
+            }
             check_transition(card, CardState::Open)?;
             card.state = CardState::Open;
             card.dismissed = None;
@@ -381,7 +386,7 @@ impl Store {
     /// `assistant_not_found`; `assistant_card_not_open` (409); `assistant_invalid` para cartão de ação, sem sessão
     /// para receber ou com nome inválido.
     pub fn begin_send(&self, id: &str, target: Option<&str>) -> Result<Card, Error> {
-        if target.is_some_and(|target| !short(target, CARD_SESSION_MAX)) {
+        if target.is_some_and(|target| !session_ref(target)) {
             return Err(Error::invalid("Nome de sessão inválido."));
         }
         self.change_card(id, Utc::now(), |card| {
@@ -942,7 +947,7 @@ pub fn validate_card(body: &CardBody) -> Result<(), Error> {
                 && model.as_deref().is_none_or(|model| short(model, TASK_MODEL_MAX))
                 && effort.as_deref().is_none_or(|effort| short(effort, 32))
                 && account.as_deref().is_none_or(|account| short(account, 4096))
-                && send_to.as_deref().is_none_or(|target| short(target, CARD_SESSION_MAX))
+                && send_to.as_deref().is_none_or(session_ref)
                 && reasons_ok(reasons)
         }
         CardBody::Action {
@@ -973,6 +978,20 @@ fn short(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+/// A sessão de um cartão: `nome` desta máquina ou `servidor::nome` (id da máquina, como o `send_to`).
+fn session_ref(value: &str) -> bool {
+    let name = match value.split_once("::") {
+        Some((server, name)) => {
+            if !short(server, CARD_SESSION_MAX) || server.contains(char::is_whitespace) {
+                return false;
+            }
+            name
+        }
+        None => value,
+    };
+    value.chars().count() <= CARD_SESSION_MAX && hangar_core::ids::valid_session_name(name)
+}
+
 /// Cada motivo da frase: uma linha até `TASK_REASON_MAX`.
 fn reasons_ok(reasons: &TaskReasons) -> bool {
     [&reasons.machine, &reasons.cwd, &reasons.agent, &reasons.account]
@@ -997,6 +1016,10 @@ fn check_opened(opened: &Opened) -> Result<(), Error> {
     }
 }
 
+fn not_dismissed() -> Error {
+    Error::new(409, "assistant_card_not_dismissed", "Este cartão não foi descartado.")
+}
+
 fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
     use CardState::{Approved, Failed, Hidden, Open, Sent, Started, Uncertain};
     match (card.state, next, &card.body) {
@@ -1005,7 +1028,8 @@ fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
         | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
         | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
         (Hidden, Open, _) if card.dismissed.is_some() => Ok(()),
-        (_, Open, _) => Err(Error::new(409, "assistant_card_not_dismissed", "Este cartão não foi descartado.")),
+        (Approved, Open, CardBody::Task { .. }) => Ok(()),
+        (_, Open, _) => Err(not_dismissed()),
         (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
         (Open, Started, _) => Err(Error::invalid(
             "Tarefa se inicia e ação se aprova; este cartão é do outro tipo.",

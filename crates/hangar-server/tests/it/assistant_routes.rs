@@ -621,11 +621,14 @@ async fn assistant_routes_start_records_the_session_the_client_opened() {
     let body = json!({"session": "pmedico", "opened": {"machine": "notebook", "provider": "claude", "account": "/h/.claude"}});
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{opened}/start"), Some(body)).await;
     assert_eq!((status, &card["opened"]["account"]), (200, &json!("/h/.claude")), "{card}");
+    let remote = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{remote}/start"), Some(json!({"session": "notebook::pmedico"}))).await;
+    assert_eq!((status, &card["session"]), (200, &json!("notebook::pmedico")), "aberta noutra máquina: {card}");
     scene.shutdown().await;
 }
 
 /// Descartar esconde com o motivo e o Desfazer volta a aberto; o Mandar sem sessão para receber é recusado com o cartão
-/// aberto, e o que vai a uma sessão que não está viva termina `failed` com a recusa da tool `send`.
+/// aberto, e o que vai a uma sessão que não está viva volta a `open` com a recusa da tool `send`.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session() {
     let scene = Scene::new().await;
@@ -648,8 +651,10 @@ async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session
     assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "sem send_to nem sessão: {refused}");
     assert_eq!(store.card(&card).unwrap().state, CardState::Open, "a recusa não gasta o cartão");
     let (status, failed) = scene.call(Method::POST, &path("send"), Some(json!({"session": "nao-existe"}))).await;
-    assert_eq!((status, &failed["state"], &failed["session"]), (200, &json!("failed"), &Value::Null), "{failed}");
+    assert_eq!((status, &failed["state"], &failed["session"]), (200, &json!("open"), &Value::Null), "{failed}");
     assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
+    let (status, again) = scene.call(Method::POST, &path("send"), Some(json!({"session": "outra-que-nao-existe"}))).await;
+    assert_eq!((status, &again["state"]), (200, &json!("open")), "o Mandar recusado pode ser repetido: {again}");
     scene.shutdown().await;
 }
 

@@ -142,9 +142,10 @@ fn starting_the_task_puts_the_pending_to_work_and_sending_the_reply_closes_it() 
     both.task_card = Some(task_card.clone());
     let (pending, _) = store.track_pending(both, now).unwrap();
 
-    store.start_task(&task_card, Some("revisar-pr"), None).unwrap();
+    // Aberta noutra máquina: a sessão é `servidor::nome`, como o send_to.
+    store.start_task(&task_card, Some("notebook::revisar-pr"), None).unwrap();
     let working = &store.pendings(std::slice::from_ref(&pending.id), now).unwrap()[0];
-    assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("revisar-pr")));
+    assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("notebook::revisar-pr")));
     assert_eq!(store.open_pending_count(now).unwrap(), 0, "em andamento não pede nada ao dono");
 
     store.set_card_state(&reply_card, CardState::Approved, None).unwrap();
@@ -299,13 +300,19 @@ fn sending_to_a_live_session_marks_the_card_sent_and_puts_the_pending_to_work() 
     let working = store.pendings(&[pending.id], now).unwrap().remove(0);
     assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("hangar-memoria")));
 
-    // Sem send_to, só com a sessão escolhida pelo dono; a recusa termina em failed, sem sessão.
+    // Sem send_to, só com a sessão escolhida pelo dono; a recusa volta a open com o erro, sem sessão, e manda de novo.
     let bare = to(None);
     assert_eq!(store.begin_send(&bare, None).unwrap_err().status, 400);
     assert_eq!(store.begin_send(&bare, Some("casa::outra")).unwrap().session.as_deref(), Some("casa::outra"));
-    let failed = store.set_card_state(&bare, CardState::Failed, Some("sessão 'outra' não existe")).unwrap();
-    assert_eq!((failed.state, failed.session, failed.error.as_deref()), (CardState::Failed, None, Some("sessão 'outra' não existe")));
+    let back = store.set_card_state(&bare, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!((back.state, back.session, back.error.as_deref()), (CardState::Open, None, Some("sessão 'outra' não existe")));
+    assert_eq!(store.restore_card(&bare, now).unwrap_err().code, "assistant_card_not_dismissed", "não é o Desfazer");
+    let again = store.begin_send(&bare, Some("casa::certa")).unwrap();
+    assert_eq!((again.state, again.session.as_deref(), again.error), (CardState::Approved, Some("casa::certa"), None));
+    let failed = store.set_card_state(&bare, CardState::Failed, Some("caiu")).unwrap();
+    assert_eq!((failed.state, failed.session), (CardState::Failed, None));
     assert_eq!(store.set_card_state(&bare, CardState::Sent, None).unwrap_err().code, "assistant_card_state");
+    assert_eq!(store.set_card_state(&card, CardState::Open, None).unwrap_err().code, "assistant_card_not_dismissed", "a enviada não volta");
 }
 
 #[test]
@@ -316,6 +323,10 @@ fn start_keeps_what_opened_and_the_card_refuses_an_oversized_effort() {
     let opened = Opened { machine: Some("notebook".into()), account: Some("/h/.claude".into()), ..Opened::default() };
     let started = store.start_task(&card, Some("pmedico"), Some(opened.clone())).unwrap();
     assert_eq!(started.opened, Some(opened));
+    for bad in ["::pmedico", "notebook::", "note book::pmedico", "notebook::pm medico", "a::b::c"] {
+        let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+        assert_eq!(store.start_task(&other, Some(bad), None).unwrap_err().status, 400, "{bad}");
+    }
     let bad = Opened { model: Some("x".repeat(81)), ..Opened::default() };
     let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
     assert_eq!(store.start_task(&other, None, Some(bad)).unwrap_err().status, 400);

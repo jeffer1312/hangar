@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantCard, AssistantTaskCard } from './assistant';
 import {
   assistantSessionName, assistantTaskPrompt, buildQuickCreateBody, countOpenSuggestions, editedFields, folderLabel, launchFromCard,
-  openCountKind, openedFromLaunch, sessionAccount,
+  openCountKind, openedFromLaunch, sessionAccount, startSessionRef,
 } from './assistantSuggestion';
 
 const card = (over: Partial<AssistantTaskCard> = {}): AssistantTaskCard => ({
@@ -90,4 +90,12 @@ it('o que abriu de fato usa a conta real da sessão criada', () => {
   const fixed = openedFromLaunch({ ...choice, account: '/home/j/.claude-b' });
   expect(fixed.account).toBe('/home/j/.claude-b');
   expect(fixed.account_auto).toBe(false);
+});
+
+it('a sessão aberta noutra máquina vai ao start como máquina::nome; na própria, só o nome', () => {
+  expect(startSessionRef('casa', 'notebook', 'pmedico')).toBe('notebook::pmedico');
+  expect(startSessionRef('casa', 'casa', 'pmedico')).toBe('pmedico');
+  expect(startSessionRef('casa', null, 'pmedico')).toBe('pmedico');
+  expect(startSessionRef(null, '  ', 'pmedico')).toBe('pmedico');
+  expect(startSessionRef(null, 'notebook', 'pmedico')).toBe('notebook::pmedico');
 });

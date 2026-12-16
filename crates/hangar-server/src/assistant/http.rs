@@ -512,7 +512,8 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
 }
 
 /// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim: `sent`, `failed` com a recusa (`refused`
-/// quando a tool não diz o motivo) ou `uncertain` com `dropped` quando a tarefa cai no meio. Tarefa própria, como no
+/// quando a tool não diz o motivo) ou `uncertain` com `dropped` quando a tarefa cai no meio. A tarefa recusada volta a
+/// `open` com o erro: nada chegou à sessão, e o dono troca o destino e manda de novo. Tarefa própria, como no
 /// envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
 async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_json::Map<String, Value>, refused: &'static str,
     dropped: &str) -> Card {
@@ -521,7 +522,8 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
         let result = tools.call_as_assistant(&tool, raw).await;
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
             .map_or_else(|| refused.to_owned(), |t| t.text.clone()));
-        let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
+        let refused_state = if matches!(card.body, CardBody::Task { .. }) { CardState::Open } else { CardState::Failed };
+        let state = if reason.is_some() { refused_state } else { CardState::Sent };
         finish_card(&st, &card, state, reason).await
     })
     .await;

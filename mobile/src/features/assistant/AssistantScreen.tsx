@@ -35,7 +35,7 @@ import {
 } from './model';
 import { openSession } from '../worktrees/worktreeUi';
 import { useIdentities } from '../pair/identities';
-import { launchSuggestion, serverForMachine } from './suggestion';
+import { launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
 import { SuggestionIdentities, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
 import { UndoToast } from './UndoToast';
@@ -543,7 +543,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     onSend: async (card, session) => {
       try {
         const next = await sendAssistantCard(server, card.id, session ?? undefined);
-        if (next.state === 'failed') { applyCard(next); return { ok: false, error: '' }; }
+        // Não entregue: o cartão volta aberto com o erro dele (servidor antigo: "failed"), e a frase o mostra.
+        if (next.state !== 'sent') { applyCard(next); return { ok: false, error: '' }; }
         return { ok: true, card: next };
       } catch (e) {
         if (errorCode(e) === 'assistant_card_not_open') void load();
@@ -580,21 +581,24 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     try { applyCard(await restoreAssistantCard(server, u.card.id)); haptic.success(); }
     catch (e) { applyCard({ ...u.card, state: 'hidden', dismissed: u.reason }); haptic.error(); setNotice(errorText(e)); }
   }, [undo, server, applyCard]);
+  const openRef = useCallback((ref: string) => {
+    const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
+    if (to) openSession(to.serverId, to.name);
+  }, [server.id]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
     onApprove: (c) => void cardAction(c, approveAssistantCard),
     suggestion,
-    // A sessão do cartão nasce na máquina dona, a mesma desta conversa.
-    onOpenSession: (card) => { if (card.session) openSession(server.id, card.session); },
+    // "servidor::nome" é de outra máquina; o nome sozinho, da dona desta conversa.
+    onOpenSession: (card) => { if (card.session) openRef(card.session); },
     pending: {
       onAction: (p, action) => void pendingAction(p, action),
       onEditCard: editCard,
-      // A sessão da pendência do Hangar é da máquina dona, a desta conversa.
-      onOpenSession: (session) => openSession(server.id, session),
+      onOpenSession: openRef,
       sourceName: (source) => assistantSourceName(source, statusRef.current.integrations),
     },
-  }), [busyCards, cardAction, pendingAction, editCard, server.id, suggestion]);
+  }), [busyCards, cardAction, pendingAction, editCard, openRef, suggestion]);
   const toggleRound = useCallback(async (id: string) => {
     const opening = !openRoundsRef.current.has(id);
     setOpenRounds((s) => { const n = new Set(s); if (opening) n.add(id); else n.delete(id); return n; });

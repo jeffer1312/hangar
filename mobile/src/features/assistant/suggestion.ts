@@ -1,5 +1,5 @@
 import {
-  buildQuickCreateBody, assistantSessionName, errorText, openedFromLaunch, type AssistantCard, type AssistantLaunch, type AssistantOpened,
+  buildQuickCreateBody, assistantSessionName, errorText, openedFromLaunch, startSessionRef, type AssistantCard, type AssistantLaunch, type AssistantOpened,
   type AssistantTaskSuggestion, type CreateSessionBody, type SessionInfo,
 } from '@hangar/core';
 
@@ -13,6 +13,24 @@ export function serverForMachine(machine: string | null | undefined, ownerServer
 /** O identificador de uma máquina do app, para gravar na escolha; a dona vira `null` (o cartão sem máquina). */
 export function machineForServer(serverId: string, ownerServerId: string, identities: ReadonlyMap<string, string>): string | null {
   return serverId === ownerServerId ? null : identities.get(serverId) ?? null;
+}
+
+/** Trocar a máquina solta a conta fixada: a conta de uma máquina não existe na outra (como no desktop). */
+export const machineChange = (current: Pick<AssistantLaunch, 'machine'>, machine: string | null): Partial<AssistantLaunch> =>
+  (machine === current.machine ? { machine } : { machine, account: null });
+
+/** "nome" ou "servidor::nome" (o formato do send_to e do start), separados. */
+export function splitSessionRef(ref: string): { machine: string | null; name: string } {
+  const at = ref.indexOf('::');
+  return at < 0 ? { machine: null, name: ref } : { machine: ref.slice(0, at), name: ref.slice(at + 2) };
+}
+
+/** Onde abrir a sessão de um cartão ou pendência: "servidor::nome" na máquina daquele identificador; "nome" em `fallbackServerId`.
+ * Máquina desconhecida: `null`. */
+export function sessionTarget(ref: string, fallbackServerId: string, ownerServerId: string, identities: ReadonlyMap<string, string>) {
+  const { machine, name } = splitSessionRef(ref);
+  const serverId = machine === null ? fallbackServerId : serverForMachine(machine, ownerServerId, identities);
+  return serverId ? { serverId, name } : null;
 }
 
 /** As pastas do menu: a sugerida (e a escolhida, se for outra) e as recentes da máquina, sem repetir. */
@@ -45,7 +63,8 @@ export async function launchSuggestion(card: AssistantTaskSuggestion, choice: As
     }
   }
   try {
-    return { ok: true, card: await deps.start(session.name, openedFromLaunch(choice, session)) };
+    // Aberta noutra máquina, o cartão guarda "máquina::nome", que o "Abrir sessão" leva até lá.
+    return { ok: true, card: await deps.start(startSessionRef(deps.ownMachine, choice.machine, session.name), openedFromLaunch(choice, session)) };
   } catch (e) {
     return { ok: false, error: deps.startFailed(errorText(e)) };
   }

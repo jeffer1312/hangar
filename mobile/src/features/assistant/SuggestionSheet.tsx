@@ -20,7 +20,7 @@ import { ProviderTrack } from '../create/ProviderChoice';
 import { recentCwds, samePath } from '../create/folderGroups';
 import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
-import { folderChoices, machineForServer } from './suggestion';
+import { folderChoices, machineChange, machineForServer } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
 import { SuggestionIdentities, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
 import { closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetPart } from './suggestionState';
@@ -166,7 +166,7 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
         <View style={[styles.dot, { backgroundColor: r.offline ? c.faint : theme.tokens.status.success }]} />
         <MetaText>{r.offline ? m.assistant_page_offline() : r.unknown ? m.assistant_loading() : r.has ? m.assistant_suggest_has_folder() : ''}</MetaText>
       </View>}
-      onPress={() => choose(() => editLaunch(card, { machine: machineForServer(r.server.id, owner, identities) }))} />)}
+      onPress={() => choose(() => editLaunch(card, machineChange(choice, machineForServer(r.server.id, owner, identities))))} />)}
   </>;
 }
 

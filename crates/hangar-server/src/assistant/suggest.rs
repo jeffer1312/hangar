@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hangar_api::assistant::{CARD_SESSION_MAX, CardBody, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons};
 use hangar_session_open_policy::{AgentProvider, check_effort};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::fleet::ResolveResult;
@@ -14,7 +14,7 @@ use crate::mcp::identity::{self, Local};
 use crate::routes::AppState;
 use crate::visual::home;
 
-/// Os argumentos de `assistant_suggest_task`.
+/// Os argumentos de `assistant_suggest_task`. O opcional mandado como `null` conta como não dito: o modelo manda assim.
 #[derive(Deserialize)]
 pub(crate) struct TaskArgs {
     title: String,
@@ -23,7 +23,7 @@ pub(crate) struct TaskArgs {
     cwd: Option<String>,
     #[serde(default)]
     provider: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     links: Vec<String>,
     #[serde(default)]
     machine: Option<String>,
@@ -35,8 +35,12 @@ pub(crate) struct TaskArgs {
     account: Option<String>,
     #[serde(default)]
     send_to: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     reasons: TaskReasons,
+}
+
+fn null_as_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(deserializer: D) -> Result<T, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// O cartão com cada parte conferida: a máquina vira o id do peer (`None` = esta), a conta vira o identificador que a criação
@@ -72,10 +76,7 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
         Some(name) => AgentProvider::parse(name)
             .ok_or_else(|| format!("assistant_invalid_provider: '{name}' não é agente do Hangar ({})", commands::NAMES.join(", ")))?,
     };
-    let model = blank(a.model);
-    if model.as_deref().is_some_and(|model| model.chars().count() > TASK_MODEL_MAX) {
-        return Err(format!("assistant_invalid_model: o modelo passa de {TASK_MODEL_MAX} caracteres"));
-    }
+    let model = check_model(blank(a.model))?;
     let effort = blank(a.effort);
     if let Some(effort) = effort.as_deref() {
         check_effort(agent, effort).map_err(|error| format!("assistant_invalid_effort: {}", error.msg))?;
@@ -156,6 +157,20 @@ async fn local_account(st: &Arc<AppState>, agent: AgentProvider, asked: &str) ->
     })
 }
 
+/// O modelo que a criação de sessão aceita (`valid_model`: sem `-` na frente, só os caracteres da linha de comando), no
+/// teto do cartão.
+fn check_model(model: Option<String>) -> Result<Option<String>, String> {
+    match model {
+        Some(model) if model.chars().count() > TASK_MODEL_MAX => {
+            Err(format!("assistant_invalid_model: o modelo passa de {TASK_MODEL_MAX} caracteres"))
+        }
+        Some(model) if !crate::session_open::resolve::valid_model(&model) => Err(format!(
+            "assistant_invalid_model: '{model}' não é id de modelo (letras, números e . _ : / - ~ [ ], sem começar com -)"
+        )),
+        other => Ok(other),
+    }
+}
+
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -193,6 +208,28 @@ mod tests {
         assert_eq!(find_account(&claude, "path", "label", "/h/.claude-b").as_deref(), Some("/h/.claude-b"));
         assert_eq!(find_account(&claude, "path", "label", "outra"), None);
         assert_eq!(find_account(&json!({"x": 1}), "path", "label", "felizardo"), None);
+    }
+
+    #[test]
+    fn the_model_must_be_one_the_session_launch_accepts() {
+        assert_eq!(check_model(None), Ok(None));
+        assert_eq!(check_model(Some("claude-opus-4-1[1m]".into())), Ok(Some("claude-opus-4-1[1m]".into())));
+        for bad in ["--dangerously-skip-permissions", "opus; rm", "opus 4", &"o".repeat(TASK_MODEL_MAX + 1)] {
+            let error = check_model(Some(bad.into())).unwrap_err();
+            assert!(error.starts_with("assistant_invalid_model:"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn null_optionals_count_as_not_given() {
+        let args: TaskArgs = serde_json::from_value(json!({"title": "t", "context": "c", "links": null, "reasons": null,
+            "machine": null, "cwd": null, "provider": null, "model": null, "effort": null, "account": null, "send_to": null}))
+            .unwrap();
+        assert!(args.links.is_empty() && args.reasons.is_empty());
+        assert!([args.machine, args.cwd, args.provider, args.model, args.effort, args.account, args.send_to].iter().all(Option::is_none));
+        let args: TaskArgs = serde_json::from_value(json!({"title": "t", "context": "c", "reasons": {"machine": null, "cwd": "só lá"}}))
+            .unwrap();
+        assert_eq!((args.reasons.machine, args.reasons.cwd.as_deref()), (None, Some("só lá")));
     }
 
     #[test]

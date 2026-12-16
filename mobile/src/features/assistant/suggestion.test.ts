@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AssistantCard, AssistantLaunch, AssistantTaskSuggestion, CreateSessionBody, SessionInfo } from '@hangar/core';
-import { folderChoices, launchSuggestion, machineForServer, serverForMachine } from './suggestion';
+import { folderChoices, launchSuggestion, machineChange, machineForServer, serverForMachine, sessionTarget, splitSessionRef } from './suggestion';
 
 const card: AssistantTaskSuggestion = {
   id: 'c1', state: 'open', error: null, type: 'task', title: 'Medir os hooks', context: 'O doctor mostra 70 s.', cwd: '/h/pmedico',
@@ -21,7 +21,22 @@ describe('máquina do cartão e do app', () => {
   });
 });
 
+describe('sessão noutra máquina', () => {
+  it('"servidor::nome" abre na máquina daquele identificador; o nome sozinho, no servidor de reserva', () => {
+    expect(splitSessionRef('notebook::pmedico')).toEqual({ machine: 'notebook', name: 'pmedico' });
+    expect(splitSessionRef('pmedico')).toEqual({ machine: null, name: 'pmedico' });
+    expect(sessionTarget('notebook::pmedico', 'srv-casa', 'srv-casa', idents)).toEqual({ serverId: 'srv-note', name: 'pmedico' });
+    expect(sessionTarget('pmedico', 'srv-note', 'srv-casa', idents)).toEqual({ serverId: 'srv-note', name: 'pmedico' });
+    expect(sessionTarget('vps::pmedico', 'srv-casa', 'srv-casa', idents)).toBeNull();
+  });
+});
+
 describe('menus', () => {
+  it('trocar a máquina solta a conta fixada; escolher a mesma não', () => {
+    expect(machineChange({ machine: 'casa' }, 'notebook')).toEqual({ machine: 'notebook', account: null });
+    expect(machineChange({ machine: null }, 'notebook')).toEqual({ machine: 'notebook', account: null });
+    expect(machineChange({ machine: 'notebook' }, 'notebook')).toEqual({ machine: 'notebook' });
+  });
   it('pastas: a sugerida e a escolhida em cima, as recentes sem repetir', () => {
     expect(folderChoices('/a', '/b', ['/b', '/c', '/a'])).toEqual({ suggested: ['/a', '/b'], recent: ['/c'] });
     expect(folderChoices(null, null, ['/c'])).toEqual({ suggested: [], recent: ['/c'] });
@@ -42,7 +57,15 @@ describe('Iniciar', () => {
     expect(create.mock.calls[0][0]).toMatchObject({ name: 'pmedico', machine: 'notebook', cwd: '/h/pmedico', provider: 'claude', model: 'opus',
       effort: 'high', initial_prompt: 'Medir os hooks\n\nO doctor mostra 70 s.\n\nhttps://x/1' });
     expect(create.mock.calls[0][0]).not.toHaveProperty('config_dir');
-    expect(d.start).toHaveBeenCalledWith('pmedico', expect.objectContaining({ machine: 'notebook', account: '/h/.claude-felizardo' }));
+    expect(d.start).toHaveBeenCalledWith('notebook::pmedico', expect.objectContaining({ machine: 'notebook', account: '/h/.claude-felizardo' }));
+  });
+
+  it('na própria máquina o cartão guarda só o nome', async () => {
+    const d = deps(async () => session);
+    await launchSuggestion(card, { ...choice, machine: 'casa' }, d);
+    expect(d.start).toHaveBeenCalledWith('pmedico', expect.anything());
+    await launchSuggestion(card, { ...choice, machine: null }, d);
+    expect(d.start).toHaveBeenLastCalledWith('pmedico', expect.anything());
   });
 
   it('nome em uso tenta o próximo uma vez', async () => {
