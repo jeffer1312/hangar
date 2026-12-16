@@ -273,11 +273,12 @@ async fn stats_leave_out_a_project_that_could_not_be_counted() {
         let draft = hangar_memory::store::Draft { title: title.into(), body: "Corpo.".into(), ..Default::default() };
         access::in_project(&hangar_dir, generation, cwd, |store| store.save(draft)).unwrap();
     }
-    // Uma pasta no lugar da trava do store: ler as notas de beta falha.
+    // Uma pasta no lugar da trava que a gravação deixou: ler as notas de beta falha.
     let root = hangar_dir.join("memory");
     let beta_id = project::resolve(&root, &beta).unwrap();
     let lock = project::project_dir(&root, &beta_id, None).unwrap().join(".hangar").join("store.lock");
-    fs::create_dir_all(lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
     hangar_dream::config::Config { machine: "vps".into(), ..Default::default() }
         .save(&hangar_dir.join("dream").join("config.json"))
         .unwrap();

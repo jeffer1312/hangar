@@ -1241,8 +1241,8 @@ mod tests {
         };
         // O dono (5 buscas) e a importação não saem; provedor fora da lista sai `other`.
         assert_eq!(memory_use_rows(&telemetry), vec![
-            row("claude", "search", "empty", "projeto", "lt100"),
             row("other", "read", "hit", "pessoal", "lt10"),
+            row("claude", "search", "empty", "projeto", "lt100"),
         ]);
         assert_eq!(counted(&telemetry, Event::MemoryUse, "band").iter().filter(|(band, _)| band == "lt100").count(), 1);
 

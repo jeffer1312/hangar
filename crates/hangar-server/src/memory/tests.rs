@@ -1135,7 +1135,7 @@ async fn memory_places_list_projects_layers_and_team_drafts_only_to_the_owner() 
     layer::open(&root, layer::Layer::Personal).unwrap().save(place_note("Tom")).unwrap();
     let team = root.join("team-local");
     fs::create_dir_all(&team).unwrap();
-    fs::write(team.join(format!("{beta_id}.json")), r#"{"binding":null,"draft":{"title":"x"},"preview":null}"#).unwrap();
+    fs::write(team.join(format!("{beta_id}.json")), r#"{"binding":null,"draft":{"id":null,"expected_revision":0,"title":"x","body":"y","rationale":"","applies_to":""},"preview":null}"#).unwrap();
     fs::write(team.join(format!("{old_id}.json")), r#"{"binding":null,"draft":null,"preview":null}"#).unwrap();
     fs::write(team.join(format!("{beta_id}.source.json")), r#"{"draft":{}}"#).unwrap();
     // Dois projetos na mesma memória da empresa aparecem uma vez só.
@@ -1652,9 +1652,10 @@ async fn memory_places_list_a_project_that_could_not_be_counted() {
 
     let tmp = tempfile::tempdir().unwrap();
     let (st, id) = place_project(tmp.path(), &["Fila"]);
-    // Uma pasta no lugar da trava do store: ler as notas do projeto falha.
+    // Uma pasta no lugar da trava que a gravação deixou: ler as notas do projeto falha.
     let lock = project::project_dir(&st.hangar_dir.join("memory"), &id, None).unwrap().join(".hangar").join("store.lock");
-    fs::create_dir_all(lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
     let api = super::router(Arc::new(st));
     let body = places(&api, false, StatusCode::OK).await;
     assert_eq!((&body["projects"][0]["id"], &body["projects"][0]["count"]), (&json!(id), &json!(0)), "{body}");
