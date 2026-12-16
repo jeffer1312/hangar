@@ -481,6 +481,9 @@ pub async fn kill_hard(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(),
 }
 
 async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Result<(), ProcessError> {
+    // No Windows o sinal é `taskkill /F`: no meio da renovação do token ele apagaria o login. Antes da
+    // conferência do pid, para a espera não abrir intervalo entre conferir e matar.
+    crate::accounts::refresh_guard::settle().await;
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
         .map_err(|_| ProcessError::StillAlive)?;
@@ -491,8 +494,6 @@ async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Re
         Liveness::Dead => {}
         Liveness::Foreign => tracing::warn!(pid, "pid do cano não é mais o cano da sessão; não matei"),
         Liveness::Ours => {
-            // No Windows o sinal é `taskkill /F`: no meio da renovação do token ele apagaria o login.
-            crate::accounts::refresh_guard::settle().await;
             signal_group(pid)?;
             let gone = if hard { group_forced_out(pid).await } else { exited_within(pid, Duration::from_secs(5)).await };
             if !gone { return Err(ProcessError::StillAlive); }

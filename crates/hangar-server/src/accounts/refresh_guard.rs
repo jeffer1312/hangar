@@ -56,8 +56,14 @@ fn account_dirs() -> Vec<PathBuf> {
 /// Trava presente cujo dono ainda vive. Sem `.owner` legível conta como viva: o dono pode estar gravando.
 fn live_lock(dir: &Path) -> bool {
     let Ok(lock) = std::fs::metadata(dir.join(LOCK)) else { return false };
-    if lock.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE) {
+    let locked_at = lock.modified().ok();
+    if locked_at.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE) {
         return false;
+    }
+    // `.owner` mais velho que a trava é de um dono anterior: o atual ainda não o gravou.
+    let owner_at = std::fs::metadata(dir.join(OWNER)).and_then(|meta| meta.modified()).ok();
+    if owner_at.zip(locked_at).is_some_and(|(owner, lock)| owner < lock) {
+        return true;
     }
     let owner = std::fs::read(dir.join(OWNER)).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -82,9 +88,13 @@ impl SettlingChild {
         self.child.as_mut().expect("filho presente até o stop")
     }
 
+    /// Cancelado no meio, o `Drop` ainda tem o processo e passa o término para uma tarefa.
     pub async fn stop(mut self) -> Option<std::process::ExitStatus> {
-        let (tree, child) = (self.tree.take()?, self.child.take()?);
-        end(tree, child).await
+        finish(self.tree.as_mut()?).await;
+        let status = self.child.as_mut()?.wait().await.ok();
+        self.tree.take();
+        self.child.take();
+        status
     }
 }
 
@@ -104,9 +114,22 @@ async fn finish_in(tree: &mut impl OwnedTree, dirs: impl FnOnce() -> Vec<PathBuf
     terminal_process::finish(tree).await;
 }
 
-async fn end(mut tree: CommandTree, mut child: tokio::process::Child) -> Option<std::process::ExitStatus> {
-    finish(&mut tree).await;
-    child.wait().await.ok()
+/// O `finish` de uma árvore solta: tarefa cancelada antes do fim (servidor saindo) mata a árvore na hora.
+pub async fn finish_owned(tree: CommandTree) {
+    struct Armed(Option<CommandTree>);
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            if let Some(tree) = self.0.as_mut() { let _ = tree.terminate(); }
+        }
+    }
+    let mut armed = Armed(Some(tree));
+    if let Some(tree) = armed.0.as_mut() { finish(tree).await; }
+    armed.0.take();
+}
+
+async fn end(tree: CommandTree, mut child: tokio::process::Child) {
+    finish_owned(tree).await;
+    let _ = child.wait().await;
 }
 
 impl Drop for SettlingChild {
@@ -204,6 +227,21 @@ mod tests {
         release.await.unwrap();
         assert!(started.elapsed() >= Duration::from_secs(2), "matou antes de a trava sair: {:?}", started.elapsed());
         assert!(!status.success(), "o filho foi encerrado, não terminou sozinho");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_owner_older_than_the_lock_is_not_trusted() {
+        let (_root, dir) = account();
+        std::fs::write(dir.join(OWNER), r#"{"pid":999999999}"#).unwrap();
+        // Data fixa muito antes da trava, que nasce agora.
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(dir.join(OWNER)).unwrap().set_modified(old).unwrap();
+        std::fs::create_dir(dir.join(LOCK)).unwrap();
+        let release = release_after(&dir, Duration::from_secs(1));
+        let started = tokio::time::Instant::now();
+        settle_in(std::slice::from_ref(&dir)).await;
+        release.await.unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
     #[tokio::test(start_paused = true)]

@@ -325,7 +325,7 @@ impl Drop for Process {
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) => {
                     runtime.spawn(async move {
-                        crate::accounts::refresh_guard::finish(&mut tree).await;
+                        crate::accounts::refresh_guard::finish_owned(tree).await;
                         let _ = child.wait().await;
                         drop(directory);
                         drop(guard);
