@@ -919,7 +919,7 @@ fn catalog_exposes_all_16_presets_with_expected_urls_auth_and_guides() {
                 assert!(joined.contains("não verificou"), "guia Google de {id} deve antecipar o aviso de app não verificado");
                 assert_eq!(
                     guide.video_url.as_deref(),
-                    Some("https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4"),
+                    Some("https://youtu.be/SbOWaGgGjTw"),
                     "guia Google de {id} deve trazer o vídeo"
                 );
             }
@@ -1129,7 +1129,7 @@ fn catalog_for_port_fills_this_machine_redirect_in_loopback_guides() {
     let gmail = guide("google-gmail").unwrap();
     assert_eq!(
         serde_json::to_value(&gmail).expect("serializar guia")["video_url"],
-        "https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4",
+        "https://youtu.be/SbOWaGgGjTw",
         "o /catalog leva o vídeo aos clientes"
     );
     let github = serde_json::to_value(guide("github").unwrap()).expect("serializar guia");
