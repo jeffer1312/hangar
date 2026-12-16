@@ -93,7 +93,8 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;
-                CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';",
+                CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';
+                CREATE INDEX IF NOT EXISTS messages_later ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'later';",
             )?;
         // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
         #[cfg(unix)]
@@ -324,14 +325,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão ou `opened` fora dos limites.
+    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão inválido.
     pub fn start_task(&self, id: &str, session: Option<&str>, opened: Option<Opened>) -> Result<Card, Error> {
         if session.is_some_and(|session| !session_ref(session)) {
             return Err(Error::invalid("Nome de sessão inválido."));
         }
-        if let Some(opened) = &opened {
-            check_opened(opened)?;
-        }
+        let opened = opened.map(clip_opened);
         self.change_card(id, Utc::now(), |card| {
             check_transition(card, CardState::Started)?;
             card.state = CardState::Started;
@@ -345,7 +344,8 @@ impl Store {
     }
 
     /// O descarte do dono: o cartão aberto some (`hidden`) com o motivo. `Done` resolve a pendência ligada ainda aberta;
-    /// `Never` põe o título entre os que a rodada não sugere de novo (`never_suggest_titles`).
+    /// `Never` põe o título entre os que a rodada não sugere de novo (`never_suggest_titles`); `Later`, entre os que ela
+    /// só sugere de novo com novidade (`later_suggest_titles`).
     ///
     /// # Errors
     ///
@@ -411,12 +411,31 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn never_suggest_titles(&self, limit: usize) -> Result<Vec<String>, Error> {
-        let connection = self.lock()?;
         // Pelo índice `messages_never`: a expressão é a dele.
-        let mut statement = connection.prepare(
+        self.task_titles(
             "SELECT json_extract(body, '$.card.title') FROM messages WHERE json_extract(body, '$.card.dismissed') = 'never'
             AND json_extract(body, '$.card.type') = 'task' ORDER BY seq DESC LIMIT ?1",
-        )?;
+            limit,
+        )
+    }
+
+    /// Os títulos dos cartões de tarefa que o dono adiou com "Agora não", do mais novo para o mais velho.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn later_suggest_titles(&self, limit: usize) -> Result<Vec<String>, Error> {
+        // Pelo índice `messages_later`: a expressão é a dele.
+        self.task_titles(
+            "SELECT json_extract(body, '$.card.title') FROM messages WHERE json_extract(body, '$.card.dismissed') = 'later'
+            AND json_extract(body, '$.card.type') = 'task' ORDER BY seq DESC LIMIT ?1",
+            limit,
+        )
+    }
+
+    fn task_titles(&self, sql: &str, limit: usize) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(sql)?;
         let titles = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get::<_, String>(0))?;
         Ok(titles.collect::<Result<_, _>>()?)
     }
@@ -999,20 +1018,23 @@ fn reasons_ok(reasons: &TaskReasons) -> bool {
         .all(|reason| reason.as_deref().is_none_or(|reason| short(reason, TASK_REASON_MAX)))
 }
 
-/// O que o cliente conta que abriu: textos de uma linha, nos limites do cartão.
-fn check_opened(opened: &Opened) -> Result<(), Error> {
-    let fields = [
-        (&opened.machine, 128),
-        (&opened.cwd, 4096),
-        (&opened.provider, 64),
-        (&opened.model, TASK_MODEL_MAX),
-        (&opened.effort, 32),
-        (&opened.account, 4096),
-    ];
-    if fields.into_iter().all(|(value, max)| value.as_deref().is_none_or(|value| short(value, max))) {
-        Ok(())
-    } else {
-        Err(Error::invalid("O que abriu tem campos vazios ou grandes demais."))
+/// O que o cliente conta que abriu, cortado em textos de uma linha nos limites do cartão: a sessão já abriu, e recusar
+/// o registro deixaria o cartão aberto para criar outra.
+fn clip_opened(opened: Opened) -> Opened {
+    let clip = |value: Option<String>, max: usize| {
+        value.map(|value| {
+            let line: String = value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            line.trim().chars().take(max).collect::<String>()
+        }).filter(|value| !value.is_empty())
+    };
+    Opened {
+        machine: clip(opened.machine, 128),
+        cwd: clip(opened.cwd, 4096),
+        provider: clip(opened.provider, 64),
+        model: clip(opened.model, TASK_MODEL_MAX),
+        effort: clip(opened.effort, 32),
+        account: clip(opened.account, 4096),
+        account_auto: opened.account_auto,
     }
 }
 

@@ -2,6 +2,7 @@ import {
   buildQuickCreateBody, assistantSessionName, errorText, openedFromLaunch, startSessionRef, type AssistantCard, type AssistantLaunch, type AssistantOpened,
   type AssistantTaskSuggestion, type CreateSessionBody, type SessionInfo,
 } from '@hangar/core';
+import { samePath } from '../create/folderGroups';
 
 /** A máquina do app que corresponde ao identificador do cartão; `null` no cartão é a dona do Assistente. Desconhecida: `null`. */
 export function serverForMachine(machine: string | null | undefined, ownerServerId: string, identities: ReadonlyMap<string, string>): string | null {
@@ -15,9 +16,17 @@ export function machineForServer(serverId: string, ownerServerId: string, identi
   return serverId === ownerServerId ? null : identities.get(serverId) ?? null;
 }
 
-/** Trocar a máquina solta a conta fixada: a conta de uma máquina não existe na outra (como no desktop). */
-export const machineChange = (current: Pick<AssistantLaunch, 'machine'>, machine: string | null): Partial<AssistantLaunch> =>
-  (machine === current.machine ? { machine } : { machine, account: null });
+/** Trocar a máquina solta a conta fixada (a conta de uma máquina não existe na outra, como no desktop) e a pasta, a menos que
+ * ela esteja entre as recentes da máquina nova. */
+export function machineChange(current: Pick<AssistantLaunch, 'machine' | 'cwd'>, machine: string | null, recentOnNew: readonly string[]): Partial<AssistantLaunch> {
+  if (machine === current.machine) return { machine };
+  const keepsFolder = !current.cwd || recentOnNew.some((p) => samePath(p, current.cwd!));
+  return keepsFolder ? { machine, account: null } : { machine, account: null, cwd: null };
+}
+
+/** O esforço que continua valendo com o modelo novo: fora dos níveis dele, volta ao padrão. */
+export const effortFor = (effort: string | null, levels: readonly string[]): string | null =>
+  (effort && levels.includes(effort) ? effort : null);
 
 /** "nome" ou "servidor::nome" (o formato do send_to e do start), separados. */
 export function splitSessionRef(ref: string): { machine: string | null; name: string } {
@@ -39,18 +48,22 @@ export function folderChoices(suggested: string | null, chosen: string | null, r
   return { suggested: top, recent: recent.filter((p) => !top.includes(p)) };
 }
 
-export type LaunchOutcome = { ok: true; card: AssistantCard } | { ok: false; error: string };
+/** A sessão que um Iniciar criou: `ref` é o que o start leva ("nome" ou "máquina::nome"), `name` o que o erro mostra. */
+export type CreatedSession = { ref: string; name: string; opened: AssistantOpened };
+export type LaunchOutcome = { ok: true; card: AssistantCard } | { ok: false; error: string; created?: CreatedSession };
 
 /** O Iniciar: cria a sessão no servidor dono com o que a frase mostra e marca o cartão com o que abriu de fato. Nome
  * automático em uso (outra tela criou no meio) tenta o próximo uma vez. Falha na criação não marca nada; falha só na
- * marcação diz que a sessão abriu. */
+ * marcação diz que a sessão abriu e devolve ela em `created`, que o próximo Iniciar passa de volta para só marcar. */
 export async function launchSuggestion(card: AssistantTaskSuggestion, choice: AssistantLaunch, deps: {
   ownMachine: string | null;
   taken: ReadonlySet<string>;
   create: (body: CreateSessionBody) => Promise<SessionInfo>;
   start: (session: string, opened: AssistantOpened) => Promise<AssistantCard>;
-  startFailed: (error: string) => string;
+  startFailed: (error: string, session: string) => string;
+  created?: CreatedSession | null;
 }): Promise<LaunchOutcome> {
+  if (deps.created) return mark(deps.created, deps);
   const taken = new Set(deps.taken);
   let session: SessionInfo | null = null;
   for (let attempt = 0; !session; attempt++) {
@@ -62,10 +75,14 @@ export async function launchSuggestion(card: AssistantTaskSuggestion, choice: As
       return { ok: false, error: errorText(e) };
     }
   }
+  // Aberta noutra máquina, o cartão guarda "máquina::nome", que o "Abrir sessão" leva até lá.
+  return mark({ ref: startSessionRef(deps.ownMachine, choice.machine, session.name), name: session.name, opened: openedFromLaunch(choice, session) }, deps);
+}
+
+async function mark(created: CreatedSession, deps: Pick<Parameters<typeof launchSuggestion>[2], 'start' | 'startFailed'>): Promise<LaunchOutcome> {
   try {
-    // Aberta noutra máquina, o cartão guarda "máquina::nome", que o "Abrir sessão" leva até lá.
-    return { ok: true, card: await deps.start(startSessionRef(deps.ownMachine, choice.machine, session.name), openedFromLaunch(choice, session)) };
+    return { ok: true, card: await deps.start(created.ref, created.opened) };
   } catch (e) {
-    return { ok: false, error: deps.startFailed(errorText(e)) };
+    return { ok: false, error: deps.startFailed(errorText(e), created.name), created };
   }
 }

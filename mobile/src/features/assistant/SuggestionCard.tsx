@@ -22,16 +22,19 @@ import { AppLogo } from './AssistantApps';
 import { Collapse, EASE_OUT, Tap } from './AssistantPageParts';
 import { useAssistantSnapshot } from './model';
 import { pendingWhen } from './page';
-import { serverForMachine, sessionTarget, splitSessionRef, type LaunchOutcome } from './suggestion';
+import { serverForMachine, sessionTarget, splitSessionRef, type CreatedSession, type LaunchOutcome } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, modelsKey, useLoaded } from './suggestionData';
-import { currentLaunch, openSuggestionSheet, resetLaunch, setLaunchPhase, useSuggestionState, type SuggestionSheetPart } from './suggestionState';
+import {
+  currentLaunch, openSuggestionSheet, resetLaunch, setCreated, setLaunchPhase, useSuggestionState, type SuggestionSheetPart,
+} from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** O que a conversa do Assistente dá ao cartão de sugestão. */
 export interface SuggestionHandlers {
   ownerServerId: string;
   /** Cria a sessão e marca o cartão; não troca o cartão na conversa: quem troca é `commit`, depois do ✓. */
-  onLaunch: (card: AssistantTaskSuggestion, choice: AssistantLaunch) => Promise<LaunchOutcome>;
+  /** `created`: a sessão que um Iniciar anterior já abriu; só falta marcar o cartão. */
+  onLaunch: (card: AssistantTaskSuggestion, choice: AssistantLaunch, created: CreatedSession | null) => Promise<LaunchOutcome>;
   onSend: (card: AssistantTaskSuggestion, session: string | null) => Promise<LaunchOutcome>;
   commit: (card: AssistantCard) => void;
   sourceLogo: (source: string) => AssistantIntegrationLogo | null;
@@ -41,6 +44,8 @@ export interface SuggestionHandlers {
 /** Máquina do app → identificador. Fora dos handlers: a resposta de cada máquina redesenha só o cartão e as folhas, não a
  * lista inteira. */
 export const SuggestionIdentities = createContext<ReadonlyMap<string, string>>(new Map());
+/** Máquinas do app cujo identificador ainda está sendo lido; fora dele e sem identificador, a leitura falhou. */
+export const SuggestionIdentitiesLoading = createContext<ReadonlySet<string>>(new Set());
 
 /** A máquina do app onde a escolha abre (`null` = desconhecida) e o servidor dela. */
 export function useChoiceServer(machine: string | null | undefined, ownerServerId: string) {
@@ -242,12 +247,20 @@ export async function launchCard(card: AssistantTaskSuggestion, handlers: Sugges
   const state = useSuggestionState.getState();
   const now = state.launch[card.id]?.phase;
   if (card.state !== 'open' || now === 'busy' || now === 'done') return;
+  const created = state.created[card.id] ?? null;
   // Sem pasta a sessão nasceria na home: o menu da pasta abre para escolher.
-  if (!card.send_to && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd'); return; }
+  if (!card.send_to && !created && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd', 'pick-folder'); return; }
   setLaunchPhase(card.id, { phase: 'busy' });
-  const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? null) : await handlers.onLaunch(card, currentLaunch(card));
-  if (!out.ok) { haptic.error(); setLaunchPhase(card.id, { phase: 'error', error: out.error }); return; }
+  const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? null)
+    : await handlers.onLaunch(card, currentLaunch(card), created);
+  if (!out.ok) {
+    haptic.error();
+    if (out.created) setCreated(card.id, out.created);
+    setLaunchPhase(card.id, { phase: 'error', error: out.error });
+    return;
+  }
   haptic.success();
+  setCreated(card.id, null);
   setLaunchPhase(card.id, { phase: 'done' });
   setTimeout(() => { handlers.commit(out.card); setLaunchPhase(card.id, null); }, reduced ? 0 : DONE_MS);
 }
@@ -330,6 +343,8 @@ export function SuggestionCard({ card, serverId, handlers, why }: {
   const when = pending ? pendingWhen(pending.at) : '';
   const meta = pending ? [pending.who, handlers.sourceName(pending.source), when].filter(Boolean) : [];
   const text = why ?? pending?.why ?? card.context;
+  // Descartar no meio do Iniciar (ou logo depois do ✓) esconderia um cartão que está virando sessão.
+  const launching = useSuggestionState((s) => { const p = s.launch[card.id]?.phase; return p === 'busy' || p === 'done'; });
   return <Collapse open={card.state !== 'hidden'} style={styles.fold}>
     <View style={[styles.card, { borderColor: c.border, backgroundColor: superficie(theme) }]}>
       <View style={styles.top}>
@@ -342,8 +357,8 @@ export function SuggestionCard({ card, serverId, handlers, why }: {
           {meta.length ? <Text style={styles.meta} numberOfLines={1}>{meta.join(' · ')}</Text> : null}
         </View>
         {card.state === 'open' ? <Pressable onPress={() => { haptic.selection(); openSuggestionSheet(card, 'dismiss'); }} hitSlop={10}
-          accessibilityRole="button" accessibilityLabel={m.assistant_suggest_dismiss()}
-          style={({ pressed }) => [styles.close, pressed && { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) }]}>
+          disabled={launching} accessibilityRole="button" accessibilityLabel={m.assistant_suggest_dismiss()} accessibilityState={{ disabled: launching }}
+          style={({ pressed }) => [styles.close, pressed && { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) }, launching && styles.closeOff]}>
           <Icon name="X" size={16} color={c.faint} />
         </Pressable> : null}
       </View>
@@ -367,6 +382,7 @@ const styles = StyleSheet.create((theme) => ({
   meta: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   close: { width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center', marginTop: -theme.base.space[1],
     marginRight: -theme.base.space[1] },
+  closeOff: { opacity: 0.35 },
   why: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   quote: { borderLeftWidth: 2, borderTopRightRadius: theme.base.radius.sm, borderBottomRightRadius: theme.base.radius.sm,
     paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },

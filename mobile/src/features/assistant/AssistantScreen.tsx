@@ -36,7 +36,7 @@ import {
 import { openSession } from '../worktrees/worktreeUi';
 import { useIdentities } from '../pair/identities';
 import { launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
-import { SuggestionIdentities, type SuggestionHandlers } from './SuggestionCard';
+import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
 import { UndoToast } from './UndoToast';
 import { turnOnAssistant, unreachableMachines } from './page';
@@ -520,7 +520,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   }, [server, load, setMessages, markBusy]);
   const servers = useServers((s) => s.servers);
   const ownServers = useMemo(() => ownUpdatableServers(servers), [servers]);
-  const { identities } = useIdentities(ownServers);
+  const { identities, loading: identitiesLoading } = useIdentities(ownServers);
   // O Iniciar lê o mapa da hora; os cartões o recebem pelo contexto, sem recriar os handlers da lista.
   const identitiesRef = useRef(identities);
   identitiesRef.current = identities;
@@ -530,14 +530,15 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const suggestion = useMemo<SuggestionHandlers>(() => ({
     ownerServerId: server.id,
     // A sessão nasce pelo servidor dono, que a encaminha à máquina escolhida; o nome não repete os de lá.
-    onLaunch: (card, choice) => {
+    onLaunch: (card, choice, created) => {
       const bornOn = serverForMachine(choice.machine, server.id, identitiesRef.current) ?? server.id;
       const taken = new Set((useSessions.getState().byServerRecord?.[bornOn] ?? []).map((s) => s.name));
       return launchSuggestion(card, choice, {
         ownMachine: statusRef.current.machine || null, taken,
         create: (body) => createSessionForServer(server, body),
         start: (session, opened) => startAssistantCard(server, card.id, session, opened),
-        startFailed: (error) => m.assistant_start_failed({ error }),
+        startFailed: (error, session) => m.assistant_suggest_start_failed({ session, error }),
+        created,
       });
     },
     onSend: async (card, session) => {
@@ -555,17 +556,21 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     sourceLogo: (source) => statusRef.current.integrations.find((i) => i.id === source)?.logo ?? null,
     sourceName: (source) => assistantSourceName(source, statusRef.current.integrations),
   }), [server, applyCard, load]);
-  // O descarte some na hora; o Desfazer espera o pedido dele terminar antes de pedir a volta.
-  const [undo, setUndo] = useState<{ card: AssistantTaskSuggestion; reason: AssistantDismissReason; at: number } | null>(null);
+  // O descarte some na hora; o Desfazer espera o pedido dele terminar antes de pedir a volta. Descartes com o aviso à vista
+  // entram no mesmo aviso, que recomeça a contar, e o Desfazer devolve todos.
+  const [undo, setUndo] = useState<UndoState | null>(null);
   const dismissing = useRef(new Map<string, Promise<boolean>>());
   const dismiss = useCallback((card: AssistantTaskSuggestion, reason: AssistantDismissReason) => {
     setNotice('');
     dismissedHere.current.add(card.id);
     applyCard({ ...card, state: 'hidden', dismissed: reason });
-    setUndo({ card, reason, at: Date.now() });
+    setUndo((u) => ({ id: u?.id ?? Date.now(), at: Date.now(), items: [...(u?.items ?? []).filter((x) => x.card.id !== card.id), { card, reason }] }));
     const run = dismissAssistantCard(server, card.id, reason).then((next) => { applyCard(next); return true; }, (e: unknown) => {
       applyCard(card);
-      setUndo((u) => (u?.card.id === card.id ? null : u));
+      setUndo((u) => {
+        const items = u?.items.filter((x) => x.card.id !== card.id) ?? [];
+        return u && items.length ? { ...u, items } : null;
+      });
       haptic.error();
       setNotice(errorText(e));
       return false;
@@ -576,10 +581,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const u = undo;
     if (!u) return;
     setUndo(null);
-    if (!(await dismissing.current.get(u.card.id))) return;
-    applyCard(u.card);
-    try { applyCard(await restoreAssistantCard(server, u.card.id)); haptic.success(); }
-    catch (e) { applyCard({ ...u.card, state: 'hidden', dismissed: u.reason }); haptic.error(); setNotice(errorText(e)); }
+    const failures = await Promise.all(u.items.map(async ({ card, reason }) => {
+      if (!(await dismissing.current.get(card.id))) return null;
+      applyCard(card);
+      try { applyCard(await restoreAssistantCard(server, card.id)); return null; }
+      catch (e) { applyCard({ ...card, state: 'hidden', dismissed: reason }); return errorText(e); }
+    }));
+    const failed = failures.filter((x): x is string => x !== null);
+    if (failed.length) { haptic.error(); setNotice(failed[0]); } else haptic.success();
   }, [undo, server, applyCard]);
   const openRef = useCallback((ref: string) => {
     const to = sessionTarget(ref, server.id, server.id, identitiesRef.current);
@@ -702,7 +711,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       </View> : null}
       renderItem={renderItem} />;
   return (
-    <SuggestionIdentities.Provider value={identities}>
+    <SuggestionIdentities.Provider value={identities}><SuggestionIdentitiesLoading.Provider value={identitiesLoading}>
       <ComposerViewport>
         {messages !== null && loadError ? <Notice text={loadError} error /> : null}
         {stale ? <Notice text={m.assistant_status_stale()} /> : null}
@@ -715,11 +724,11 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
           </Pressable> : null}
         </View>
         {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
-        {undo ? <UndoToast key={undo.at} text={DISMISSED[undo.reason]()} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
+        {undo ? <UndoToast key={undo.id} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
         <AssistantComposer server={server} sending={sending} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
       </ComposerViewport>
-    </SuggestionIdentities.Provider>
+    </SuggestionIdentitiesLoading.Provider></SuggestionIdentities.Provider>
   );
 }
 
@@ -728,6 +737,10 @@ const hiddenTask = (card: AssistantCard, keep: ReadonlySet<string>) => card.type
 const DISMISSED: Record<AssistantDismissReason, () => string> = {
   done: m.assistant_suggest_toast_done, later: m.assistant_suggest_toast_later, never: m.assistant_suggest_toast_never,
 };
+/** `id`: o aviso na tela (nasce no primeiro descarte); `at`: o último descarte, de onde o prazo do Desfazer conta. */
+type UndoState = { id: number; at: number; items: { card: AssistantTaskSuggestion; reason: AssistantDismissReason }[] };
+const undoText = (u: UndoState) =>
+  (u.items.length === 1 ? DISMISSED[u.items[0].reason]() : m.assistant_suggest_toast_many({ n: u.items.length }));
 type PendingRows = Map<string, { list: AssistantPending[]; cards: Map<string, AssistantCard> }>;
 const sameItems = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 /** As pendências de cada mensagem, na ordem dela, com os cartões ligados; reaproveita a entrada de `prev` com os mesmos

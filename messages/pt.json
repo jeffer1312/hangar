@@ -15801,7 +15801,6 @@
   "native_assistant_sug_key_move": "navegar",
   "native_assistant_sug_key_pick": "escolher",
   "native_assistant_sug_key_close": "fechar",
-  "native_assistant_start_failed": "A sessão abriu, mas o cartão não foi marcado: {error}",
   "assistant_suggest_open_in": "Abrir no",
   "assistant_suggest_opened_in": "Aberta no",
   "assistant_suggest_in": "em",
@@ -16114,5 +16113,9 @@
   "mobile_memory_export_done": "Notas de {name} copiadas em Markdown",
   "mobile_memory_semantic_preparing": "Preparando a busca",
   "mobile_memory_semantic_progress": "{indexed} de {total} prontos",
-  "mobile_memory_team_org": "{org} · equipe {team}"
+  "mobile_memory_team_org": "{org} · equipe {team}",
+  "assistant_suggest_pick_folder_first": "Escolha a pasta para iniciar",
+  "assistant_suggest_toast_many": "{n} sugestões descartadas",
+  "assistant_suggest_start_failed": "A sessão {session} já abriu, mas o cartão não foi marcado: {error}. Iniciar de novo só marca o cartão.",
+  "assistant_suggest_machine_unavailable": "indisponível"
 }

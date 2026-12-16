@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming, type EntryExitAnimationFunction } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -25,20 +25,22 @@ const sink: EntryExitAnimationFunction = () => {
   };
 };
 
-/** O aviso do descarte, acima do campo: o texto, o Desfazer e a barra que esvazia até ele sumir. */
-export function UndoToast({ text, onUndo, onDone }: { text: string; onUndo: () => void; onDone: () => void }) {
+/** O aviso do descarte, acima do campo: o texto, o Desfazer e a barra que esvazia até ele sumir. `restartAt` novo (outro
+ * descarte no mesmo aviso) enche a barra e recomeça o prazo sem a entrada de novo. */
+export function UndoToast({ text, restartAt, onUndo, onDone }: { text: string; restartAt: number; onUndo: () => void; onDone: () => void }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const reduced = useReducedMotion();
   const left = useSharedValue(1);
+  const done = useRef(onDone);
+  done.current = onDone;
   useEffect(() => {
     // A barra é informação (o tempo que falta), não enfeite: corre também com movimento reduzido.
+    left.value = 1;
     left.value = withTiming(0, { duration: UNDO_MS, easing: Easing.linear });
-    const t = setTimeout(onDone, UNDO_MS);
+    const t = setTimeout(() => done.current(), UNDO_MS);
     return () => clearTimeout(t);
-    // Um aviso por descarte: quem troca o aviso troca a chave.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [restartAt, left]);
   const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: left.value }] }));
   const [r, g, b] = theme.tokens.glass.panelRgb;
   // Âncora de altura zero logo acima do campo: o aviso cresce para cima sem empurrar a conversa.

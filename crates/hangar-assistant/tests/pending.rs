@@ -259,7 +259,7 @@ fn dismissing_as_done_resolves_the_linked_pending_and_undo_reopens_it() {
 }
 
 #[test]
-fn never_suggest_lists_the_titles_the_owner_refused_newest_first() {
+fn never_and_later_list_the_titles_the_owner_refused_or_postponed_newest_first() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let titled = |title: &str| {
@@ -273,6 +273,7 @@ fn never_suggest_lists_the_titles_the_owner_refused_newest_first() {
     store.dismiss_card(&b, DismissReason::Later, now).unwrap();
     store.dismiss_card(&c, DismissReason::Never, now).unwrap();
     assert_eq!(store.never_suggest_titles(30).unwrap(), ["Revisar o PR", "Medir os hooks"]);
+    assert_eq!(store.later_suggest_titles(30).unwrap(), ["Gravar o vídeo"]);
     store.restore_card(&c, now).unwrap();
     assert_eq!(store.never_suggest_titles(30).unwrap(), ["Medir os hooks"], "o Desfazer tira da lista");
 }
@@ -316,7 +317,7 @@ fn sending_to_a_live_session_marks_the_card_sent_and_puts_the_pending_to_work() 
 }
 
 #[test]
-fn start_keeps_what_opened_and_the_card_refuses_an_oversized_effort() {
+fn start_keeps_what_opened_clipped_and_the_card_refuses_an_oversized_effort() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
@@ -327,9 +328,11 @@ fn start_keeps_what_opened_and_the_card_refuses_an_oversized_effort() {
         let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
         assert_eq!(store.start_task(&other, Some(bad), None).unwrap_err().status, 400, "{bad}");
     }
-    let bad = Opened { model: Some("x".repeat(81)), ..Opened::default() };
+    // A sessão já abriu: o campo grande demais é cortado no teto, e o vazio some, sem recusar o Iniciar.
+    let long = Opened { model: Some("x".repeat(81)), effort: Some("  ".into()), cwd: Some("/a\nb".into()), ..Opened::default() };
     let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
-    assert_eq!(store.start_task(&other, None, Some(bad)).unwrap_err().status, 400);
+    let clipped = store.start_task(&other, None, Some(long)).unwrap().opened.unwrap();
+    assert_eq!((clipped.model, clipped.effort, clipped.cwd), (Some("x".repeat(80)), None, Some("/a b".into())));
 
     let CardBody::Task { title, context, .. } = task() else { unreachable!() };
     let body = CardBody::Task { title, context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None,

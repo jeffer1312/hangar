@@ -67,8 +67,8 @@ vi.mock('../../stores/sessions', () => {
   const state = { retain: () => () => {}, rows: [], byServer: [], byServerRecord: {}, tags: {} };
   return { useSessions: Object.assign((pick: (s: typeof state) => unknown) => pick(state), { getState: () => state }) };
 });
-const ids = vi.hoisted(() => ({ map: new Map<string, string>() }));
-vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: ids.map, loading: new Set() }) }));
+const ids = vi.hoisted(() => ({ map: new Map<string, string>(), loading: new Set<string>() }));
+vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: ids.map, loading: ids.loading }) }));
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
   const useServers = create(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string }[], activeId: null as string | null }));
@@ -110,10 +110,10 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = []; ids.map = new Map();
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
-  useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, sheet: null });
+  useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, created: {}, sheet: null });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -238,6 +238,8 @@ it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () =
   expect(host.textContent).toContain(m.assistant_suggest_count_one());
   await act(async () => button(m.assistant_suggest_dismiss())!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  // Os itens do descarte fazem uma ação: são botões, não opções de escolha.
+  expect(later!.getAttribute('role')).toBe('button');
   await act(async () => later!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
   expect(JSON.parse(String(calls('/api/assistant/cards/k1/dismiss', 'POST')[0][1]?.body))).toEqual({ reason: 'later' });
@@ -246,6 +248,76 @@ it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () =
   await until(() => expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1));
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_one()));
   expect(host.textContent).not.toContain(m.assistant_suggest_toast_later());
+});
+
+it('Iniciar cuja marcação falha diz qual sessão abriu, e o próximo Iniciar só marca, sem criar outra', async () => {
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', conta: 'claude:/h/.claude-x', state: 'working' });
+  let fail = true;
+  routes['POST /api/assistant/cards/k1/start'] = () => (fail ? json({ detail: { code: 'boom', msg: 'x' } }, 409) : json({ ...task, state: 'started', session: 'hangar' }));
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  const prefix = m.assistant_suggest_start_failed({ session: 'hangar', error: '@@' }).split('@@')[0];
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent?.startsWith(prefix)).toBe(true));
+  fail = false;
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  expect(calls('/api/sessions', 'POST')).toHaveLength(1);
+  const starts = calls('/api/assistant/cards/k1/start', 'POST').map(([, init]) => JSON.parse(String(init?.body)).session);
+  expect(starts).toEqual(['hangar', 'hangar']);
+});
+
+it('o X de descartar fica desabilitado enquanto o Iniciar corre', async () => {
+  let release!: () => void;
+  routes['POST /api/sessions'] = (init) => new Promise<Response>((resolve) => {
+    release = () => resolve(json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', conta: 'claude:/h/.claude-x', state: 'working' }));
+  });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(false);
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(true));
+  await act(async () => release());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  expect(button(m.assistant_suggest_dismiss())).toBeUndefined();
+});
+
+it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve todos', async () => {
+  const other = { ...task, id: 'k3', title: 'Medir os hooks' };
+  messages = [{ ...base[3], card: task }, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];
+  for (const id of ['k1', 'k3']) {
+    const card = id === 'k1' ? task : other;
+    routes[`POST /api/assistant/cards/${id}/dismiss`] = (init) => json({ ...card, state: 'hidden', dismissed: JSON.parse(String(init?.body)).reason });
+    routes[`POST /api/assistant/cards/${id}/restore`] = () => json(card);
+  }
+  await mount(); await opened_();
+  expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 }));
+  const pick = async (label: string) => {
+    await act(async () => button(m.assistant_suggest_dismiss())!.click());
+    const item = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(label));
+    await act(async () => item!.click());
+  };
+  await pick(m.assistant_suggest_dismiss_later());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  await pick(m.assistant_suggest_dismiss_done());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_many({ n: 2 })));
+  expect(host.textContent).not.toContain(m.assistant_suggest_toast_later());
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  await act(async () => button(m.assistant_suggest_undo())!.click());
+  await until(() => {
+    expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1);
+    expect(calls('/api/assistant/cards/k3/restore', 'POST')).toHaveLength(1);
+  });
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 })));
+});
+
+it('máquina cujo identificador não deu para ler aparece indisponível, não carregando', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  await mount(); await opened_();
+  const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.trim() ?? '' }));
+  await act(async () => token!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_machine_unavailable()));
+  expect(host.textContent).not.toContain(m.assistant_loading());
 });
 
 it('Mandar entrega o pedido à sessão sugerida e o cartão mostra entregue', async () => {
@@ -266,6 +338,7 @@ it('Iniciar sem pasta abre o menu da pasta e não cria nada', async () => {
   await mount(); await opened_();
   await act(async () => button(m.assistant_start())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_folder_title()));
+  expect(host.textContent).toContain(m.assistant_suggest_pick_folder_first());
   expect(calls('/api/sessions', 'POST')).toHaveLength(0);
   expect(button(m.assistant_start())).toBeTruthy();
 });

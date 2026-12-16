@@ -905,7 +905,6 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
         request.service_tier).is_none()
 }
 
-/// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 /// O esforço que a criação de sessão aceita para o agente; também confere o do cartão de tarefa do Assistente.
 ///
 /// # Errors
@@ -931,6 +930,7 @@ pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenErr
     }
 }
 
+/// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
     if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));

@@ -8,7 +8,8 @@ use gpui_kit::component::{checkbox::Checkbox, switch::Switch};
 pub(in crate::app) const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(in crate::app) const PI_EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Os níveis fechados do agente; `None` no Codex, cujos níveis vêm do modelo.
+/// Os níveis fechados do agente; `None` no Codex, cujos níveis vêm do modelo. O Kimi e o Antigravity não escolhem nível
+/// na abertura (o esforço do Antigravity mora no id do modelo).
 pub(in crate::app) fn fixed_levels(provider: &str) -> Option<&'static [&'static str]> {
     match provider {
         "codex" => None,
@@ -1772,6 +1773,14 @@ mod tests {
         assert!(!super::selected_model_valid(&catalog, "claude", true, ""));
         assert!(!super::selected_model_valid(&catalog, "claude", true, "other-prefix/gpt-base"));
         assert!(!super::selected_model_valid(&catalog, "claude", true, "removed-model"));
+    }
+
+    #[test]
+    fn fixed_levels_are_the_new_session_levels_of_each_agent() {
+        assert_eq!(super::fixed_levels("claude"), Some(&super::CLAUDE_EFFORTS[..]));
+        for provider in ["pi", "omp"] { assert_eq!(super::fixed_levels(provider), Some(&super::PI_EFFORTS[..])); }
+        for provider in ["kimi", "antigravity"] { assert_eq!(super::fixed_levels(provider), Some(&[] as &[&str]), "{provider} não escolhe nível"); }
+        assert_eq!(super::fixed_levels("codex"), None, "o Codex lê do modelo");
     }
 
     #[test]

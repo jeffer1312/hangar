@@ -586,7 +586,8 @@ pub fn settings_header_bg() -> Hsla { if colors().dark { hsla(0., 0., 0., 0.14) 
 /// Cartão dentro do painel das Configurações: a caixa da paleta, quase opaca como o painel quando o fundo aparece.
 pub fn settings_card() -> Hsla {
     let c = colors();
-    hex(if floating() { c.float_boxed } else { c.boxed }, if see_through() { SETTINGS_ALPHA } else { 1. })
+    if !see_through() { return hex(c.boxed, 1.); }
+    hex(if floating() { c.float_boxed } else { c.boxed }, SETTINGS_ALPHA)
 }
 pub fn settings_card_border() -> Hsla { if see_through() { hex(colors().line, 0.12) } else { border() } }
 /// Anel que recorta uma marca da linha de trás dentro do cartão: sobre o vidro o cartão é quase transparente e não

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AssistantCard, AssistantLaunch, AssistantTaskSuggestion, CreateSessionBody, SessionInfo } from '@hangar/core';
-import { folderChoices, launchSuggestion, machineChange, machineForServer, serverForMachine, sessionTarget, splitSessionRef } from './suggestion';
+import { effortFor, folderChoices, launchSuggestion, machineChange, machineForServer, serverForMachine, sessionTarget, splitSessionRef } from './suggestion';
+import { editLaunch, resetLaunch, setLaunchPhase, setSendTarget, useSuggestionState } from './suggestionState';
 
 const card: AssistantTaskSuggestion = {
   id: 'c1', state: 'open', error: null, type: 'task', title: 'Medir os hooks', context: 'O doctor mostra 70 s.', cwd: '/h/pmedico',
@@ -33,9 +34,19 @@ describe('sessão noutra máquina', () => {
 
 describe('menus', () => {
   it('trocar a máquina solta a conta fixada; escolher a mesma não', () => {
-    expect(machineChange({ machine: 'casa' }, 'notebook')).toEqual({ machine: 'notebook', account: null });
-    expect(machineChange({ machine: null }, 'notebook')).toEqual({ machine: 'notebook', account: null });
-    expect(machineChange({ machine: 'notebook' }, 'notebook')).toEqual({ machine: 'notebook' });
+    expect(machineChange({ machine: 'casa', cwd: null }, 'notebook', [])).toEqual({ machine: 'notebook', account: null });
+    expect(machineChange({ machine: null, cwd: null }, 'notebook', [])).toEqual({ machine: 'notebook', account: null });
+    expect(machineChange({ machine: 'notebook', cwd: '/h/x' }, 'notebook', [])).toEqual({ machine: 'notebook' });
+  });
+  it('trocar a máquina solta a pasta, menos quando ela está entre as recentes da máquina nova', () => {
+    expect(machineChange({ machine: null, cwd: '/h/pmedico' }, 'notebook', ['/h/outra'])).toEqual({ machine: 'notebook', account: null, cwd: null });
+    expect(machineChange({ machine: null, cwd: '/h/pmedico' }, 'notebook', ['/h/outra', '/h/pmedico/'])).toEqual({ machine: 'notebook', account: null });
+  });
+  it('trocar o modelo mantém o esforço só quando o modelo novo o aceita', () => {
+    expect(effortFor('xhigh', ['low', 'medium', 'high'])).toBeNull();
+    expect(effortFor('high', ['low', 'medium', 'high'])).toBe('high');
+    expect(effortFor('high', [])).toBeNull();
+    expect(effortFor(null, ['low'])).toBeNull();
   });
   it('pastas: a sugerida e a escolhida em cima, as recentes sem repetir', () => {
     expect(folderChoices('/a', '/b', ['/b', '/c', '/a'])).toEqual({ suggested: ['/a', '/b'], recent: ['/c'] });
@@ -47,7 +58,8 @@ describe('Iniciar', () => {
   const session = { name: 'pmedico', cwd: '/h/pmedico', provider: 'claude', conta: 'claude:/h/.claude-felizardo', state: 'working' } as unknown as SessionInfo;
   const started = { ...card, state: 'started', session: 'pmedico' } as AssistantCard;
   const deps = (create: (b: CreateSessionBody) => Promise<SessionInfo>) => ({
-    ownMachine: 'casa', taken: new Set<string>(), create, start: vi.fn(async () => started), startFailed: (e: string) => `marcação: ${e}`,
+    ownMachine: 'casa', taken: new Set<string>(), create, start: vi.fn(async (_s: string, _o: unknown) => started),
+    startFailed: (e: string, s: string) => `marcação de ${s}: ${e}`,
   });
 
   it('cria no servidor dono com a máquina escolhida e marca com a conta que abriu de fato', async () => {
@@ -86,8 +98,33 @@ describe('Iniciar', () => {
     expect(d.start).not.toHaveBeenCalled();
   });
 
-  it('falha só na marcação diz que a sessão abriu', async () => {
-    const d = { ...deps(async () => session), start: vi.fn(async () => { throw new Error('409'); }) };
-    expect(await launchSuggestion(card, choice, d)).toEqual({ ok: false, error: expect.stringMatching(/^marcação: /) });
+  it('falha só na marcação diz qual sessão abriu e a devolve; com ela, o próximo Iniciar só marca', async () => {
+    const create = vi.fn(async (_b: CreateSessionBody) => session);
+    const d = { ...deps(create), start: vi.fn(async (_s: string, _o: unknown): Promise<AssistantCard> => { throw new Error('409'); }) };
+    const out = await launchSuggestion(card, choice, d);
+    expect(out).toEqual({ ok: false, error: expect.stringMatching(/^marcação de pmedico: /),
+      created: { ref: 'notebook::pmedico', name: 'pmedico', opened: expect.objectContaining({ machine: 'notebook' }) } });
+    const again = { ...deps(create), created: out.ok ? null : out.created };
+    expect(await launchSuggestion(card, choice, again)).toEqual({ ok: true, card: started });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(again.start).toHaveBeenCalledWith('notebook::pmedico', expect.objectContaining({ machine: 'notebook' }));
+  });
+});
+
+describe('erro do Iniciar', () => {
+  it('trocar a frase, mudar o destino ou voltar à sugestão apaga o erro; o Iniciar em curso fica', () => {
+    useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, created: {}, sheet: null });
+    setLaunchPhase('c1', { phase: 'error', error: 'falhou' });
+    editLaunch(card, { cwd: '/h/outra' });
+    expect(useSuggestionState.getState().launch.c1).toBeUndefined();
+    setLaunchPhase('c1', { phase: 'error', error: 'falhou' });
+    resetLaunch('c1');
+    expect(useSuggestionState.getState().launch.c1).toBeUndefined();
+    setLaunchPhase('c1', { phase: 'error', error: 'falhou' });
+    setSendTarget('c1', 'outra');
+    expect(useSuggestionState.getState().launch.c1).toBeUndefined();
+    setLaunchPhase('c1', { phase: 'busy' });
+    editLaunch(card, { cwd: '/h/x' });
+    expect(useSuggestionState.getState().launch.c1).toEqual({ phase: 'busy' });
   });
 });

@@ -15801,7 +15801,6 @@
   "native_assistant_sug_key_move": "move",
   "native_assistant_sug_key_pick": "pick",
   "native_assistant_sug_key_close": "close",
-  "native_assistant_start_failed": "The session opened, but the card was not marked: {error}",
   "assistant_suggest_open_in": "Open on",
   "assistant_suggest_opened_in": "Opened on",
   "assistant_suggest_in": "in",
@@ -16114,5 +16113,9 @@
   "mobile_memory_export_done": "{name} notes copied as Markdown",
   "mobile_memory_semantic_preparing": "Preparing search",
   "mobile_memory_semantic_progress": "{indexed} of {total} ready",
-  "mobile_memory_team_org": "{org} · {team} team"
+  "mobile_memory_team_org": "{org} · {team} team",
+  "assistant_suggest_pick_folder_first": "Choose a folder to start",
+  "assistant_suggest_toast_many": "{n} suggestions dismissed",
+  "assistant_suggest_start_failed": "Session {session} already opened, but the card wasn't marked: {error}. Starting again only marks the card.",
+  "assistant_suggest_machine_unavailable": "unavailable"
 }

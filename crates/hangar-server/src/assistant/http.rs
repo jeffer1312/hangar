@@ -472,8 +472,8 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     .await;
     match sent {
         Ok(answer) => answer,
-        Err(_) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "o envio do cartão caiu no meio");
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o envio do cartão caiu no meio");
             let reason = "O envio caiu no meio. Confira na integração antes de repetir.".to_owned();
             let card = finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card);
             Ok(json!(card))
@@ -529,8 +529,8 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
     .await;
     match ran {
         Ok(Ok(card) | Err(card)) => card,
-        Err(_) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "a tool do Hangar do cartão caiu no meio");
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a tool do Hangar do cartão caiu no meio");
             finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
         }
     }

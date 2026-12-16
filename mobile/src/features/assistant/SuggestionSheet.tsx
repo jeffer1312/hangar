@@ -20,10 +20,12 @@ import { ProviderTrack } from '../create/ProviderChoice';
 import { recentCwds, samePath } from '../create/folderGroups';
 import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
-import { folderChoices, machineChange, machineForServer } from './suggestion';
+import { effortFor, folderChoices, machineChange, machineForServer } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
-import { SuggestionIdentities, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
-import { closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetPart } from './suggestionState';
+import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
+import {
+  closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
+} from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const RECENT_FOLDERS = 12;
@@ -46,7 +48,8 @@ export function SuggestionSheets({ handlers, onDismiss }: {
   return <>
     {listShown ? <Sheet open={listOpen} sizes={['medium', 'large']} scrollable onDismiss={closeSuggestionSheet}>
       {listOpen && shownSheet && shownSheet.part !== 'dismiss'
-        ? <PartList key={`${shownSheet.card.id}:${shownSheet.part}`} card={shownSheet.card} part={shownSheet.part} handlers={handlers} /> : null}
+        ? <PartList key={`${shownSheet.card.id}:${shownSheet.part}`} card={shownSheet.card} part={shownSheet.part} hint={shownSheet.hint}
+          handlers={handlers} /> : null}
     </Sheet> : null}
     {dismissShown ? <Sheet open={dismissOpen} sizes={['auto']} onDismiss={closeSuggestionSheet}>
       {shownSheet ? <DismissMenu card={shownSheet.card} onPick={(reason) => { closeSuggestionSheet(); onDismiss(shownSheet.card, reason); }} /> : null}
@@ -62,7 +65,9 @@ const REASON: Record<Exclude<SuggestionSheetPart, 'dismiss'>, 'machine' | 'cwd' 
   machine: 'machine', cwd: 'cwd', agent: 'agent', account: 'account', target: null,
 };
 
-function PartList({ card, part, handlers }: { card: AssistantTaskSuggestion; part: Exclude<SuggestionSheetPart, 'dismiss'>; handlers: SuggestionHandlers }) {
+function PartList({ card, part, hint, handlers }: {
+  card: AssistantTaskSuggestion; part: Exclude<SuggestionSheetPart, 'dismiss'>; hint?: SuggestionSheetHint; handlers: SuggestionHandlers;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const insets = useSafeAreaInsets();
@@ -73,6 +78,10 @@ function PartList({ card, part, handlers }: { card: AssistantTaskSuggestion; par
     <ScrollView style={styles.fill} contentContainerStyle={[styles.inner, { paddingBottom: insets.bottom + theme.base.space[3] }]}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <Text style={styles.title} accessibilityRole="header">{TITLES[part]()}</Text>
+      {hint === 'pick-folder' && part === 'cwd' ? <View style={styles.hint} accessibilityLiveRegion="polite">
+        <Icon name="Folder" size={14} color={c.accent} />
+        <Text style={[styles.hintText, { color: c.accentText }]}>{m.assistant_suggest_pick_folder_first()}</Text>
+      </View> : null}
       {reason ? <View style={[styles.why, { borderBottomColor: c.border }]} accessible accessibilityLabel={m.assistant_suggest_why_label({ why: reason })}>
         <Icon name="Sparkles" size={14} color={c.accent} />
         <Text style={styles.whyText}>{reason}</Text>
@@ -87,13 +96,16 @@ function PartList({ card, part, handlers }: { card: AssistantTaskSuggestion; par
 }
 
 /** A linha de opção: ícone, nome (e a explicação embaixo), o que está à direita e o ✓ da escolhida. */
-function Option({ icon, label, desc, meta, selected, disabled, danger, onPress }: {
-  icon: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean; onPress: () => void;
+function Option({ icon, label, desc, meta, selected, disabled, danger, role = 'radio', onPress }: {
+  icon: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean;
+  /** `button`: a linha faz uma ação (o descarte), não escolhe um valor. */
+  role?: 'radio' | 'button'; onPress: () => void;
 }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  return <Pressable onPress={() => { haptic.selection(); onPress(); }} disabled={disabled} accessibilityRole="radio"
-    accessibilityLabel={[label, desc].filter(Boolean).join(', ')} accessibilityState={{ selected: !!selected, checked: !!selected, disabled: !!disabled }}
+  return <Pressable onPress={() => { haptic.selection(); onPress(); }} disabled={disabled} accessibilityRole={role}
+    accessibilityLabel={[label, desc].filter(Boolean).join(', ')}
+    accessibilityState={role === 'radio' ? { selected: !!selected, checked: !!selected, disabled: !!disabled } : { disabled: !!disabled }}
     style={({ pressed }) => [styles.option, { backgroundColor: selected ? c.accentDim : pressed ? withAlpha(theme.tokens.text.primary, 0.06) : 'transparent' },
       disabled && styles.off]}>
     <View style={[styles.optionIcon, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border }]}>{icon}</View>
@@ -148,6 +160,7 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
   const byServer = useSessions((s) => s.byServer);
   const records = useSessions((s) => s.byServerRecord);
   const { serverId: current, identities } = useChoiceServer(choice.machine, handlers.ownerServerId);
+  const reading = useContext(SuggestionIdentitiesLoading);
   const owner = handlers.ownerServerId;
   const cwd = choice.cwd;
   const rows = useMemo(() => ownUpdatableServers(servers).filter((s) => !isDemoUrl(`${s.baseUrl}/`)).map((server) => {
@@ -155,8 +168,10 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
     // "Tem a pasta" só quando uma sessão de lá já usou a pasta; sem isso não dá para saber.
     const has = !!cwd && (records?.[server.id] ?? []).some((s) => !!s.cwd && samePath(s.cwd, cwd));
     const ident = server.id === owner ? null : identities.get(server.id);
-    return { server, label: machineLabel(server, tags?.[server.id] ?? null), offline, has, unknown: ident === undefined };
-  }).filter((r) => matches(q, r.label)), [servers, byServer, records, tags, identities, owner, cwd, q]);
+    const unknown = ident === undefined;
+    return { server, label: machineLabel(server, tags?.[server.id] ?? null), offline, has, unknown,
+      unavailable: unknown && !reading.has(server.id), recent: recentCwds(records?.[server.id], RECENT_FOLDERS) };
+  }).filter((r) => matches(q, r.label)), [servers, byServer, records, tags, identities, reading, owner, cwd, q]);
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_machine()} />
     {rows.length ? <Section>{m.assistant_suggest_machines()}</Section> : <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>}
@@ -164,9 +179,10 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
       disabled={r.offline || r.unknown} icon={<Icon name="Monitor" size={14} color={c.muted} />}
       meta={<View style={styles.metaRow}>
         <View style={[styles.dot, { backgroundColor: r.offline ? c.faint : theme.tokens.status.success }]} />
-        <MetaText>{r.offline ? m.assistant_page_offline() : r.unknown ? m.assistant_loading() : r.has ? m.assistant_suggest_has_folder() : ''}</MetaText>
+        <MetaText>{r.offline ? m.assistant_page_offline() : r.unavailable ? m.assistant_suggest_machine_unavailable()
+          : r.unknown ? m.assistant_loading() : r.has ? m.assistant_suggest_has_folder() : ''}</MetaText>
       </View>}
-      onPress={() => choose(() => editLaunch(card, machineChange(choice, machineForServer(r.server.id, owner, identities))))} />)}
+      onPress={() => choose(() => editLaunch(card, machineChange(choice, machineForServer(r.server.id, owner, identities), r.recent)))} />)}
   </>;
 }
 
@@ -211,15 +227,17 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
   const model = sameAgent ? choice.model : null;
   const list = models.status === 'ok' ? models.data : [];
   const efforts = effortLevels(tab, list, model ?? '');
+  // No mesmo agente o esforço escolhido segue com o modelo novo só se ele o aceita; trocar de agente já o zera.
+  const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, effortLevels(tab, list, next)) } : {});
   const glyph = () => <ProviderGlyph provider={tab} size={14} inline />;
   return <>
     <ProviderTrack value={tab} onChange={setTab} probe={probe.status === 'ok' ? probe.data : null} />
     <Section>{m.assistant_suggest_model()}</Section>
     <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null }))} />
+      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} />
     <Loading value={models}>{(data) => data.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
       desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id }))} />)}</Loading>
+      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />)}</Loading>
     {efforts.length ? <>
       <Section>{m.assistant_suggest_effort()}</Section>
       <Option label={m.assistant_suggest_model_default()} selected={sameAgent && !choice.effort} icon={<Icon name="Zap" size={14} color={c.muted} />}
@@ -301,7 +319,7 @@ function DismissMenu({ card, onPick }: { card: AssistantTaskSuggestion; onPick: 
   return <View style={[styles.inner, { paddingBottom: insets.bottom + theme.base.space[3] }]}>
     <Text style={styles.title} accessibilityRole="header" numberOfLines={2}>{card.title}</Text>
     {items.map((it) => <Option key={it.reason} label={it.label} desc={it.desc} danger={it.danger}
-      icon={<Icon name={it.icon} size={14} color={it.danger ? theme.tokens.status.error : c.muted} />} onPress={() => onPick(it.reason)} />)}
+      icon={<Icon name={it.icon} size={14} color={it.danger ? theme.tokens.status.error : c.muted} />} role="button" onPress={() => onPick(it.reason)} />)}
   </View>;
 }
 
@@ -312,6 +330,8 @@ const styles = StyleSheet.create((theme) => ({
   why: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2], paddingBottom: theme.base.space[2], marginBottom: theme.base.space[1],
     borderBottomWidth: 1 },
   whyText: { flex: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  hint: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingBottom: theme.base.space[1] },
+  hintText: { flex: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, borderWidth: 1, borderRadius: theme.base.radius.md,
     paddingHorizontal: theme.base.space[3], marginBottom: theme.base.space[1] },
   searchInput: { flex: 1, padding: 0, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
