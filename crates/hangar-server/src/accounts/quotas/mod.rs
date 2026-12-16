@@ -880,9 +880,11 @@ pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, Acco
 }
 
 /// O plano pelo `organizationRateLimitTier` do `.claude.json` da conta; a padrão sem
-/// `CLAUDE_CONFIG_DIR` guarda o dela ao lado da pasta, em `~/.claude.json`.
+/// `CLAUDE_CONFIG_DIR` guarda o dela ao lado da pasta, em `~/.claude.json`. Só a pasta `~/.claude` lê esse
+/// vizinho: numa padrão em outra pasta (`~/.claude-work`) ele pode ser de outra conta.
 fn profile_plan(home: &std::path::Path, is_default: bool) -> Option<String> {
-    let beside = is_default.then(|| home.parent().map(|parent| parent.join(".claude.json"))).flatten();
+    let conventional = is_default && home.file_name().is_some_and(|name| name == ".claude");
+    let beside = conventional.then(|| home.parent().map(|parent| parent.join(".claude.json"))).flatten();
     let tier = [Some(home.join(".claude.json")), beside].into_iter().flatten().find_map(|path| {
         let profile: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         profile["oauthAccount"]["organizationRateLimitTier"].as_str().map(str::to_owned)
@@ -1341,6 +1343,9 @@ mod tests {
         std::fs::write(temp.path().join(".claude.json"), r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}"#).unwrap();
         assert_eq!(profile_plan(&default, true).as_deref(), Some("max"));
         assert_eq!(profile_plan(&default, false), None, "só a padrão lê o perfil ao lado da pasta");
+        let work = temp.path().join(".claude-work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert_eq!(profile_plan(&work, true), None, "a padrão fora de ~/.claude não herda o perfil vizinho");
     }
 
 }

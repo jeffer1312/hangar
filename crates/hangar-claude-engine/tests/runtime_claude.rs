@@ -433,6 +433,22 @@ fn idle_compact_ignores_background_shells_but_waits_for_agents() {
     assert_eq!(engine.idle_compact_age(3400.0),None,"o subagente ainda vai devolver o resultado");
 }
 
+/// O `/compact` da sessão parada que nem saiu ao cano solta o turno e pode ser tentado de novo.
+#[test]
+fn an_unwritten_idle_compact_releases_the_turn_and_can_retry() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3400.0)).unwrap();
+    assert_eq!(engine.view()["in_progress"],true);
+    engine.apply(EngineInput::WriteAck { operation_id:"op-1".into(),outcome:WriteOutcome::NotWritten },clock(3400.1)).unwrap();
+    assert_eq!(engine.view()["in_progress"],false);
+    assert_eq!(engine.idle_compact_age(3401.0),Some(3381.0),"a tentativa recusada não conta como feita");
+    let effects = engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3401.0)).unwrap();
+    assert_eq!(writes(&effects)[0]["message"]["content"][0]["text"],"/compact");
+}
+
 #[test]
 fn first_150ms_last_and_clear() {
     let mut engine = engine(json!({"name":"session","initialized":true}));

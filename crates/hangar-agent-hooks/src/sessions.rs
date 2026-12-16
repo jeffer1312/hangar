@@ -62,8 +62,9 @@ fn unsent(stdin: &[u8], context: &Context, lines: &BTreeMap<String, String>) -> 
     if sent.as_ref() == Some(lines) {
         return None;
     }
-    // Sem a marca, a próxima diferença sairia contra uma lista velha.
+    // Sem a marca nova, a velha sai junto: a próxima diferença sairia contra uma lista que a conversa já não tem.
     if crate::state::marker(context, &base, SENT, sid, &serde_json::json!(lines)).is_none() {
+        forget(context, &base, sid);
         return Some(full(lines));
     }
     let all = full(lines);
