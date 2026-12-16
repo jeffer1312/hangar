@@ -81,7 +81,7 @@ impl Hangar {
     }
 
     /// Rótulo da máquina no aviso: o da lista de servidores, ou o host.
-    fn keyring_label(&self, key: &str, cx: &App) -> String {
+    pub(super) fn keyring_label(&self, key: &str, cx: &App) -> String {
         match self.server_entry(key) {
             Some(entry) if !entry.label.is_empty() => entry.label.clone(),
             Some(entry) => servers::default_label(&entry.address),

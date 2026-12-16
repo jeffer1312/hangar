@@ -148,7 +148,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   workflow e no `update.rs`); a `native-latest` continua só da main. Branch sem release, ou sem o
   build da plataforma, mantém o app e avisa na página Sobre, nunca cai na main calada. Trocar de
   canal aceita versão de contagem menor porque o CI embute a branch (`HANGAR_NATIVE_CHANNEL`); build
-  local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`.
+  local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`;
+  manifesto legível sem o build deste sistema sai 3, sem marca, e o instalador com o app já instalado
+  o mantém sem pendência, para a falha de um build do app não segurar a atualização do servidor. Sem
+  app instalado, ou com o manifesto ilegível, segue pendência. O motor `git` lê o 3 como aviso; o passo
+  de atualização que roda o script com `-Forcar` segue falhando com ele, por falta da prova.
 - **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `npm ci` por
   hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI
@@ -273,7 +277,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   membros pelo caminho do wrapper na worktree e reaproveita as dependências externas entre elas.
   A cada 24 horas, durante um build, o script poda os intermediários marcados de worktrees que
   saíram do registro do Git e do disco, sob a trava de build, também no target configurado pelo
-  usuário. Dependências externas ficam fora dessa poda. Sem a marca da worktree dona (target passado
+  usuário. Cada build marca como usadas as unidades da própria worktree. A cada hora, acima de
+  `HANGAR_CARGO_CACHE_GB` (padrão 20) nos intermediários marcados, saem primeiro as unidades usadas há
+  mais tempo pelas outras worktrees deste clone; ficam as da worktree que compila, as de outro clone e
+  as usadas nas últimas 6 horas, que podem estar em teste fora da trava. Dependências externas
+  ficam fora dessas podas. Sem a marca da worktree dona (target passado
   por `--target-dir`), o wrapper não entra.
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
@@ -439,6 +447,15 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   do formato segue `update_index_unavailable`, que segura e sai como relatório: é a publicação quebrada.
   Origem: relatório `hnzvgu7k` (10/12/2026), um 504 do GitHub nas três tentativas segurou a
   atualização automática da máquina por 24 h.
+- **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
+  segura nem sai como relatório, e a volta não reinicia nada.** O `windows-tasks.ps1` não lê os
+  processos do backend, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
+  algum. Com essa linha, a volta só devolve o `current` e confere que a versão anterior, que nunca
+  caiu (o mesmo processo), responde; a rodada seguinte tenta de novo e a telemetria o conta. Se ela
+  não responder, a volta reinicia como sempre e a falha é `update_restart_failed`, que segura e
+  relata. A 3ª recusa seguida (`recusas_wmi` no estado) também vira `update_restart_failed`, ainda
+  sem reiniciar: sem o teto, o WMI parado de vez baixaria e trocaria a versão toda hora sem aviso.
+  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
 - **Integração de tipo novo não sobrevive à volta de versão.** A versão anterior recusa o

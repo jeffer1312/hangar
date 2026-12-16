@@ -173,7 +173,7 @@ pub async fn capture_bytes(
             }
         };
         if outcome.is_err() {
-            terminal_process::finish(&mut tree).await;
+            crate::accounts::refresh_guard::finish(&mut tree).await;
         }
         let status = child.wait().await;
         let status = match outcome.and_then(|()| status.map_err(CaptureFailure::from_io)) {

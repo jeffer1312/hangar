@@ -199,7 +199,7 @@ async fn roll_back<R: Restarter, H: HealthProbe>(layout: &Layout, previous: Opti
     let Some(previous) = previous else { return failed(format!("{why}; o current de antes estava quebrado e não há para onde voltar")) };
     // O checkout não tem manifesto: a prova da volta para ele é o Rust com outro pid.
     let expected = super::read_manifest(&previous);
-    let failed_pid = super::failed_pid(health, expected.as_ref()).await;
+    let failed_pid = super::failed_pid(&health.read().await, expected.as_ref());
     let layout = layout.clone();
     if let Err(e) = super::blocking(move || super::swap(&layout, &previous)).await {
         return failed(format!("{why}; e o current não voltou para onde estava: {e}"));

@@ -665,6 +665,7 @@ async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, 
             None => super::open::open_session(host, resolved, &caller).await,
         }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
     }, || async move {
+        crate::accounts::refresh_guard::settle().await;
         crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5)).kill_session(&entry.name).await == Some(true)
     }).await
 }

@@ -138,7 +138,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
   da conta padrão sob demanda via `refresh_agy_accounts` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
-  sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
+  sumiu, vai à conta logada de mais folga do mesmo agente; sem nenhuma, avisa `limit_switch_login_lost`.
+  Login recusado nunca troca de agente, mesmo com `allow_cross_harness` ligado: o `/login` resolve, e
+  outro agente levaria a conversa para longe da original. No diário, a troca de conta é `switched`
+  (`login_switched` no login) e a ida a outro agente no limite é `transferred`
+  ([motivo](#login-recusado-não-troca-de-agente-15122026)). Não há lançador
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
@@ -547,6 +551,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
+- **Login Claude que vence em até 12 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
+  relê a credencial das contas no máximo uma vez por minuto e publica o evento `login_expiring`
+  (`{accounts:[{label, expires_at}]}`, só na lista do dono, `list/login_expiring.rs`); a faixa leva à tela
+  de Contas e some quando o login é refeito. O login apagado pelo CLI na recusa conta como vencido na hora da
+  regravação, e o vencido há mais de 24 h sai (conta largada). No macOS a credencial mora no Keychain: lá a faixa
+  não aparece. [Motivo](#login-recusado-não-troca-de-agente-15122026).
 - **Redefinição guardada do Codex só vale com a janela de 7 dias em 100%.** O backend relê a cota
   antes de consumir, usa UUID idempotente por tentativa e força nova leitura após resultado definitivo.
 - **Uma configuração do Jev para navegador, orquestração, voz, Computer Use e escolha de envio.** `jev_api_key`,
@@ -1008,6 +1018,24 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
 
+## Login recusado não troca de agente (15/12/2026)
+
+**Medição.** Em 15/12/2026 a conta Claude "Felizardo 2" perdeu o login de verdade: a renovação venceu às
+12:26 (`login_vence`), o acesso acabou por volta de 18:03 e o CLI apagou os tokens ("Login reached its
+time limit · Please run /login", `authentication_failed`; diário `rust.claude_auth_failed`). Três sessões
+caíram na chamada seguinte. Sem login no disco, `recover_login` não reabre na mesma conta e chama o
+mesmo `move_away` do limite; nenhuma outra conta Claude servia (uma em 100%, as demais sem login) e, sem
+`~/.hangar/limit-switch.json`, `allow_cross_harness` vale `true`: as três conversas foram transferidas ao
+Codex. A regra do login recusado (05/11) foi escrita só para contas Claude, e a troca entre agentes
+(02/12) a estendeu sem decisão. O diário ainda gravou `login_switched` ("reabriu na conta logada de mais
+folga") para uma ida ao Codex.
+
+**Decisão.** O login recusado força `allow_cross_harness = false` antes do `move_away`: sem outra conta
+logada com folga no mesmo agente, a sessão para com `limit_switch_login_lost`, que pede o `/login`. A ida
+a outro agente no limite grava `transferred` no diário, separada de `switched`. Para a pessoa refazer o
+login antes da queda, a lista do dono traz o evento `login_expiring` com as contas cuja renovação vence em
+até 12 h (prazo escolhido pelo dono), e nativo e Expo mostram a faixa. O aviso não é "condição que some
+sozinha": só o `/login` o resolve.
 ## Sessão sumida sem fechamento vira caída (15/12/2026)
 
 A sessão `hangar-assistente-proativo`, parada no limite semanal, sumiu quando o `hangar-server` caiu

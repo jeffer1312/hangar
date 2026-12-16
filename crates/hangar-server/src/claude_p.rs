@@ -141,6 +141,8 @@ impl Cli {
                 return Err(failed(e));
             }
             let (mut stdin, mut out, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+            // Pedido cancelado ou prazo estourado não matam o Claude no meio da renovação do token.
+            let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
             let input = crate::orchestration::codec::encode_utf8_replace(prompt);
             let done = tokio::time::timeout(limit, async {
                 let write = async { let r = stdin.write_all(&input).await; drop(stdin); r };
@@ -148,18 +150,18 @@ impl Cli {
                 let (w, ro, re) = tokio::join!(write, out.read_to_end(&mut o), err.read_to_end(&mut e));
                 // Pipe fechado cedo pelo CLI não é falha: o código de saída diz.
                 let _ = w;
-                let status = child.wait().await;
+                let status = process.child().wait().await;
                 (ro.and(re).and(status), o, e)
             }).await;
-            crate::terminal_process::finish(&mut tree).await;
+            process.stop().await;
             match done {
                 Ok((Ok(status), o, e)) => Ok(Output {
                     code: status.code().map_or(-1, i64::from),
                     stdout: String::from_utf8_lossy(&o).replace("\r\n", "\n").replace('\r', "\n"),
                     stderr: String::from_utf8_lossy(&e).replace("\r\n", "\n").replace('\r', "\n"),
                 }),
-                Ok((Err(e), _, _)) => { let _ = child.wait().await; Err(format!("claude -p falhou ao ler a saída: {}", e.kind())) }
-                Err(_) => { let _ = child.wait().await; Err(format!("claude -p excedeu o tempo ({} s)", limit.as_secs())) }
+                Ok((Err(e), _, _)) => Err(format!("claude -p falhou ao ler a saída: {}", e.kind())),
+                Err(_) => Err(format!("claude -p excedeu o tempo ({} s)", limit.as_secs())),
             }
         })
     }

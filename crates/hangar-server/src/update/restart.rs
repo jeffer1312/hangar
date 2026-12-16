@@ -55,6 +55,9 @@ fn task_attempts(output: &str) -> Vec<serde_json::Value> {
     })).collect()
 }
 
+/// O `windows-tasks.ps1` não conseguiu ler os processos do backend e não parou nada.
+const REFUSED_BEFORE_STOPPING: &str = "hangar-reinicio: recusado antes de parar";
+
 /// A tentativa em que a porta do backend abriu.
 fn backend_up(attempt: &str) -> bool { attempt.contains(" porta=sim ") }
 
@@ -150,6 +153,8 @@ impl SystemRestarter {
         match run.code {
             Some(0) => Ok(()),
             _ if stuck_up => Ok(()),
+            code if run.output.lines().any(|line| line.trim() == REFUSED_BEFORE_STOPPING) =>
+                Err(format!("{}: o reinício saiu com {code:?}: {}", super::RESTART_UNTOUCHED, tail(&run.output))),
             code => Err(format!("o reinício saiu com {code:?}: {}", tail(&run.output))),
         }
     }
@@ -309,6 +314,19 @@ mod tests {
         let levels: Vec<String> = lines.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["nivel"].as_str().unwrap().to_owned()).collect();
         assert_eq!(levels, ["aviso", "ok"], "{lines}");
         assert!(lines.contains("tentativa=2"), "{lines}");
+    }
+
+    /// Recusa antes de parar qualquer processo (a linha fixa do `windows-tasks.ps1`) sai com o começo que a
+    /// volta reconhece; outra falha, mesmo citando o WMI, não.
+    #[tokio::test]
+    async fn update_windows_restart_refused_before_stopping_says_so() {
+        let (dir, _root) = windows_home("0.1.0.11");
+        let refused = "hangar-reinicio: recusado antes de parar\nWMI nao respondeu em 2 tentativa(s) de 30 s; nenhuma instancia sera encerrada ou iniciada\n";
+        let error = restarter(Topology::Windows, script(move |_| code(1, refused)), dir.path()).restart(why()).await.unwrap_err();
+        assert!(error.starts_with(crate::update::RESTART_UNTOUCHED), "{error}");
+        let other = "AVISO: hangar-frontend nao reiniciou: WMI nao respondeu em 1 tentativa(s) de 30 s\nPorta 8765 ainda ocupada\n";
+        let error = restarter(Topology::Windows, script(move |_| code(1, other)), dir.path()).restart(why()).await.unwrap_err();
+        assert!(!error.starts_with(crate::update::RESTART_UNTOUCHED), "{error}");
     }
 
     /// O script ficou preso depois de o backend subir: o prazo estourado não desfaz a versão nova, a saúde
