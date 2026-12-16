@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { MemoryProject } from '@hangar/core';
 import {
   WRITERS, activityTime, capFillPercent, filterProjects, linkState, writerAvailable, writerMode, writerModels, writerOf,
@@ -40,16 +41,16 @@ it('filtro de projetos casa nome ou pasta, sem diferenciar maiúsculas', () => {
 });
 
 it('máquina: aguardando o aceite, notas esperando ou em dia', () => {
-  expect(linkState({ approved: false, pending: 0, problem: null })).toEqual({ text: 'aguardando', tone: 'warn' });
-  expect(linkState({ approved: true, pending: 4, problem: 'offline' })).toEqual({ text: '4 esperando', tone: 'warn' });
-  expect(linkState({ approved: true, pending: 0, problem: null })).toEqual({ text: 'em dia', tone: 'ok' });
+  expect(linkState({ approved: false, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' });
+  expect(linkState({ approved: true, pending: 4, problem: 'offline' })).toEqual({ text: m.mobile_memory_machine_pending({ n: 4 }), tone: 'warn' });
+  expect(linkState({ approved: true, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_ok(), tone: 'ok' });
 });
 
 describe('atividade', () => {
   it('hora no dia de hoje; ontem pelo nome', () => {
     const now = new Date(2026, 11, 16, 15, 0);
     expect(activityTime(new Date(2026, 11, 16, 1, 2).getTime() / 1000, now)).toBe('01:02');
-    expect(activityTime(new Date(2026, 11, 15, 23, 0).getTime() / 1000, now)).toBe('ontem');
+    expect(activityTime(new Date(2026, 11, 15, 23, 0).getTime() / 1000, now)).toBe(m.memory_page_yesterday());
   });
 });
 
