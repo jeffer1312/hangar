@@ -162,6 +162,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         .child(app::usage_filter_chip(Some("codex"), "Codex".into(), 1, step == FilterStep::Codex))
         .child(app::usage_filter_chip(Some("antigravity"), "Antigravity".into(), 1, false));
 
+    let stacked = width < px(460.);
     let show_claude = matches!(step, FilterStep::All | FilterStep::Claude);
     let show_codex = matches!(step, FilterStep::All | FilterStep::Codex);
     let show_agy = step == FilterStep::All;
@@ -174,20 +175,22 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
             .child(chips))
         .when(show_claude, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("claude", "Claude".into(), 1, 2))
-            .child(app::usage_account_row_view(&rows[0], 1., false))
-            .child(app::usage_account_row_view(&rows[1], 1., false))))
+            .child(app::usage_account_row_view(&rows[0], 1., stacked))
+            .child(app::usage_account_row_view(&rows[1], 1., stacked))))
         .when(show_codex, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("codex", "Codex".into(), 1, 1))
-            .child(app::usage_account_row_view(&rows[2], 1., false))))
+            .child(app::usage_account_row_view(&rows[2], 1., stacked))))
         .when(show_agy, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("antigravity", "Antigravity".into(), 1, 1))
-            .child(app::usage_account_row_view(&rows[3], 1., false))))
+            .child(app::usage_account_row_view(&rows[3], 1., stacked))))
         .child(div().pt(px(5.)).border_t_1().border_color(theme::border()).flex().items_center().justify_end()
             .child(div().text_size(px(11.)).text_color(theme::faint()).child(app::usage_footer_summary(3, 4))));
 
-    div().id("news-usage-card-harnesses").w_full().p(px(10.)).rounded(px(9.)).border_1()
-        .border_color(theme::border().alpha(0.08))
+    // Altura mínima estável para o texto abaixo da animação não saltar quando o filtro alterna.
+    div().id("news-usage-card-harnesses").w_full().min_h(px(if stacked { 520. } else { 420. })).p(px(10.)).rounded(px(9.)).border_1()
+        .border_color(theme::border().alpha(0.08)).overflow_hidden()
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))
+        .flex().flex_col().justify_start()
         .child(card)
         .into_any_element()
 }

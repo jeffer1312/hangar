@@ -575,7 +575,7 @@ pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32, stacked: boo
             let extra_stale = stale.as_ref().filter(|_| inline_stale.is_none()).cloned();
             div().flex().flex_col().gap(px(5.)).when(stale.is_some(), |el| el.opacity(0.68))
                 .children(bars.iter().enumerate().map(|(ix, bar)| usage_meter(&row.id, ix, bar, fill)))
-                .children(extra_stale.map(|text| div().text_size(px(10.5)).text_color(theme::faint()).child(text)))
+                .children(extra_stale.map(|text| div().truncate().text_size(px(10.5)).text_color(theme::faint()).child(text)))
                 .children(cause.clone().map(|text| div().text_size(px(10.5)).text_color(theme::warning()).whitespace_normal().child(text)))
         }
         UsageQuotaView::Note(text) => div().text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(text.clone()),
@@ -597,7 +597,7 @@ pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32, stacked: boo
     if stacked {
         base.flex().flex_col().gap(px(6.))
             .child(identity)
-            .child(div().w_full().child(meters))
+            .when(!matches!(row.quota, UsageQuotaView::Nothing), |el| el.child(div().w_full().child(meters)))
     } else {
         base.flex().items_center().gap(px(10.))
             .child(identity)
