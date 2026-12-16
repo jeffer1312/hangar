@@ -1861,18 +1861,6 @@ impl Tools {
         nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false)).map(answered)
     }
 
-    /// O endereço que o app de outra máquina abre: o rascunho vem pela porta local só dele, que o túnel de portas alcança.
-    async fn url_elsewhere(&self, me: &str, raw: &str) -> Result<String, String> {
-        if let Some(why) = crate::nav_requests::unreachable_elsewhere(raw, |port| self.st.connect_previews.refused(port)) {
-            return Err(format!("browser_unreachable_elsewhere: {why}"));
-        }
-        if !raw.trim().starts_with('/') { return Ok(raw.to_owned()); }
-        let addr = crate::draft_port::addr(&self.st).await
-            .map_err(|e| format!("draft_port_failed: a porta local do rascunho não abriu ({e})"))?;
-        crate::nav_requests::resolve_url(me, raw, addr, &self.st.list.nav.tickets, crate::nav_requests::now() as u64)
-            .map_err(|(_, msg)| format!("browser_bad_url: {msg}"))
-    }
-
     async fn browser_open(&self, headers: &HeaderMap, a: BrowserOpen) -> Outcome {
         note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
@@ -1882,9 +1870,8 @@ impl Tools {
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
         let opened = async {
             if remote {
-                let url = self.url_elsewhere(&me, &a.url).await?;
                 // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-                let text = self.host_verb(&me, "open", std::slice::from_ref(&url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
+                let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
                 return nav::ok_value(&text).ok_or(text);
             }
             let before = nav::url_before(&home, &me);
@@ -2210,9 +2197,6 @@ impl Tools {
         let remote = self.remote_browser(name, &home);
         let notice = self.moved_notice(name);
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
-        if remote && matches!(verb, "goto" | "tab-new") && let Some(url) = args.first().cloned() {
-            args[0] = self.url_elsewhere(name, &url).await.map_err(|e| noted(e, notice.as_deref()))?;
-        }
         let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
         let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };

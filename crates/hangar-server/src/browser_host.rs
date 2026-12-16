@@ -95,7 +95,7 @@ pub async fn browser_cmd(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     response
 }
 
-async fn command(st: &AppState, name: &str, req: Request) -> Response {
+async fn command(st: &Arc<AppState>, name: &str, req: Request) -> Response {
     let invalid = || hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "corpo invalido", json!({}));
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), BODY_MAX).await else { return invalid() };
     let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(&bytes) else { return invalid() };
@@ -104,6 +104,7 @@ async fn command(st: &AppState, name: &str, req: Request) -> Response {
     }
     let verb = body["verbo"].as_str().unwrap_or_default().to_owned();
     let shot = (verb == "shot").then(|| shot_path(st, name, &mut body));
+    if matches!(verb.as_str(), "open" | "goto") && let Err(refusal) = elsewhere(st, name, &mut body).await { return refusal; }
     match st.browser_host.command(name, body).await {
         Ok(Reply::Text(text)) => text_response(text),
         // A causa vai no cabeçalho do `/cmd` local, para o MCP e o CLI lerem igual; o texto não muda.
@@ -134,7 +135,26 @@ async fn command(st: &AppState, name: &str, req: Request) -> Response {
 }
 
 fn text_response(text: String) -> Response {
+    let text = crate::nav_requests::without_ticket(&text).into_owned();
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+}
+
+/// O endereço que o app de outra máquina abre: o rascunho vai pela porta local só dele, que o túnel de portas alcança;
+/// o que o túnel não alcança volta com o motivo, no lugar do erro de proxy cru. O `tab-new` fica de fora: no Windows
+/// e no macOS a aba nova não passa pelo encaminhamento de porta do app.
+async fn elsewhere(st: &Arc<AppState>, name: &str, body: &mut serde_json::Map<String, Value>) -> Result<(), Response> {
+    let Some(raw) = body.get("args").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(str::to_owned) else { return Ok(()) };
+    let refuse = |code: &str, msg: &str| hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, code, msg, json!({}));
+    if let Some(why) = crate::nav_requests::unreachable_elsewhere(&raw, |port| st.connect_previews.refused(port)).await {
+        return Err(refuse("browser_unreachable_elsewhere", &why));
+    }
+    if !raw.trim().starts_with('/') { return Ok(()); }
+    let addr = crate::draft_port::addr(st).await
+        .map_err(|e| refuse("draft_port_failed", &format!("a porta local do rascunho não abriu ({e})")))?;
+    let url = crate::nav_requests::resolve_url(name, &raw, addr, &st.list.nav.tickets, crate::nav_requests::now() as u64)
+        .map_err(|(_, msg)| refuse("browser_bad_url", msg))?;
+    if let Some(Value::Array(args)) = body.get_mut("args") { args[0] = Value::String(url); }
+    Ok(())
 }
 
 fn refused(refusal: Refusal, verb: &str) -> Response {

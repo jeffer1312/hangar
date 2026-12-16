@@ -644,7 +644,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
   oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
   `browser_open` avisa que ele não vê o navegador. Com o navegador da sessão no app de outra máquina, o
-  `browser_open` (e o `goto`/`tab-new`) abre o rascunho do `html_render` por uma porta local só dele
+  `browser_open` (e o `goto`, também pelo `hangar-preview`) abre o rascunho do `html_render` por uma porta local só dele
   (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. Celular e web mostram os arquivos do
   `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
   citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
