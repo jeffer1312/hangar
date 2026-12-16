@@ -46,20 +46,19 @@ const CODEX_CATALOG_KEYS: [&str; 10] = [
     "features",
 ];
 
+const SIGNED_FILES: [&str; 5] = ["auth.json", "config.toml", "settings.json", ".credentials.json", ".claude.json"];
+
+/// A conta Claude logada (`accountUuid` de `.claude.json`) dentro de `signature`; `None` quando não se sabe.
+fn signed_account(sig: &[Option<Vec<u8>>]) -> Option<&[u8]> {
+    let slot = SIGNED_FILES.iter().position(|file| *file == ".claude.json")?;
+    let unknown = ring::digest::digest(&ring::digest::SHA256, b"null");
+    sig.get(slot)?.as_deref().filter(|digest| *digest != unknown.as_ref())
+}
+
 /// Identidade da conta, não o arquivo inteiro: a renovação de token reescreve `auth.json` e
 /// `.credentials.json` durante a consulta e não pode passar por troca de conta.
-/// Posição de `.claude.json` em `signature`: a conta logada, sem as demais condições da lista.
-const CLAUDE_ACCOUNT: usize = 4;
-
 fn signature(home: &Path) -> Vec<Option<Vec<u8>>> {
-    [
-        "auth.json",
-        "config.toml",
-        "settings.json",
-        ".credentials.json",
-        ".claude.json",
-    ]
-    .iter()
+    SIGNED_FILES.iter()
     .map(|file| {
         let bytes = match std::fs::read(home.join(file)) {
             Ok(bytes) => bytes,
@@ -314,7 +313,7 @@ impl Models {
             && !api_auth
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
             && let Some(row) = stored.filter(|row| {
-                row.durable && row.signature.get(CLAUDE_ACCOUNT) == sig.get(CLAUDE_ACCOUNT)
+                row.durable && signed_account(&sig).is_some_and(|now| signed_account(&row.signature) == Some(now))
             })
         {
             tracing::info!(code = "model_catalog_kept_for_token", fresh, "catálogo de modelos: token perto de vencer, devolvida a última lista da conta");
@@ -1230,6 +1229,7 @@ mod token_tests {
             json!({"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":expires_ms}}).to_string(),
         )
         .unwrap();
+        std::fs::write(home.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"conta"}}).to_string()).unwrap();
         context::account("claude", &home, &service.env).unwrap()
     }
 
@@ -1275,6 +1275,17 @@ mod token_tests {
         std::fs::write(context.home.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"anterior"}}).to_string()).unwrap();
         saved(&service, &context, "anterior");
         std::fs::write(context.home.join(".claude.json"), json!({"oauthAccount":{"accountUuid":"nova"}}).to_string()).unwrap();
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[tokio::test]
+    async fn expired_token_without_a_known_account_still_asks_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        std::fs::write(context.home.join(".claude.json"), "{}").unwrap();
+        saved(&service, &context, "anterior");
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
         assert_eq!(answer, Err("dictation_cli_missing"));
     }
