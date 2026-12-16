@@ -80,6 +80,7 @@ named_enum!(Event {
     LinkReturn => "link_return",
     MachineMove => "machine_move",
     ConnectLink => "connect_link",
+    MemoryUse => "memory_use",
 });
 
 named_enum!(
@@ -171,6 +172,33 @@ dim_enum!(Provider {
 });
 
 dim_enum!(Surface { Terminal => "terminal", Headless => "headless" });
+
+dim_enum!(
+    /// Ação de agente na memória do `memory_use`; a importação do dono não sai.
+    MemoryAction { Search => "search", Read => "read", Save => "save", Forget => "forget", Recall => "recall", Brief => "brief" }
+);
+
+dim_enum!(MemoryResult { Hit => "hit", Empty => "empty" });
+
+dim_enum!(MemoryLayer { Project => "projeto", Personal => "pessoal", Knowledge => "conhecimento" });
+
+dim_enum!(
+    /// Faixa do total do dia de uma combinação do `memory_use`: o número exato nunca sai.
+    MemoryBand { Lt10 => "lt10", Lt100 => "lt100", Lt1k => "lt1k", Ge1k => "ge1k" }
+);
+
+impl MemoryBand {
+    /// `None` para zero: combinação sem uso não vira linha.
+    pub fn of(total: u64) -> Option<MemoryBand> {
+        Some(match total {
+            0 => return None,
+            1..10 => MemoryBand::Lt10,
+            10..100 => MemoryBand::Lt100,
+            100..1_000 => MemoryBand::Lt1k,
+            _ => MemoryBand::Ge1k,
+        })
+    }
+}
 
 dim_enum!(
     /// Quem mandou o evento; `Server` só no retrato de preferências do próprio servidor.
@@ -1421,6 +1449,11 @@ mod tests {
         assert_eq!(token_band(Some(999)).as_str(), "lt1k");
         assert_eq!(token_band(Some(1_000)).as_str(), "lt10k");
         assert_eq!(token_band(Some(10_000_000)).as_str(), "ge10m");
+        assert_eq!(MemoryBand::of(0), None, "combinação sem uso não sai");
+        assert_eq!(MemoryBand::of(9).map(MemoryBand::as_str), Some("lt10"));
+        assert_eq!(MemoryBand::of(12).map(MemoryBand::as_str), Some("lt100"));
+        assert_eq!(MemoryBand::of(999).map(MemoryBand::as_str), Some("lt1k"));
+        assert_eq!(MemoryBand::of(1_000).map(MemoryBand::as_str), Some("ge1k"));
         assert_eq!(turn_length(std::time::Duration::from_secs(29)).as_str(), "lt30s");
         assert_eq!(turn_length(std::time::Duration::from_secs(300)).as_str(), "lt10m");
         assert_eq!(turn_length(std::time::Duration::from_secs(7200)).as_str(), "ge1h");
@@ -1452,6 +1485,10 @@ mod tests {
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, TURN_LENGTHS, TOKEN_KINDS, TOKEN_BANDS, FLAGS].concat());
         names.extend(TurnOutcome::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryAction::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryResult::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryLayer::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryBand::ALL.iter().map(|v| v.as_str()));
         for (setting, values) in SETTINGS {
             names.push(setting);
             names.extend(values.iter().copied());

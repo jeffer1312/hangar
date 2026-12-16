@@ -9,6 +9,10 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/claude/sources" { return *method == Method::GET; }
     if path == "/api/memory/claude/import" { return *method == Method::POST; }
     if path == "/api/memory/layer" { return *method == Method::POST; }
+    if path == "/api/memory/places" { return *method == Method::GET; }
+    if path == "/api/memory/place" { return *method == Method::POST; }
+    if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
+    if path == "/api/memory/team" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))

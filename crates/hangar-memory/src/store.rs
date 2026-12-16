@@ -6,7 +6,7 @@ mod index;
 pub(crate) mod okf;
 mod query;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -160,6 +160,72 @@ impl Note {
     pub fn reviewed_versions(&self) -> &[String] {
         &self.reviewed_versions
     }
+}
+
+/// Ordem da listagem do dono. `Kept` mantém a ordem recebida (a relevância de uma busca).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Order {
+    Kept,
+    #[default]
+    Recent,
+    Used,
+    /// Só as notas nunca lidas, as mais novas primeiro.
+    Never,
+}
+
+/// Teto de notas por página da listagem do dono.
+pub const PAGE_MAX: usize = 30;
+
+pub struct Page {
+    pub notes: Vec<SearchHit>,
+    /// Notas que passam no filtro, em todas as páginas.
+    pub total: usize,
+}
+
+/// Filtra, ordena e recorta notas já lidas. `reads` recebe os IDs locais e só é chamado quando
+/// a ordem depende das leituras; ID ausente conta zero.
+///
+/// # Errors
+/// Os erros de `reads`.
+pub fn page(
+    mut hits: Vec<SearchHit>,
+    kind: Option<Kind>,
+    order: Order,
+    offset: usize,
+    limit: usize,
+    reads: impl FnOnce(&[String]) -> Result<BTreeMap<String, u64>, Error>,
+) -> Result<Page, Error> {
+    if let Some(kind) = kind {
+        hits.retain(|hit| hit.note.kind == kind);
+    }
+    let newest = |a: &SearchHit, b: &SearchHit| {
+        b.note
+            .updated_at
+            .cmp(&a.note.updated_at)
+            .then_with(|| a.note.id.cmp(&b.note.id))
+    };
+    match order {
+        Order::Kept => (),
+        Order::Recent => hits.sort_by(newest),
+        Order::Used | Order::Never => {
+            let ids: Vec<String> = hits.iter().map(|hit| hit.note.id.clone()).collect();
+            let counts = reads(&ids)?;
+            let count = |hit: &SearchHit| counts.get(&hit.note.id).copied().unwrap_or(0);
+            if order == Order::Never {
+                hits.retain(|hit| count(hit) == 0);
+                hits.sort_by(newest);
+            } else {
+                hits.sort_by(|a, b| count(b).cmp(&count(a)).then_with(|| newest(a, b)));
+            }
+        }
+    }
+    let total = hits.len();
+    let notes = hits
+        .into_iter()
+        .skip(offset)
+        .take(limit.clamp(1, PAGE_MAX))
+        .collect();
+    Ok(Page { notes, total })
 }
 
 pub struct LocalSearch {
@@ -422,6 +488,22 @@ impl Store {
             limit.min(100),
             escalate_limit.max(limit).min(100),
         )
+    }
+
+    /// Uma página das notas vigentes para a página do dono, filtrada por tipo e ordenada.
+    ///
+    /// # Errors
+    /// Retorna os erros de [Self::current_notes] e os de `reads`.
+    pub fn list(
+        &self,
+        kind: Option<Kind>,
+        order: Order,
+        offset: usize,
+        limit: usize,
+        reads: impl FnOnce(&[String]) -> Result<BTreeMap<String, u64>, Error>,
+    ) -> Result<Page, Error> {
+        let hits = self.find("", i64::MAX as usize, i64::MAX as usize)?.hits;
+        page(hits, kind, order, offset, limit, reads)
     }
 
     /// Exporta as notas vigentes de um projeto, sem o teto da busca interativa.
@@ -1033,7 +1115,11 @@ impl Store {
         git::commit_undo(&self.root, id, revision, &indexes)
     }
 
-    pub(crate) fn note_path(&self, id: &str) -> Result<PathBuf, Error> {
+    /// Caminho do `.md` de uma nota (que pode ainda não existir), recusando atalho e ID inválido.
+    ///
+    /// # Errors
+    /// [Error::Invalid] para ID inválido; [Error::Unavailable] para atalho ou pasta trocada.
+    pub fn note_path(&self, id: &str) -> Result<PathBuf, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
         }

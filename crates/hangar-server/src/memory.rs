@@ -19,7 +19,11 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+mod place;
+mod places;
 mod shared;
+mod stats;
+mod usage;
 
 pub(crate) mod embedding;
 pub(crate) mod recall;
@@ -71,6 +75,11 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
             axum::routing::post(claude_import_global),
         )
         .route("/api/memory/layer", axum::routing::post(layers::route))
+        .route(places::PATH, get(places::route))
+        .route(place::PATH, axum::routing::post(place::route))
+        .route(stats::STATS, get(stats::stats))
+        .route(stats::ACTIVITY, get(stats::activity))
+        .route(team::PATH, axum::routing::post(team::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
 }
@@ -801,6 +810,7 @@ async fn execute(
             true
         }
     };
+    let plan = if agent { usage::Plan::of(&action) } else { None };
     if let Action::Team { command } = action {
         if agent {
             return Err(Error::UnknownProject);
@@ -974,7 +984,11 @@ async fn execute(
     if current != expected {
         return Err(Error::ScopeChanged);
     }
+    let used = plan.and_then(|plan| usage::executed(&current, plan, &result, &shown));
     recall::record_opening(&st, &current, shown)?;
+    if let Some(event) = used {
+        usage::spawn(&st, event);
+    }
     if !agent {
         result["scope_id"] = json!(current.project);
     }
@@ -1003,6 +1017,7 @@ async fn execute_search(
         && (agent || query_consent.is_some())
         && embedding::enabled_for(&st, &authorized.project);
     let clamped = limit.unwrap_or(10).clamp(1, 30);
+    let searched = agent.then(|| query.clone());
     let candidates = if can_escalate {
         clamped.max(30)
     } else {
@@ -1106,6 +1121,9 @@ async fn execute_search(
     let current = scope(&st, name).await?;
     if current != authorized {
         return Err(Error::ScopeChanged);
+    }
+    if let Some(query) = searched {
+        usage::spawn(&st, usage::search(&current, &query, &result));
     }
     if !agent {
         result["scope_id"] = json!(current.project);

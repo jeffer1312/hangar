@@ -742,7 +742,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
-  `batch_id`; teto de 2 MiB no JSON, 413 não remove o lote. Evento ou valor novo entra em `events.rs` e em
+  `batch_id`; teto de 2 MiB no JSON, 413 não remove o lote. O uso da memória pelos agentes sai só como retrato
+  diário (`memory_use`): uma linha por provedor, ação, resultado e camada, com a faixa do total do dia e contagem 1.
+  Evento ou valor novo entra em `events.rs` e em
   [`docs/telemetria.md`](../telemetria.md) no mesmo commit. Motivo em
   [plataforma.md](#telemetria-anônima-só-o-dono-lista-fechada-envio-diário-26112026).
 - **Aviso na tela só para ação que falhou ou bloqueio real.** Falha de acompanhamento, dado velho
@@ -867,7 +869,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
-  distinta. O registro fica fora da memória privada, da captura e do Sonho.
+  distinta. O registro fica fora da memória privada, da captura e do Sonho. A página do dono
+  comanda por id de projeto, sem sessão (`POST /api/memory/team`), só do aparelho do dono;
+  quem se apresenta como agente é recusado nos dois caminhos.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
 - **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
   e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
@@ -875,7 +879,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
-  configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
+  configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
+  o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
+  desta máquina e das camadas Pessoal e Conhecimento sem sessão aberta. Processo da própria
+  máquina sem cabeçalho de identidade passa como dono, como em `/api/memory/config`, e alcança
+  todos os projetos; quem se apresenta como agente é recusado. Uma
   sessão que um convidado cria ou assume para ele fica fora da memória do dono, e ele não leva
   para ela conversa que já recebeu memória. Compartilhar, parear ou
   mudar de máquina uma sessão do dono não muda a memória dela: o dono pareia qualquer conversa
@@ -7661,13 +7669,24 @@ associações e os dois endereços. A prova pressupõe que o Connect encaminha c
 O transporte não usa a senha do servidor nem credenciais de convidado. O serviço confere
 a permissão antes de solicitar a prova e verifica novamente o diretório antes de concluir.
 
-O rascunho novo e o vínculo ficam em `memory/team-local/<escopo>.json`. A prévia envia
+O rascunho novo e o vínculo ficam em `memory/team-local/<id do projeto>.json`. A prévia envia
 só a impressão digital do texto validado. A confirmação verifica novamente o conteúdo,
 a conta, a empresa, o projeto, a revisão anterior e o público. Mudanças de acesso cancelam
 prévias pendentes. Uma prévia expira em dez minutos e a tela limpa o conteúdo em um minuto,
 sem consulta coletiva offline. O agente pode preparar uma nota privada, assim como o
 Sonho. A pessoa seleciona, revisa e confirma o texto na tela. Não há consulta coletiva
 automática pelo agente, para impedir que material restrito entre na captura privada.
+
+Desde 16/12/2026 a página Memória comanda as decisões sem sessão aberta: `POST /api/memory/team`
+com `{project, command}` recebe os mesmos comandos, e `project` é o id local do projeto (o
+`project` de dentro do comando continua sendo o do cartão). Sem `project`, `drafts` lista o
+rascunho de cada projeto e `published` junta a busca de cada vínculo, 20 por vínculo. A rota
+continua exigindo o aparelho do dono e recusa quem apresenta identidade de agente; sem sessão,
+ela só alcança projeto que existe nesta máquina, nunca as camadas Pessoal e Conhecimento. Quem
+preparou o rascunho a partir de uma nota fica em `team-local/<id>.source.json`, fora do
+rascunho que vai à empresa. Ela sai antes de o rascunho nascer, ser trocado, publicado ou
+descartado, e a nova é gravada depois dele: uma falha no meio deixa o rascunho sem origem. O caminho com
+sessão (`team` de `POST /api/memory`) segue igual para as telas antigas.
 
 O registro usa `memory/projects/<projeto>/decisions.sqlite3` com índice FTS5 próprio e
 paginação de vinte decisões. A revisão substituída ou retirada sai do índice. A auditoria
@@ -7763,6 +7782,21 @@ pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e dev
 `scope_id` recebido nas operações seguintes. Mudança de projeto invalida a tela antiga.
 O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
 e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
+
+Desde 16/12/2026 a página Memória abre as notas por lugar, sem sessão: `POST /api/memory/place`
+com `place` = `projeto:<id>`, `pessoal` ou `conhecimento`. O motivo é a página nova mostrar
+todos os projetos e as camadas de uma vez; exigir uma sessão aberta em cada projeto deixava de fora
+justamente os projetos parados, que são os que o dono quer revisar. O projeto só abre se está na
+lista desta máquina e a pasta dele existe; o id de uma camada pelo prefixo de projeto é recusado.
+Leitura, gravação, fixação (com `expected_revision`), exclusão confirmada, pausa, exportação,
+importação e desfazer passam pela mesma trava da memória e pelos mesmos caminhos do dono com
+sessão. Equipe (`share`) e sincronização (`sync`) continuam exigindo o aparelho do dono. A
+listagem pagina de 30 em 30, ordenada pela nota mais nova, pela mais lida ou só as nunca lidas, e
+cada nota leva o uso dela. A página busca só por texto, mesmo com "texto e significado" ligado:
+a consulta por significado depende do aceite da sessão e do envio do texto, que ela não tem. Com
+texto, a listagem pagina dentro dos 100 primeiros acertos e marca `total_capped` quando bate no
+teto. A sincronização pela página vale só para projeto, como no caminho com sessão. Ensinar, importar e esquecer pela página entram nas últimas ações como
+ação do dono, sem somar no uso dos agentes. O caminho com sessão segue igual para as telas antigas.
 
 A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/` como um bundle **OKF v0.2** com
 repositório Git local: um único `<id>.md` por nota ativa (frontmatter YAML OKF v0.2 com `type`,
@@ -7866,7 +7900,8 @@ Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arqui
 
 Limites deste passo: as camadas ficam só na máquina em que foram gravadas, porque a sincronização
 nasce da sessão de um projeto; o Kimi não recebe a memória; o Antigravity fica só com a abertura e
-a consulta explícita; as telas do dono buscam só no projeto; e, enquanto o `memoria-do-usuario.md`
+a consulta explícita; as telas do dono com sessão buscam só no projeto (a página Memória abre as
+camadas pelo lugar desde 16/12/2026); e, enquanto o `memoria-do-usuario.md`
 estiver na pasta `rules/` da conta, o Claude Code o carrega e o conteúdo fica nos dois lugares.
 
 ## Sonho da memória (13/11/2026)
@@ -8282,6 +8317,14 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   fluxo para os papéis dele.
 
 ## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Uso da memória em retrato diário (16/12/2026).** A página nova da Memória conta buscas, leituras e
+  consultas vazias por dia (`memory/usage/`), e o dono quer saber se os agentes usam a memória. Um contador por
+  ação diria o número exato; o retrato do dia (`memory_use`, montado em `telemetry_hooks.rs`) manda só a faixa
+  (`lt10`, `lt100`, `lt1k`, `ge1k`) de cada combinação, com contagem 1. O arquivo de uso é por dia local e o pacote
+  é por dia UTC: o dia UTC `D` leva o dia local `D-1`, depois de o dia local virar, e a marca `memory_use` no arquivo
+  do dia impede a repetição. Dia local que começou antes da coleta sai vazio. A ação do dono e a importação já
+  ficam fora do arquivo do dia ou são descartadas na projeção; projeto, nota e texto nunca entram.
 
 - **Origem da mensagem (12/12/2026).** O retorno automático da filha e o recado explícito usam
   o mesmo prefixo `[de: …]`. A sessão de convidado também pode usar o token do dono pelo CLI.
