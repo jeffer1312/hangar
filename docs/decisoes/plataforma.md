@@ -874,8 +874,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
-  conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
-  do compartilhamento, inclusive se reaberta. A revisão do Sonho na beta usa somente o acervo
+  sessão que um convidado cria ou assume para ele fica fora da memória do dono, e ele não leva
+  para ela conversa que já recebeu memória. Compartilhar, parear ou
+  mudar de máquina uma sessão do dono não muda a memória dela: o dono pareia qualquer conversa
+  com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
@@ -7793,9 +7795,27 @@ A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vid
 passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
 datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
 Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
-que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo
+(superado: [compartilhar conversa que recebeu memória](#compartilhar-conversa-que-recebeu-memória-15122026)).
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
+
+## Compartilhar conversa que recebeu memória (15/12/2026)
+
+A trava de 13/12 recusava convite, par de colega e mudança de máquina para qualquer conversa que
+já tivesse recebido memória privada. Como toda conversa nova recebe o resumo das notas na partida,
+na prática nenhuma conversa podia ser compartilhada: o convite ao colega e o "Enviar convite" da
+tela de par devolviam `memory_private_history`. O Hangar existe para o dono parear qualquer
+sessão com quem quiser, então a recusa saiu, e com ela o corte que tirava a memória da conversa
+compartilhada: a sessão pareada ficava sem as notas justo enquanto trabalhava. Quem o dono convida
+vê o que a conversa recebe, por escolha dele. Continua fora da memória só a sessão que o convidado
+cria para si. A mudança de máquina não precisa de trava porque a memória já se replica entre as
+máquinas do dono; a conversa que chega entra marcada como tendo recebido memória, para o
+convidado de lá não a levar. As ferramentas, o resumo e a captura deixam de recusar a sessão com convite
+ativo. Isso vale também para o convidado que vê todas as sessões do dono, e quem escreve na
+sessão pode pedir ao agente as ferramentas de memória (ler e gravar notas): o dono só convida
+quem pode alcançar a memória dele. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
+volta à memória se a marca for apagada.
 
 ## Camadas da memória privada (15/12/2026)
 

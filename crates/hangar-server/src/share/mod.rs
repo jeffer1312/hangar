@@ -105,7 +105,7 @@ pub fn from_env(shares_file: Option<std::path::PathBuf>, dirs: Option<&crate::li
     Some(Arc::new_cyclic(|me: &std::sync::Weak<ShareState>| {
         let me = me.clone();
         ShareState {
-            store: store::ShareStore::open(shares_file, clock).with_memory(dirs.home.join(".hangar")),
+            store: store::ShareStore::open(shares_file, clock),
             pairs: pairs::PairStore::open(dirs.claude.join(".hangar-pair").join("external_pairs.json")),
             lives: life::Lives::new(Arc::new(life::MuxProbe::new(mux_program, dirs.home.clone())), Arc::default())
                 .rereading(move |hash| me.upgrade()?.store.lookup_hash(hash)),
