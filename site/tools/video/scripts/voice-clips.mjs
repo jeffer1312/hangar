@@ -21,7 +21,7 @@ async function remote(clips, job, scratch, log, worker, reference) {
     await withGpu(session => runRemote(session, {
       files,
       script: 'job.py', result: 'result.tar', local: tar, scratch, log,
-    }), { log, ownSessionOnly: Boolean(reference) });
+    }), { log });
   } catch (error) {
     failure = error;
   }
@@ -33,10 +33,9 @@ async function remote(clips, job, scratch, log, worker, reference) {
     try {
       execFileSync('tar', ['-xf', tar, '-C', unpacked], { stdio: 'pipe' });
       renameSync(join(unpacked, 'out'), join(scratch, 'out'));
-    } catch (error) {
-      const detail = String(error.stderr ?? error.message).trim();
-      if (failure) log('Resultado parcial descartado: ' + detail);
-      failure ??= new Error('O resultado baixado do Colab veio incompleto: ' + detail);
+    } catch {
+      if (failure) log('Resultado parcial descartado na extração dos áudios');
+      failure ??= new Error('Não foi possível extrair os áudios baixados do Colab');
     }
   }
   if (failure) throw failure;

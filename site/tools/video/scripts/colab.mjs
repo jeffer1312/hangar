@@ -71,11 +71,11 @@ export function leftover(session, host = sessionHost(), alive = isAlive) {
   return Boolean(match) && match[2] === host && !alive(Number(match[1]));
 }
 
-async function sweep(account, { run, log, host, alive, ownSessionOnly }) {
+async function sweep(account, { run, log, host, alive }) {
   const listed = await run(account, ['sessions']);
   if (!listed.ok) return false;
   for (const session of parseSessions(listed.out)) {
-    if (!ownSessionOnly && leftover(session, host, alive)) {
+    if (leftover(session, host, alive)) {
       log(`Desligando sessão esquecida ${session.name} (${account.name})`);
       const stopped = await run(account, ['stop', '-s', session.name]);
       if (!stopped.ok) log(`Aviso: não consegui desligar ${session.name}. Rode colab stop -s ${session.name}`);
@@ -107,7 +107,7 @@ export async function runRemote(session, { files, script, args = [], result, loc
     for (let attempt = 1; ; attempt++) {
       const done = await session.run(args, { timeout });
       if (done.ok || attempt >= attempts) return done;
-      log(`Colab: ${done.out.trim().split('\n').at(-1)}; tentando de novo`);
+      log(`Colab: falha em ${args[0]}, tentativa ${attempt} de ${attempts}`);
       await sleep(wait * attempt);
     }
   };
@@ -118,7 +118,7 @@ export async function runRemote(session, { files, script, args = [], result, loc
       writeFileSync(scripts.get(code), code);
     }
     const done = await retry(['exec', '-f', scripts.get(code)], 120000, attempts);
-    if (!done.ok) throw new Error('colab exec falhou: ' + done.out.trim().split('\n').at(-1));
+    if (!done.ok) throw new Error('Falha ao executar a etapa remota no Colab');
     return done.out;
   };
   await exec(`import os\nos.makedirs(${JSON.stringify(work)}, exist_ok=True)\n`);
@@ -132,27 +132,35 @@ export async function runRemote(session, { files, script, args = [], result, loc
     'import subprocess, sys',
     `w = ${JSON.stringify(work)}`,
     `subprocess.Popen([sys.executable, '-c', ${JSON.stringify(guard)}, w, w + '/' + ${JSON.stringify(script)}, w, ` +
-      `*${JSON.stringify(args)}], stdout=open(w + '/job.log', 'w'), stderr=subprocess.STDOUT, start_new_session=True)`,
+      `*${JSON.stringify(args)}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)`,
   ].join('\n') + '\n', 1);
   const probe = [
-    'import json, os',
+    'import glob, json, os',
     `w = ${JSON.stringify(work)}`,
-    "s = open(w + '/status.json').read() if os.path.exists(w + '/status.json') else 'null'",
-    "print('STATUS' + s)",
-    "print('LOG' + json.dumps(open(w + '/job.log').read()[-4000:]))",
+    "s = json.load(open(w + '/status.json')) if os.path.exists(w + '/status.json') else {}",
+    "print('STATUS' + json.dumps({k: s[k] for k in ('ok', 'partial', 'stage') if k in s}))",
+    "print('CLIPS' + str(len(glob.glob(w + '/out/*.wav'))))",
   ].join('\n') + '\n';
   const started = Date.now();
-  let seen = '';
+  let seen = 0;
   for (;;) {
     await sleep(wait);
     const out = await exec(probe);
-    const state = JSON.parse(/^STATUS(.*)$/m.exec(out)?.[1] ?? 'null');
-    const tail = JSON.parse(/^LOG(.*)$/m.exec(out)?.[1] ?? '""');
-    const last = tail.trim().split('\n').at(-1) ?? '';
-    if (last && last !== seen) log('Colab:', (seen = last));
-    if (state?.ok) break;
-    if (state) {
-      const error = new Error('O trabalho no Colab falhou: ' + state.error + '\n' + tail.slice(-1500));
+    let state;
+    try {
+      state = JSON.parse(/^STATUS(.*)$/m.exec(out)?.[1] ?? '');
+    } catch {
+      throw new Error('Resposta de progresso inválida do Colab');
+    }
+    const count = Number(/^CLIPS(\d+)/m.exec(out)?.[1] ?? 0);
+    if (count > seen) {
+      seen = count;
+      log(`Colab: ${count} fala(s) pronta(s)`);
+    }
+    if (state.ok === true) break;
+    if (state.ok === false) {
+      const stage = ['preparação', 'modelo', 'síntese'].includes(state.stage) ? state.stage : 'geração de voz';
+      const error = new Error(`Falha no Colab durante a etapa de ${stage}. Falas prontas: ${count}`);
       // O que ficou pronto antes da falha volta para o cache e não é pago de novo.
       if (state.partial) await retry(['download', `${work}/${result}`, local], 600000);
       throw error;
@@ -169,7 +177,7 @@ export async function runRemote(session, { files, script, args = [], result, loc
 export async function withGpu(work, {
   run = runColab, list = accounts(), gpus = ['L4', 'G4', 'T4'], minUnits = 2,
   log = console.log, host = sessionHost(), alive = isAlive, signals = process, stopSync = stopNow,
-  settle = 10000, ownSessionOnly = false,
+  settle = 10000,
 } = {}) {
   const reasons = [];
   const doubtful = [];
@@ -186,7 +194,7 @@ export async function withGpu(work, {
   for (const signal of names) signals.on(signal, onSignal);
   try {
     for (const account of list) {
-      if (!await sweep(account, { run, log, host, alive, ownSessionOnly })) {
+      if (!await sweep(account, { run, log, host, alive })) {
         reasons.push(`${account.name}: sem acesso à CLI`);
         continue;
       }
@@ -207,7 +215,7 @@ export async function withGpu(work, {
           await run(account, ['stop', '-s', name]);
           if (created.timedOut) doubtful.push({ account, name, gpu, before });
           active = null;
-          reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
+          reasons.push(`${account.name}/${gpu}: ${created.timedOut ? 'tempo esgotado' : 'alocação recusada'}`);
           continue;
         }
         const started = Date.now();
@@ -241,9 +249,8 @@ export async function withGpu(work, {
         // Em produções simultâneas uma GPU sem nome pode ter sido criada por outra sessão.
         const sessions = parseSessions(listed.out);
         candidates = sessions.filter(s => s.name === '?' && s.hardware === gpu && !before.has(s.endpoint));
-        const ours = sessions.filter(s => s.name === name || (!ownSessionOnly && candidates.includes(s)));
-        for (const session of ours) {
-          if ((await run(account, ['stop', '-s', session.name === '?' ? session.endpoint : session.name])).ok) clear = true;
+        if (sessions.some(s => s.name === name)) {
+          clear = (await run(account, ['stop', '-s', name])).ok;
         }
       }
       if (!clear) {

@@ -8,11 +8,11 @@ import random
 import subprocess
 import sys
 import tarfile
-import traceback
 
 WORK = Path(sys.argv[1])
 OUT = WORK / 'out'
 REFERENCE = WORK / 'reference.wav'
+stage = 'preparação'
 
 
 def finish(**status):
@@ -27,6 +27,7 @@ def finish(**status):
 
 
 def main():
+    global stage
     job = json.loads((WORK / 'job.json').read_text())
     if hashlib.sha256(REFERENCE.read_bytes()).hexdigest() != job['sha256']:
         raise ValueError('A referência da Lia chegou incompleta')
@@ -42,9 +43,11 @@ def main():
     from huggingface_hub import snapshot_download
     from voxcpm import VoxCPM
 
+    stage = 'modelo'
     path = snapshot_download('openbmb/VoxCPM2', revision=job['revision'],
                              ignore_patterns=['*.md', '*.gif', '*.mp4', '*.wav', '*.png', '*.jpg'])
     model = VoxCPM.from_pretrained(path, load_denoiser=False, optimize=False, device='cuda')
+    stage = 'síntese'
     OUT.mkdir(exist_ok=True)
     for index, clip in enumerate(job['clips'], 1):
         # A mesma fala deve soar igual quando só parte do roteiro sai do cache.
@@ -70,8 +73,7 @@ os.environ.update(HF_HUB_DISABLE_TELEMETRY='1', HF_HUB_DISABLE_XET='1', TOKENIZE
 try:
     main()
 except BaseException as error:
-    traceback.print_exc()
-    finish(ok=False, error=f'{type(error).__name__}: {error}')
+    finish(ok=False, stage=stage, error=type(error).__name__)
 else:
     finish(ok=True)
 finally:
