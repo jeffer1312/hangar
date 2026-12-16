@@ -242,7 +242,7 @@ const styles = StyleSheet.create((theme) => ({
   firstRow: { borderTopLeftRadius: theme.base.radius.md, borderTopRightRadius: theme.base.radius.md },
   lastRow: { borderBottomLeftRadius: theme.base.radius.md, borderBottomRightRadius: theme.base.radius.md },
   divider: { position: 'absolute', top: 0, left: 54, right: 0, height: StyleSheet.hairlineWidth * 2 },
-  tagBox: { marginTop: 2 },
+  tagBox: { marginTop: theme.base.space[0.5] },
   noteTexts: { flex: 1, minWidth: 0 },
   noteTitle: { fontSize: theme.base.text.sm },
   noteMeta: { fontSize: theme.base.text.xs, marginTop: 1 },

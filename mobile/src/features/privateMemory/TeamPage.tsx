@@ -261,7 +261,7 @@ const styles = StyleSheet.create((theme) => ({
   head: { gap: theme.base.space[1], marginHorizontal: theme.base.space[1.5] },
   big: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, letterSpacing: -0.5 },
   lead: { fontSize: theme.base.text.xs, lineHeight: 18 },
-  tagBox: { marginTop: 2 },
+  tagBox: { marginTop: theme.base.space[0.5] },
   binding: { gap: theme.base.space[1.5], marginBottom: theme.base.space[3] },
   bindingTitle: { fontSize: theme.base.text.xxs, marginHorizontal: theme.base.space[1] },
   sheet: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[10], gap: theme.base.space[3] },

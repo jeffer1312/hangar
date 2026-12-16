@@ -154,7 +154,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
 
 const styles = StyleSheet.create((theme) => ({
   gap: { marginTop: theme.base.space[2] },
-  barBox: { paddingLeft: 54, paddingRight: theme.base.space[3], paddingBottom: theme.base.space[3] },
+  barBox: { paddingLeft: theme.base.space[10] + theme.base.space[3] + theme.base.space[0.5], paddingRight: theme.base.space[3], paddingBottom: theme.base.space[3] },
   track: { height: 6, borderRadius: theme.base.radius.xs, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: theme.base.radius.xs },
 }));
