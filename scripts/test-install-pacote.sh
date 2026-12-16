@@ -236,6 +236,19 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   expect_line "nativo-sem-senha: aviso visível" "$ROOT/nativo-sem-senha/out" 'sem a senha do backend'
   [ -e "$H/.config/hangar-native/connection.json" ] && flunk "nativo-sem-senha: sem conexão gravada" || pass "nativo-sem-senha: sem conexão gravada"
 
+  # Release sem o build deste sistema (falhou no CI ou ainda não saiu): o app fica e a atualização segue.
+  native_box nativo-sem-build
+  printf '{"version": "1.2.4", "files": {"Hangar-outro-sistema.zip": "%064d"}}\n' 0 > "$NREL/native-latest.json"
+  run_native "$ROOT/nativo-sem-build/out"; rc=$?
+  expect_eq "nativo-sem-build: sai 3" "$rc" 3
+  expect_line "nativo-sem-build: aviso visível" "$ROOT/nativo-sem-build/out" 'a release 1.2.4 ainda não tem'
+  [ -e "$H/.hangar/native/release.json" ] && flunk "nativo-sem-build: nada marcado" "$ROOT/nativo-sem-build/out" || pass "nativo-sem-build: nada marcado"
+  # Manifesto ilegível (página de proxy, por exemplo) não passa por release sem o build: é falha.
+  native_box nativo-manifesto-ilegivel
+  printf '<html>login</html>\n' > "$NREL/native-latest.json"
+  run_native "$ROOT/nativo-manifesto-ilegivel/out"; rc=$?
+  expect_eq "nativo-manifesto-ilegivel: sai 1" "$rc" 1
+
   # --licenses: o passo copia as licenças de terceiros desta versão para o app instalado, sem baixar a release.
   native_box nativo-licencas
   mkdir -p "$N/desktop-native/assets/fonts/LICENSES" "$N/desktop-native/licenses" "$H/.local/bin"

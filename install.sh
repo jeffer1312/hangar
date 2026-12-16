@@ -921,15 +921,24 @@ esac
 if [ -z "$NATIVO_APP" ]; then
   ./scripts/install-native.sh || true
   falta "sem app nativo para esta máquina — use o Hangar pelo navegador"
-elif ./scripts/install-native.sh && [ -e "$NATIVO_APP" ]; then
-  ok "app nativo instalado (lançador \"Hangar\")"
-  mark_item nativo ok "app do Hangar"
-  if [ -x "$HOME/.local/bin/hangar-native" ] && [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
-    ABRIR_NATIVO=1
-  fi
 else
-  anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
-  mark_item nativo pendente "app do Hangar"
+  NATIVO_RC=0
+  ./scripts/install-native.sh || NATIVO_RC=$?
+  if [ "$NATIVO_RC" = 0 ] && [ -e "$NATIVO_APP" ]; then
+    ok "app nativo instalado (lançador \"Hangar\")"
+    mark_item nativo ok "app do Hangar"
+    if [ -x "$HOME/.local/bin/hangar-native" ] && [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
+      ABRIR_NATIVO=1
+    fi
+  # A release ainda sem o build deste sistema: o app instalado segue, e a falha do build não segura a atualização.
+  elif [ "$NATIVO_RC" = 3 ] && [ -e "$NATIVO_APP" ]; then
+    falta "a release ainda não tem o app nativo deste sistema; o instalado continua na versão de antes"
+    mark_item nativo ok "app do Hangar (versão anterior)"
+    echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
+  else
+    anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
+    mark_item nativo pendente "app do Hangar"
+  fi
 fi
 fi
 

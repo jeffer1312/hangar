@@ -1724,6 +1724,11 @@ if ($SemNativo -and -not $SoChecar) {
     if ($LASTEXITCODE -eq 0 -and (Test-Path $nativoExe)) {
         Ok 'app nativo instalado (atalho "Hangar")'
         Mark-Item 'nativo' 'ok' 'app do Hangar'
+    } elseif ($LASTEXITCODE -eq 3 -and (Test-Path $nativoExe)) {
+        # A release ainda sem o build deste sistema: o app instalado segue, e a falha do build nao segura a atualizacao.
+        Falta 'a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes'
+        Mark-Item 'nativo' 'ok' 'app do Hangar (versao anterior)'
+        Write-Host '##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes'
     } elseif ($LASTEXITCODE -eq 0) {
         Nota 'sem app nativo para esta maquina; use o Hangar pelo navegador'
     } else {
