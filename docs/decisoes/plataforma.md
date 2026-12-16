@@ -896,13 +896,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
-  sessão abre nesta máquina pela mesma rota da tela (`POST /api/sessions`) e fica num cartão de tarefa já iniciado. O
+  sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
   servidor confere o cartão antes de abrir, só abre em pasta recente desta máquina e recusa a abertura depois de qualquer
   `integration_call` da mesma rodada (conteúdo de terceiros no contexto): aí o pedido vira cartão que o dono inicia. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`); só imagem chega ao
   modelo, como turno `--input-format stream-json`, até 5 por rodada e 5 MB cada. Das rodadas
   fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
   fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
+  Liga sozinho só com integração de login válido e ferramenta de leitura (`checked::assistant_reads`); a que ligou
+  sozinha e ficou sem nenhuma (nunca teve login, sem leitura, desligada) se desliga com aviso, sem marcar `configured`,
+  na troca de integração e a cada 15 min. Login OAuth vencido é incerteza: não desliga.
   Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. [Medição](#assistente-proativo-15122026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
