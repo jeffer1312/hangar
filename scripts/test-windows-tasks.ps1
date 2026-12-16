@@ -477,6 +477,13 @@ try {
     $failed = $false
     try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' } catch { $failed = $true }
     Assert ($failed -and 'start' -notin $script:events) 'hangar-server de outro checkout tratado como do backend'
+    # A do front (depois do backend novo de pe) nao imprime a linha fixa da recusa do WMI.
+    Reset-State
+    $script:tableFails = $true
+    $linhas = @()
+    $failed = $false
+    try { Restart-HangarTask 'hangar-frontend' 5173 'C:\repo\frontend' | ForEach-Object { $linhas += "$_" } } catch { $failed = $true }
+    Assert ($failed -and $script:tableRetries.Count -eq 1 -and 'hangar-reinicio: recusado antes de parar' -notin $linhas) 'Linha fixa da recusa do WMI no front'
     foreach ($scenario in @('port', 'identity', 'wmi', 'stop', 'launcher', 'disabled')) {
         Reset-State
         switch ($scenario) {
@@ -488,8 +495,11 @@ try {
             disabled { $script:task.Settings.Enabled = $false }
         }
         $failed = $false
-        try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' } catch { $failed = $true }
+        $linhas = @()
+        try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | ForEach-Object { $linhas += "$_" } } catch { $failed = $true }
         Assert $failed "Falha ignorada: $scenario"
+        # So a recusa do WMI, antes de parar qualquer coisa, diz ao atualizador que nada parou.
+        Assert (('hangar-reinicio: recusado antes de parar' -in $linhas) -eq ($scenario -eq 'wmi')) "Linha fixa da recusa errada: $scenario"
         Assert ('start' -notin $script:events) "Duplicou processo: $scenario"
         Assert ($script:task.Settings.RestartCount -eq 3) "Perdeu recuperacao automatica: $scenario"
     }
