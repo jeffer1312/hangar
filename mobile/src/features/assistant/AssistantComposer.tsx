@@ -9,6 +9,7 @@ import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachmentStrip, createAttachmentSlot, useComposerAttachments } from '../attachments/composerAttachments';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
 import { useHomeDictation } from '../create/useHomeDictation';
+import { useServers } from '../../stores/servers';
 import { assistantDraft, patchAssistantDraft, useAssistantDraft, useAssistantSnapshot, type AssistantDraftFiles } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -32,9 +33,12 @@ export function AssistantComposer({ server, sending, onSend }: {
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const styleLabel = useDictationStyleLabel(server);
-  // O texto vai ao rascunho guardado: a fala que termina depois de abrir Ajustes ainda chega ao campo que remonta.
-  const dictation = useHomeDictation(server, (spoken) => {
-    setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
+  // O texto vai ao rascunho guardado da máquina em que a fala começou: a que termina depois de abrir Ajustes ainda chega
+  // ao campo que remonta, e a troca de máquina no meio não a leva para a nova. Máquina removida no meio não volta a ter rascunho.
+  const dictation = useHomeDictation(server, (spoken, serverId) => {
+    if (!useServers.getState().servers.some((s) => s.id === serverId)) return;
+    const current = assistantDraft(serverId).text;
+    patchAssistantDraft(serverId, { text: current.trim() ? `${current.trimEnd()} ${spoken}` : spoken });
   }, { deliverAfterUnmount: true });
   // Sair da tela (Conectar, abrir a sessão do cartão) com o microfone aberto para e transcreve, como na conversa.
   const screenFocused = useIsFocused();

@@ -380,10 +380,13 @@ da sessão; crie o cartão com assistant_suggest_task".into());
         hangar_assistant::validate_card(&card).map_err(store_error)?;
         self.check_recent_folder(&request.cwd).await?;
         // Numa tarefa própria: a rodada parada no meio não leva junto o cartão da sessão que já abriu.
-        let (st, round) = (self.st.clone(), round.clone());
+        let (st, round_id, round) = (self.st.clone(), round.id.clone(), round.clone());
         tokio::spawn(async move { open_and_record(&st, &round, request, card).await })
             .await
-            .unwrap_or_else(|_| Err(format!("{UNCERTAIN}: a abertura caiu no meio; confira a lista de sessões antes de abrir outra")))
+            .unwrap_or_else(|error| {
+                tracing::error!(code = "assistant_open_session_panicked", round = %round_id, %error, "a abertura da sessão do Assistente caiu no meio");
+                Err(format!("{UNCERTAIN}: a abertura caiu no meio; confira a lista de sessões antes de abrir outra"))
+            })
     }
 
     /// Só pasta que o dono já usa nesta máquina (`round::is_recent_folder`): a rodada não escolhe onde o agente roda.

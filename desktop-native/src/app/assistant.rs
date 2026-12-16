@@ -551,8 +551,11 @@ impl Hangar {
         let attached = self.attachments.get(&key).map_or(0, Vec::len);
         // Com o ditado deste campo em curso, a fala entraria depois no campo já limpo e não sairia.
         let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
-        if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key)
-            || mic.recording || mic.transcribing { return; }
+        if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key) { return; }
+        if mic.recording || mic.transcribing {
+            self.assistant.notice = Some(tr("assistant_wait_dictation"));
+            return cx.notify();
+        }
         if attached > MAX_ATTACHMENTS {
             self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()));
             return cx.notify();

@@ -270,7 +270,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     let round_id = round.id.clone();
     let read = blocking(move || {
         let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
-        let (pending, owner_request) = if by_owner {
+        let (pending, left_out, owner_request) = if by_owner {
             // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
             let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
             if let Some(last) = last {
@@ -279,15 +279,15 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             let answered = store.answered_owner_message(&round_id)?;
             // A mensagem já respondida não autoriza outra sessão: um despertar repetido não reabre o mesmo pedido.
             let owner_request = last.filter(|m| answered.as_deref() != Some(m.id.as_str())).map(|m| m.text.clone());
-            let pending = store.owner_attachments_after(answered.as_deref(), MESSAGES_IN_PROMPT)?;
-            (pending.into_iter().flat_map(|m| m.attachments).collect::<Vec<String>>(), owner_request)
+            let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), MESSAGES_IN_PROMPT)?;
+            (pending.into_iter().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), 0, None)
         };
-        Ok((store.settings()?, messages, pending, owner_request, store.open_cards()?, store.last_summary()?))
+        Ok((store.settings()?, messages, pending, left_out, owner_request, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, owner_request, cards, last_summary) = match read {
+    let (settings, messages, names, left_out, owner_request, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -324,6 +324,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     } else {
         Attached::default()
     };
+    // A marca passa das cortadas e elas não voltam: o modelo diz ao dono que não as viu.
+    if left_out > 0 {
+        attached.unopened.push(format!("os anexos de {left_out} mensagens mais antigas: só os das {MESSAGES_IN_PROMPT} mais novas seguem por rodada"));
+    }
     let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
     let text = prompt(&Context {

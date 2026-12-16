@@ -90,7 +90,8 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
 });
 
 // O nome publicado é único e o anexo que o cofre apagou não volta: o 404 vale enquanto o app vive, e a linha que a lista
-// remonta não pergunta de novo. A sondagem em curso só evita a pergunta repetida; a que achou o original solta a chave.
+// remonta não pergunta de novo. O original que respondeu também fica: a miniatura falha de novo sem nova pergunta. Só
+// a queda de rede e o erro do servidor soltam a chave, e a próxima falha pergunta outra vez.
 const expiredUploads = new Set<string>();
 const probedUploads = new Set<string>();
 
@@ -113,7 +114,7 @@ function OwnerMessage({ text, files, serverId, ts }: { text: string; files: read
     if (!server || probedUploads.has(key)) return;
     probedUploads.add(key);
     fetch(assistantUploadUrlNative(server, f), { method: 'HEAD', headers })
-      .then((r) => { if (r.status === 404) markExpired(f); else probedUploads.delete(key); })
+      .then((r) => { if (r.status === 404) markExpired(f); else if (!r.ok) probedUploads.delete(key); })
       .catch(() => { probedUploads.delete(key); });
   }, [server, serverId, headers, markExpired]);
   const expired = files.filter((f) => expiredUploads.has(`${serverId}/${f}`));

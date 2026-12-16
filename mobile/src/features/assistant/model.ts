@@ -60,8 +60,8 @@ export const useAssistantSnapshot = create<{
 export function forgetAssistantServers(ids: readonly string[]): void {
   useAssistantSnapshot.setState((s) => {
     const drop = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.includes(id)));
-    for (const id of ids) s.draftFiles.delete(id);
-    return { chats: drop(s.chats), drafts: drop(s.drafts) };
+    const draftFiles = new Map([...s.draftFiles].filter(([id]) => !ids.includes(id)));
+    return { chats: drop(s.chats), drafts: drop(s.drafts), draftFiles };
   });
 }
 

@@ -309,14 +309,14 @@ pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option
 /// que ela. Só a pronta sem cache fala com o servidor da integração.
 /// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
 pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
-    let mut status = integration_status(st, config).await;
+    let status = integration_status(st, config).await;
     if let Err(reason) = &status {
         tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
     }
     if !config.enabled || !config.projects.is_empty() {
         return (status, Ok(false));
     }
-    let reads = match &status.clone() {
+    let reads = match &status {
         // As ferramentas ficam descobertas depois que o login cai: sem login válido, a rodada não lê nada.
         Ok(IntegrationStatus::Ready) => match has_read_tool(st, config) {
             Some(readable) => Ok(readable),
@@ -330,15 +330,19 @@ pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, d
             },
         },
         // A pronta cuja última chamada falhou pode voltar sozinha: com `discover`, uma descoberta confere. Sem ela, o erro
-        // guardado (que não expira) prenderia o liga-sozinho até alguém testar a integração de novo.
+        // guardado (que não expira) prenderia o liga-sozinho até alguém testar a integração de novo. A descoberta que
+        // passa não apaga o erro: ele pode ser de uma ferramenta que segue quebrada, e o estado mostrado ficaria indo e voltando.
         Ok(IntegrationStatus::Error) if discover => match st.integrations.clients.list_tools(&config.id).await {
             Ok(tools) => {
-                st.integrations.clear_error(&config.id);
-                status = Ok(IntegrationStatus::Ready);
+                still_failing(&config.id, false);
                 Ok(tools.iter().any(|tool| is_read_tool(config, tool)))
             }
             Err(error) => {
-                tracing::warn!(code = "assistant_integration_still_failing", integration = %config.id, ?error, "a integração segue falhando");
+                if still_failing(&config.id, true) {
+                    tracing::warn!(code = "assistant_integration_still_failing", integration = %config.id, ?error, "a integração segue falhando");
+                } else {
+                    tracing::debug!(integration = %config.id, ?error, "a integração segue falhando");
+                }
                 Err(format!("a última chamada de {} falhou", config.id))
             }
         },
@@ -350,6 +354,14 @@ pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, d
         Err(reason) => Err(reason.clone()),
     };
     (status, reads)
+}
+
+/// Marca se a descoberta da integração com erro guardado segue falhando; `true` = a falha é nova. A conferência do
+/// liga-sozinho repete a cada poucos minutos: o aviso sai uma vez por sequência de falhas, não a cada volta.
+fn still_failing(id: &str, failing: bool) -> bool {
+    static FAILING: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    let mut set = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+    if failing { set.insert(id.to_owned()) } else { set.remove(id) }
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.

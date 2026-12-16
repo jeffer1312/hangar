@@ -447,7 +447,22 @@ fn store_owner_attachments_after_skips_answered_and_plain_messages() {
     for n in 0..40 {
         store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
     }
-    let after = store.owner_attachments_after(Some(&answered.id), 30).unwrap();
+    let (after, left_out) = store.owner_attachments_after(Some(&answered.id), 30).unwrap();
     assert_eq!(after.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [pending.id.as_str()]);
-    assert_eq!(store.owner_attachments_after(None, 30).unwrap().len(), 2);
+    assert_eq!(left_out, 0);
+    let (all, left_out) = store.owner_attachments_after(None, 30).unwrap();
+    assert_eq!((all.len(), left_out), (2, 0));
+}
+
+/// Acima do teto vão as mais novas, e a conta das mais velhas cortadas volta junto: elas não passam caladas.
+#[test]
+fn store_owner_attachments_after_counts_the_cut_ones() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    store.add_owner_message("primeira", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("segunda", vec!["1.png".into()], now).unwrap();
+    let newest = store.add_owner_message("terceira", vec!["2.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, 1).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
+    assert_eq!(left_out, 2);
 }

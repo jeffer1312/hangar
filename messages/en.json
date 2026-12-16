@@ -5994,6 +5994,7 @@
   "native_assistant_card_started": "Session opened.",
   "native_assistant_open_session": "Open session",
   "native_assistant_attach_limit": "Up to {n} attachments per message.",
+  "native_assistant_wait_dictation": "Wait for the dictation to finish before sending.",
   "native_assistant_card_approved": "Sending…",
   "native_assistant_card_sent": "Sent.",
   "native_assistant_card_uncertain": "It may have been sent: the integration did not confirm. Check there before asking again.",

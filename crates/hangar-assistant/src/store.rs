@@ -468,27 +468,29 @@ impl Store {
             .optional()?)
     }
 
-    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas), da mais velha para a mais nova.
-    /// Fora da janela do texto: a imagem que a conversa já empurrou para trás ainda não foi respondida.
+    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas), da mais velha para a mais nova, e
+    /// quantas mais velhas que elas ficaram de fora. Fora da janela do texto: a imagem que a conversa já empurrou para
+    /// trás ainda não foi respondida. As de fora não voltam na rodada seguinte (a marca passa delas): quem chama as conta
+    /// como não abertas, para o corte não sumir calado.
     ///
     /// # Errors
     ///
     /// `assistant_not_found` quando `after` não é uma mensagem gravada.
-    pub fn owner_attachments_after(&self, after: Option<&str>, limit: usize) -> Result<Vec<Message>, Error> {
+    pub fn owner_attachments_after(&self, after: Option<&str>, limit: usize) -> Result<(Vec<Message>, usize), Error> {
         let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
         let connection = self.lock()?;
         let cursor = match after {
             Some(id) => message_seq(&connection, id)?,
             None => 0,
         };
-        let mut messages: Vec<Message> = read_bodies(
-            &connection,
-            "SELECT body FROM messages WHERE seq > ?1 AND json_extract(body, '$.kind') = 'owner'
-            AND json_array_length(body, '$.attachments') > 0 ORDER BY seq DESC LIMIT ?2",
-            params![cursor, limit],
-        )?;
+        const PENDING: &str = "FROM messages WHERE seq > ?1 AND json_extract(body, '$.kind') = 'owner'
+            AND json_array_length(body, '$.attachments') > 0";
+        let mut messages: Vec<Message> =
+            read_bodies(&connection, &format!("SELECT body {PENDING} ORDER BY seq DESC LIMIT ?2"), params![cursor, limit])?;
         messages.reverse();
-        Ok(messages)
+        let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), [cursor], |row| row.get(0))?;
+        let left_out = usize::try_from(pending).unwrap_or(0).saturating_sub(messages.len());
+        Ok((messages, left_out))
     }
 
     /// # Errors

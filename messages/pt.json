@@ -5994,6 +5994,7 @@
   "native_assistant_card_started": "Sessão aberta.",
   "native_assistant_open_session": "Abrir sessão",
   "native_assistant_attach_limit": "Até {n} anexos por mensagem.",
+  "native_assistant_wait_dictation": "Espere o ditado terminar para enviar.",
   "native_assistant_card_approved": "Enviando…",
   "native_assistant_card_sent": "Enviado.",
   "native_assistant_card_uncertain": "Pode ter sido enviado: a integração não confirmou. Confira lá antes de pedir de novo.",
