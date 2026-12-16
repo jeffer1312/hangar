@@ -874,7 +874,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
-  sessão que um convidado cria para ele fica fora da memória do dono. Compartilhar, parear ou
+  sessão que um convidado cria ou assume para ele fica fora da memória do dono, e ele não leva
+  para ela conversa que já recebeu memória. Compartilhar, parear ou
   mudar de máquina uma sessão do dono não muda a memória dela: o dono pareia qualquer conversa
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
@@ -7809,7 +7810,9 @@ sessão com quem quiser, então a recusa saiu, e com ela o corte que tirava a me
 compartilhada: a sessão pareada ficava sem as notas justo enquanto trabalhava. Quem o dono convida
 vê o que a conversa recebe, por escolha dele. Continua fora da memória só a sessão que o convidado
 cria para si. A mudança de máquina não precisa de trava porque a memória já se replica entre as
-máquinas do dono.
+máquinas do dono. As ferramentas, o resumo e a captura deixam de recusar a sessão com convite
+ativo. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
+volta à memória se a marca for apagada.
 
 ## Camadas da memória privada (15/12/2026)
 

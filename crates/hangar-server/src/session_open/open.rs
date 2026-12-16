@@ -467,8 +467,10 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
         let identity = hangar_memory::privacy::Identity {
             name: &spec.name, life: "", key: Some(&spec.key), sid: resume.as_deref().or(spec.conversation.as_deref()),
         };
-        hangar_memory::privacy::exclude_guest_session(&host.home().join(".hangar"), identity)
-            .map_err(|_| creation("não foi possível conferir a privacidade da conversa"))?;
+        hangar_memory::privacy::exclude_guest_session(&host.home().join(".hangar"), identity).map_err(|err| match err {
+            hangar_memory::Error::Conflict => OpenError::new(404, "erro_transcript_nao_encontrado", "conversa não encontrada"),
+            _ => creation("não foi possível conferir a privacidade da conversa"),
+        })?;
     }
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,

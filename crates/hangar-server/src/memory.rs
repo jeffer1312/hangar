@@ -531,8 +531,7 @@ async fn resolve_scope(
         .map_err(|_| Error::Unavailable)?
         .ok_or(Error::UnknownProject)?;
     let claude_terminal = row.provider == "claude" && !row.headless;
-    if row.shared
-        || row.owner.is_some()
+    if row.owner.is_some()
         || row.guest_kind.is_some()
         || (claude_terminal && !row.tracked)
     {

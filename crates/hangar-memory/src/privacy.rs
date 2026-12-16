@@ -203,12 +203,18 @@ pub fn disclose(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     mark(home, "disclosed", &ids)
 }
 
-/// A sessão do convidado não recebe a memória privada do dono.
+/// A sessão do convidado não recebe a memória privada do dono, e ele não leva conversa que já a recebeu.
 ///
 /// # Errors
-/// Recusa uma conversa sem identidade verificável.
+/// Recusa uma conversa que recebeu memória privada ou sem identidade verificável.
 pub fn exclude_guest_session(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    locked(home, || mark(home, "excluded", &targets(home, identity, true)?))
+    locked(home, || {
+        let ids = targets(home, identity, true)?;
+        if marked(home, "disclosed", &ids)? {
+            return Err(Error::Conflict);
+        }
+        mark(home, "excluded", &ids)
+    })
 }
 
 #[cfg(test)]
@@ -238,12 +244,14 @@ mod tests {
         let first = identity("alpha", "t:5", Some("alpha-key"), Some("sid1"));
         disclose(dir, first).unwrap();
         assert!(exclude_guest_session(dir, identity("beta", "t:5", Some("beta-key"), Some("sid2"))).is_ok());
-        assert!(exclude_guest_session(dir, identity("alpha", "k:alpha-key", None, None)).is_ok());
+        assert!(exclude_guest_session(dir, identity("alpha", "k:alpha-key", None, None)).is_err());
         assert!(private_conversation(dir, "sid1"));
         bind(dir, identity("new", "k:other", None, Some("sid1"))).unwrap();
         settings::set(dir, false).unwrap();
-        exclude_guest_session(dir, identity("new", "k:other", None, None)).unwrap();
-        assert!(excluded(dir, identity("new", "k:other", None, None)));
+        assert!(matches!(
+            exclude_guest_session(dir, identity("new", "k:other", None, None)),
+            Err(Error::Conflict)
+        ));
         let next = identity("alpha", "t:5", Some("clean"), Some("sid3"));
         bind(dir, next).unwrap();
         assert!(exclude_guest_session(dir, next).is_ok());
@@ -285,10 +293,9 @@ mod tests {
         assert!(summary::excluded(home, "k:shared"));
         assert!(disclose(home, session("k:shared")).is_err());
         disclose(home, session("k:private")).unwrap();
-        exclude_guest_session(home, session("k:private")).unwrap();
-        assert!(excluded(home, session("k:private")));
-        assert!(disclose(home, session("k:private")).is_err());
+        assert!(exclude_guest_session(home, session("k:private")).is_err());
         settings::set(home, false).unwrap();
+        assert!(exclude_guest_session(home, session("k:private")).is_err());
         exclude_guest_session(home, session("k:new")).unwrap();
     }
 
@@ -301,7 +308,9 @@ mod tests {
         settings::set(dir, true).unwrap();
         disclose(dir, identity("chat", "t:19", None, Some(&stem))).unwrap();
         assert!(private_conversation(dir, sid));
-        exclude_guest_session(dir, Identity::life("chat", "t:19")).unwrap();
-        assert!(excluded(dir, Identity::life("chat", "t:19")));
+        assert!(matches!(
+            exclude_guest_session(dir, Identity::life("chat", "t:19")),
+            Err(Error::Conflict)
+        ));
     }
 }

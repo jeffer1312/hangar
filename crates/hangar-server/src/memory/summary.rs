@@ -405,8 +405,7 @@ async fn process(
     flush: bool,
     pending: Option<&pending::Job>,
 ) -> Result<bool, Error> {
-    if row.shared
-        || row.owner.is_some()
+    if row.owner.is_some()
         || row.guest_kind.is_some()
         || row.orq_arbiter.is_some()
         || row.provider == "orq"

@@ -269,7 +269,11 @@ impl Store {
     fn protect_memory(&self, name: &str, life: Option<&str>) -> Result<()> {
         if let (Some(dir), Some(life)) = (self.memory_home.get(), life) {
             hangar_memory::privacy::exclude_guest_session(dir, hangar_memory::privacy::Identity::life(name, life))
-                .map_err(|error| Failure::io(io::Error::other(error)))?;
+                .map_err(|error| match error {
+                    hangar_memory::Error::Conflict => Failure::code(409, "memory_private_history",
+                        "Esta conversa já recebeu memória privada. Abra uma conversa nova para o convidado."),
+                    _ => Failure::io(io::Error::other(error)),
+                })?;
         }
         Ok(())
     }
