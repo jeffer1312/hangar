@@ -1,5 +1,5 @@
 import {
-  errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
+  assistantSettingsBody, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
   type AssistantPlace, type AssistantSettings,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -87,19 +87,19 @@ export function weekStat(days: readonly AssistantDay[], key: DayKey, sub?: DayKe
 export const machineIcon = (...names: string[]) => (/note|book|laptop/i.test(names.join(' ')) ? 'Laptop' as const : 'Monitor' as const);
 
 /** Ligar vale para todas: liga na máquina que recebe o interruptor (`assistantBetaMachine`: a dona; sem ela, a ativa;
- *  sem ela, a primeira), com o Beta ligado antes, porque fora dele a máquina não roda. Manda só o `enabled`: o resto da
- *  configuração já está nela. */
+ *  sem ela, a primeira), com o Beta ligado antes, porque fora dele a máquina não roda. Manda só o `enabled` (na máquina
+ *  anterior à API 48, com o que ela tem gravado): o resto da configuração já está nela. */
 export async function turnOnAssistant(target: AssistantPlace | null): Promise<void> {
   if (!target) throw new Error(m.assistant_page_none());
   if (target.status.settings.beta !== true) await putAssistantBeta(target.server, true);
-  await putAssistantSettings(target.server, { enabled: true });
+  await putAssistantSettings(target.server, assistantSettingsBody(target.status.settings, { enabled: true }));
 }
 
 /** Desligar vale para todas: desliga em cada máquina com ele ligado. A que falha ou não respondeu não trava as outras e
  *  aparece no erro, porque lá ele pode continuar ligado. */
 export async function turnOffAssistant(found: AssistantDiscovery): Promise<void> {
-  const on = found.answers.flatMap((a) => (a.status?.settings.enabled ? [a] : []));
-  const results = await Promise.allSettled(on.map((a) => putAssistantSettings(a.server, { enabled: false })));
+  const on = found.answers.flatMap((a) => (a.status?.settings.enabled ? [{ server: a.server, settings: a.status.settings }] : []));
+  const results = await Promise.allSettled(on.map((a) => putAssistantSettings(a.server, assistantSettingsBody(a.settings, { enabled: false }))));
   const failed = [
     ...results.flatMap((r, i) => (r.status === 'rejected' ? [machineReason(on[i].server.label, r.reason)] : [])),
     ...found.unknown.map((s) => s.label),
@@ -115,11 +115,11 @@ export async function moveAssistant(from: AssistantPlace, settings: AssistantSet
   // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
   if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
   // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
-  await putAssistantSettings(from.server, { enabled: false });
-  try { await putAssistantSettings(to.server, { ...carry, enabled: true }); }
+  await putAssistantSettings(from.server, assistantSettingsBody(settings, { enabled: false }));
+  try { await putAssistantSettings(to.server, assistantSettingsBody(to.status.settings, { ...carry, enabled: true })); }
   catch (e) {
     // A escolhida recusou: religa a dona; se nem isso passar, o aviso diz que ele ficou desligado.
-    await putAssistantSettings(from.server, { enabled: true }).catch(() => { throw new Error(m.assistant_settings_move_left_off()); });
+    await putAssistantSettings(from.server, assistantSettingsBody(settings, { enabled: true })).catch(() => { throw new Error(m.assistant_settings_move_left_off()); });
     throw e;
   }
 }

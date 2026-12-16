@@ -110,6 +110,17 @@ export const startAssistantCard = (server: Server, id: string, session?: string)
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
+/** O servidor anterior à API 48 grava o `PUT /settings` como a configuração inteira (campo ausente volta ao padrão: um
+ * `{model}` desligaria o Assistente e zeraria os horários). Ele se reconhece pela leitura: não manda `instructions`, que
+ * chegou junto com a gravação só dos campos enviados. */
+const assistantSettingsReplace = (stored: Pick<AssistantSettings, 'instructions'>) => stored.instructions === undefined;
+/** O corpo do `PUT /settings` para a máquina que tem `stored` gravado: só o que muda; na que substitui tudo, o que ela
+ * tem com a mudança por cima. */
+export function assistantSettingsBody(stored: AssistantSettings, patch: AssistantSettingsInput): AssistantSettingsInput {
+  if (!assistantSettingsReplace(stored)) return patch;
+  const { enabled, times, weekdays, model, budget_usd } = stored;
+  return { enabled, times, weekdays, model, budget_usd, ...patch };
+}
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });

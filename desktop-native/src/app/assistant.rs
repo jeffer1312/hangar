@@ -48,6 +48,8 @@ struct Machine {
     label: String,
     api: Api,
     status: Probe,
+    /// A API do servidor dela (`GET /api/client-api`); `None` enquanto não se sabe.
+    api_level: Option<u32>,
 }
 
 #[derive(Default)]
@@ -232,6 +234,16 @@ fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) ->
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
 }
 
+/// A máquina que a página mostra sem dona nem escolha: só entre as que já responderam, sem esperar as outras; a ligada,
+/// pela ordem da dona, depois a ativa, depois a primeira.
+fn page_fallback<'a>(machines: &'a [Machine], active: &str) -> Option<&'a Machine> {
+    let ready = || machines.iter().filter(|m| m.status.ready().is_some());
+    ready().filter_map(|m| m.status.ready().filter(|s| s.settings.enabled).map(|s| (owner_key(&s.settings, &s.machine), m)))
+        .min_by_key(|(key, _)| *key).map(|(_, m)| m)
+        .or_else(|| ready().find(|m| m.key == active))
+        .or_else(|| ready().next())
+}
+
 /// A máquina que decide o Beta e recebe o interruptor: a dona; sem ela, a que tem o Assistente ligado mesmo fora do Beta
 /// (é ela que rodaria), pela mesma ordem da dona; sem nenhuma, a ativa (ou a primeira).
 fn beta_machine<'a>(machines: &'a [Machine], owner: Option<&str>, active: &str) -> Option<&'a Machine> {
@@ -373,21 +385,32 @@ impl Hangar {
         self.assistant.seq += 1;
         self.assistant.status_stale = false;
         let seq = self.assistant.seq;
-        let mut before: HashMap<String, Probe> = self.assistant.machines.drain(..).map(|m| (m.key, m.status)).collect();
+        let mut before: HashMap<String, (Probe, Option<u32>)> = self.assistant.machines.drain(..).map(|m| (m.key, (m.status, m.api_level))).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| { let status = before.remove(&key).unwrap_or(Probe::Loading); Machine { key, label, api, status } }).collect();
+            .map(|(key, label, api)| {
+                let (status, api_level) = before.remove(&key).unwrap_or((Probe::Loading, None));
+                Machine { key, label, api, status, api_level }
+            }).collect();
         self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
         for machine in &self.assistant.machines {
             let (key, api) = (machine.key.clone(), machine.api.clone());
-            run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
+            // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
+            let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
+            run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
                 if this.assistant.seq != seq { return; }
+                let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
+                let level = crate::update::client_api(level);
                 let status = match result {
                     Ok(value) => serde_json::from_value::<Status>(value).map_or_else(|_| Probe::Failed(tr("assistant_err_version")), Probe::Ready),
                     Err(error) if error.status == Some(404) => Probe::Absent,
                     Err(error) => Probe::Failed(Self::assistant_failure(&error)),
                 };
                 this.assistant.pending.remove(&key);
-                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) { machine.status = status; }
+                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                    machine.status = status;
+                    machine.api_level = level.or(machine.api_level);
+                }
+                this.reapply_pending_writes(&key);
                 this.assistant_settle_owner(cx);
             });
         }
@@ -466,6 +489,7 @@ impl Hangar {
             this.assistant.status_stale = false;
             let off = !status.settings.active();
             if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
+            this.reapply_pending_writes(&key);
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -701,6 +725,7 @@ impl Hangar {
                     Ok(_) => this.reload_assistant_owner(cx),
                     Err(error) => {
                         this.assistant.notice = Some(Self::assistant_failure(&error));
+                        this.assistant_page_run_failed(&error);
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
@@ -1269,12 +1294,30 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
-        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr, unreachable_machines};
+        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_budget, parse_times, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
         let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
-        Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status) }
+        Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status),
+            api_level: None }
+    }
+
+    #[test]
+    fn without_owner_the_page_picks_a_machine_that_answered() {
+        let mut down = machine("ativa", false, true);
+        down.status = Probe::Failed("sem resposta".into());
+        let mut waiting = machine("lenta", true, true);
+        waiting.status = Probe::Loading;
+        let machines = [down, waiting, machine("b", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("b"), "a ativa calada não prende a página");
+        let machines = [machine("a", false, true), machine("ligada", true, true), machine("ativa", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("ligada"), "a ligada vem antes da ativa");
+        let machines = [machine("a", false, true), machine("ativa", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("ativa"));
+        let mut none = machine("a", false, true);
+        none.status = Probe::Absent;
+        assert!(page_fallback(&[none], "a").is_none(), "sem resposta pronta, nada");
     }
 
     #[test]

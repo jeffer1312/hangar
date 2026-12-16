@@ -9,7 +9,8 @@ import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  assistantBetaMachine, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, MAX_INSTRUCTIONS, putAssistantSettings,
+  assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, MAX_INSTRUCTIONS,
+  putAssistantSettings,
   readsApp, runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
 } from '@hangar/core';
@@ -97,6 +98,10 @@ export function AssistantPage() {
   const place = load.kind === 'ready' ? load.place : null;
   const placeRef = useRef(place);
   placeRef.current = place;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   // O evento `assistant` e a contagem de sessões vêm do stream da lista: com a página aberta ele fica ligado.
   useEffect(() => useSessions.getState().retain(), []);
 
@@ -131,15 +136,21 @@ export function AssistantPage() {
   }, [servers, discover]);
 
   const placeId = place?.server.id;
+  // A resposta (ou a falha) de uma leitura que já não é a última, ou de outra máquina, não entra: a semana de A não
+  // aparece com o nome de B.
+  const overviewGen = useRef(0);
   const loadOverview = useCallback(async () => {
     const at = placeRef.current;
     if (!at) return null;
+    const gen = ++overviewGen.current;
+    const current = () => gen === overviewGen.current && placeRef.current?.server.id === at.server.id;
     try {
       const data = await getAssistantOverview(at.server);
+      if (!current()) return null;
       setOverview({ kind: 'ok', data });
       return data;
     } catch (e) {
-      setOverview(errorStatus(e) === 404 ? { kind: 'old' } : { kind: 'error', text: errorText(e) });
+      if (current()) setOverview(errorStatus(e) === 404 ? { kind: 'old' } : { kind: 'error', text: errorText(e) });
       return null;
     }
   }, []);
@@ -172,6 +183,12 @@ export function AssistantPage() {
     if (state === 'saved') savedTimer.current = setTimeout(() => setSave({ state: 'idle', text: '' }), SAVED_MS);
   }, []);
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current); }, []);
+  // O que a máquina tem gravado, base do corpo inteiro na anterior à API 48: o da página na dona, senão o da descoberta.
+  const storedAt = useCallback((id: string): AssistantSettings | null => {
+    if (placeRef.current?.server.id === id) return settingsRef.current;
+    const l = loadRef.current;
+    return l.kind === 'ready' ? l.found.answers.find((a) => a.server.id === id)?.status?.settings ?? null : null;
+  }, []);
   const persist = useCallback((patch: AssistantSettingsInput, scope: Scope, opts: PersistOpts = {}) => {
     const server = opts.server ?? placeRef.current?.server;
     if (!server) return Promise.resolve(false);
@@ -179,7 +196,8 @@ export function AssistantPage() {
     if (opts.indicator) showSave('saving');
     const run = async () => {
       try {
-        const next = await putAssistantSettings(server, patch);
+        const stored = storedAt(server.id);
+        const next = await putAssistantSettings(server, stored ? assistantSettingsBody(stored, patch) : patch);
         setSettings((s) => (s ? { ...s, ...pick(next, patch) } : s));
         if (opts.indicator) showSave('saved');
         if (opts.ok) toast.ok(opts.ok);
@@ -197,7 +215,7 @@ export function AssistantPage() {
     const done = queue.current.then(run);
     queue.current = done;
     return done;
-  }, [setError, showSave]);
+  }, [setError, showSave, storedAt]);
 
   // A próxima rodada muda com horário e dia: relê o estado sem mexer no que está sendo editado.
   const refreshStatus = useCallback(async () => {
@@ -216,9 +234,11 @@ export function AssistantPage() {
   const toggleMaster = async (next: boolean) => {
     if (load.kind !== 'ready' || masterBusy) return;
     setOptimistic(next); setMasterBusy(true); setError('master', '');
+    // A descoberta é de quando a página leu; o que a página gravou desde então na máquina dela vale mais.
+    const found = withSettings(load.found, load.place.server.id, settings);
     try {
-      if (next) await turnOnAssistant(assistantBetaMachine(load.found, useServers.getState().activeId));
-      else await turnOffAssistant(load.found);
+      if (next) await turnOnAssistant(assistantBetaMachine(found, useServers.getState().activeId));
+      else await turnOffAssistant(found);
       toast.ok(next ? m.assistant_page_master_on() : m.assistant_page_master_off());
     } catch (e) { haptic.error(); setError('master', errorText(e)); }
     await discover(true);
@@ -318,6 +338,13 @@ export function AssistantPage() {
 type PersistOpts = { revert?: () => void; indicator?: boolean; ok?: string; server?: Server; away?: boolean };
 type Persist = (patch: AssistantSettingsInput, scope: Scope, opts?: PersistOpts) => Promise<boolean>;
 type SetSettings = React.Dispatch<React.SetStateAction<AssistantSettings | null>>;
+
+function withSettings(found: AssistantDiscovery, id: string, settings: AssistantSettings | null): AssistantDiscovery {
+  if (!settings) return found;
+  const place = (p: AssistantPlace): AssistantPlace => (p.server.id === id ? { ...p, status: { ...p.status, settings } } : p);
+  return { ...found, owner: found.owner && place(found.owner),
+    answers: found.answers.map((a) => (a.status ? place({ server: a.server, status: a.status }) : a)) };
+}
 
 /** Desligado, o resto da página apaga e não responde ao toque. */
 function Dim({ on, children }: { on: boolean; children: ReactNode }) {

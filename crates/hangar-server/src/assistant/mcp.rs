@@ -54,13 +54,14 @@ enum Kind {
 
 /// As tools do Hangar que a rodada recebe. As de fora pedem uma sessão que chama (navegador, grupo, cofre, memória do
 /// projeto, interromper a própria filha) ou já existem no próprio Assistente (integrações). Conversa de outra sessão,
-/// arquivo e busca na frota trazem o que essas sessões leram da web, de e-mail ou do Slack: contam como terceiros.
+/// arquivo (inclusive nome de arquivo e de branch) e busca na frota trazem o que essas sessões leram da web, de e-mail
+/// ou do Slack: contam como terceiros.
 const HANGAR_TOOLS: [(&str, Kind); 17] = [
-    ("sessions", Kind::Read), ("machines", Kind::Read), ("remote_list", Kind::Read), ("remote_status", Kind::Read),
-    ("hangar_help", Kind::Read),
+    ("sessions", Kind::Read), ("machines", Kind::Read), ("hangar_help", Kind::Read),
     ("new_session", Kind::Act), ("send", Kind::Act), ("close_session", Kind::Act), ("session_rename", Kind::Act),
     ("session_description", Kind::Act), ("scheduled_tasks", Kind::Act),
     ("session_read", Kind::External), ("fleet_search", Kind::External), ("remote_read", Kind::External),
+    ("remote_list", Kind::External), ("remote_status", Kind::External),
     ("whatsapp_chats", Kind::External), ("whatsapp_read", Kind::External), ("whatsapp_search", Kind::External),
 ];
 

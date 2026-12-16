@@ -1,12 +1,14 @@
 //! Configurações › Assistente: ligar e desligar em todas as máquinas, o jeito de agir, onde ele roda, os apps,
 //! quando roda, modelo e custo, e o que ele fez na semana. Tudo grava sozinho na máquina do Assistente (a dona; sem
-//! ela, a que o interruptor ligaria), mandando só o campo que mudou; a falha aparece na página, nunca some.
+//! ela, a que o interruptor ligaria), mandando só o campo que mudou (ao servidor anterior à API 48, a configuração
+//! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
 use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview, RoundStatus, RoundTrigger};
+use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
@@ -16,6 +18,9 @@ const SAVED_FOR: Duration = Duration::from_millis(1600);
 const TOAST_FOR: Duration = Duration::from_millis(1400);
 /// A gravação do texto espera a pessoa parar de digitar.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
+/// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
+/// inteira pelo corpo, e o campo que faltar volta ao padrão (o Assistente desligaria).
+const PATCH_API: u32 = 48;
 /// As sugestões de um clique do "Como ele age": a chave do botão e a da frase que ele acrescenta.
 const SUGGESTIONS: [(&str, &str); 3] = [
     ("assistant_page_suggest_short", "assistant_page_suggest_short_text"),
@@ -57,8 +62,9 @@ impl Save {
     }
 }
 
-/// Segurar para apagar uma nota: qual, desde quando, e a espera que apaga ao fim.
-struct Hold { note: String, since: Instant, _timer: Task<()> }
+/// Segurar para apagar uma nota: qual, em que máquina, desde quando, a espera que apaga ao fim e a escuta do foco (a tecla
+/// solta com o foco noutro lugar não chega ao botão).
+struct Hold { note: String, machine: String, since: Instant, _timer: Task<()>, _blur: Subscription }
 
 /// O que a resposta de uma gravação faz além de atualizar a configuração.
 enum After { Toast(String), Instructions(u64) }
@@ -66,10 +72,18 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Instructions, Notes, Apps, Times, Weekdays, Model, Budget }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Budget }
 
-/// Como a troca de máquina terminou quando a escolhida recusou: a dona religada ou não.
-enum MoveFailure { Kept(Failure), LeftOff(Failure) }
+/// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
+/// confirmação de nenhum dos dois.
+enum MoveFailure { Kept(Failure), LeftOff(Failure), Unsure(Failure) }
+
+/// Uma gravação de campo na fila da máquina.
+struct Write { field: Field, patch: Value, after: After }
+
+/// O que um campo de texto já cheio faz com a configuração relida.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refresh { Keep, Adopt, Replace }
 
 /// O estado vivo da página; os dados vêm das máquinas descobertas pelo Assistente.
 #[derive(Default)]
@@ -108,8 +122,14 @@ pub(super) struct PageUi {
     errors: Vec<(Field, String)>,
     toast: Option<(String, Instant)>,
     was_running: bool,
-    /// A última gravação de cada máquina: resposta de uma anterior não desfaz a mais nova.
-    writes: HashMap<String, u64>,
+    /// As gravações de cada máquina na ordem em que a pessoa mexeu; a primeira está em voo. Uma por vez: duas soltas
+    /// podiam chegar trocadas e a mais velha desfazer a nova no servidor.
+    writes: HashMap<String, VecDeque<Write>>,
+    /// Máquinas com gravação recusada: relidas quando a fila delas esvazia.
+    reread: HashSet<String>,
+    /// O que a última leitura pôs nos campos de texto: igual ao que está neles, não há rascunho da pessoa.
+    instructions_shown: String,
+    budget_shown: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,11 +152,43 @@ fn carried_settings(settings: &Settings) -> Value {
     })
 }
 
-/// Liga o Assistente na máquina `api` com o que mais vier em `settings`; fora do Beta ela não roda, então o Beta liga antes.
-async fn enable_on(api: &Api, beta: bool, mut settings: Value) -> Result<(), Failure> {
+/// Liga o Assistente na máquina `api` gravando `body`, que já leva o `enabled`; fora do Beta ela não roda, então o Beta
+/// liga antes.
+async fn enable_on(api: &Api, beta: bool, body: Value) -> Result<(), Failure> {
     if !beta { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(beta_body(true)), TIMEOUT).await?; }
-    settings["enabled"] = json!(true);
-    api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(settings), TIMEOUT).await.map(|_| ())
+    api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await.map(|_| ())
+}
+
+/// O corpo do `PUT` de `patch` numa máquina: só a mudança; no servidor anterior à API 48 (ou de versão ainda não lida), a
+/// configuração lida dela com a mudança por cima. Sem a configuração lida, o servidor antigo não recebe nada.
+fn settings_body(api_level: Option<u32>, settings: Option<&Settings>, patch: Value) -> Option<Value> {
+    if api_level.is_some_and(|level| level >= PATCH_API) { return Some(patch); }
+    let mut full = serde_json::to_value(settings?).ok()?;
+    let object = full.as_object_mut()?;
+    object.remove("notes");
+    object.extend(patch.as_object()?.clone());
+    Some(full)
+}
+
+/// A dona religada depois de a troca falhar com `error`: religou, ficou desligada, ou a resposta da religada se perdeu.
+fn restored(back: Result<Value, Failure>, error: Failure) -> MoveFailure {
+    match back {
+        Ok(_) => MoveFailure::Kept(error),
+        Err(lost) if lost.uncertain => MoveFailure::Unsure(error),
+        Err(_) => MoveFailure::LeftOff(error),
+    }
+}
+
+/// A configuração lida com as gravações da fila que ainda não voltaram por cima.
+fn with_pending(mut settings: Settings, pending: &VecDeque<Write>) -> Settings {
+    for write in pending { if let Some(next) = apply_patch(&settings, &write.patch) { settings = next; } }
+    settings
+}
+
+/// Campo que mostra `current` diante da leitura nova `server`; `shown` é o que a leitura anterior pôs nele. Já igual,
+/// adota; sem mexida da pessoa, troca; com rascunho, fica.
+fn refresh(current: &str, shown: &str, server: &str) -> Refresh {
+    if current == server { Refresh::Adopt } else if current == shown { Refresh::Replace } else { Refresh::Keep }
 }
 
 /// O aviso do desligar: onde a gravação falhou e as máquinas que não responderam, onde ele pode continuar ligado.
@@ -452,17 +504,21 @@ impl Hangar {
         self.discover_assistant(cx);
     }
 
-    /// A máquina que a página mostra e onde grava: a dona; desligado, a escolhida aqui ou a que o interruptor ligaria.
+    /// A máquina que a página mostra e onde grava: a dona; desligado, a escolhida aqui ou, entre as que já responderam, a
+    /// que o interruptor ligaria.
     fn page_machine(&self) -> Option<&Machine> {
         if let Some(owner) = self.assistant_owner() { return Some(owner); }
         let a = &self.assistant;
         a.page.choice.as_ref().and_then(|key| a.machines.iter().find(|m| &m.key == key && m.status.ready().is_some()))
-            .or_else(|| self.assistant_beta_machine())
+            .or_else(|| page_fallback(&a.machines, &self.active_key()))
     }
 
-    fn assistant_running(&self) -> bool {
-        self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running) || self.assistant.busy.contains("run")
+    /// Rodada em curso na dona, pelo estado dela; o pedido do "Rodar agora" em voo não é rodada.
+    fn assistant_round_running(&self) -> bool {
+        self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running)
     }
+
+    fn assistant_running(&self) -> bool { self.assistant_round_running() || self.assistant.busy.contains("run") }
 
     pub(super) fn page_toast(&mut self, text: String, cx: &mut Context<Self>) {
         self.assistant.page.toast = Some((text, Instant::now()));
@@ -495,45 +551,82 @@ impl Hangar {
         });
     }
 
-    /// Grava só o que mudou na máquina `key`; a tela já mostra a mudança, e a resposta é o que fica.
+    /// Grava só o que mudou na máquina `key`, na fila dela; a tela já mostra a mudança, e a resposta é o que fica.
     fn patch_assistant(&mut self, key: String, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
         let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
-        let api = machine.api.clone();
         if let Probe::Ready(status) = &mut machine.status && let Some(next) = apply_patch(&status.settings, &patch) { status.settings = next; }
-        let page = &mut self.assistant.page;
-        let seq = page.writes.get(&key).copied().unwrap_or(0) + 1;
-        page.writes.insert(key.clone(), seq);
+        let queue = self.assistant.page.writes.entry(key.clone()).or_default();
+        queue.push_back(Write { field, patch, after });
+        let idle = queue.len() == 1;
         cx.notify();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(patch), TIMEOUT).await }, cx,
-            move |this: &mut Self, result, cx| {
-                let latest = this.assistant.page.writes.get(&key) == Some(&seq);
-                match result {
-                    Ok(value) => {
-                        if latest && let Ok(saved) = serde_json::from_value::<Settings>(value)
-                            && let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                            status.settings = saved;
-                        }
-                        match after {
-                            After::Toast(text) => this.page_toast(text, cx),
-                            After::Instructions(at) if this.assistant.page.instructions_seq == at => {
-                                this.assistant.page.save = Save::Saved(Instant::now());
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(SAVED_FOR).await;
-                                    let _ = this.update(cx, |_, cx| cx.notify());
-                                }).detach();
-                            }
-                            _ => {}
-                        }
-                    }
-                    Err(error) => {
-                        this.assistant.page.fail(field, tr("assistant_page_save_failed").replace("{erro}", &Self::assistant_failure(&error)));
-                        if let After::Instructions(_) = after { this.assistant.page.save = Save::Failed; }
-                        // A tela mostrou a mudança antes da resposta: relida, volta ao que está gravado.
-                        if latest { this.discover_assistant(cx); }
-                    }
-                }
-            });
+        if idle { self.send_next_write(key, cx); }
     }
+
+    /// Manda a primeira gravação da fila de `key`; com a fila vazia, relê a máquina se alguma foi recusada.
+    fn send_next_write(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(patch) = self.assistant.page.writes.get(&key).and_then(VecDeque::front).map(|write| write.patch.clone()) else {
+            self.assistant.page.writes.remove(&key);
+            if self.assistant.page.reread.remove(&key) { self.discover_assistant(cx); }
+            return;
+        };
+        let Some((api, body)) = self.assistant.machines.iter().find(|m| m.key == key)
+            .and_then(|m| Some((m.api.clone(), settings_body(m.api_level, m.status.ready().map(|s| &s.settings), patch)?))) else {
+            return self.finish_write(key, Err(tr("assistant_err_settings_unread")), cx);
+        };
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await }, cx,
+            move |this: &mut Self, result, cx| this.finish_write(key, result.map_err(|error| Self::assistant_failure(&error)), cx));
+    }
+
+    /// A resposta da primeira gravação da fila de `key`: aplica e manda a seguinte.
+    fn finish_write(&mut self, key: String, result: Result<Value, String>, cx: &mut Context<Self>) {
+        let Some(Write { field, after, .. }) = self.assistant.page.writes.get_mut(&key).and_then(VecDeque::pop_front) else { return };
+        match result {
+            Ok(value) => {
+                if let Ok(saved) = serde_json::from_value::<Settings>(value)
+                    && let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == key) {
+                    status.settings = saved;
+                }
+                // A resposta é o gravado até esta; o que ainda espera na fila continua na tela.
+                self.reapply_pending_writes(&key);
+                match after {
+                    After::Toast(text) => self.page_toast(text, cx),
+                    After::Instructions(at) if self.assistant.page.instructions_seq == at => {
+                        self.assistant.page.save = Save::Saved(Instant::now());
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(SAVED_FOR).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        }).detach();
+                    }
+                    _ => {}
+                }
+            }
+            Err(error) => {
+                let page = &mut self.assistant.page;
+                page.fail(field, tr("assistant_page_save_failed").replace("{erro}", &error));
+                if let After::Instructions(_) = after { page.save = Save::Failed; }
+                // A tela mostrou a mudança antes da resposta: relida quando a fila acabar, volta ao que está gravado.
+                page.reread.insert(key.clone());
+            }
+        }
+        cx.notify();
+        self.send_next_write(key, cx);
+    }
+
+    /// Põe por cima da configuração lida de `key` as gravações da fila dela que ainda não voltaram.
+    pub(super) fn reapply_pending_writes(&mut self, key: &str) {
+        let Some(pending) = self.assistant.page.writes.get(key) else { return };
+        if let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == key) {
+            status.settings = with_pending(std::mem::take(&mut status.settings), pending);
+        }
+    }
+
+    /// O "Rodar agora" recusado: o aviso fica na página, que só anuncia o fim de uma rodada que começou.
+    pub(super) fn assistant_page_run_failed(&mut self, error: &Failure) {
+        self.assistant.page.fail(Field::Run, tr("assistant_page_run_failed").replace("{erro}", &Self::assistant_failure(error)));
+    }
+
+    /// O interruptor de todas as máquinas e a troca de máquina se excluem: um não começa com o outro em voo.
+    fn assistant_switching(&self) -> bool { self.assistant.busy.contains("master") || self.assistant.busy.contains("move") }
 
     /// Grava o que a pessoa acabou de mexer em `field` na máquina da página; o aviso velho dali sai.
     fn patch_page(&mut self, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
@@ -546,37 +639,45 @@ impl Hangar {
     /// apontaria), com o Beta ligado antes se preciso. Desligar: em toda máquina com o Assistente ligado.
     pub(in crate::app) fn set_assistant_everywhere(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
-        if self.assistant.busy.contains("master") { return; }
+        if self.assistant_switching() { return; }
         if on {
             let Some(machine) = self.page_machine() else { return then(self, Err(tr("assistant_err_no_machine")), window, cx) };
-            let Some(beta) = machine.status.ready().map(|s| s.settings.beta) else {
+            let Some((beta, body)) = machine.status.ready()
+                .and_then(|s| Some((s.settings.beta, settings_body(machine.api_level, Some(&s.settings), json!({ "enabled": true }))?))) else {
                 return then(self, Err(tr("assistant_err_settings_unread")), window, cx);
             };
             let api = machine.api.clone();
             self.assistant.busy.insert("master".into());
-            run(&self.runtime, async move { enable_on(&api, beta, json!({})).await }, window, cx, move |this: &mut Self, result, window, cx| {
+            run(&self.runtime, async move { enable_on(&api, beta, body).await }, window, cx, move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("master");
                 this.discover_assistant(cx);
                 then(this, result.map_err(|error| Self::assistant_failure(&error)), window, cx);
             });
         } else {
-            let targets: Vec<(String, Api)> = self.assistant.machines.iter()
-                .filter(|m| m.status.ready().is_some_and(|s| s.settings.enabled)).map(|m| (m.label.clone(), m.api.clone())).collect();
+            let targets: Vec<(String, Api, Option<Value>)> = self.assistant.machines.iter()
+                .filter_map(|m| m.status.ready().filter(|s| s.settings.enabled)
+                    .map(|s| (m.label.clone(), m.api.clone(), settings_body(m.api_level, Some(&s.settings), json!({ "enabled": false })))))
+                .collect();
             // A que não respondeu não dá para desligar nem conferir: lá ele pode continuar ligado.
             let mut unchecked = unreachable_machines(&self.assistant.machines);
             unchecked.extend(self.assistant.machines.iter().filter(|m| matches!(m.status, Probe::Loading)).map(|m| m.label.clone()));
             if targets.is_empty() { return then(self, off_outcome(&[], &unchecked), window, cx); }
             self.assistant.busy.insert("master".into());
             run(&self.runtime, async move {
-                let saves = targets.into_iter().map(|(label, api)| async move {
-                    (label, api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": false })), TIMEOUT).await)
+                // Sem corpo é servidor antigo sem a configuração lida: mandar só o campo apagaria o resto dela.
+                let saves = targets.into_iter().map(|(label, api, body)| async move {
+                    let Some(body) = body else { return (label, None) };
+                    (label, Some(api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await))
                 });
                 Ok::<_, Failure>(futures::future::join_all(saves).await)
             }, window, cx, move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("master");
                 this.discover_assistant(cx);
                 let failed: Vec<String> = match result {
-                    Ok(saves) => saves.into_iter().filter_map(|(label, r)| r.err().map(|e| with_reason(&label, &Self::assistant_failure(&e)))).collect(),
+                    Ok(saves) => saves.into_iter().filter_map(|(label, saved)| match saved {
+                        None => Some(with_reason(&label, &tr("assistant_err_settings_unread"))),
+                        Some(r) => r.err().map(|e| with_reason(&label, &Self::assistant_failure(&e))),
+                    }).collect(),
                     Err(error) => vec![Self::assistant_failure(&error)],
                 };
                 then(this, off_outcome(&failed, &unchecked), window, cx);
@@ -586,20 +687,36 @@ impl Hangar {
 
     /// "Mover": desliga a dona (ligada antes, ela continuaria vencendo) e liga a escolhida com a configuração da dona, o
     /// Beta antes se preciso. Se a escolhida recusar, a dona religa; se nem isso der, o aviso diz que ele ficou desligado.
+    /// Resposta perdida no desligar da dona é conferida: desligada, ela religa antes de o aviso dizer que ficou.
     fn move_assistant(&mut self, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((owner, owner_label, carried)) = self.assistant_owner()
-            .and_then(|m| Some((m.api.clone(), m.label.clone(), carried_settings(&m.status.ready()?.settings)))) else { return };
-        let Some((api, beta, label)) = self.assistant.machines.iter().find(|m| m.key == to)
-            .and_then(|m| Some((m.api.clone(), m.status.ready()?.settings.beta, m.label.clone()))) else { return };
-        if !self.assistant.busy.insert("move".into()) { return; }
+        if self.assistant_switching() { return; }
+        let Some((owner, owner_label, carried, off, back)) = self.assistant_owner().and_then(|m| {
+            let settings = &m.status.ready()?.settings;
+            let body = |patch: Value| settings_body(m.api_level, Some(settings), patch);
+            Some((m.api.clone(), m.label.clone(), carried_settings(settings), body(json!({ "enabled": false }))?, body(json!({ "enabled": true }))?))
+        }) else { return };
+        let Some((api, beta, label, on)) = self.assistant.machines.iter().find(|m| m.key == to).and_then(|m| {
+            let status = m.status.ready()?;
+            let mut patch = carried;
+            patch["enabled"] = json!(true);
+            Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.api_level, Some(&status.settings), patch)?))
+        }) else { return };
+        self.assistant.busy.insert("move".into());
         self.assistant.page.touch(Field::Move);
         run(&self.runtime, async move {
             let moved: Result<(), MoveFailure> = async {
-                owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": false })), TIMEOUT).await
-                    .map_err(MoveFailure::Kept)?;
-                if let Err(error) = enable_on(&api, beta, carried).await {
-                    let back = owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": true })), TIMEOUT).await;
-                    return Err(if back.is_ok() { MoveFailure::Kept(error) } else { MoveFailure::LeftOff(error) });
+                if let Err(error) = owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(off), TIMEOUT).await {
+                    if !error.uncertain { return Err(MoveFailure::Kept(error)); }
+                    // A resposta se perdeu, mas o desligar pode ter entrado.
+                    let read = owner.server_read(&["assistant"], &[], TIMEOUT).await.ok().and_then(|value| serde_json::from_value::<Status>(value).ok());
+                    return Err(match read {
+                        Some(status) if status.settings.enabled => MoveFailure::Kept(error),
+                        Some(_) => restored(owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(back), TIMEOUT).await, error),
+                        None => MoveFailure::Unsure(error),
+                    });
+                }
+                if let Err(error) = enable_on(&api, beta, on).await {
+                    return Err(restored(owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(back), TIMEOUT).await, error));
                 }
                 Ok(())
             }.await;
@@ -612,6 +729,8 @@ impl Hangar {
                 Err(MoveFailure::Kept(error)) => this.assistant.page.fail(Field::Move,
                     tr("assistant_page_move_failed").replace("{erro}", &Self::assistant_failure(&error))),
                 Err(MoveFailure::LeftOff(error)) => this.assistant.page.fail(Field::Move, tr("assistant_page_move_left_off")
+                    .replace("{erro}", &Self::assistant_failure(&error)).replace("{maquina}", &owner_label)),
+                Err(MoveFailure::Unsure(error)) => this.assistant.page.fail(Field::Move, tr("assistant_page_move_unsure")
                     .replace("{erro}", &Self::assistant_failure(&error)).replace("{maquina}", &owner_label)),
             }
             this.discover_assistant(cx);
@@ -654,27 +773,41 @@ impl Hangar {
             (page.instructions, page.budget, page.new_time, page._subscriptions) = (Some(input), Some(budget), Some(time), subscriptions);
         }
         let Some((key, settings)) = self.page_machine().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
+        // Outra máquina enche de novo; a mesma relida atualiza o campo que a pessoa não está mexendo.
         let page = &mut self.assistant.page;
-        if page.instructions_for.as_ref() != Some(&key) && let Some(input) = page.instructions.clone() {
-            page.instructions_for = Some(key.clone());
-            page.save = Save::Idle;
-            input.update(cx, |input, cx| input.set_value(settings.instructions.clone(), window, cx));
+        if let Some(input) = page.instructions.clone() {
+            let current = input.read(cx).value().to_string();
+            let action = if page.instructions_for.as_ref() == Some(&key) { refresh(&current, &page.instructions_shown, &settings.instructions) } else {
+                page.instructions_for = Some(key.clone());
+                page.save = Save::Idle;
+                Refresh::Replace
+            };
+            if action != Refresh::Keep { page.instructions_shown = settings.instructions.clone(); }
+            if action == Refresh::Replace { input.update(cx, |input, cx| input.set_value(settings.instructions.clone(), window, cx)); }
         }
         let page = &mut self.assistant.page;
-        if page.budget_for.as_ref() != Some(&key) && let Some(budget) = page.budget.clone() {
-            page.budget_for = Some(key);
-            budget.update(cx, |input, cx| input.set_value(money(settings.budget_usd), window, cx));
+        if let Some(budget) = page.budget.clone() {
+            let server = money(settings.budget_usd);
+            let typed = budget.read(cx).value().to_string();
+            // "0,5" é o mesmo "0,50" que a leitura pôs: não é rascunho.
+            let current = parse_budget(&typed).map(money).unwrap_or(typed);
+            let action = if page.budget_for.as_ref() == Some(&key) { refresh(&current, &page.budget_shown, &server) } else {
+                page.budget_for = Some(key);
+                Refresh::Replace
+            };
+            if action != Refresh::Keep { page.budget_shown = server.clone(); }
+            if action == Refresh::Replace { budget.update(cx, |input, cx| input.set_value(server, window, cx)); }
         }
     }
 
-    /// O texto mudou: grava 700 ms depois da última tecla; acima do teto, corta.
+    /// O texto mudou (tecla, sugestão ou colagem): grava 700 ms depois da última mudança; acima do teto, corta e grava o
+    /// cortado. O `set_value` não avisa a mudança: quem troca o texto por ele chama aqui.
     fn instructions_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.page.instructions.clone() else { return };
-        let text = input.read(cx).value().to_string();
+        let mut text = input.read(cx).value().to_string();
         if text.chars().count() > MAX_INSTRUCTIONS {
-            let cut: String = text.chars().take(MAX_INSTRUCTIONS).collect();
-            input.update(cx, |input, cx| input.set_value(cut, window, cx));
-            return;
+            text = text.chars().take(MAX_INSTRUCTIONS).collect();
+            input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         }
         let Some(key) = self.assistant.page.instructions_for.clone() else { return };
         let saved = self.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).map(|s| s.settings.instructions.clone());
@@ -702,6 +835,7 @@ impl Hangar {
         let text = input.read(cx).value().trim().to_owned();
         let next = if text.is_empty() { phrase } else { format!("{text}\n{phrase}") };
         input.update(cx, |input, cx| input.set_value(next, window, cx));
+        self.instructions_changed(window, cx);
     }
 
     fn save_budget(&mut self, cx: &mut Context<Self>) {
@@ -731,16 +865,20 @@ impl Hangar {
         self.patch_page(Field::Times, json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
     }
 
-    /// O × do horário: a etiqueta sai em 120 ms e só então a lista nova grava.
+    /// O × do horário: a etiqueta sai em 120 ms e só então a lista nova grava, na máquina do clique (a página pode ter
+    /// trocado de máquina na espera).
     fn remove_time(&mut self, time: String, cx: &mut Context<Self>) {
+        let Some(key) = self.page_machine_key() else { return };
         if self.assistant.page.leaving_times.insert(time.clone(), Instant::now()).is_some() { return; }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
             let _ = this.update(cx, |this, cx| {
                 this.assistant.page.leaving_times.remove(&time);
-                let Some(mut times) = this.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.times.clone()) else { return };
+                let Some(mut times) = this.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready())
+                    .map(|s| s.settings.times.clone()) else { return cx.notify() };
                 times.retain(|t| *t != time);
-                this.patch_page(Field::Times, json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
+                this.assistant.page.touch(Field::Times);
+                this.patch_assistant(key, Field::Times, json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
             });
         }).detach();
         cx.notify();
@@ -776,16 +914,19 @@ impl Hangar {
         self.open_settings(super::super::settings::Page::Integrations, window, cx);
     }
 
-    fn start_hold(&mut self, note: String, cx: &mut Context<Self>) {
+    fn start_hold(&mut self, note: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         // A tecla segurada se repete: a espera que já corre segue.
         if self.assistant.page.hold.as_ref().is_some_and(|h| h.note == note) { return; }
+        let Some(machine) = self.page_machine_key() else { return };
         let id = note.clone();
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(motion::ASSISTANT_HOLD).await;
             let _ = this.update(cx, |this, cx| this.finish_hold(&id, cx));
         });
+        // O foco saiu do botão: a tecla solta lá fora não chegaria nele, então desiste já.
+        let blur = cx.on_blur(focus, window, |this, _, cx| this.stop_hold(cx));
         let page = &mut self.assistant.page;
-        (page.hold, page.released) = (Some(Hold { note, since: Instant::now(), _timer: timer }), None);
+        (page.hold, page.released) = (Some(Hold { note, machine, since: Instant::now(), _timer: timer, _blur: blur }), None);
         cx.notify();
     }
 
@@ -800,16 +941,18 @@ impl Hangar {
     fn finish_hold(&mut self, note: &str, cx: &mut Context<Self>) {
         let page = &mut self.assistant.page;
         if page.hold.as_ref().is_none_or(|h| h.note != note) { return; }
-        page.hold = None;
-        self.delete_assistant_note(note.to_owned(), cx);
+        let Some(hold) = page.hold.take() else { return };
         cx.notify();
+        // Fora da página, ou com outra máquina nela, a nota segurada já não está à vista: não apaga.
+        if !self.assistant_page_open() || self.page_machine_key().as_deref() != Some(hold.machine.as_str()) { return; }
+        self.delete_assistant_note(hold.machine, note.to_owned(), cx);
     }
 
-    /// Apaga na máquina da página, de onde vêm as notas mostradas (apagar não pede o Assistente ligado). A linha só
-    /// recolhe com o DELETE a caminho; sem máquina, fica e o aviso diz.
-    fn delete_assistant_note(&mut self, note: String, cx: &mut Context<Self>) {
+    /// Apaga na máquina `key`, de onde vêm as notas mostradas (apagar não pede o Assistente ligado). A linha só recolhe com
+    /// o DELETE a caminho; sem a máquina, fica e o aviso diz.
+    fn delete_assistant_note(&mut self, key: String, note: String, cx: &mut Context<Self>) {
         self.assistant.page.touch(Field::Notes);
-        let Some((key, api)) = self.page_machine().map(|m| (m.key.clone(), m.api.clone())) else {
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else {
             return self.assistant.page.fail(Field::Notes, tr("assistant_page_note_nowhere"));
         };
         let busy = format!("note:{note}");
@@ -844,11 +987,13 @@ impl Hangar {
             self.load_assistant_overview(key, cx);
         }
         let running = self.assistant_running();
-        if self.assistant.page.was_running && !running {
+        // Só a rodada que a dona mostrou rodando termina; o pedido do "Rodar agora" voltar não diz nada da rodada.
+        let round = self.assistant_round_running();
+        if self.assistant.page.was_running && !round {
             if let Some(key) = self.assistant.page.overview_for.clone() { self.load_assistant_overview(key, cx); }
             self.page_toast(tr("assistant_page_run_done"), cx);
         }
-        self.assistant.page.was_running = running;
+        self.assistant.page.was_running = round;
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
         let body = match self.page_machine().and_then(|m| Some((m, m.status.ready()?))) {
             Some((machine, status)) => {
@@ -933,12 +1078,12 @@ impl Hangar {
         let dot = || div().child("·");
         let meta = div().mt(px(4.)).flex().flex_wrap().items_center().gap(px(8.)).text_size(px(13.)).text_color(theme::muted())
             .child(live).child(dot()).child(tr("assistant_page_runs_on").replace("{maquina}", &machine)).child(dot()).child(next);
-        let busy_master = self.assistant.busy.contains("master");
+        let busy_master = self.assistant_switching();
         let run_button = press("assistant-page-run", Look::Ghost).disabled(running || !on)
             .when(!on, |el| el.opacity(0.5))
             .when(running, |el| el.child(chrome::Spinner::new("assistant-page-run-spin", IconName::LoaderCircle, px(12.), theme::text())))
             .child(tr(if running { "assistant_page_running" } else { "assistant_run_now" }))
-            .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx)));
+            .on_click(cx.listener(|this, _, _, cx| { this.assistant.page.touch(Field::Run); this.run_assistant(cx); }));
         let beta = self.assistant.beta;
         let open = press("assistant-page-open", Look::Plain).disabled(!beta).when(!beta, |el| el.opacity(0.5)).child(tr("assistant_page_open_chat"))
             .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
@@ -1082,6 +1227,7 @@ impl Hangar {
             let (start, start_key) = (id.clone(), id.clone());
             let element = SharedString::from(format!("assistant-page-note-{id}"));
             let focus = window.use_keyed_state(element.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            let (mouse_focus, key_focus) = (focus.clone(), focus.clone());
             // Enter ou Espaço segurados fazem o que o clique segurado faz; a tecla solta antes do fim desiste.
             let hold_key = |event: &str| matches!(event, "enter" | "space");
             let button = div().id(element).track_focus(&focus.tab_index(0).tab_stop(true))
@@ -1091,11 +1237,11 @@ impl Hangar {
                 .text_color(if holding { theme::danger_text() } else { theme::muted() })
                 .focus_visible(|s| s.border_color(theme::accent_focus()))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("assistant_page_hold")).build(window, cx))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.start_hold(start.clone(), cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.start_hold(start.clone(), &mouse_focus, window, cx)))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.stop_hold(cx)))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| if hold_key(&event.keystroke.key) {
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| if hold_key(&event.keystroke.key) {
                     cx.stop_propagation();
-                    this.start_hold(start_key.clone(), cx);
+                    this.start_hold(start_key.clone(), &key_focus, window, cx);
                 }))
                 .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| if hold_key(&event.keystroke.key) {
                     cx.stop_propagation();
@@ -1160,7 +1306,7 @@ impl Hangar {
         let moving = a.page.moving.clone().and_then(|key| a.machines.iter().find(|m| m.key == key).map(|m| m.label.clone()));
         let open = since_change("assistant-page-move", moving.is_some() as u64, motion::ASSISTANT_COLLAPSE, window, cx);
         let shown = if moving.is_some() { open } else { 1. - open };
-        let busy = a.busy.contains("move");
+        let (busy, switching) = (a.busy.contains("move"), self.assistant_switching());
         let callout = (shown > 0.).then(|| {
             let text = moving.clone().map(|to| tr("assistant_page_move_ask").replace("{de}", &owner_label).replace("{para}", &to)).unwrap_or_default();
             let target = a.page.moving.clone();
@@ -1172,7 +1318,7 @@ impl Hangar {
                     .child(div().ml_auto().flex().gap(px(8.))
                         .child(press("assistant-page-move-cancel", Look::Ghost).child(tr("cancel"))
                             .on_click(cx.listener(|this, _, _, cx| { this.assistant.page.moving = None; cx.notify(); })))
-                        .child(press("assistant-page-move-ok", Look::Primary).disabled(busy)
+                        .child(press("assistant-page-move-ok", Look::Primary).disabled(switching)
                             .when(busy, |el| el.child(chrome::Spinner::new("assistant-page-move-spin", IconName::LoaderCircle, px(12.), theme::on_accent())))
                             .child(tr("assistant_page_move"))
                             .on_click(cx.listener(move |this, _, window, cx| if let Some(to) = target.clone() { this.move_assistant(to, window, cx) })))))
@@ -1418,8 +1564,8 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, Field, PageUi, RoundStatus, RoundTrigger, Settings, activity_line, apply_patch, carried_settings, days_hint, next_round, off_outcome,
-        reading_list, tr};
+    use super::{Activity, After, Failure, Field, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write, activity_line, apply_patch,
+        carried_settings, days_hint, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr, with_pending};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1506,5 +1652,45 @@ mod tests {
         assert_eq!(next_round(Some(&today), now), Some(tr("assistant_page_next_today").replace("{hora}", "14:00")));
         assert_eq!(next_round(Some(&tomorrow), now), Some(tr("assistant_page_next_tomorrow").replace("{hora}", "08:00")));
         assert_eq!(next_round(None, now), None);
+    }
+
+    #[test]
+    fn an_old_server_gets_the_whole_settings_with_the_change_on_top() {
+        let settings = Settings { enabled: true, configured: true, enabled_at: Some("2026-12-01T10:00:00Z".into()), times: vec!["08:00".into()],
+            weekdays: vec![1, 2], model: "opus".into(), budget_usd: 0.8, ..Settings::default() };
+        let patch = json!({ "model": "haiku" });
+        assert_eq!(settings_body(Some(48), Some(&settings), patch.clone()), Some(patch.clone()), "da 48 em diante, só a mudança");
+        let full = settings_body(Some(47), Some(&settings), patch.clone()).expect("corpo inteiro");
+        let saved: Settings = serde_json::from_value(full.clone()).expect("vira configuração");
+        assert_eq!(saved.model, "haiku");
+        assert!(saved.enabled && saved.configured && saved.enabled_at == settings.enabled_at, "ligado e a hora de ligar ficam");
+        assert_eq!((saved.times, saved.weekdays), (settings.times.clone(), settings.weekdays.clone()));
+        assert!(full.get("notes").is_none(), "notas não vão pelo PUT");
+        assert!(settings_body(None, Some(&settings), patch.clone()).is_some_and(|body| body.get("enabled").is_some()), "versão não lida conta como antiga");
+        assert!(settings_body(Some(47), None, patch).is_none(), "sem a configuração lida, o servidor antigo não recebe nada");
+    }
+
+    #[test]
+    fn a_reply_keeps_the_writes_still_waiting() {
+        let saved = Settings { model: "opus".into(), budget_usd: 1.0, ..Settings::default() };
+        let pending = VecDeque::from([Write { field: Field::Model, patch: json!({ "model": "haiku" }), after: After::Toast(String::new()) }]);
+        let shown = with_pending(saved, &pending);
+        assert_eq!(shown.model, "haiku", "a resposta do orçamento não volta o modelo que ainda vai gravar");
+        assert!((shown.budget_usd - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_reread_refreshes_a_field_only_without_a_draft() {
+        assert_eq!(refresh("0,50", "0,50", "1,00"), Refresh::Replace, "sem mexida, mostra o relido");
+        assert_eq!(refresh("0,7", "0,50", "1,00"), Refresh::Keep, "o rascunho fica");
+        assert_eq!(refresh("1,00", "0,50", "1,00"), Refresh::Adopt, "já mostra o gravado");
+    }
+
+    #[test]
+    fn a_lost_reply_on_restoring_the_owner_is_not_called_kept() {
+        let failure = |uncertain| Failure { status: None, detail: String::new(), retry_after: None, uncertain, code: None };
+        assert!(matches!(restored(Ok(json!({})), failure(false)), MoveFailure::Kept(_)));
+        assert!(matches!(restored(Err(failure(false)), failure(false)), MoveFailure::LeftOff(_)));
+        assert!(matches!(restored(Err(failure(true)), failure(false)), MoveFailure::Unsure(_)));
     }
 }

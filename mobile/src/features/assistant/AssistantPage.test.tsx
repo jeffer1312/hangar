@@ -253,3 +253,51 @@ it('Rodar agora fica rodando até o evento ao vivo dizer que acabou, sem reler o
   await until(() => expect(sent('casa.test', '/api/assistant/overview', 'GET').length).toBe(overviews + 1));
   expect(sent('casa.test', '/api/assistant', 'GET')).toHaveLength(reads);
 });
+
+it.each(['ok', 'error'] as const)('a visão geral da máquina anterior que chega depois (%s) não aparece sob a nova', async (late) => {
+  let releaseCasa!: () => void;
+  const casaHeld = new Promise<void>((resolve) => { releaseCasa = resolve; });
+  let casaRead!: () => void;
+  const casaConsumed = new Promise<void>((resolve) => { casaRead = resolve; });
+  routes['GET casa.test/api/assistant/overview'] = async () => {
+    await casaHeld;
+    const res = late === 'ok' ? json(overview) : json({ detail: { code: 'casa_caiu', msg: 'x' } }, 500);
+    // O sinal de que a página já leu a resposta atrasada.
+    for (const read of ['json', 'text'] as const) {
+      const original = res[read].bind(res);
+      Object.assign(res, { [read]: async () => { try { return await original(); } finally { casaRead(); } } });
+    }
+    return res;
+  };
+  routes['GET note.test/api/assistant/overview'] = () => json({ days: overview.days,
+    activity: [{ ...overview.activity[0], round: 'r2', integrations_read: [], sessions_read: 2 }] });
+  const noteLine = `${m.assistant_page_act_quiet()} · ${m.assistant_page_act_read({ what: m.assistant_page_sessions({ count: 2 }) })}`;
+  await mount(); await opened();
+  // A dona passa a ser o Notebook com a leitura da Casa ainda no ar.
+  states['casa.test'].settings = { ...states['casa.test'].settings, enabled: false, enabled_at: null };
+  states['note.test'].settings = { ...states['note.test'].settings, enabled: true, beta: true, enabled_at: at };
+  await act(async () => { useServers.setState({ servers: [casa, note], activeId: 'casa' }); });
+  await until(() => expect(host.textContent).toContain(noteLine));
+  await act(async () => {
+    releaseCasa();
+    await casaConsumed;
+    // Esvazia a fila de microtarefas: a continuação da leitura roda antes da conferência.
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  });
+  expect(host.textContent).toContain(noteLine);
+  expect(host.textContent).not.toContain(m.assistant_page_sessions({ count: 6 }));
+  expect(host.textContent).not.toContain('casa_caiu');
+});
+
+it('máquina anterior à API 48 (sem `instructions`) recebe a configuração inteira com a mudança por cima', async () => {
+  const { instructions: _i, excluded_integrations: _e, ...old } = states['casa.test'].settings;
+  states['casa.test'].settings = old as Settings;
+  await mount(); await opened();
+  await act(async () => find(m.assistant_page_remove_time({ time: '14:00' }))!.click());
+  const full = { enabled: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5 };
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([full]));
+
+  await act(async () => find(m.assistant_page_master())!.click());
+  await until(() => expect(checked(m.assistant_page_master())).toBe('false'));
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ ...full, enabled: false });
+});
