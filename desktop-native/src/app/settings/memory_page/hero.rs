@@ -72,8 +72,9 @@ impl Hangar {
             let Some(panel) = panel.clone() else { return };
             let _ = weak.update(cx, |this, cx| this.switch_memory(next, &panel, window, cx));
         });
+        let master = popup::anchor(div().child(master), crate::tour::anchors::PRIVATE_MEMORY);
         page_head(mark, tr_shared("dream_title", &[]), vec![head_meta(parts).into_any_element(), tagline.into_any_element()],
-            vec![how.into_any_element(), run.into_any_element(), master])
+            vec![how.into_any_element(), run.into_any_element(), master.into_any_element()])
     }
 }
 

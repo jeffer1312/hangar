@@ -8,9 +8,6 @@ const VALIDITY: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 struct Status {
-    /// Só o caminho com sessão devolve; pela página o projeto vai no pedido.
-    #[serde(default)]
-    scope_id: String,
     online: bool,
     organizations: Vec<Organization>,
     members: Vec<String>,
@@ -96,12 +93,6 @@ struct Confirmation {
     command: Value,
 }
 
-/// Quem abriu o painel: o caderno da sessão ou a página Memória, que abre um projeto pelo id, sem sessão.
-enum Host {
-    Notebook { parent: WeakEntity<Notebook>, scope: Scope },
-    Page { close: Rc<dyn Fn(&mut Window, &mut App)> },
-}
-
 /// O que a página Memória quer ver ao abrir o painel de um projeto.
 pub(in crate::app::settings) enum PageOpen {
     Status,
@@ -112,7 +103,8 @@ pub(in crate::app::settings) enum PageOpen {
 }
 
 pub(in crate::app::settings) struct Panel {
-    host: Host,
+    /// Fecha o painel na página Memória.
+    close: Rc<dyn Fn(&mut Window, &mut App)>,
     api: Api,
     runtime: Arc<Runtime>,
     project: String,
@@ -135,63 +127,8 @@ pub(in crate::app::settings) struct Panel {
     open_access: bool,
 }
 
-impl Notebook {
-    pub(super) fn team_row(&self, cx: &mut Context<Self>) -> Div {
-        let button = self
-            .button("memory-team", "memory_team_open")
-            .on_click(cx.listener(|this, _, window, cx| this.open_team(false, window, cx)));
-        let row = setting_row_plain(
-            false,
-            t("memory_team_title"),
-            div().child(t("memory_team_intro")),
-            true,
-            button.into_any_element(),
-        );
-        let target = self
-            .news
-            .as_ref()
-            .filter(|target| target.note.anchor == crate::tour::anchors::MEMORY_TEAM);
-        let row = row.relative().when_some(target, |el, target| {
-            el.child(reveal_here(target.scroll.clone(), Rc::new(Cell::new(true))))
-        });
-        div().child(popup::anchor(row, crate::tour::anchors::MEMORY_TEAM))
-    }
-
-    pub(super) fn open_team(
-        &mut self,
-        from_note: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.project.clone() else {
-            return;
-        };
-        let host = Host::Notebook { parent: cx.weak_entity(), scope: self.scope.clone() };
-        self.team = Some(cx.new(|cx: &mut Context<Panel>| {
-            let mut panel = Panel::blank(host, self.api.clone(), self.runtime.clone(), project, window, cx);
-            if from_note && let Some(note) = &self.current {
-                panel.edit(
-                    Draft {
-                        content: Content {
-                            title: note.title.clone(),
-                            body: note.body.clone(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                    window,
-                    cx,
-                );
-            }
-            panel.send(json!({"op":"status"}), window, cx);
-            panel
-        }));
-        cx.notify();
-    }
-}
-
 impl Panel {
-    fn blank(host: Host, api: Api, runtime: Arc<Runtime>, project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn blank(close: Rc<dyn Fn(&mut Window, &mut App)>, api: Api, runtime: Arc<Runtime>, project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.epoch += 1;
@@ -201,7 +138,7 @@ impl Panel {
         })
         .detach();
         Panel {
-            host,
+            close,
             api,
             runtime,
             project,
@@ -234,7 +171,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut panel = Panel::blank(Host::Page { close }, api, runtime, project, window, cx);
+        let mut panel = Panel::blank(close, api, runtime, project, window, cx);
         match open {
             PageOpen::Status => {}
             PageOpen::Access => panel.open_access = true,
@@ -248,32 +185,14 @@ impl Panel {
         panel
     }
 
-    /// Recusa que encerra o painel: o caderno mostra o aviso no lugar dele; na página, o aviso fica aqui.
+    /// Recusa que encerra o painel: o aviso fica nele.
     fn refused(&mut self, key: &str, cx: &mut Context<Self>) {
-        match &self.host {
-            Host::Notebook { parent, .. } => {
-                let _ = parent.update(cx, |owner, cx| {
-                    owner.fail(key);
-                    cx.notify();
-                });
-            }
-            Host::Page { .. } => {
-                self.error = Some(t(key));
-                cx.notify();
-            }
-        }
+        self.error = Some(t(key));
+        cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.host {
-            Host::Notebook { parent, .. } => {
-                let _ = parent.update(cx, |owner, cx| {
-                    owner.team = None;
-                    cx.notify();
-                });
-            }
-            Host::Page { close } => close(window, cx),
-        }
+        (self.close)(window, cx);
     }
 
     fn send(&mut self, command: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,19 +229,13 @@ impl Panel {
         self.confirm = None;
         self.busy = true;
         let epoch = self.epoch;
-        let (path, body): (&'static [&'static str], Value) = match &self.host {
-            Host::Notebook { scope, .. } => (
-                &["memory"],
-                json!({"action":"team","command":command,"session":scope.name,"lifecycle_id":scope.life,"scope_id":self.project}),
-            ),
-            Host::Page { .. } => (&["memory", "team"], json!({"project":self.project,"command":command})),
-        };
+        let body = json!({"project":self.project,"command":command});
         let api = self.api.clone();
         run(
             &self.runtime,
             async move {
                 let data = api
-                    .server_send(reqwest::Method::POST, path, Some(body), 90)
+                    .server_send(reqwest::Method::POST, &["memory", "team"], Some(body), 90)
                     .await?;
                 serde_json::from_value::<Status>(data)
                     .map_err(|_| Failure::local("invalid_response"))
@@ -334,9 +247,8 @@ impl Panel {
                 if this.epoch != epoch || !window.is_window_active() {
                     return;
                 }
-                let by_id = matches!(this.host, Host::Page { .. });
                 match result {
-                    Ok(data) if by_id || data.scope_id == this.project => {
+                    Ok(data) => {
                         this.accept(data, &op, cx);
                         // O cursor pertence à lista confirmada. Uma busca recusada deixa a lista anterior.
                         if op != "preview"

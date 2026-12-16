@@ -377,7 +377,7 @@ impl Hangar {
 
     /// Depois de ensinar ou esquecer: as contagens à esquerda e os números da semana mudam.
     pub(super) fn memory_counts_changed(&mut self, cx: &mut Context<Self>) {
-        self.settings_ui.memory_page.stats_for = None;
+        (self.settings_ui.memory_page.stats_for, self.settings_ui.memory_page.activity_for) = (None, None);
         self.load_memory_places(cx);
     }
 

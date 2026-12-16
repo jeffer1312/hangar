@@ -22,6 +22,18 @@ pub(in crate::app) fn money(value: f64) -> String {
     if crate::i18n::english() { text } else { text.replace('.', ",") }
 }
 
+/// "1.240" em português, "1,240" em inglês.
+pub(in crate::app) fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let sep = if crate::i18n::english() { "," } else { "." };
+    let mut out = String::new();
+    for (n, c) in digits.chars().enumerate() {
+        if n > 0 && (digits.len() - n) % 3 == 0 { out.push_str(sep); }
+        out.push(c);
+    }
+    out
+}
+
 /// Progresso (0 a 1, com curva) desde a última troca de `value` no elemento `key`; sem troca desde o primeiro desenho, 1.
 pub(in crate::app) fn since_change(key: impl Into<ElementId>, value: u64, spec: motion::Spec, window: &mut Window, cx: &App) -> f32 {
     if cx.reduce_motion() { return 1.; }
@@ -80,6 +92,14 @@ pub(in crate::app) fn press(id: impl Into<ElementId>, look: Look) -> Press {
 /// O interruptor do desenho: 42 × 24, o botão estica enquanto apertado e o ligado acende.
 pub(in crate::app) fn toggle(id: SharedString, on: bool, disabled: bool, label: String, window: &mut Window, cx: &App,
     change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    toggle_scaled(id, on, disabled, label, 1., window, cx, change)
+}
+
+/// O mesmo interruptor em outra escala (o dos projetos do Sonho é 0,8 do normal).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn toggle_scaled(id: SharedString, on: bool, disabled: bool, label: String, scale: f32, window: &mut Window, cx: &App,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    let s = |v: f32| px(v * scale);
     let t = since_change(SharedString::from(format!("{id}-motion")), on as u64, motion::PAGE_TOGGLE, window, cx);
     let lit = if on { t } else { 1. - t };
     let group = SharedString::from(format!("{id}-group"));
@@ -91,13 +111,13 @@ pub(in crate::app) fn toggle(id: SharedString, on: bool, disabled: bool, label: 
     SwitchBase::new(id).checked(on).disabled(disabled).accessibility_label(label)
         .on_change(move |next, _, window, cx| change(next, window, cx))
         .group(group.clone())
-        .relative().w(px(42.)).h(px(24.)).flex_shrink_0().rounded_full().bg(theme::border_strong())
+        .relative().w(s(42.)).h(s(24.)).flex_shrink_0().rounded_full().bg(theme::border_strong())
         .when(lit > 0., |el| el.shadow(glow))
         .when(disabled, |el| el.opacity(0.5)).when(!disabled, |el| el.cursor_pointer())
-        .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
+        .focus_visible(|st| st.border_2().border_color(theme::accent_focus()))
         .child(div().absolute().inset_0().rounded_full().bg(accent).opacity(lit))
-        .child(div().id("knob").absolute().top(px(3.)).left(px(3. + 18. * lit)).w(px(18.)).h(px(18.)).rounded_full().bg(theme::on_press())
-            .group_active(group, move |s| if on { s.w(px(23.)).left(px(16.)) } else { s.w(px(23.)) }))
+        .child(div().id("knob").absolute().top(s(3.)).left(s(3. + 18. * lit)).w(s(18.)).h(s(18.)).rounded_full().bg(theme::on_press())
+            .group_active(group, move |st| if on { st.w(s(23.)).left(s(16.)) } else { st.w(s(23.)) }))
         .into_any_element()
 }
 
@@ -306,7 +326,13 @@ pub(in crate::app) fn grid_columns(window: f32) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::grid_columns;
+    use super::{grid_columns, thousands};
+
+    #[test]
+    fn thousands_are_grouped_by_three() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!([thousands(7), thousands(1240), thousands(1_300_000)], ["7".to_owned(), "1.240".into(), "1.300.000".into()]);
+    }
 
     #[test]
     fn the_grid_follows_the_mock_breakpoints() {

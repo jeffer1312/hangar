@@ -103,8 +103,9 @@ impl Hangar {
                     count.map_or_else(|| div().into_any_element(), count_label)
                 };
                 let on = current == Some(PlaceKey::Team);
-                list = list.child(place_row("memory-place-team".into(), ICON_TEAM, tr("memory_page_place_team"), Some((team_line(&places.team.orgs), false)), right, on)
-                    .on_click(pick(PlaceKey::Team)));
+                let row = place_row("memory-place-team".into(), ICON_TEAM, tr("memory_page_place_team"), Some((team_line(&places.team.orgs), false)), right, on)
+                    .on_click(pick(PlaceKey::Team));
+                list = list.child(popup::anchor(div().child(row), crate::tour::anchors::MEMORY_TEAM));
             }
             list = list.child(group_head(tr("memory_page_places_projects"), tr("memory_page_places_projects_hint")));
             if let Some(inputs) = &ex.inputs {

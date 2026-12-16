@@ -1,7 +1,7 @@
 //! As respostas das rotas da página Memória (`/api/memory/places`, `place`, `stats`, `activity` e `/api/dream/runs`), como o
 //! servidor manda, e as de `/api/memory/team` que o explorador usa. O nativo não usa o `packages/core`: estes tipos são a
 //! cópia em Rust do contrato.
-// A atividade é da linha do tempo da página, que vem depois do explorador.
+// Os campos ficam como o servidor manda, mesmo os que a tela ainda não mostra.
 #![allow(dead_code)]
 
 use serde::Deserialize;
@@ -18,6 +18,19 @@ pub(super) struct Places {
     pub team_supported: bool,
     #[serde(default)]
     pub sync_supported: bool,
+    /// A busca pelo sentido somando os projetos; `None` em servidor de antes.
+    #[serde(default)]
+    pub semantic: Option<Semantic>,
+}
+
+/// `state`: o pior entre os projetos (`indexing`, `ready`, `off`, `no_key`...).
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Semantic {
+    pub state: String,
+    #[serde(default)]
+    pub indexed: u64,
+    #[serde(default)]
+    pub total: u64,
 }
 
 /// `pessoal` ou `conhecimento`.
