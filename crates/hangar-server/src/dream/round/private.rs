@@ -1383,12 +1383,13 @@ pub(in crate::dream) fn show_review(
     Ok(())
 }
 
+/// Devolve, por lugar (projeto ou camada), as notas criadas pela rodada que o Desfazer apagou.
 pub(in crate::dream) fn undo(
     dir: &Path,
     generation: u64,
     record: &RunRecord,
     state: &State,
-) -> Result<(), String> {
+) -> Result<Vec<(String, Vec<String>)>, String> {
     if state
         .projects
         .get(&record.project)
@@ -1412,10 +1413,11 @@ pub(in crate::dream) fn undo(
         for change in places {
             let store = open_checked(root, &change.root, true)?;
             let plan = undo_plan(&store, change, &expected_evidence)?;
-            plans.push((store, plan));
+            plans.push((change.root.as_str(), store, plan));
         }
         // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
-        for (store, (to_restore, to_delete)) in plans {
+        let mut removed = Vec::new();
+        for (place, store, (to_restore, to_delete)) in plans {
             for (id, expected_revision, before) in to_restore {
                 store.save(Draft {
                     id: Some(id),
@@ -1428,11 +1430,16 @@ pub(in crate::dream) fn undo(
                     evidence: before.evidence,
                 })?;
             }
+            let mut ids = Vec::new();
             for (id, revision) in to_delete {
                 store.delete(&id, revision)?;
+                ids.push(id);
+            }
+            if !ids.is_empty() {
+                removed.push((project_id(place).unwrap_or_default().to_owned(), ids));
             }
         }
-        Ok(())
+        Ok(removed)
     })
     .map_err(failure)
 }

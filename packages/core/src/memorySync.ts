@@ -42,10 +42,3 @@ export function syncProblem(problem: string | null, blocked?: MemoryLink['blocke
     default: return m.memory_sync_failure();
   }
 }
-
-export interface SyncReview {
-  command: SyncCommand;
-  description: string;
-  label: string;
-  danger?: boolean;
-}

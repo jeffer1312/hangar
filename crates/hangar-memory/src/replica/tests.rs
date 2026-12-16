@@ -140,6 +140,23 @@ fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() 
 }
 
 #[test]
+fn applying_a_remote_delete_reports_the_note_that_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Inicial");
+    edit(&a, "fila", 0, "Inicial");
+    send(&a, &b);
+    a.delete("rota", 1).unwrap();
+    let after = received(&b, CHANNEL).unwrap();
+    let transfer = batch(&a, &after, MAX_BYTES).unwrap();
+    let (_, deleted) = apply_reporting(&b, CHANNEL, transfer).unwrap();
+    assert_eq!(deleted, ["rota"]);
+    assert!(b.is_deleted("rota").unwrap());
+    assert!(!b.is_deleted("fila").unwrap());
+}
+
+#[test]
 fn a_diverged_sender_restores_the_common_prefix_without_losing_local_notes() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));

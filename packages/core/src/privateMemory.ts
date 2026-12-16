@@ -1,11 +1,12 @@
 import { apiFetchForServer } from './api';
-import type { CodexAccount } from './credenciais';
-import { claudeAccountFolder } from './format';
+import { dreamNotesText, type DreamRunSummary } from './dream';
+import { providerName } from './format';
+import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
-import type { AggSession, ConfigDirInfo } from './types';
+import type { AggSession } from './types';
 
 export type SummaryMode = 'manual' | 'session' | 'api' | 'dream_api' | 'openrouter'
   | {harness: {provider: 'claude' | 'codex'}}
@@ -26,11 +27,29 @@ export interface MemoryConfig {
   semantic?: boolean;
   semantic_available?: boolean;
   first_prompt?: boolean;
+  /** `null` = o padrão do modo; o efetivo vem em `effective_summary_model`. */
+  summary_model?: string | null;
+  effective_summary_model?: string | null;
+  summary_fallback?: MemorySummaryFallback | null;
+  effective_summary_fallback_model?: string | null;
+  summary_models?: MemorySummaryModels;
+  /** `null` = pasta padrão; a usada vem em `effective_storage_dir`. */
+  storage_dir?: string | null;
+  effective_storage_dir?: string;
 }
+export interface MemorySummaryFallback { provider: string; model?: string | null }
+export interface MemoryModelOption { id: string; label: string }
+export type MemorySummaryModels = Partial<Record<'dream_api' | 'openrouter' | 'claude' | 'codex' | 'api', MemoryModelOption[]>>;
 export interface MemoryConfigChange {
   enabled: boolean;
   summary?: SummaryMode;
+  /** Texto vazio volta ao padrão do modo. */
+  summary_model?: string;
+  /** `provider` vazio tira o plano B. */
+  summary_fallback?: { provider: string; model?: string };
   api_id?: string;
+  /** Texto vazio volta à pasta padrão; `~/` é a pasta pessoal do servidor. */
+  storage_dir?: string;
   semantic?: boolean;
   first_prompt?: boolean;
 }
@@ -83,62 +102,11 @@ export function memorySemanticDescription(status: MemorySemantic) {
 
 export interface MemoryScope { session: string; lifecycle_id: string }
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
-type Session = Pick<AggSession, 'serverId' | 'name' | 'lifecycle_id' | 'shared' | 'outside' | 'serverInvite'> &
-  {transfer_id?: string | null; transfer_phase?: string | null};
-
-export function memoryScope(server: Pick<Server, 'id' | 'invite' | 'disabled' | 'removed' | 'ephemeral'>, row: Session): MemoryScope | null {
-  if (server.invite || server.disabled || server.removed || server.ephemeral || row.serverId !== server.id
-      || row.serverInvite || row.outside || row.shared || !row.lifecycle_id?.trim() || !row.name.trim()
-      || (row.transfer_id && row.transfer_phase !== 'complete')) return null;
-  return { session: row.name, lifecycle_id: row.lifecycle_id };
-}
 
 export function memoryCorrection(note: MemoryNote | null, title: string, body: string) {
   if (!note) return {title, body};
   const {id, revision: expected_revision, pinned, kind, validity, evidence} = note;
   return {title, body, id, expected_revision, pinned, kind, validity, evidence};
-}
-
-export function sameSummaryMode(a: SummaryMode, b: SummaryMode) {
-  if (typeof a === 'string' || typeof b === 'string') return a === b;
-  if ('harness' in a) return 'harness' in b && a.harness.provider === b.harness.provider;
-  return 'account' in b && a.account.provider === b.account.provider && a.account.account === b.account.account;
-}
-
-export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' | 'api_id' | 'api_label'
-  | 'dream_api_available' | 'openrouter_available' | 'claude_harness_available' | 'codex_harness_available'>,
-  claude: Pick<ConfigDirInfo, 'label' | 'path'>[], codex: Pick<CodexAccount, 'id'>[]) {
-  const result: {label: string; mode: SummaryMode; api_id?: string}[] = [
-    { label: m.memory_beta_manual(), mode: 'manual' },
-    { label: m.memory_beta_session(), mode: 'session' },
-  ];
-  if (config.api_available && config.api_id && config.api_label?.trim()) {
-    result.push({ label: `${m.memory_beta_api()} · ${config.api_label}`, mode: 'api', api_id: config.api_id });
-  }
-  // Servidor antigo não informa estes modos e não os aceita.
-  if (config.dream_api_available === true) result.push({ label: m.memory_beta_dream_api(), mode: 'dream_api' });
-  if (config.openrouter_available === true) result.push({ label: m.memory_beta_openrouter(), mode: 'openrouter' });
-  if (config.claude_harness_available === true) {
-    result.push({ label: m.memory_beta_harness_claude(), mode: {harness: {provider: 'claude'}} });
-  }
-  if (config.codex_harness_available === true) {
-    result.push({ label: m.memory_beta_harness_codex(), mode: {harness: {provider: 'codex'}} });
-  }
-  for (const {path, label} of claude) {
-    const account = claudeAccountFolder(path);
-    if (account) result.push({ label: `Claude · ${label}`, mode: {account: {provider: 'claude', account}} });
-  }
-  for (const {id} of codex) {
-    result.push({ label: `Codex · ${id}`, mode: {account: {provider: 'codex', account: id}} });
-  }
-  return result;
-}
-
-export function memoryMetadata(note: MemoryNote) {
-  const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind, inbox: m.memory_beta_inbox};
-  const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
-  return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
-    m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})].filter(Boolean).join(' · ');
 }
 
 const configPath = '/api/memory/config';
@@ -182,4 +150,276 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),
     export: () => post<{markdown:string}>('export'),
   };
+}
+
+export type MemoryLayerId = 'pessoal' | 'conhecimento';
+/** Lugar da página do dono: uma camada ou um projeto desta máquina pelo id. */
+export type MemoryPlaceId = MemoryLayerId | `projeto:${string}`;
+export const projectPlace = (id: string): `projeto:${string}` => `projeto:${id}`;
+
+export interface MemoryProject {
+  id: string;
+  label: string;
+  path?: string;
+  /** Pasta dos .md na máquina do servidor. */
+  dir: string;
+  count: number;
+  paused: boolean;
+  last_at: string | null;
+}
+/** A busca por significado de todos os projetos: o pior estado entre eles e as notas somadas. */
+export interface MemorySemanticOverview { state: MemorySemantic['state']; indexed: number; total: number }
+/** Um vínculo com a memória de uma empresa; `org_name` = o identificador quando o Connect não responde. */
+export interface MemoryTeamOrg { org: string; org_name: string; name: string }
+export interface MemoryPlaces {
+  layers: { id: MemoryLayerId; count: number }[];
+  team: { drafts: number; orgs: MemoryTeamOrg[] };
+  semantic: MemorySemanticOverview;
+  /** Do movimento mais novo para o mais velho. */
+  projects: MemoryProject[];
+  storage_dir: string;
+  team_supported: boolean;
+  sync_supported: boolean;
+}
+/** `reads` = leitura e acerto da consulta automática; `shown` = posta no início da conversa. `last_at` em segundos Unix. */
+export interface MemoryNoteUses { reads: number; shown: number; last_at: number | null; last_provider: string | null }
+export type MemoryPlaceNote = MemoryNote & { uses: MemoryNoteUses };
+export type MemoryListSort = 'recent' | 'used' | 'never';
+export interface MemoryListQuery { sort?: MemoryListSort; kind?: MemoryNote['kind']; query?: string; offset?: number; limit?: number }
+export interface MemoryPlaceList {
+  notes: MemoryPlaceNote[];
+  total: number;
+  next_offset?: number;
+  search_mode: 'text' | 'identifier';
+  paused?: boolean;
+  /** Com texto, a busca para num teto: `total` é um mínimo, não a conta exata. */
+  total_capped?: boolean;
+}
+export interface MemoryPlaceRead {
+  note: MemoryNote;
+  /** Caminho absoluto do .md na máquina do servidor. */
+  file: string;
+  /** `days` = os últimos 7 dias, do mais velho para hoje. */
+  uses: MemoryNoteUses & { days: number[] };
+}
+/** Origem de uma prévia: Markdown colado, OKF, projeto do Claude Code (só projeto) e tema (só Conhecimento). */
+export interface MemoryImportSource { markdown?: string; okf_base64?: string; claude_project?: string; topic?: string }
+
+export interface MemoryStats {
+  notes: { total: number; new_week: number; daily: number[] };
+  uses: { search: number; read: number; empty: number; daily: number[] };
+  /** `null` = a máquina que sonha não respondeu. */
+  dreams: { runs: number; notes_changed: number; daily: number[] } | null;
+  /** `cap_known: false` = máquina que sonha de versão anterior: o teto é desconhecido, não ausente. */
+  month: { key_usd: number; account_usd: number; cap_known: boolean; cap_usd?: number;
+    /** US$ das rodadas por dia local, do mais velho para hoje. */
+    daily: number[] } | null;
+}
+export type MemoryActivityKind = 'dream' | 'agent_read' | 'agent_search' | 'agent_save' | 'agent_forget' | 'agent_recall'
+  | 'owner_taught' | 'owner_imported' | 'owner_forgot';
+export interface MemoryActivityItem {
+  /** Segundos Unix. */
+  at: number;
+  kind: MemoryActivityKind;
+  provider?: string;
+  project_label?: string;
+  title?: string;
+  hits?: number;
+  run_id?: string;
+  /** Só na rodada do sonho: o resumo dela, como em `/api/dream/runs`. */
+  projects?: DreamRunSummary['projects'];
+  cost_usd?: DreamRunSummary['cost_usd'];
+  notes?: DreamRunSummary['notes'];
+}
+export interface MemoryActivity { items: MemoryActivityItem[]; dream_unavailable?: true }
+
+const ownerJson = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
+
+export const memoryPlaces = (server: Server) => apiFetchForServer<MemoryPlaces>(server, '/api/memory/places');
+export const memoryStats = (server: Server, days = 7) =>
+  apiFetchForServer<MemoryStats>(server, `/api/memory/stats?days=${days}`);
+export const memoryActivity = (server: Server, limit = 20) =>
+  apiFetchForServer<MemoryActivity>(server, `/api/memory/activity?limit=${limit}`);
+
+export interface MemoryClaudeSource {
+  /** `<conta>/<pasta>`, ex.: `.claude/-home-user-app`. */
+  source_id: string;
+  account: string;
+  folder: string;
+  label: string;
+  project_label: string;
+  resolved_cwd?: string;
+  note_count: number;
+  matches_current: boolean;
+}
+export interface MemoryClaudeGroup {
+  project_id: string;
+  project_label: string;
+  resolved_cwd?: string;
+  total_notes: number;
+  existing_notes: number;
+  sources: MemoryClaudeSource[];
+}
+export interface MemoryClaudeImportedProject {
+  /** Vazio quando a pasta do projeto não pôde ser resolvida; `error` diz por quê. */
+  project_id: string;
+  project_label: string;
+  imported: number;
+  skipped: number;
+  batch: string;
+  failed_sources?: string[];
+  error?: string;
+}
+export interface MemoryClaudeImport {
+  imported_notes: number;
+  projects: MemoryClaudeImportedProject[];
+  /** Origens escolhidas que sumiram do disco; nada delas entrou. */
+  missing_sources?: string[];
+}
+
+/** Pastas de memória do Claude Code em todas as contas, agrupadas pelo projeto de destino. */
+export const memoryClaudeSources = (server: Server) =>
+  apiFetchForServer<{ groups: MemoryClaudeGroup[] }>(server, '/api/memory/claude/sources');
+/** Sem `sources`, importa todas as origens. */
+export const memoryClaudeImport = (server: Server, sources?: string[]) =>
+  apiFetchForServer<MemoryClaudeImport>(server, '/api/memory/claude/import',
+    ownerJson(sources ? { sources } : { all: true }), 120_000);
+
+type PlacePost = <T>(action: string, params?: object, timeoutMs?: number) => Promise<T>;
+
+function placeApi(post: PlacePost) {
+  return {
+    list: (query: MemoryListQuery = {}) => post<MemoryPlaceList>('list', query),
+    search: (query: string, limit?: number) =>
+      post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
+    read: (id: string) => post<MemoryPlaceRead>('read', { id }),
+    history: (id: string) => post<{ notes: MemoryNote[] }>('history', { id }),
+    /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */
+    save: (note: ReturnType<typeof memoryCorrection>, topic?: string) =>
+      post<{ note: MemoryNote }>('save', { note: topic === undefined ? note : { ...note, topic } }),
+    forget: (note: Pick<MemoryNote, 'id' | 'revision'>) =>
+      post<{ deleted: true }>('forget', { id: note.id, expected_revision: note.revision, confirm: true }),
+    pin: (note: Pick<MemoryNote, 'id' | 'revision'>, pinned: boolean) =>
+      post<{ note: MemoryNote }>('pin', { id: note.id, pinned, expected_revision: note.revision }),
+    export: () => post<{ markdown: string }>('export'),
+    preview: (source: MemoryImportSource) => post<MemoryPreview>('preview', source),
+    import: (source: MemoryImportSource, digest: string, selected: string[]) =>
+      post<{ batch: string; imported: number }>('import', { ...source, digest, selected }),
+    undo: (batch: string) => post<{ undone: true }>('undo_import', { batch }),
+  };
+}
+
+function projectPlaceApi(post: PlacePost) {
+  return {
+    ...placeApi(post),
+    pause: (paused: boolean) => post<{ paused: boolean; semantic?: MemorySemantic }>('pause', { paused }),
+    /** Sem `replace`, um rascunho que já existe falha com `memory_team_draft_exists` ([teamDraftExists]). */
+    share: async (id: string, replace = false) => checkedTeamStatus(await post<TeamStatus>('share', { id, replace }, 90_000)),
+    sync: (command: SyncCommand) => post<MemorySync>('sync', { command }),
+  };
+}
+export type MemoryLayerPlaceApi = ReturnType<typeof placeApi>;
+export type MemoryProjectPlaceApi = ReturnType<typeof projectPlaceApi>;
+
+/** Notas de um lugar pela página do dono, sem sessão. Nas camadas, os ids vêm e vão qualificados (`pessoal:x`);
+ *  pausa, equipe e sincronização são só de projeto. */
+export function memoryPlace(server: Server, place: `projeto:${string}`): MemoryProjectPlaceApi;
+export function memoryPlace(server: Server, place: MemoryLayerId): MemoryLayerPlaceApi;
+export function memoryPlace(server: Server, place: MemoryPlaceId): MemoryLayerPlaceApi | MemoryProjectPlaceApi;
+export function memoryPlace(server: Server, place: MemoryPlaceId) {
+  const post: PlacePost = <T>(action: string, params: object = {}, timeoutMs?: number) =>
+    apiFetchForServer<T>(server, '/api/memory/place', ownerJson({ place, action, ...params }), timeoutMs);
+  return place.startsWith('projeto:') ? projectPlaceApi(post) : placeApi(post);
+}
+
+/** O projeto já tem rascunho da equipe: a tela pergunta antes de substituir. */
+export const teamDraftExists = (error: unknown) => (error as { code?: unknown } | null)?.code === 'memory_team_draft_exists';
+
+/** Nome do lugar na página; projeto fora da lista sai como desconhecido. */
+export function memoryPlaceName(place: MemoryPlaceId, projects: Pick<MemoryProject, 'id' | 'label'>[] = []) {
+  if (place === 'pessoal') return m.memory_page_place_personal();
+  if (place === 'conhecimento') return m.memory_page_place_knowledge();
+  const id = place.slice('projeto:'.length);
+  return projects.find((project) => project.id === id)?.label || m.memory_page_place_unknown();
+}
+
+const localDay = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
+
+/** "hoje", "ontem", "há N dias" na semana; antes disso, a data. `at` em segundos Unix. */
+export function memoryDayText(at: number, now = new Date()) {
+  const when = new Date(at * 1000);
+  const days = Math.round((localDay(now) - localDay(when)) / 86_400_000);
+  if (days <= 0) return m.memory_page_today();
+  if (days === 1) return m.memory_page_yesterday();
+  if (days < 7) return m.memory_page_days_ago({ n: days });
+  return when.toLocaleDateString(intlLocale());
+}
+
+/** "Lida N vezes · a última hoje, pelo Claude"; sem leitura, "Nenhum agente leu ainda". */
+export function memoryUsesText(uses: Pick<MemoryNoteUses, 'reads' | 'last_at' | 'last_provider'>, now = new Date()) {
+  if (!uses.reads) return m.memory_page_reads_none();
+  const reads = uses.reads === 1 ? m.memory_page_reads_one() : m.memory_page_reads_many({ n: uses.reads });
+  if (!uses.last_at) return reads;
+  const when = memoryDayText(uses.last_at, now);
+  return uses.last_provider
+    ? m.memory_page_reads_last_by({ reads, when, agent: agentName(uses.last_provider) })
+    : m.memory_page_reads_last({ reads, when });
+}
+
+/** Nome do agente pelo provider; providerName põe "Claude" em provider desconhecido, e aqui o nome cru é mais honesto. */
+export function agentName(provider: string) {
+  const name = providerName(provider as AggSession['provider']);
+  return name === providerName('claude') && provider !== 'claude' ? provider : name;
+}
+
+/** Pasta da casa do usuário como `~` (`~/pessoal/hangar`); Linux, macOS e Windows. */
+export function tildePath(path: string): string {
+  return path.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[\\/])/, '~');
+}
+
+/**
+ * "De onde veio" a nota: o resumo de uma conversa grava `{provider, conversation}` em JSON, a importação grava
+ * "Importação <lote>"; o resto é texto livre e aparece como está.
+ */
+export function memoryEvidenceText(evidence: string | null | undefined): string {
+  const raw = evidence?.trim();
+  if (!raw) return m.mobile_memory_from_owner();
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { provider?: unknown; conversation?: unknown };
+      if (typeof parsed.provider === 'string' && typeof parsed.conversation === 'string') {
+        return m.mobile_memory_from_conversation({ agent: agentName(parsed.provider), conversation: parsed.conversation });
+      }
+    } catch { /* texto livre que começa com chave */ }
+  }
+  const batch = /^Importação (.+)$/.exec(raw);
+  return batch ? m.mobile_memory_from_import({ batch: batch[1] }) : raw;
+}
+
+/** Uma linha da atividade: `lead` em negrito, `sep` e o resto. A rodada do sonho traz o que mudou quando o servidor manda. */
+export function memoryActivityLine(item: MemoryActivityItem): { lead: string; sep: string; rest: string } {
+  return { ...activityParts(item), sep: item.kind === 'dream' ? ' · ' : ' ' };
+}
+
+function activityParts(item: MemoryActivityItem): { lead: string; rest: string } {
+  const quoted = item.title ? m.mobile_memory_act_quoted({ text: item.title }) : '';
+  const agent = item.provider ? agentName(item.provider) : m.mobile_memory_act_agent();
+  switch (item.kind) {
+    case 'dream': {
+      const notes = item.notes ? dreamNotesText(item.notes) : '';
+      const place = item.project_label ?? '';
+      return { lead: m.mobile_memory_act_dream(), rest: place && notes ? `${place}: ${notes}` : place || notes };
+    }
+    case 'agent_search': {
+      const hits = item.hits === undefined ? '' : item.hits > 0 ? m.mobile_memory_act_found({ n: item.hits }) : m.mobile_memory_act_found_none();
+      return { lead: m.mobile_memory_act_searched({ agent }), rest: [quoted, hits].filter(Boolean).join(' · ') };
+    }
+    case 'agent_recall': return { lead: m.mobile_memory_act_recalled({ agent }), rest: quoted };
+    case 'agent_read': return { lead: m.mobile_memory_act_read({ agent }), rest: quoted };
+    case 'agent_save': return { lead: m.mobile_memory_act_saved({ agent }), rest: quoted };
+    case 'agent_forget': return { lead: m.mobile_memory_act_forgot({ agent }), rest: quoted };
+    case 'owner_taught': return { lead: m.mobile_memory_act_owner_taught(), rest: quoted };
+    case 'owner_imported': return { lead: m.mobile_memory_act_owner_imported(), rest: quoted };
+    case 'owner_forgot': return { lead: m.mobile_memory_act_owner_forgot(), rest: quoted };
+  }
 }

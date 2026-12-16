@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { _resetApiEnvForTests, configureApi } from './apiEnv';
+import * as m from './paraglide/messages';
 import { projectMemory } from './privateMemory';
 import {
-  mayKeepRevision, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
+  draftReady, mayKeepRevision, memoryTeamOwner, publishedBinding, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft, teamFailure,
   type TeamDecision, type TeamRegistry, type TeamStatus,
 } from './memoryTeam';
 
@@ -98,4 +99,55 @@ it('na renovação, restringe o texto em edição ao mesmo projeto, pessoa e rev
   const otherPage = {...registry,decisions:[],preview:{draft,token:'prévia'}};
   expect(mayKeepRevision(draft,registry,otherPage,false)).toBe(false);
   expect(mayKeepRevision(draft,registry,otherPage,true)).toBe(true);
+});
+
+it('o dono fala com a equipe pelo id do projeto, e sem ele pede as visões de todos', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  const body = () => JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+  const binding = { name: 'Time', org: 'acme', project: 'cartao', hosted: false, card: 'c' };
+  const status = { online: true, organizations: [], members: [], membership_tags: {}, binding, draft: null, registry: null };
+  try {
+    fetch.mockResolvedValueOnce(Response.json(status));
+    await memoryTeamOwner(server).run('local', { op: 'search', query: 'x' }, binding);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://memory.test/api/memory/team');
+    // O projeto de fora é o id local; o de dentro do comando continua sendo o do cartão.
+    expect(body()).toEqual({ project: 'local', command: { op: 'search', query: 'x', project: 'cartao' } });
+    fetch.mockResolvedValueOnce(Response.json({ drafts: [], unreadable: [] }));
+    await memoryTeamOwner(server).drafts();
+    expect(body()).toEqual({ command: 'drafts' });
+    fetch.mockResolvedValueOnce(Response.json({ items: [] }));
+    await memoryTeamOwner(server).published('', { local: 7 });
+    expect(body()).toEqual({ command: { op: 'published', query: '', before: { local: 7 } } });
+    // Registro de outro vínculo na resposta: a tela recarrega em vez de mostrar decisão errada.
+    fetch.mockResolvedValueOnce(Response.json({ ...status, registry: { project: 'outro', org: 'acme', name: 'Time' } }));
+    await expect(memoryTeamOwner(server).run('local', { op: 'status' }, binding)).rejects.toMatchObject({ code: 'memory_scope_changed' });
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('publicar exige título, decisão e justificativa', () => {
+  expect(draftReady({ title: 'T', body: 'B', rationale: ' ' })).toBe(false);
+  expect(draftReady({ title: 'T', body: 'B', rationale: 'R' })).toBe(true);
+});
+
+it('erro da equipe pelo código do servidor', () => {
+  expect(teamFailure({ code: 'memory_invalid' })).toBe(m.memory_team_invalid());
+  expect(teamFailure({ status: 409 })).toBe(m.memory_team_conflict());
+  expect(teamFailure({ status: 403 })).toBe(m.memory_team_denied());
+  expect(teamFailure(new Error('x'))).toBe(m.memory_team_failure());
+});
+
+it('retirar uma decisão publicada leva o cartão da consulta, só se ainda for a equipe da lista', () => {
+  const item = {org:binding.org, name:binding.name};
+  expect(publishedBinding(item, sample)).toBe(binding);
+  expect(teamCommand({op:'withdraw',id:'a',expected_revision:3}, publishedBinding(item, sample)))
+    .toEqual({op:'withdraw',id:'a',expected_revision:3,project:'equipe-a'});
+  expect(publishedBinding({...item, name:'Outra'}, sample)).toBeNull();
+  expect(publishedBinding({...item, org:'outra'}, sample)).toBeNull();
+  expect(publishedBinding(item, {binding:null})).toBeNull();
 });

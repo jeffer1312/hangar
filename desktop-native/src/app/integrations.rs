@@ -7,7 +7,8 @@ mod page;
 
 use super::*;
 use super::settings::{PageHeader, SettingsPage, centered_column_width, reveal_here, section_head, segments_where, settings_alert_banner,
-    settings_box, settings_hero, settings_hero_live, settings_hero_mark, settings_hero_meta};
+    settings_box};
+use super::settings::page_kit::{head_mark, head_meta, live_status, page_head};
 use super::vault::{alert, alert_banner, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};

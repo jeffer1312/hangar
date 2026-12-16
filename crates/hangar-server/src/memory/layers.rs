@@ -244,14 +244,14 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
     let Ok(request) = serde_json::from_slice::<LayerRequest>(&raw) else {
         return super::failure(Error::Invalid);
     };
-    let hangar_dir = st.hangar_dir.clone();
+    let state = st.clone();
     let home = st.accounts.env.home.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        let cfg = settings::read(&hangar_dir)?;
+        let cfg = settings::read(&state.hangar_dir)?;
         if !cfg.enabled {
             return Err(Error::Disabled);
         }
-        settings::with_enabled(&hangar_dir, cfg.generation, |root| layer_action(root, &home, request))
+        settings::with_enabled(&state.hangar_dir, cfg.generation, |root| layer_action(&state, root, &home, request))
     })
     .await;
     match outcome {
@@ -267,7 +267,7 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
     }
 }
 
-fn layer_action(root: &Path, home: &Path, request: LayerRequest) -> Result<Value, Error> {
+fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) -> Result<Value, Error> {
     let target = |name: &str| match Layer::parse(name) {
         Some(Layer::Project) | None => Err(Error::Invalid),
         Some(layer) => Ok(layer),
@@ -285,7 +285,9 @@ fn layer_action(root: &Path, home: &Path, request: LayerRequest) -> Result<Value
             json!({"batch":batch,"imported":imported})
         }
         LayerRequest::Undo { layer, batch } => {
-            portable::undo_layer(root, target(&layer)?, &batch)?;
+            let which = target(&layer)?;
+            let undone = portable::undo_layer(root, which, &batch)?;
+            super::usage::forget(st, &which.id().unwrap_or_default(), &undone);
             json!({"undone":true})
         }
     })

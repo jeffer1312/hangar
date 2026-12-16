@@ -122,16 +122,18 @@ pub const ONBOARDING_ITEM: Spec = Spec::new(500, EASE_OUT_EXPO);
 /// O círculo do "Tudo pronto" desenhando-se, e o check depois dele.
 pub const ONBOARDING_CIRCLE: Spec = Spec::new(700, EASE_OUT);
 pub const ONBOARDING_CHECK: Spec = Spec::new(450, EASE_OUT).after(600);
-/// Configurações › Assistente: cada bloco da página entrando, 8 px subindo, um depois do outro.
-pub const ASSISTANT_PAGE_REVEAL: Spec = Spec::new(400, EASE_OUT_WEB);
+/// Páginas de Configurações do desenho do dono (Assistente, Memória): cada bloco entrando, 8 px subindo, um depois do
+/// outro, a cada `*_PAGE_STEP` ms.
+pub const PAGE_REVEAL: Spec = Spec::new(400, EASE_OUT_WEB);
 pub const ASSISTANT_PAGE_STEP: u64 = 60;
+pub const MEMORY_PAGE_STEP: u64 = 40;
 /// Os números da semana contando até o valor (`1 - (1 - p)³`).
-pub const ASSISTANT_COUNT: Spec = Spec::new(700, [0.33, 1., 0.68, 1.]);
+pub const PAGE_COUNT: Spec = Spec::new(700, [0.33, 1., 0.68, 1.]);
 /// As barrinhas dos números crescendo, cada uma um pouco depois da anterior.
-pub const ASSISTANT_SPARK: Spec = Spec::new(500, EASE_OUT_WEB);
-pub const ASSISTANT_SPARK_STEP: u64 = 40;
+pub const PAGE_SPARK: Spec = Spec::new(500, EASE_OUT_WEB);
+pub const PAGE_SPARK_STEP: u64 = 40;
 /// Interruptor e indicador de gravação trocando de estado.
-pub const ASSISTANT_TOGGLE: Spec = Spec::new(220, EASE_OUT_WEB);
+pub const PAGE_TOGGLE: Spec = Spec::new(220, EASE_OUT_WEB);
 /// Etiqueta de horário ou de máquina entrando e saindo.
 pub const ASSISTANT_CHIP: Spec = Spec::new(180, EASE_OUT_WEB);
 /// Nota apagada recolhendo e a confirmação de mover abrindo.
@@ -139,13 +141,28 @@ pub const ASSISTANT_COLLAPSE: Spec = Spec::new(250, [0.77, 0., 0.175, 1.]);
 /// Rodada nova descendo na atividade.
 pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
 /// O aviso no pé da janela subindo.
-pub const ASSISTANT_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
+pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".
-pub const ASSISTANT_HOLD: Duration = Duration::from_millis(1200);
+pub const PAGE_HOLD: Duration = Duration::from_millis(1200);
 /// O anel que sai da marca ligada.
-pub const ASSISTANT_RING_PING: Duration = Duration::from_millis(2800);
+pub const PAGE_RING_PING: Duration = Duration::from_millis(2800);
 /// A faixa de apps: uma volta inteira.
 pub const ASSISTANT_MARQUEE: Duration = Duration::from_secs(40);
+/// Configurações › Memória: os pontos da marca respiram (cada um `MEMORY_NODE_LAG` depois do anterior) e os traços
+/// correm; sonhando, os dois andam mais rápido.
+pub const MEMORY_NODE_BREATHE: Duration = Duration::from_millis(3200);
+pub const MEMORY_NODE_BREATHE_RUNNING: Duration = Duration::from_millis(1100);
+pub const MEMORY_NODE_LAG: Duration = Duration::from_millis(400);
+pub const MEMORY_LINK_FLOW: Duration = Duration::from_millis(2400);
+pub const MEMORY_LINK_FLOW_RUNNING: Duration = Duration::from_millis(800);
+/// O ponto que corre pela faixa "Como funciona": uma passada inteira e a curva de cada trecho dela.
+pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
+/// A faixa "Como funciona" voltando e saindo.
+pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
+pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O link de um passo rolando até o cartão do ajuste, e o contorno do cartão apagando depois.
+pub const MEMORY_JUMP_SCROLL: Spec = Spec::new(450, EASE_OUT_WEB);
+pub const MEMORY_JUMP_FLASH: Spec = Spec::new(1400, EASE_OUT).after(350);
 
 impl Spec {
     const fn new(ms: u64, curve: [f32; 4]) -> Self { Self { ms, delay: 0, curve } }

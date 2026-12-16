@@ -23,9 +23,9 @@ pub(super) const EXCHANGE: &str = "/api/team-memory/exchange";
 pub(super) const PROOF: &str = "/api/team-memory/proof";
 pub(super) const LIMIT: usize = 512 * 1024;
 pub(super) const PROOF_LIMIT: usize = 2048;
-const LIFETIME: Duration = Duration::from_secs(30);
+pub(super) const LIFETIME: Duration = Duration::from_secs(30);
 const PROOF_WAIT: Duration = Duration::from_secs(8);
-const DIRECTORY_WAIT: Duration = Duration::from_secs(5);
+pub(super) const DIRECTORY_WAIT: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 64;
 
 #[derive(Default)]

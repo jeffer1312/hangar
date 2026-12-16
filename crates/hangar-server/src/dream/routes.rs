@@ -29,6 +29,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/api/dream/events", "GET"),
     ("/api/dream/run", "POST"),
     ("/api/dream/stop", "POST"),
+    ("/api/dream/runs", "GET"),
     ("/api/dream/runs/{id}", "GET"),
     ("/api/dream/runs/{id}/calls", "GET"),
     ("/api/dream/runs/{id}/calls/{n}", "GET"),
@@ -90,6 +91,7 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
         ("GET", "/api/dream/events") => events(),
         ("POST", "/api/dream/run") => start(&st, req).await,
         ("POST", "/api/dream/stop") => stop(),
+        ("GET", "/api/dream/runs") => runs(&st, &query).await,
         ("PUT", "/api/dream/project") => put_project(&st, &query, req).await,
         ("POST", "/api/dream/suggestions/dismiss") => dismiss(&st, req).await,
         ("GET", "/api/dream/inventory") => serve_inventory(&st, &query).await,
@@ -291,13 +293,15 @@ async fn status(st: &Arc<AppState>) -> Response {
         Err(e) => return failure(&e),
     };
     let me = this_machine(st);
+    // O teto acompanha o gasto do mês para quem mostra os dois.
+    let cap = load_config(st).ok().and_then(|c| c.month_cap_usd);
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if memory.enabled {
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
             private::status(&dir, memory.generation, &state, &me).map(|projects| (state,projects))
         }).await {
-            Ok(Ok((state,projects))) => status_response(state,projects,false),
+            Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
             _ => failure("dream_io"),
         };
     }
@@ -348,14 +352,14 @@ async fn status(st: &Arc<AppState>) -> Response {
             })
         })
         .collect();
-    status_response(state,projects,true)
+    status_response(state,projects,true,cap)
 }
 
-fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool) -> Response {
+fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
     if !legacy { state.suggestions.clear(); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
-    let mut response = json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
+    let mut response = json!({"projects": projects, "month": state.month, "month_cap_usd": cap, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
         "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)});
     if !legacy { response["private_memory"] = json!(true); }
     ok(response)
@@ -542,6 +546,22 @@ async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
     }
 }
 
+/// As rodadas guardadas desde `since` (segundos Unix; sem ele, todas as que ainda não venceram),
+/// com o gasto do mês e o teto: a página da memória de outra máquina lê tudo numa chamada.
+async fn runs(st: &Arc<AppState>, query: &HashMap<String, String>) -> Response {
+    let since = match query.get("since").filter(|s| !s.is_empty()) {
+        None => 0,
+        Some(s) => match s.parse::<i64>() {
+            Ok(since) => since,
+            Err(_) => return error(422, "erro_corpo_invalido", "since inválido"),
+        },
+    };
+    match peers::local_runs(st, since).await {
+        Ok((runs, month, cap)) => ok(json!({"runs": runs, "month": month, "month_cap_usd": cap})),
+        Err(e) => failure(&e),
+    }
+}
+
 fn run_detail(st: &AppState, run_id: &str) -> Response {
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     let mut records = match round::load_records(&Paths::of(st), run_id) {
@@ -582,7 +602,14 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
     let mut results = Vec::new();
     for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
         if memory.enabled {
-            let result = load_state(st).and_then(|state| private::undo(&st.hangar_dir,memory.generation,record,&state));
+            // As notas que o Desfazer apagou levam o uso junto.
+            let result = load_state(st)
+                .and_then(|state| private::undo(&st.hangar_dir, memory.generation, record, &state))
+                .map(|removed| {
+                    for (place, ids) in removed {
+                        crate::memory::forget_usage(st, &place, &ids);
+                    }
+                });
             results.push(json!({"project":record.project, "machine":me, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
             continue;
         }

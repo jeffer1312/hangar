@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use super::settings::{Page, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
@@ -769,6 +769,18 @@ impl Render for ApiKeyDeleteDialog {
     }
 }
 
+/// A chave ligada a um recurso como o seletor a mostra.
+pub(super) struct ApiKeyView {
+    /// "nome (••••abcd)"; nenhuma ligada, `None`.
+    pub(super) label: Option<String>,
+    /// "nome ••••abcd", para a linha que já diz o provedor no título.
+    pub(super) short: Option<String>,
+    pub(super) loading: bool,
+    pub(super) load_failed: bool,
+    pub(super) busy: bool,
+    pub(super) error: Option<String>,
+}
+
 impl Hangar {
     /// Bloqueia edição manual do segredo legado enquanto houver vínculo ativo ou o estado central ainda for desconhecido.
     /// Só libera edição manual quando o servidor não oferece o cadastro (404) ou quando o snapshot confirma ausência de vínculo.
@@ -1103,28 +1115,83 @@ impl Hangar {
         on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let same_conn = self.api_keys.connection == self.connection;
-        let load_error = same_conn
-            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().err()).cloned())
-            .flatten();
-        let snapshot = same_conn
-            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().ok()))
-            .flatten();
-        let loading = self.api.is_some()
-            && (!same_conn || self.api_keys.loading || self.api_keys.snapshot.is_none());
-        let current = snapshot.and_then(|s| s.bound_entry(feature));
-        let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
-        let multi = feature.allowed().len() > 1;
-        let trigger_text = if loading {
+        let view = self.api_key_view(feature);
+        let trigger_text = if view.loading {
             tr("loading")
-        } else if load_error.is_some() {
+        } else if view.load_failed {
             tr_shared("api_keys_error_load", &[])
         } else {
-            current
-                .map(|e| e.option_label(multi))
-                .unwrap_or_else(|| none_label.clone())
+            view.label.clone().unwrap_or_else(|| none_label.clone())
         };
-        let current_id = current.map(|e| e.id.clone());
+        let trigger = Button::new(SharedString::from(id))
+            .outline()
+            .small()
+            .disabled(view.busy || view.loading || self.api.is_none())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .max_w(px(380.))
+                    .child(chrome::small_icon(IconName::Key, 13., theme::muted()))
+                    .child(div().flex_1().min_w_0().truncate().child(trigger_text))
+                    .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.api_key_menu(feature, none_label, on_done, cx));
+
+        if let Some(err) = view.error {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(trigger)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::danger())
+                        .whitespace_normal()
+                        .child(err),
+                )
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        }
+    }
+
+    /// A lista de chaves lida desta conexão; a de outra conexão não vale aqui.
+    fn api_keys_here(&self) -> Option<&Result<Snapshot, String>> {
+        (self.api_keys.connection == self.connection).then_some(self.api_keys.snapshot.as_ref()).flatten()
+    }
+
+    /// O que o seletor sabe da chave do recurso, para quem desenha o próprio gatilho.
+    pub(super) fn api_key_view(&self, feature: Feature) -> ApiKeyView {
+        let here = self.api_keys_here();
+        let load_error = here.and_then(|r| r.as_ref().err()).cloned();
+        let snapshot = here.and_then(|r| r.as_ref().ok());
+        let loading = self.api.is_some() && (self.api_keys.loading || here.is_none());
+        let multi = feature.allowed().len() > 1;
+        let bound = snapshot.and_then(|s| s.bound_entry(feature));
+        let label = bound.map(|e| e.option_label(multi));
+        let short = bound.map(|e| format!("{} ••••{}", e.name, e.tail));
+        let load_failed = load_error.is_some();
+        let error = if self.api_keys.error_feature == Some(feature) { self.api_keys.error.clone() } else { load_error };
+        ApiKeyView { label, short, loading, load_failed, busy: self.api_keys.busy, error }
+    }
+
+    /// O menu do seletor: nenhuma, as chaves compatíveis, adicionar e gerenciar.
+    pub(super) fn api_key_menu(
+        &self,
+        feature: Feature,
+        none_label: String,
+        on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let here = self.api_keys_here();
+        let snapshot = here.and_then(|r| r.as_ref().ok());
+        let has_load_error = here.is_some_and(|r| r.is_err());
+        let current_id = snapshot.and_then(|s| s.bound_entry(feature)).map(|e| e.id.clone());
+        let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
+        let multi = feature.allowed().len() > 1;
         let add_label = if feature.allowed().len() == 1 {
             tr_shared(
                 "api_keys_add_provider_inline",
@@ -1136,30 +1203,8 @@ impl Hangar {
         let manage_label = tr_shared("api_keys_select_manage", &[]);
         let empty_hint = tr_shared("api_keys_empty_hint", &[]);
         let retry_label = tr("retry");
-        let has_load_error = load_error.is_some();
         let weak = cx.entity().downgrade();
-        let busy = self.api_keys.busy;
-        let feature_error = if self.api_keys.error_feature == Some(feature) {
-            self.api_keys.error.clone()
-        } else {
-            load_error
-        };
-
-        let trigger = Button::new(SharedString::from(id))
-            .outline()
-            .small()
-            .disabled(busy || loading || self.api.is_none())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .max_w(px(380.))
-                    .child(chrome::small_icon(IconName::Key, 13., theme::muted()))
-                    .child(div().flex_1().min_w_0().truncate().child(trigger_text))
-                    .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        move |menu, _, _| {
                 let mut menu = sidebar::menu_style(menu).min_w(px(280.));
                 if has_load_error {
                     let weak_retry = weak.clone();
@@ -1240,24 +1285,6 @@ impl Hangar {
                     },
                 ));
                 menu
-            });
-
-        if let Some(err) = feature_error {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(trigger)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::danger())
-                        .whitespace_normal()
-                        .child(err),
-                )
-                .into_any_element()
-        } else {
-            trigger.into_any_element()
         }
     }
 

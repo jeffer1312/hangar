@@ -342,3 +342,46 @@ fn an_unreadable_dream_config_never_falls_back_to_the_central_key() {
     std::fs::write(&config, "{ilegível").unwrap();
     assert_eq!(super::routes::anthropic_api_key(&st), None);
 }
+
+#[tokio::test]
+async fn runs_since_sum_the_written_notes_once_and_tolerate_a_record_without_places() {
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let runs = super::Paths::of(&st).runs();
+    let write = |run_id: &str, name: &str, record: Value| {
+        let dir = runs.join(run_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), record.to_string()).unwrap();
+    };
+    let place = |machine: &str, written: bool| {
+        json!({"machine": machine, "root": "/r", "dir": null, "before": {"a.md": "1", "b.md": "1"},
+            "after": {"a.md": "2", "c.md": "1"}, "written": written, "error": null})
+    };
+    // A mesma memória gravada em duas máquinas conta uma vez; a que não gravou não conta.
+    write("20261201-030000-0001", "a.json", json!({"run_id": "20261201-030000-0001", "project": "git:a",
+        "at": "2026-12-01T03:00:00Z", "cost_usd": 0.5, "places": [place("vps", true), place("note", true), place("pc", false)]}));
+    write("20261202-030000-0002", "b.json", json!({"run_id": "20261202-030000-0002", "project": "git:b",
+        "at": "2026-12-02T03:00:00Z", "cost_usd": 0.25}));
+    // Do acervo privado: com a memória antiga em uso, fica de fora.
+    write("20261202-030000-0002", "c.json", json!({"run_id": "20261202-030000-0002", "project": format!("memory:{}", "a".repeat(64)),
+        "at": "2026-12-02T04:00:00Z", "cost_usd": 1.0, "places": []}));
+    write("20261202-030000-0002", "quebrado.json", json!("{"));
+
+    let (status, body) = call(&st, "GET", "/api/dream/runs", Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"runs": [
+            {"run_id": "20261202-030000-0002", "at": 1_796_180_400, "projects": 1, "cost_usd": 0.25, "notes": {"new": 0, "changed": 0, "removed": 0}},
+            {"run_id": "20261201-030000-0001", "at": 1_796_094_000, "projects": 1, "cost_usd": 0.5, "notes": {"new": 1, "changed": 1, "removed": 1}},
+        ],
+        "month": {"month": "", "key_usd": 0.0, "account_usd": 0.0}, "month_cap_usd": null})
+    );
+
+    let (_, recent) = call(&st, "GET", "/api/dream/runs?since=1796150000", Value::Null).await;
+    assert_eq!(recent["runs"].as_array().unwrap().len(), 1, "{recent}");
+    assert_eq!(recent["runs"][0]["run_id"], "20261202-030000-0002");
+    let (status, _) = call(&st, "GET", "/api/dream/runs?since=ontem", Value::Null).await;
+    assert_eq!(status, 422);
+}

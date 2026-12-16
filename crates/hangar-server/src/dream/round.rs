@@ -59,6 +59,7 @@ pub struct RunRecord {
     pub project: String,
     pub at: DateTime<Utc>,
     pub cost_usd: f64,
+    #[serde(default)]
     pub places: Vec<PlaceChange>,
     /// Até onde cada sessão lida tinha sido lida antes (`None` = nunca): o Desfazer devolve, senão o
     /// próximo sonho não relê o que foi desfeito.
@@ -673,6 +674,93 @@ pub(crate) fn load_records(paths: &Paths, run_id: &str) -> Result<Vec<RunRecord>
         out.push(serde_json::from_slice(&bytes).map_err(|e| format!("dream_io: {e}"))?);
     }
     Ok(out)
+}
+
+/// Notas mexidas numa rodada, somadas nos projetos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunNotes {
+    pub new: usize,
+    pub changed: usize,
+    pub removed: usize,
+}
+
+impl RunNotes {
+    pub fn total(&self) -> usize {
+        self.new + self.changed + self.removed
+    }
+
+    fn add(&mut self, counts: NoteCounts) {
+        self.new += counts.new;
+        self.changed += counts.changed;
+        self.removed += counts.removed;
+    }
+}
+
+/// Uma rodada para a página da memória. `at` em segundos Unix: o último projeto gravado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub run_id: String,
+    pub at: i64,
+    pub projects: usize,
+    pub cost_usd: f64,
+    pub notes: RunNotes,
+}
+
+/// As rodadas guardadas desde `since` (segundos Unix), a mais nova primeiro. Como no detalhe, só
+/// entram registros do acervo em uso; registro ilegível fica de fora e o detalhe mostra o erro.
+pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> Result<Vec<RunSummary>, String> {
+    let entries = match std::fs::read_dir(paths.runs()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("dream_io: {e}")),
+    };
+    let cutoff = u64::try_from(since).ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Some(run_id) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !run::valid_input_name(&run_id) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // A pasta muda a cada registro gravado nela: mais velha que o corte, nenhum registro entra.
+        if cutoff.is_some_and(|cut| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut)) {
+            continue;
+        }
+        let records: Vec<RunRecord> =
+            readable_records(&entry.path()).into_iter().filter(|r| private::project_id(&r.project).is_some() == private_memory).collect();
+        let Some(at) = records.iter().map(|r| r.at.timestamp()).max() else { continue };
+        if at < since {
+            continue;
+        }
+        let mut notes = RunNotes::default();
+        for record in &records {
+            add_record_notes(&mut notes, record);
+        }
+        let cost_usd = records.iter().map(|r| r.cost_usd).sum();
+        out.push(RunSummary { run_id, at, projects: records.len(), cost_usd, notes });
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.run_id.cmp(&a.run_id)));
+    Ok(out)
+}
+
+fn readable_records(dir: &Path) -> Vec<RunRecord> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+        .collect()
+}
+
+/// Só a pasta gravada conta; a mesma memória copiada em várias máquinas conta uma vez.
+fn add_record_notes(total: &mut RunNotes, record: &RunRecord) {
+    let mut seen: Vec<(&BTreeMap<String, String>, &BTreeMap<String, String>)> = Vec::new();
+    for place in record.places.iter().filter(|p| p.written) {
+        if seen.contains(&(&place.before, &place.after)) {
+            continue;
+        }
+        seen.push((&place.before, &place.after));
+        total.add(NoteCounts::between(&place.before, &place.after));
+    }
 }
 
 /// A memória de antes fica 30 dias, para o Desfazer. Devolve quantas pastas velhas não saíram.

@@ -11,7 +11,7 @@ import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines
 
 type Props = {
   seed: MemoryNote | null;
-  api: ReturnType<typeof projectMemory>;
+  api: Pick<ReturnType<typeof projectMemory>, 'team'>;
   busy: boolean;
   request: (action: () => Promise<void>) => Promise<void>;
   onBack: () => void;

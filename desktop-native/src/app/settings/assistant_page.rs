@@ -4,8 +4,9 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner, settings_hero, settings_hero_live, settings_hero_mark, settings_hero_meta};
-use gpui_kit::base::{Button as Press, Switch as SwitchBase};
+use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
+use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
+    s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
     PENDING_AFTER_HOURS, RoundStatus, RoundTrigger};
@@ -13,10 +14,6 @@ use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
-/// O indicador "Salvo" volta a "Salvo automaticamente" depois disto.
-const SAVED_FOR: Duration = Duration::from_millis(1600);
-/// Quanto o aviso do pé fica à vista.
-const TOAST_FOR: Duration = Duration::from_millis(1400);
 /// A gravação do texto espera a pessoa parar de digitar.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
 /// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
@@ -49,24 +46,9 @@ const ICON_CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const ICON_STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>"#;
 const ICON_ACTIVITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>"#;
 const ICON_EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"#;
-const ICON_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2L9.5 3.5"/></svg>"#;
 
 #[derive(Clone)]
 enum Logo { Color(IntegrationLogo), Mono(&'static str), Glyph(&'static str), Letter(String) }
-
-/// O estado do indicador de gravação do texto.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Save { #[default] Idle, Saving, Saved(Instant), Failed }
-
-impl Save {
-    fn code(self) -> u64 {
-        match self { Save::Idle => 0, Save::Saving => 1, Save::Saved(at) if at.elapsed() < SAVED_FOR => 2, Save::Saved(_) => 0, Save::Failed => 3 }
-    }
-}
-
-/// Segurar para apagar uma nota: qual, em que máquina, desde quando, a espera que apaga ao fim e a escuta do foco (a tecla
-/// solta com o foco noutro lugar não chega ao botão).
-struct Hold { note: String, machine: String, since: Instant, _timer: Task<()>, _blur: Subscription }
 
 /// O que a resposta de uma gravação faz além de atualizar a configuração.
 enum After { Toast(String), Instructions(u64) }
@@ -115,14 +97,13 @@ pub(super) struct PageUi {
     moving: Option<String>,
     base_open: bool,
     notes_closed: bool,
-    hold: Option<Hold>,
-    /// A faixa vermelha voltando quando a pessoa solta antes do fim: nota, quando soltou e quanto tinha enchido.
-    released: Option<(String, Instant, f32)>,
+    /// Segurar para apagar uma nota, com a máquina dela.
+    hold: HoldState<String>,
     /// Notas com o DELETE em voo: a linha recolhe já.
     gone: HashMap<String, Instant>,
     /// Os avisos de erro em vigor, um por lugar da página.
     errors: Vec<(Field, String)>,
-    toast: Option<(String, Instant)>,
+    toast: Toast,
     was_running: bool,
     /// As gravações de cada máquina na ordem em que a pessoa mexeu; a primeira está em voo. Uma por vez: duas soltas
     /// podiam chegar trocadas e a mais velha desfazer a nova no servidor.
@@ -215,25 +196,6 @@ fn off_outcome(failed: &[String], unchecked: &[String]) -> Result<(), String> {
     if !failed.is_empty() { parts.push(tr("assistant_page_off_failed").replace("{maquinas}", &failed.join(", "))); }
     if !unchecked.is_empty() { parts.push(tr("assistant_err_unreachable").replace("{maquinas}", &and_list(unchecked))); }
     if parts.is_empty() { Ok(()) } else { Err(parts.join(". ")) }
-}
-
-fn s2() -> Hsla { theme::hover() }
-fn s3() -> Hsla { theme::border() }
-
-fn svg_icon(data: &'static [u8], size: f32, color: Hsla) -> Icon { Icon::default().data(data).size(px(size)).text_color(color) }
-
-/// Progresso (0 a 1, com curva) desde a última troca de `value` no elemento `key`; sem troca desde o primeiro desenho, 1.
-fn since_change(key: impl Into<ElementId>, value: u64, spec: motion::Spec, window: &mut Window, cx: &App) -> f32 {
-    if cx.reduce_motion() { return 1.; }
-    let at = window.with_global_id(key.into(), |id, window| window.with_element_state(id, |state: Option<(u64, Option<Instant>)>, _| {
-        let (before, at) = state.unwrap_or((value, None));
-        let at = if before == value { at } else { Some(Instant::now()) };
-        (at, (value, at))
-    }));
-    match at {
-        Some(at) if at.elapsed() < spec.total() => { motion::request_frame(window, cx); spec.ease(spec.raw(at)) }
-        _ => 1.,
-    }
 }
 
 /// Junta a mudança à configuração lida, como o servidor faz: campo ausente fica como está.
@@ -364,63 +326,6 @@ fn app_reads(logo: IntegrationLogo) -> String {
     })
 }
 
-/// Um botão do desenho: o comum, o quieto (sem fundo) ou o principal.
-#[derive(Clone, Copy, PartialEq)]
-enum Look { Plain, Ghost, Primary }
-
-fn press(id: impl Into<ElementId>, look: Look) -> Press {
-    let (bg, fg, line, hover) = match look {
-        Look::Plain => (s2(), theme::text(), theme::border_strong(), s3()),
-        Look::Ghost => (transparent_black(), theme::muted(), transparent_black(), s2()),
-        Look::Primary => (theme::accent(), theme::on_accent(), theme::accent(), theme::accent_text()),
-    };
-    Press::new(id).flex().items_center().justify_center().gap(px(6.)).px(px(13.)).py(px(7.)).rounded(px(8.)).border_1().border_color(line)
-        .bg(bg).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(fg).whitespace_nowrap().cursor_pointer()
-        .hover(move |s| if look == Look::Ghost { s.bg(hover).text_color(theme::text()) } else { s.bg(hover) })
-        .active(|s| s.opacity(0.85))
-        .focus_visible(|s| s.border_color(theme::accent_focus()))
-}
-
-/// O interruptor do desenho: 42 × 24, o botão estica enquanto apertado e o ligado acende.
-fn toggle(id: SharedString, on: bool, disabled: bool, label: String, window: &mut Window, cx: &App,
-    change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
-    let t = since_change(SharedString::from(format!("{id}-motion")), on as u64, motion::ASSISTANT_TOGGLE, window, cx);
-    let lit = if on { t } else { 1. - t };
-    let group = SharedString::from(format!("{id}-group"));
-    let accent = theme::accent();
-    let glow = vec![
-        BoxShadow { color: accent.opacity(0.18 * lit), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false },
-        BoxShadow { color: accent.opacity(0.55 * lit), offset: point(px(0.), px(0.)), blur_radius: px(14.), spread_radius: px(-2.), inset: false },
-    ];
-    SwitchBase::new(id).checked(on).disabled(disabled).accessibility_label(label)
-        .on_change(move |next, _, window, cx| change(next, window, cx))
-        .group(group.clone())
-        .relative().w(px(42.)).h(px(24.)).flex_shrink_0().rounded_full().bg(theme::border_strong())
-        .when(lit > 0., |el| el.shadow(glow))
-        .when(disabled, |el| el.opacity(0.5)).when(!disabled, |el| el.cursor_pointer())
-        .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
-        .child(div().absolute().inset_0().rounded_full().bg(accent).opacity(lit))
-        .child(div().id("knob").absolute().top(px(3.)).left(px(3. + 18. * lit)).w(px(18.)).h(px(18.)).rounded_full().bg(theme::on_press())
-            .group_active(group, move |s| if on { s.w(px(23.)).left(px(16.)) } else { s.w(px(23.)) }))
-        .into_any_element()
-}
-
-/// Cartão do desenho: ícone no quadradinho de destaque, título, a linha que explica e o corpo.
-fn card(icon: &'static [u8], title: String, subtitle: Option<String>, right: Option<AnyElement>, body: impl IntoElement) -> Div {
-    div().w_full().flex().flex_col().rounded(px(16.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card())
-        .shadow(theme::card_shadow())
-        .hover(|s| s.border_color(theme::border_strong()))
-        .child(div().flex().items_center().gap(px(14.)).px(px(22.)).pt(px(20.))
-            .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).flex().items_center().justify_center()
-                .bg(theme::accent().opacity(0.12)).border_1().border_color(theme::accent().opacity(0.22))
-                .child(svg_icon(icon, 16., theme::accent_text())))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                .children(subtitle.map(|s| div().mt(px(3.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
-            .children(right))
-        .child(div().px(px(22.)).pt(px(16.)).pb(px(22.)).child(body))
-}
-
 /// A ficha com × da página (horários, Ignorar): `remove` tira o item; `label` é o nome lido pelo leitor de tela no ×.
 fn removable_chip(id: SharedString, content: impl IntoElement, label: String, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     div().flex().items_center().gap(px(4.)).pl(px(10.)).pr(px(6.)).py(px(4.)).rounded_full().bg(s2()).border_1().border_color(theme::border_strong())
@@ -444,33 +349,6 @@ pub(crate) fn tag(text: String, accent: bool) -> Div {
     div().text_size(px(11.)).px(px(7.)).py(px(1.)).rounded_full().bg(s3()).border_1()
         .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
         .text_color(if accent { theme::accent_text() } else { theme::muted() }).child(text)
-}
-
-/// O anel que sai da marca ligada, numa view própria que bate no relógio comum.
-#[derive(IntoElement)]
-struct RingPing;
-
-struct RingView;
-
-impl Render for RingView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let phase = if chrome::motion_allowed(cx) { chrome::pulse_phase(motion::ASSISTANT_RING_PING) } else { 1. };
-        // Escala de 0,92 a 1,12 em 80% do ciclo, apagando; a GPUI não escala div: o quadro cresce em volta do centro.
-        let p = (phase / 0.8).min(1.);
-        let eased = motion::ASSISTANT_PAGE_REVEAL.ease(p);
-        let scale = 0.92 + 0.2 * eased;
-        let side = 72. * scale;
-        let inset = (60. - side) / 2.;
-        div().absolute().left(px(inset)).top(px(inset)).size(px(side)).rounded(px(22. * scale)).border(px(1.5))
-            .border_color(theme::accent().opacity(0.45 * 0.7 * (1. - eased)))
-    }
-}
-
-impl RenderOnce for RingPing {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = chrome::keyed_view("assistant-page-ring".into(), window, cx, |cx| { chrome::pulse(Duration::ZERO, |_: &RingView| true, cx); RingView });
-        view.cached(StyleRefinement::default().absolute().top_0().left_0().size(px(60.)))
-    }
 }
 
 /// A faixa de apps passando, numa view própria; para com o ponteiro em cima.
@@ -531,7 +409,8 @@ impl Hangar {
     /// Abrir a página relê as máquinas: o que outra tela mudou aparece.
     pub(in crate::app) fn assistant_page_opened(&mut self, cx: &mut Context<Self>) {
         let page = &mut self.assistant.page;
-        (page.moving, page.adding_time, page.hold, page.released) = (None, false, None, None);
+        (page.moving, page.adding_time) = (None, false);
+        page.hold.clear();
         page.errors.clear();
         page.gone.clear();
         page.overview_for = None;
@@ -555,11 +434,7 @@ impl Hangar {
     fn assistant_running(&self) -> bool { self.assistant_round_running() || self.assistant.busy.contains("run") }
 
     pub(super) fn page_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.assistant.page.toast = Some((text, Instant::now()));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST_FOR + motion::ASSISTANT_TOAST.total()).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }).detach();
+        self.assistant.page.toast.show(text, cx);
     }
 
     fn load_assistant_overview(&mut self, key: String, cx: &mut Context<Self>) {
@@ -984,36 +859,21 @@ impl Hangar {
 
     fn start_hold(&mut self, note: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         // A tecla segurada se repete: a espera que já corre segue.
-        if self.assistant.page.hold.as_ref().is_some_and(|h| h.note == note) { return; }
+        if self.assistant.page.hold.holding(&note) { return; }
         let Some(machine) = self.page_machine_key() else { return };
-        let id = note.clone();
-        let timer = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::ASSISTANT_HOLD).await;
-            let _ = this.update(cx, |this, cx| this.finish_hold(&id, cx));
-        });
-        // O foco saiu do botão: a tecla solta lá fora não chegaria nele, então desiste já.
-        let blur = cx.on_blur(focus, window, |this, _, cx| this.stop_hold(cx));
-        let page = &mut self.assistant.page;
-        (page.hold, page.released) = (Some(Hold { note, machine, since: Instant::now(), _timer: timer, _blur: blur }), None);
-        cx.notify();
+        self.assistant.page.hold.start(note, machine, focus, window, cx, |this, note, cx| this.finish_hold(note, cx), |this, cx| this.stop_hold(cx));
     }
 
     fn stop_hold(&mut self, cx: &mut Context<Self>) {
-        let page = &mut self.assistant.page;
-        let Some(hold) = page.hold.take() else { return };
-        let level = (hold.since.elapsed().as_secs_f32() / motion::ASSISTANT_HOLD.as_secs_f32()).min(1.);
-        page.released = Some((hold.note, Instant::now(), level));
-        cx.notify();
+        if self.assistant.page.hold.stop() { cx.notify(); }
     }
 
     fn finish_hold(&mut self, note: &str, cx: &mut Context<Self>) {
-        let page = &mut self.assistant.page;
-        if page.hold.as_ref().is_none_or(|h| h.note != note) { return; }
-        let Some(hold) = page.hold.take() else { return };
+        let Some(machine) = self.assistant.page.hold.finish(note) else { return };
         cx.notify();
         // Fora da página, ou com outra máquina nela, a nota segurada já não está à vista: não apaga.
-        if !self.assistant_page_open() || self.page_machine_key().as_deref() != Some(hold.machine.as_str()) { return; }
-        self.delete_assistant_note(hold.machine, note.to_owned(), cx);
+        if !self.assistant_page_open() || self.page_machine_key().as_deref() != Some(machine.as_str()) { return; }
+        self.delete_assistant_note(machine, note.to_owned(), cx);
     }
 
     /// Apaga na máquina `key`, de onde vêm as notas mostradas (apagar não pede o Assistente ligado). A linha só recolhe com
@@ -1089,7 +949,7 @@ impl Hangar {
         let wide = centered_column_width(f32::from(window.viewport_size().width)) >= TWO_COLUMNS;
         let on = self.assistant.owner.is_some();
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("assistant-page-reveal-{n}")),
-            motion::ASSISTANT_PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
+            motion::PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
         let (r0, r1, r2) = (reveal(0, window, cx), reveal(1, window, cx), reveal(2, window, cx));
         let rise = |el: Div, t: f32| el.relative().opacity(t).top(px(8. * (1. - t)));
         let head = self.render_page_head(key, status, on, running, window, cx);
@@ -1124,11 +984,9 @@ impl Hangar {
     fn render_page_head(&mut self, key: &str, status: &Status, on: bool, running: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let machine = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.label.clone()).unwrap_or_default();
         let mode = if running { MarkMode::Running } else if on { MarkMode::Idle } else { MarkMode::Still };
-        let mark = settings_hero_mark()
-            .when(on && !cx.reduce_motion(), |el| el.child(RingPing))
-            .child(div().when(!on, |el| el.opacity(0.35)).child(AssistantMark::new("assistant-page-mark", 34., mode).colors(theme::text(), theme::accent_text())));
+        let mark = head_mark("assistant-page-ring", on, AssistantMark::new("assistant-page-mark", 34., mode).colors(theme::text(), theme::accent_text()), cx);
         let state = if on { tr("assistant_page_on") } else { tr("assistant_page_off") };
-        let live = settings_hero_live(on, state);
+        let live = live_status(on, state);
         let integrations: Vec<String> = status.integrations.iter().filter(|i| i.status == IntegrationState::Connected && i.used).map(|i| i.name.clone()).collect();
         let next = if running {
             let reading = reading_list(&integrations, self.session_count() as u32);
@@ -1137,9 +995,7 @@ impl Hangar {
         } else if on {
             div().child(next_round(status.next_run_at.as_deref(), Local::now()).unwrap_or_else(|| tr("assistant_no_round"))).into_any_element()
         } else { div().child(tr("assistant_page_off_kept")).into_any_element() };
-        let dot = || div().child("·");
-        let meta = settings_hero_meta()
-            .child(live).child(dot()).child(tr("assistant_page_runs_on").replace("{maquina}", &machine)).child(dot()).child(next);
+        let meta = head_meta(vec![live.into_any_element(), div().child(tr("assistant_page_runs_on").replace("{maquina}", &machine)).into_any_element(), next]);
         let busy_master = self.assistant_switching();
         let run_button = press("assistant-page-run", Look::Ghost).disabled(running || !on)
             .when(!on, |el| el.opacity(0.5))
@@ -1159,8 +1015,7 @@ impl Hangar {
                 })
             });
         });
-        settings_hero(mark, tr("assistant_title"), [meta.into_any_element()],
-            [run_button.into_any_element(), open.into_any_element(), master.into_any_element()])
+        page_head(mark, tr("assistant_title"), vec![meta.into_any_element()], vec![run_button.into_any_element(), open.into_any_element(), master])
     }
 
     fn render_page_stats(&self, status: &Status, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1170,7 +1025,7 @@ impl Hangar {
         let sum = |f: fn(&hangar_api::assistant::Day) -> f64| days.iter().map(f).sum::<f64>();
         let series = |f: fn(&hangar_api::assistant::Day) -> f64| days.iter().map(f).collect::<Vec<f64>>();
         let generation = page.overview_gen;
-        let count = motion::enter(SharedString::from(format!("assistant-page-count-{generation}")), motion::ASSISTANT_COUNT, window, cx);
+        let count = count_progress(SharedString::from(format!("assistant-page-count-{generation}")), window, cx);
         let number = |value: f64, cents: bool| if overview.is_none() { "—".to_owned() } else if cents {
             format!("US$ {}", money(value * f64::from(count)))
         } else { ((value * f64::from(count)).round() as u64).to_string() };
@@ -1184,25 +1039,10 @@ impl Hangar {
             (tr("assistant_page_stat_cost"), number(sum(|d| d.cost_usd), true), series(|d| d.cost_usd),
                 tr("assistant_page_stat_cost_sub").replace("{valor}", &money(status.settings.budget_usd))),
         ];
-        let tiles = stats.into_iter().enumerate().map(|(n, (label, value, series, sub))| {
-            let top = series.iter().copied().fold(0., f64::max);
-            let last = series.len().saturating_sub(1);
-            let bars = div().h(px(34.)).flex().items_end().gap(px(3.)).children(series.iter().enumerate().map(|(i, v)| {
-                let t = motion::enter(SharedString::from(format!("assistant-page-spark-{generation}-{n}-{i}")),
-                    motion::ASSISTANT_SPARK.after(i as u64 * motion::ASSISTANT_SPARK_STEP), window, cx);
-                let ratio = if top > 0. { (v / top) as f32 } else { 0. };
-                let color = if i == last { theme::accent_text() } else { theme::accent().opacity(0.55) };
-                div().w(px(5.)).h(px(34. * ratio * (0.15 + 0.85 * t))).rounded(px(2.)).bg(color).opacity(0.4 + 0.6 * t)
-            }));
-            div().flex().flex_col().px(px(18.)).pt(px(18.)).pb(px(16.)).rounded(px(14.)).border_1().border_color(theme::settings_card_border())
-                .bg(theme::settings_card()).shadow(theme::card_shadow())
-                .child(div().text_size(px(12.)).text_color(theme::muted()).child(label))
-                .child(div().flex().items_end().justify_between().gap(px(8.))
-                    .child(div().flex().flex_col().min_w_0()
-                        .child(div().mt(px(2.)).text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
-                        .child(div().text_size(px(12.)).text_color(theme::faint()).truncate().child(sub)))
-                    .child(bars))
-        });
+        let tiles: Vec<Div> = stats.into_iter().enumerate().map(|(n, (label, value, series, sub))| {
+            let bars = spark(&format!("assistant-page-spark-{generation}-{n}"), &series, window, cx);
+            stat_tile(label, value, sub, bars, false)
+        }).collect();
         let error = page.overview.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
         div().flex().flex_col().gap(px(10.))
             .child(div().grid().grid_cols(if wide { 4 } else { 2 }).gap(px(14.)).children(tiles))
@@ -1232,16 +1072,8 @@ impl Hangar {
                 .children(chips)
                 .child(div().ml_auto().text_size(px(12.)).text_color(theme::faint())
                     .child(format!("{} / {MAX_INSTRUCTIONS}", text.chars().count()))));
-        let save = page.save;
-        let swap = since_change("assistant-page-save", save.code(), motion::ASSISTANT_TOGGLE, window, cx);
-        let (slot, label, color) = match save.code() {
-            1 => (Some(chrome::Spinner::new("assistant-page-saving", IconName::LoaderCircle, px(12.), theme::muted()).into_any_element()), tr("assistant_page_saving"), theme::faint()),
-            2 => (Some(svg_icon(ICON_CHECK, 12., theme::success()).into_any_element()), tr("assistant_page_saved"), theme::faint()),
-            3 => (None, tr("assistant_page_not_saved"), theme::danger_text()),
-            _ => (None, tr("assistant_page_autosaved"), theme::faint()),
-        };
-        let saved = div().mt(px(6.)).flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(color)
-            .child(div().size(px(12.)).flex_shrink_0().opacity(swap).children(slot)).child(label);
+        let saved = save_indicator("assistant-page-save", page.save,
+            [tr("assistant_page_autosaved"), tr("assistant_page_saving"), tr("assistant_page_saved"), tr("assistant_page_not_saved")], window, cx);
         let details = |id: &'static str, open: bool, label: String, toggle: fn(&mut PageUi)| {
             div().mt(px(14.)).pt(px(12.)).border_t_1().border_color(theme::border())
                 .child(press(id, Look::Ghost).px_0().py_0().border_0().justify_start().font_weight(FontWeight::NORMAL)
@@ -1266,42 +1098,11 @@ impl Hangar {
             let id = note.id.clone();
             let gone = page.gone.get(&note.id).map(|at| motion::ASSISTANT_COLLAPSE.ease(motion::ASSISTANT_COLLAPSE.raw(*at)));
             if gone.is_some_and(|t| t < 1.) { motion::request_frame(window, cx); }
-            let level = match (&page.hold, &page.released) {
-                (Some(hold), _) if hold.note == note.id => { motion::request_frame(window, cx); (hold.since.elapsed().as_secs_f32() / motion::ASSISTANT_HOLD.as_secs_f32()).min(1.) }
-                (_, Some((held, at, level))) if *held == note.id => {
-                    let t = (at.elapsed().as_secs_f32() / 0.2).min(1.);
-                    if t < 1. { motion::request_frame(window, cx); }
-                    level * (1. - motion::ASSISTANT_TOGGLE.ease(t))
-                }
-                _ => 0.,
-            };
-            let holding = page.hold.as_ref().is_some_and(|h| h.note == note.id);
-            let (start, start_key) = (id.clone(), id.clone());
-            let element = SharedString::from(format!("assistant-page-note-{id}"));
-            let focus = window.use_keyed_state(element.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
-            let (mouse_focus, key_focus) = (focus.clone(), focus.clone());
-            // Enter ou Espaço segurados fazem o que o clique segurado faz; a tecla solta antes do fim desiste.
-            let hold_key = |event: &str| matches!(event, "enter" | "space");
-            let button = div().id(element).track_focus(&focus.tab_index(0).tab_stop(true))
-                .role(Role::Button).aria_label(tr("assistant_page_hold_label").replace("{nota}", &note.text))
-                .relative().overflow_hidden().flex_shrink_0()
-                .px(px(12.)).py(px(6.)).rounded_full().border_1().border_color(theme::border_strong()).text_size(px(12.5)).cursor_pointer()
-                .text_color(if holding { theme::danger_text() } else { theme::muted() })
-                .focus_visible(|s| s.border_color(theme::accent_focus()))
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("assistant_page_hold")).build(window, cx))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.start_hold(start.clone(), &mouse_focus, window, cx)))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.stop_hold(cx)))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| if hold_key(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    this.start_hold(start_key.clone(), &key_focus, window, cx);
-                }))
-                .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| if hold_key(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    this.stop_hold(cx);
-                }))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| if !*hovered { this.stop_hold(cx) }))
-                .child(div().absolute().top_0().bottom_0().left_0().w(relative(level)).bg(theme::danger().opacity(0.28)))
-                .child(div().relative().child(tr("assistant_page_hold")));
+            let level = page.hold.level(&note.id, window, cx);
+            let holding = page.hold.holding(&note.id);
+            let button = hold_button(SharedString::from(format!("assistant-page-note-{id}")), tr("assistant_page_hold"),
+                tr("assistant_page_hold_label").replace("{nota}", &note.text), level, holding, window, cx,
+                move |this: &mut Hangar, focus, window, cx| this.start_hold(id.clone(), focus, window, cx), |this: &mut Hangar, cx| this.stop_hold(cx));
             let t = gone.unwrap_or(0.);
             div().overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t)
                 .child(div().flex().items_center().gap(px(10.))
@@ -1625,19 +1426,7 @@ impl Hangar {
     }
 
     fn render_page_toast(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, at) = self.assistant.page.toast.clone()?;
-        let elapsed = at.elapsed();
-        let total = TOAST_FOR + motion::ASSISTANT_TOAST.total();
-        if elapsed >= total { return None; }
-        motion::request_frame(window, cx);
-        let t_in = if cx.reduce_motion() { 1. } else { motion::ASSISTANT_TOAST.ease(motion::ASSISTANT_TOAST.raw(at)) };
-        let t_out = if elapsed > TOAST_FOR { ((elapsed - TOAST_FOR).as_secs_f32() / motion::ASSISTANT_TOAST.total().as_secs_f32()).min(1.) } else { 0. };
-        let size = window.viewport_size();
-        let lift = if cx.reduce_motion() { 0. } else { 16. * (1. - t_in) };
-        Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).anchor(Anchor::BottomCenter)
-            .position(point(size.width / 2., size.height - px(24. - lift)))
-            .child(div().px(px(14.)).py(px(8.)).rounded_full().bg(theme::elevated()).border_1().border_color(theme::border_strong())
-                .text_size(px(12.5)).text_color(theme::body_text()).opacity(t_in * (1. - t_out)).child(text))).with_priority(2).into_any_element())
+        self.assistant.page.toast.render(window, cx)
     }
 }
 

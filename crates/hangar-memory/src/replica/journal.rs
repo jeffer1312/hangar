@@ -203,7 +203,7 @@ impl Journal {
         start: u64,
         chain: Vec<String>,
         frames: Vec<Frame>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         let mut known: HashMap<String, usize> = self
             .entries
             .iter()
@@ -269,12 +269,21 @@ impl Journal {
             self.append(header, hash)?;
         }
         if chain.is_empty() && pending.is_empty() && start > 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let receipt = self.receipts.entry(channel.to_owned()).or_default();
         receipt.truncate(start as usize);
         receipt.extend(chain);
-        self.commit(store, pending)
+        // Quem aplica apaga o uso das notas excluídas na outra máquina.
+        let deleted = pending
+            .iter()
+            .filter_map(|action| match action {
+                Publish::Delete(id, _) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.commit(store, pending)?;
+        Ok(deleted)
     }
 
     /// Escolhe sozinho entre versões concorrentes: vence a de `updated_at` mais novo, com o

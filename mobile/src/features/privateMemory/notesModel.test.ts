@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import type { MemoryClaudeGroup, MemoryClaudeImport } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import {
+  draftSource, kindTag, moreText, placeParam, relativeFile, taughtTitle, usesShort, validFor,
+} from './notesModel';
+import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
+
+describe('lista de notas', () => {
+  it('lugar da rota: camadas e projeto; o resto não abre', () => {
+    expect(placeParam('pessoal')).toBe('pessoal');
+    expect(placeParam('projeto:abc')).toBe('projeto:abc');
+    expect(placeParam('projeto:')).toBeNull();
+    expect(placeParam('equipe')).toBeNull();
+    expect(placeParam(undefined)).toBeNull();
+  });
+
+  it('uso curto e o "Mostrar mais" com o teto da busca', () => {
+    expect(usesShort(14)).toBe(m.mobile_memory_reads_short({ n: 14 }));
+    expect(usesShort(0)).toBe(m.mobile_memory_never_used());
+    expect(moreText(5, 318)).toBe(m.mobile_memory_more({ shown: 5, total: 318 }));
+    expect(moreText(30, 100, true)).toBe(m.mobile_memory_more({ shown: 30, total: m.memory_page_at_least({ n: 100 }) }));
+  });
+
+  it('tipo da nota com o tom da etiqueta', () => {
+    expect(kindTag('decision')).toEqual({ text: m.memory_beta_decision(), tone: 'accent' });
+    expect(kindTag('solution').tone).toBe('ok');
+    expect(kindTag('summary').tone).toBe('warn');
+  });
+
+  it('título da nota ensinada é a primeira linha, cortada', () => {
+    expect(taughtTitle('  Build pesado é um por vez\nporque derruba o tmux')).toBe('Build pesado é um por vez');
+    const long = 'a'.repeat(100);
+    expect(taughtTitle(long)).toHaveLength(80);
+    expect(taughtTitle(long).endsWith('…')).toBe(true);
+  });
+});
+
+describe('nota aberta', () => {
+  it('arquivo relativo à pasta do lugar; fora dela, com ~', () => {
+    expect(relativeFile('/home/j/.hangar/memory/private/hangar/decisions/x.md', '/home/j/.hangar/memory/private/hangar/'))
+      .toBe('decisions/x.md');
+    expect(relativeFile('/home/j/outro/x.md', '/srv/memory')).toBe('~/outro/x.md');
+  });
+
+  it('para quem vale, por lugar', () => {
+    expect(validFor('projeto:a', 'hangar')).toBe(m.mobile_memory_valid_project({ name: 'hangar' }));
+    expect(validFor('pessoal', 'x')).toBe(m.mobile_memory_valid_personal());
+  });
+});
+
+describe('equipe', () => {
+  it('quem preparou o rascunho', () => {
+    expect(draftSource(null)).toBe(m.mobile_memory_draft_by_you());
+    expect(draftSource('claude')).toBe(m.mobile_memory_draft_by_agent({ agent: 'Claude' }));
+  });
+});
+
+describe('trazer e levar', () => {
+  const group = (id: string, accounts: string[], total: number, existing: number): MemoryClaudeGroup => ({
+    project_id: id, project_label: id, total_notes: total, existing_notes: existing,
+    sources: accounts.map((account) => ({ source_id: `${account}/${id}`, account, folder: id, label: id, project_label: id, note_count: total, matches_current: false })),
+  });
+
+  it('resumo conta projetos e contas distintas; nota nova é o que ainda não está aqui', () => {
+    const groups = [group('hangar', ['.claude', '.claude-trabalho'], 48, 12), group('web', ['.claude-trabalho'], 6, 6)];
+    expect(claudeSummary(groups)).toBe(m.mobile_memory_claude_found({ projects: m.mobile_memory_projects_many({ n: 2 }), n: 2 }));
+    expect(claudeSummary([groups[1]])).toBe(m.mobile_memory_claude_found_one({ projects: m.mobile_memory_projects_one() }));
+    expect(claudeNewNotes(groups[0])).toBe(36);
+    expect(claudeNewNotes({ total_notes: 3, existing_notes: 5 })).toBe(0);
+  });
+
+  it('desfazer só o que entrou num projeto resolvido; falhas numa frase', () => {
+    const result: MemoryClaudeImport = {
+      imported_notes: 4,
+      projects: [
+        { project_id: 'a', project_label: 'hangar', imported: 4, skipped: 0, batch: 'b1' },
+        { project_id: '', project_label: 'perdido', imported: 0, skipped: 0, batch: '', error: 'sem pasta' },
+        { project_id: 'c', project_label: 'web', imported: 0, skipped: 2, batch: 'b3' },
+      ],
+      missing_sources: ['x'],
+    };
+    expect(undoTargets(result)).toEqual([{ project: 'a', batch: 'b1' }]);
+    expect(claudeImportFailures(result)).toBe(`${m.mobile_memory_claude_failed({ projects: 'perdido' })} ${m.mobile_memory_claude_missing({ n: 1 })}`);
+    expect(claudeImportFailures({ imported_notes: 1, projects: [] })).toBe('');
+  });
+
+  it('lugares para colar ou exportar: camadas e depois os projetos', () => {
+    const targets = importTargets({ projects: [{ id: 'p1', label: 'hangar', path: '/home/j/pessoal/hangar', dir: '/d', count: 1, paused: false, last_at: null }] });
+    expect(targets.map((t) => t.place)).toEqual(['pessoal', 'conhecimento', 'projeto:p1']);
+    expect(targets[2]).toMatchObject({ name: 'hangar', hint: '~/pessoal/hangar' });
+  });
+});

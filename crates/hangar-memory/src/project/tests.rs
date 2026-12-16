@@ -254,7 +254,7 @@ fn unreadable_bundle_metadata_blocks_allocating_another_folder() {
     // Diretório no lugar do arquivo: a leitura falha sem depender de permissão.
     fs::create_dir_all(private.join("meu-app/.hangar/project.json")).unwrap();
     let id = crate::fingerprint(b"ilegivel");
-    assert!(super::resolve_project_location(&private, &id, Some("outro-app")).is_err());
+    assert!(super::resolve_project_location(&private, &id, Some("outro-app"), None).is_err());
     assert!(!private.join("outro-app").exists());
     assert!(!private.join(super::PROJECTS_REGISTRY).exists());
 }
@@ -264,12 +264,12 @@ fn global_index_lists_a_project_once_its_folder_exists() {
     let temp = tempfile::tempdir().unwrap();
     let private = temp.path().join("private");
     let id = crate::fingerprint(b"novo");
-    let (dir, _) = super::resolve_project_location(&private, &id, Some("novo-app")).unwrap();
+    let (dir, _) = super::resolve_project_location(&private, &id, Some("novo-app"), None).unwrap();
     let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
     let link = format!("]({name}/index.md)");
     assert!(!fs::read_to_string(private.join("index.md")).unwrap().contains(&link));
     fs::create_dir(&dir).unwrap();
-    super::resolve_project_location(&private, &id, Some("novo-app")).unwrap();
+    super::resolve_project_location(&private, &id, Some("novo-app"), None).unwrap();
     assert!(fs::read_to_string(private.join("index.md")).unwrap().contains(&link));
 }
 
@@ -284,4 +284,51 @@ fn fallback_label_cuts_a_non_ascii_id_by_character() {
         super::list_projects(root).unwrap()[0].label,
         "Projeto 1234567á"
     );
+}
+
+#[test]
+fn opening_records_the_project_folder_and_keeps_it_while_it_exists() {
+    use super::{list_projects, open_store};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let work = folder(root, "trabalho/app");
+    let other = folder(root, "trabalho/outra");
+    let id = resolve(root, &work).unwrap();
+    fs::create_dir_all(open_store(root, &id, Some(&work)).unwrap().path()).unwrap();
+    let path_of = |id: &str| {
+        list_projects(root)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .path
+    };
+    let shown = |dir: &Path| Some(hangar_core::account_env::display_account_path(&dir.canonicalize().unwrap()));
+    let first = shown(&work);
+    assert_eq!(path_of(&id), first);
+
+    // Outra pasta que ainda existe não troca a gravada.
+    open_store(root, &id, Some(&other)).unwrap();
+    assert_eq!(path_of(&id), first);
+
+    fs::remove_dir_all(&work).unwrap();
+    open_store(root, &id, Some(&other)).unwrap();
+    assert_eq!(path_of(&id), shown(&other));
+}
+
+#[test]
+fn registry_written_without_the_folder_still_lists_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = crate::fingerprint(b"antigo");
+    folder(root, "private/antigo");
+    fs::write(
+        root.join("private").join(super::PROJECTS_REGISTRY),
+        format!(r#"{{"{id}":{{"dir":"antigo","label":"Antigo"}}}}"#),
+    )
+    .unwrap();
+    let listed = super::list_projects(root).unwrap();
+    assert_eq!((listed[0].id.as_str(), listed[0].label.as_str()), (id.as_str(), "Antigo"));
+    assert_eq!(listed[0].path, None);
 }

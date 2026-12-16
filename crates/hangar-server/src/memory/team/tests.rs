@@ -97,6 +97,46 @@ impl Machine {
     async fn ok(&self, command: Value) -> Value {
         self.send(command, StatusCode::OK).await
     }
+
+    /// A página do dono: `POST /api/memory/team`, sem sessão.
+    async fn page(&self, body: Value, from: &str, expected: StatusCode) -> Value {
+        let req = Http::post(PATH)
+            .extension(ConnectInfo(
+                from.parse::<std::net::SocketAddr>().unwrap(),
+            ))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = memory::router(self.st.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let data: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(status, expected, "{}", data["code"]);
+        data
+    }
+
+    async fn owner(&self, project: &str, command: Value) -> Value {
+        self.page(
+            json!({"project":project,"command":command}),
+            "127.0.0.1:2200",
+            StatusCode::OK,
+        )
+        .await
+    }
+
+    /// Outro projeto nesta máquina, com uma nota para existir na lista.
+    fn second_project(&self, name: &str) -> String {
+        let cwd = self.home.path().join(name);
+        std::fs::create_dir_all(&cwd).unwrap();
+        let id = project::resolve(&self.st.hangar_dir.join("memory"), &cwd).unwrap();
+        Store::new(&self.home.path().join(".hangar/memory/private").join(&id))
+            .save(Note {
+                title: "Existe".into(),
+                body: "Projeto com nota.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        id
+    }
 }
 
 fn draft() -> Value {
@@ -448,4 +488,219 @@ async fn grant_rechecks_the_membership_after_a_slower_status_request() {
         actual["registry"]["audience"],
         json!([{"account":"ana","role":"admin"}])
     );
+}
+
+
+fn team_draft(title: &str) -> Draft {
+    let mut value = draft();
+    value["title"] = json!(title);
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn drafts_list_each_project_with_who_prepared_it() {
+    let machine = Machine::new("ana", "portal");
+    machine
+        .private()
+        .save(Note {
+            title: "Existe".into(),
+            body: "Projeto com nota.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let other = machine.second_project("atendimento");
+    let typed = machine
+        .owner(&machine.scope, json!({"op":"draft","draft":draft()}))
+        .await;
+    assert_eq!(typed["draft"], draft());
+    assert!(matches!(
+        share_draft(&machine.st, &other, team_draft("Da nota"), Some("claude"), false).await,
+        Ok(_)
+    ));
+    assert!(matches!(
+        share_draft(&machine.st, &other, team_draft("Outra"), Some("codex"), false).await,
+        Err(ShareError::DraftExists)
+    ));
+    let listed = machine
+        .page(json!({"command":"drafts"}), "127.0.0.1:2200", StatusCode::OK)
+        .await;
+    let drafts = listed["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    let by = |id: &str| drafts.iter().find(|d| d["project"] == id).unwrap().clone();
+    let mine = by(&machine.scope);
+    assert!(mine["source"].is_null());
+    assert_eq!(mine["draft"]["title"], "Entrada");
+    let shared = by(&other);
+    assert_eq!(shared["source"], "claude");
+    assert_eq!(shared["draft"]["title"], "Da nota");
+    assert!(matches!(
+        share_draft(&machine.st, &other, team_draft("Outra"), Some("codex"), true).await,
+        Ok(_)
+    ));
+    let replaced = machine
+        .page(json!({"command":{"op":"drafts"}}), "127.0.0.1:2200", StatusCode::OK)
+        .await;
+    let shared = replaced["drafts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["project"] == other)
+        .unwrap()
+        .clone();
+    assert_eq!(shared["source"], "codex");
+    assert_eq!(shared["draft"]["title"], "Outra");
+    machine
+        .owner(&other, json!({"op":"draft","draft":null}))
+        .await;
+    assert!(
+        !machine
+            .home
+            .path()
+            .join(".hangar/memory/team-local")
+            .join(format!("{other}.source.json"))
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn the_page_publishes_by_project_only_after_preview_and_token() {
+    let admin = Machine::new("ana", "portal");
+    let user = Machine::new("bia", "atendimento");
+    let (project, _) = start(&admin, &user).await;
+    let local = user.scope.clone();
+    let body = |command: Value| json!({"project":local,"command":command});
+    user.page(
+        body(json!({"op":"publish","project":project,"draft":draft(),"token":"sem-previa"})),
+        "127.0.0.1:2200",
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let review = user
+        .owner(&local, json!({"op":"preview","project":project,"draft":draft()}))
+        .await;
+    let token = review["registry"]["preview"]["token"].clone();
+    assert!(token.is_string());
+    user.page(
+        body(json!({"op":"publish","project":project,"draft":draft(),"token":"outro"})),
+        "127.0.0.1:2200",
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let saved = user
+        .owner(&local, json!({"op":"publish","project":project,"draft":draft(),"token":token}))
+        .await;
+    assert_eq!(saved["registry"]["decisions"][0]["title"], "Entrada");
+    let other_card = json!({"op":"search","project":"f".repeat(64),"query":""});
+    user.page(body(other_card), "127.0.0.1:2200", StatusCode::CONFLICT)
+        .await;
+    let published = admin
+        .page(json!({"command":"published"}), "127.0.0.1:2200", StatusCode::OK)
+        .await;
+    let item = &published["items"][0];
+    assert_eq!(item["project"], admin.scope);
+    assert_eq!(item["org"], "empresa");
+    assert_eq!(item["org_name"], "empresa");
+    assert_eq!(item["online"], true);
+    assert_eq!(item["decisions"][0]["body"], draft()["body"]);
+}
+
+#[tokio::test]
+async fn the_page_refuses_agents_other_devices_and_unknown_projects() {
+    let machine = Machine::new("ana", "portal");
+    machine
+        .private()
+        .save(Note {
+            title: "Existe".into(),
+            body: "Projeto com nota.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let status = json!({"project":machine.scope,"command":{"op":"draft","draft":draft()}});
+    let req = Http::post(PATH)
+        .extension(ConnectInfo(
+            "127.0.0.1:2200".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .header("x-hangar-session", "tema")
+        .body(Body::from(status.to_string()))
+        .unwrap();
+    let res = memory::router(machine.st.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let refused = machine
+        .page(status.clone(), "192.168.0.20:2200", StatusCode::FORBIDDEN)
+        .await;
+    assert_eq!(refused["code"], "memory_private");
+    machine
+        .page(json!({"command":"drafts"}), "192.168.0.20:2200", StatusCode::FORBIDDEN)
+        .await;
+    let unknown = machine
+        .page(
+            json!({"project":"e".repeat(64),"command":{"op":"draft","draft":draft()}}),
+            "127.0.0.1:2200",
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(unknown["code"], "memory_unknown_project");
+    assert!(
+        machine.owner(&machine.scope, json!({"op":"status"})).await["binding"].is_null()
+    );
+    assert!(
+        machine.page(json!({"command":"drafts"}), "127.0.0.1:2200", StatusCode::OK).await
+            ["drafts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn source_file(machine: &Machine, id: &str) -> std::path::PathBuf {
+    machine
+        .home
+        .path()
+        .join(".hangar/memory/team-local")
+        .join(format!("{id}.source.json"))
+}
+
+#[tokio::test]
+async fn a_new_draft_never_inherits_an_old_source() {
+    let machine = Machine::new("ana", "portal");
+    let id = machine.second_project("atendimento");
+    // Origem que sobrou sem rascunho, como depois de uma falha antiga.
+    std::fs::create_dir_all(source_file(&machine, &id).parent().unwrap()).unwrap();
+    std::fs::write(source_file(&machine, &id), br#"{"source":"claude"}"#).unwrap();
+    machine
+        .owner(&id, json!({"op":"draft","draft":draft()}))
+        .await;
+    assert!(!source_file(&machine, &id).exists());
+    assert!(matches!(
+        share_draft(&machine.st, &id, team_draft("Da nota"), Some("claude"), true).await,
+        Ok(_)
+    ));
+    assert!(source_file(&machine, &id).exists());
+    assert!(matches!(
+        share_draft(&machine.st, &id, team_draft("Do dono"), None, true).await,
+        Ok(_)
+    ));
+    assert!(!source_file(&machine, &id).exists());
+    let listed = machine
+        .page(json!({"command":"drafts"}), "127.0.0.1:2200", StatusCode::OK)
+        .await;
+    assert_eq!(listed["drafts"][0]["draft"]["title"], "Do dono");
+    assert!(listed["drafts"][0]["source"].is_null());
+}
+
+#[tokio::test]
+async fn an_unreadable_source_keeps_the_draft_in_the_list() {
+    let machine = Machine::new("ana", "portal");
+    let id = machine.second_project("atendimento");
+    assert!(matches!(
+        share_draft(&machine.st, &id, team_draft("Da nota"), Some("claude"), false).await,
+        Ok(_)
+    ));
+    std::fs::write(source_file(&machine, &id), b"{quebrado").unwrap();
+    let listed = machine
+        .page(json!({"command":"drafts"}), "127.0.0.1:2200", StatusCode::OK)
+        .await;
+    assert_eq!(listed["drafts"][0]["project"], id);
+    assert!(listed["drafts"][0]["source"].is_null());
+    assert_eq!(listed["unreadable"], json!([id]));
 }

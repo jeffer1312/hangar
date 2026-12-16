@@ -111,8 +111,9 @@ impl IntegrationsPage {
     /// O topo: a marca, o título, as contagens (conectadas, pedindo atenção) e as ações da página.
     fn render_head(&self, items: &[IntegrationItem], attention: usize, cx: &mut Context<Self>) -> Div {
         let connected = items.iter().filter(|item| item.status == IntegrationStatus::Ready).count();
-        let mark = settings_hero_mark().child(chrome::small_icon(IconName::Plug, 30., theme::accent_text()));
-        let live = settings_hero_live(connected > 0, tr_shared("integrations_hero_connected", &[("n", &connected.to_string())]));
+        // A marca acende (com o anel) quando há serviço conectado, como o "● N conectadas" ao lado.
+        let mark = head_mark("integrations-page-ring", connected > 0, chrome::small_icon(IconName::Plug, 30., theme::accent_text()), cx);
+        let live = live_status(connected > 0, tr_shared("integrations_hero_connected", &[("n", &connected.to_string())]));
         let mut parts = vec![live.into_any_element()];
         if attention > 0 {
             parts.push(
@@ -123,10 +124,7 @@ impl IntegrationsPage {
             );
         }
         parts.push(div().child(tr_shared("integrations_hero_agents", &[])).into_any_element());
-        let count = parts.len();
-        let meta = settings_hero_meta().children(parts.into_iter().enumerate().flat_map(move |(n, part)| {
-            std::iter::once(part).chain((n + 1 < count).then(|| div().child("·").into_any_element()))
-        }));
+        let meta = head_meta(parts);
         let tagline = div()
             .mt(px(6.))
             .text_size(px(13.))
@@ -155,11 +153,11 @@ impl IntegrationsPage {
                 this.reveal_add.set(true);
                 cx.notify();
             }));
-        settings_hero(
+        page_head(
             mark,
             tr_shared("integrations_title", &[]),
-            [meta.into_any_element(), tagline.into_any_element()],
-            [how.into_any_element(), refresh.into_any_element(), add.into_any_element()],
+            vec![meta.into_any_element(), tagline.into_any_element()],
+            vec![how.into_any_element(), refresh.into_any_element(), add.into_any_element()],
         )
     }
 

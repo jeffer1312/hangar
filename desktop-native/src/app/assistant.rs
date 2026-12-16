@@ -273,7 +273,7 @@ fn beta_machine<'a>(machines: &'a [Machine], owner: Option<&str>, active: &str) 
 }
 
 /// "A", "A e B", "A, B e C"; sem nenhum, vazio.
-fn and_list(items: &[impl AsRef<str>]) -> String {
+pub(crate) fn and_list(items: &[impl AsRef<str>]) -> String {
     let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
     match items.split_last() {
         None => String::new(),

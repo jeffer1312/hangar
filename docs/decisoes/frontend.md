@@ -65,9 +65,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
-  Exceções, no desenho aprovado pelo dono: Configurações › Assistente e › Integrações não têm cabeçalho fixo
-  (`SettingsPage::bare`, o topo mora no corpo) e ficam centralizadas em 1040 px (`centered_column`).
-  [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+  Exceções, no desenho aprovado pelo dono: Configurações › Assistente, › Memória e › Integrações não têm cabeçalho fixo
+  (`SettingsPage::bare`, o topo mora no corpo) e usam as peças de `settings/page_kit.rs`; o Assistente e as Integrações ficam
+  centralizados em 1040 px (`centered_column`) e a Memória ocupa a largura toda, com 40 px nas laterais (`full_column`).
+  [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026),
+  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
   embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
@@ -110,13 +112,6 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
-- **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
-  valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
-  e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
-  e manutenção entram em telas próprias. Preserve as funções ao reorganizar, sem cartões por
-  informação, cabeçalhos duplicados ou botões repetidos em cada item. Ao melhorar outras
-  configurações, siga a [direção aprovada em Servidores](#configurações-do-expo-listas-de-ajustes-agrupados-23102026).
-  Exceção: Configurações › Assistente e › Integrações seguem, no celular como no desktop, o desenho em cartões aprovado pelo dono.
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
@@ -269,6 +264,15 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
+
+No redesenho de Configurações › Memória, o mock do celular trouxe duas versões lado a lado: a que seguia a regra
+(ajustes em listas agrupadas e os números numa grade dentro de um cartão só) e a cartão por cartão, igual ao desktop
+(quatro números em cartões, "Quem anota" e "Busca" em blocos de escolha). O dono preferiu cartões como no desktop na
+página Memória ("ficou muito melhor com cartão") e mandou tirar a regra que pedia listas sem cartões por informação.
+Com ela foi a exceção do Assistente, que deixou de ser exceção. A entrada abaixo fica como histórico da direção de
+Servidores.
 
 ## Configurações do Expo: listas de ajustes agrupados (23/10/2026)
 
@@ -688,6 +692,15 @@ Decisão de desenho de 2026-07-30, vale
   guarda); nada no navegador o persiste. Casar pela URL viraria duas linhas (IP da LAN no celular,
   Tailscale no servidor). O interruptor nunca muda sozinho: `checked` é o dado, o `onchange` repõe
   o dado e chama a ação, e a ação confirmada é quem muda a lista.
+
+## Configurações do nativo: Memória em largura toda (16/12/2026)
+
+No redesenho de Configurações › Memória, o mock aprovado pelo dono ocupa a largura toda do painel (40 px de cada lado):
+o explorador de notas tem três painéis lado a lado e os Ajustes, três colunas, o que não cabe nos 960 px da coluna
+padrão nem nos 1040 px do Assistente. Até 1280 px de janela os Ajustes vão para 2 colunas e a faixa "Como
+funciona" para 2 × 2; até 900 px, 1 coluna (`page_kit::grid_columns`). O topo, os números da semana, o
+interruptor, o "Salvo", segurar para apagar e o aviso no pé são as mesmas peças do Assistente, num módulo comum
+(`settings/page_kit.rs`), para as duas páginas não se afastarem.
 
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
