@@ -674,7 +674,13 @@ impl AccountService {
             };
             value["refresh_expires_at"] = oauth["refreshTokenExpiresAt"].as_f64().map_or(Value::Null, |ms| json!(ms / 1000.0));
             // Da credencial, fora do cache: o plano acompanha o login, e a escolha automática deixa a Pro por último.
-            if let Some(plan) = oauth["subscriptionType"].as_str() {
+            // No macOS a credencial mora no Keychain; o perfil gravado pelo Claude Code diz o plano.
+            let plan = match &origin {
+                Origin::Account(Provider::Claude, account) => oauth["subscriptionType"].as_str().map(str::to_owned)
+                    .or_else(|| profile_plan(&account.home, account.is_default)),
+                _ => None,
+            };
+            if let Some(plan) = plan {
                 value["plano"] = json!(plan);
             }
             output.push(value);
@@ -871,6 +877,21 @@ pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, Acco
             tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das cotas não montou");
             AccountError::io()
         })
+}
+
+/// O plano pelo `organizationRateLimitTier` do `.claude.json` da conta; a padrão sem
+/// `CLAUDE_CONFIG_DIR` guarda o dela ao lado da pasta, em `~/.claude.json`.
+fn profile_plan(home: &std::path::Path, is_default: bool) -> Option<String> {
+    let beside = is_default.then(|| home.parent().map(|parent| parent.join(".claude.json"))).flatten();
+    let tier = [Some(home.join(".claude.json")), beside].into_iter().flatten().find_map(|path| {
+        let profile: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        profile["oauthAccount"]["organizationRateLimitTier"].as_str().map(str::to_owned)
+    })?;
+    match tier.as_str() {
+        "default_claude_ai" => Some("pro".into()),
+        tier if tier.contains("max") => Some("max".into()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1307,4 +1328,19 @@ mod tests {
             "após novo login em disco, a renovação volta a rodar na hora"
         );
     }
+
+    #[test]
+    fn the_plan_comes_from_the_profile_when_the_credential_has_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".claude-pro");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_ai"}}"#).unwrap();
+        assert_eq!(profile_plan(&home, false).as_deref(), Some("pro"));
+        let default = temp.path().join(".claude");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(temp.path().join(".claude.json"), r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}"#).unwrap();
+        assert_eq!(profile_plan(&default, true).as_deref(), Some("max"));
+        assert_eq!(profile_plan(&default, false), None, "só a padrão lê o perfil ao lado da pasta");
+    }
+
 }

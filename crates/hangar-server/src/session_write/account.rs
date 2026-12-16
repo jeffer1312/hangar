@@ -38,7 +38,7 @@ pub fn targets(catalog:&Value,quotas:&[Value],current:Option<&str>,login:impl Fn
         let small=read.is_some_and(hangar_quota_priority::is_small_plan_row);
         Some((small,json!({"path":path,"label":row["label"],"pct":pct,"low":pct.is_some_and(|p|p>=LOW_PCT),"full":pct.is_some_and(|p|p>=FULL_PCT),"login":login(path)})))
     }).collect();
-    let key=|(small,v):&(bool,Value)|((v["full"]==true || v["login"]==false,v["pct"].is_null(),v["low"]==true,*small),v["pct"].as_f64().unwrap_or(0.0));
+    let key=|(small,v):&(bool,Value)|((v["full"]==true || v["login"]==false,v["pct"].is_null(),v["low"]==true,v["low"]!=true && *small),v["pct"].as_f64().unwrap_or(0.0));
     out.sort_by(|a,b|{let ((ka,pa),(kb,pb))=(key(a),key(b)); ka.cmp(&kb).then(pa.total_cmp(&pb))});
     out.into_iter().map(|(_,v)|v).collect()
 }
@@ -358,6 +358,11 @@ mod tests {
         let out=targets(&catalog,&quotas,Some("/e"),|_|true);
         let order:Vec<&str>=out.iter().map(|t|t["path"].as_str().unwrap()).collect();
         assert_eq!(order,["/d","/b","/c","/a"],"abaixo dos 95%, a Pro vai depois da maior mesmo com mais folga");
+        let mut low=vec![quota("/b",96.0),quota("/c",99.0)];
+        low[0]["plano"]=json!("pro");
+        let out=targets(&catalog,&low,Some("/e"),|_|true);
+        let order:Vec<&str>=out.iter().filter(|t|!t["pct"].is_null()).map(|t|t["path"].as_str().unwrap()).collect();
+        assert_eq!(order,["/b","/c"],"a partir dos 95%, vale só a folga");
     }
 
     #[test]
