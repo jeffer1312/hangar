@@ -333,10 +333,12 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         Err(error) => return asked.store_failed(&error),
     };
     drop(held);
+    let mut unrecorded = false;
     if !children.is_empty() {
         super::link_orphans::relinked(&asked.st, &children).await;
+        unrecorded = !record_linked(&asked.st, children.clone(), adopting).await;
         // Sem a marca `adopted` gravada, a recuperação devolveria ao pai o turno que a pessoa deu: desfaz.
-        if !record_linked(&asked.st, children.clone(), adopting).await && adopting {
+        if unrecorded && adopting {
             if let Err(failed) = asked.restore(before.clone()).await { return failed; }
             return asked.refuse(StatusCode::SERVICE_UNAVAILABLE, "erro_link_registro",
                 "o registro da ligação não foi gravado; a ligação foi desfeita", json!({}));
@@ -375,6 +377,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     let warning = if undelivered.is_empty() { warning } else {
         envelope("erro_link_tarefa_nao_entregue", format!("ligada, mas a tarefa não chegou: {}", failures_text(&undelivered)),
             json!({"avisos": undelivered, "anterior": warning}))
+    };
+    let warning = if !unrecorded { warning } else {
+        envelope("erro_link_registro", "ligada, mas o registro do retorno não foi gravado: a resposta final pode não voltar sozinha".into(),
+            json!({"anterior": warning}))
     };
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
 }

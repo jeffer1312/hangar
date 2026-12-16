@@ -53,7 +53,7 @@ it('dona: só ligada e no Beta; ligou sem data primeiro, depois a mais antiga, d
   expect(pick(status(true, 'z'), status(true, 'a', { beta: false }))).toBe('z');
 });
 
-it('máquina do Beta: a dona, senão a ativa pela resposta que a descoberta já tem', async () => {
+it('máquina do Beta: a dona, senão a ativa entre as que responderam; sem resposta nenhuma, a falha sobe', async () => {
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const host = new URL(String(input instanceof Request ? input.url : input)).hostname;
     if (host === 'old.test') return new Response('{"detail":"Not Found"}', { status: 404 });
@@ -65,8 +65,9 @@ it('máquina do Beta: a dona, senão a ativa pela resposta que a descoberta já 
   expect(assistantBetaMachine(found, 'b')?.status.settings.beta).toBe(true);
   expect(assistantBetaMachine(found, null)?.server.id).toBe('a');
   expect(assistantBetaMachine(found, 'old')).toBeNull();
-  expect(() => assistantBetaMachine(found, 'down')).toThrow('fetch failed');
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(assistantBetaMachine(found, 'down')?.server.id).toBe('a');
+  const onlyDown = await discoverAssistant([server('down')]);
+  expect(() => assistantBetaMachine(onlyDown, 'down')).toThrow();
 });
 
 it('máquina do Beta sem dona: a que tem o Assistente ligado fora do Beta vence a ativa', () => {

@@ -77,17 +77,25 @@ fn the_request_serializes_back_without_the_defaults() {
 fn link_is_decided_before_opening() {
     let parse = |body: &str| SessionOpenRequest::parse(body.as_bytes()).unwrap();
     let owner = resolve::OpenCaller::Owner;
+    let guest = resolve::OpenCaller::Guest { root: "/x".into(), asks_approval: false };
+    let join = |asked| LinkPlan::Join { parent: "pai".into(), asked };
+    // Omitido, a sessão aberta por outra nasce filha dela; o pedido segue igual no fio.
     let plain = parse(r#"{"name":"f","cwd":"/x","creator":"pai"}"#);
-    assert!(!plain.link);
-    assert_eq!(link_plan(&plain, &owner).unwrap(), LinkPlan::No);
+    assert_eq!(plain.link, None);
+    assert_eq!(link_plan(&plain, &owner).unwrap(), join(false));
     assert!(serde_json::to_value(&plain).unwrap().get("link").is_none(), "sem link, o pedido segue igual");
     assert!(SessionOpenRequest::parse(br#"{"name":"f","cwd":"/x","link":1}"#).is_err());
     let linked = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true}"#);
-    assert_eq!(link_plan(&linked, &owner).unwrap(), LinkPlan::Join("pai".into()));
+    assert_eq!(link_plan(&linked, &owner).unwrap(), join(true));
+    // `false` nunca liga, nem com criadora.
+    let loose = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":false}"#);
+    assert_eq!(link_plan(&loose, &owner).unwrap(), LinkPlan::No);
+    assert_eq!(serde_json::to_value(&loose).unwrap()["link"], Value::Bool(false), "o `false` explícito segue no fio");
     // A filha que abre noutra máquina continua ligada à criadora daqui.
     let elsewhere = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true,"machine":"lab"}"#);
-    assert_eq!(link_plan(&elsewhere, &owner).unwrap(), LinkPlan::Join("pai".into()));
-    let guest = resolve::OpenCaller::Guest { root: "/x".into(), asks_approval: false };
+    assert_eq!(link_plan(&elsewhere, &owner).unwrap(), join(true));
+    let by_default = parse(r#"{"name":"f","cwd":"/x","creator":"pai","machine":"lab"}"#);
+    assert_eq!(link_plan(&by_default, &owner).unwrap(), join(false));
     let refused = link_plan(&linked, &guest).unwrap_err();
     assert_eq!((refused.status, refused.code), (403, Some("erro_link_convidado")));
     for body in [r#"{"name":"srv::f","cwd":"/x","creator":"pai","link":true}"#, r#"{"name":"f","cwd":"/x","creator":"srv::pai","link":true}"#] {
@@ -96,6 +104,74 @@ fn link_is_decided_before_opening() {
     }
     let orphan = link_plan(&parse(r#"{"name":"f","cwd":"/x","link":true}"#), &owner).unwrap();
     assert_eq!(orphan, LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"));
+    // O padrão que não cabe abre solto, sem recusa nem `link_error`.
+    for (body, caller) in [
+        (r#"{"name":"f","cwd":"/x"}"#, &owner),
+        (r#"{"name":"f","cwd":"/x","creator":"pai"}"#, &guest),
+        (r#"{"name":"f","cwd":"/x","creator":"pai","bench_env":"clean"}"#, &owner),
+        (r#"{"name":"srv::f","cwd":"/x","creator":"pai"}"#, &owner),
+        (r#"{"name":"f","cwd":"/x","creator":"srv::pai"}"#, &owner),
+    ] {
+        assert_eq!(link_plan(&parse(body), caller).unwrap(), LinkPlan::No, "{body}");
+    }
+}
+
+#[test]
+fn the_default_link_opens_loose_when_the_parent_group_refuses_it() {
+    let default = LinkPlan::Join { parent: "pai".into(), asked: false };
+    assert_eq!(default.clone().settled(Some(false), false, false), default, "pai fora de grupo `orq`: liga");
+    // Grupo `orq`, grupos fora ou ilegíveis, quem conduz uma orquestração viva e grupo visto de fora: solta, sem erro.
+    for (parent_orq, orchestrates, outsiders) in [(Some(true), false, false), (None, false, false), (Some(false), true, false), (Some(false), false, true)] {
+        assert_eq!(default.clone().settled(parent_orq, orchestrates, outsiders), LinkPlan::No, "{parent_orq:?} {orchestrates} {outsiders}");
+    }
+    // A ligação pedida segue e falha com `link_error`; o que já não liga fica como está.
+    let asked = LinkPlan::Join { parent: "pai".into(), asked: true };
+    assert_eq!(asked.clone().settled(Some(true), true, true), asked);
+    assert_eq!(LinkPlan::No.settled(Some(false), false, false), LinkPlan::No);
+    let orphan = LinkPlan::Unlinked("erro_link_sem_criador", "x");
+    assert_eq!(orphan.clone().settled(None, false, false), orphan);
+}
+
+#[test]
+fn only_a_lost_reply_leaves_the_link_uncertain() {
+    use super::server::link_uncertain;
+    // A rota agiu e a resposta se perdeu: a filha pode ter ficado ligada.
+    assert!(link_uncertain("groups_bridge_reply") && link_uncertain("erro_grupo_dono_indisponivel"));
+    // Recusa recebida: abriu solta.
+    for code in ["erro_link_orq", "erro_link_ja_tem_pai", "groups_bridge_invalid_request", "http_500"] {
+        assert!(!link_uncertain(code), "{code}");
+    }
+}
+
+#[test]
+fn a_link_registered_without_its_return_is_uncertain() {
+    use super::server::pair_failure;
+    let reply = |status: u16, body: Value| json!({"status": status, "body": body});
+    assert_eq!(pair_failure(&reply(200, json!({"ok": true, "warning": null}))), None);
+    // Ligou com outro aviso do grupo: a ligação vale.
+    assert_eq!(pair_failure(&reply(200, json!({"warning": {"code": "erro_link_tarefa_nao_entregue"}}))), None);
+    // Ligou sem gravar o registro do retorno: a resposta final pode não voltar sozinha.
+    let unrecorded = json!({"warning": {"code": "erro_link_registro", "params": {"anterior": null}, "msg": "x"}});
+    assert_eq!(pair_failure(&reply(200, unrecorded)), Some(("erro_link_registro".into(), true)));
+    assert_eq!(pair_failure(&reply(409, json!({"detail": {"code": "erro_link_orq"}}))), Some(("erro_link_orq".into(), false)));
+    assert_eq!(pair_failure(&reply(500, json!({}))), Some(("http_500".into(), false)));
+}
+
+#[test]
+fn the_default_link_failure_tells_the_creator_and_the_asked_one_is_an_error() {
+    use super::server::LinkFailure;
+    let recorded = |failure: LinkFailure| { let mut body = json!({"name": "f"}); failure.record(&mut body); body };
+    // O padrão volta em `avisos`, ao agente que abriu, distinguindo a recusa da ligação incerta; nunca `link_error`.
+    let refused = recorded(LinkFailure::group("f", "pai", "erro_link_orq".into(), false, false));
+    assert!(refused.get("link_error").is_none(), "{refused}");
+    assert_eq!(refused["avisos"], json!(["f abriu solta, sem ligação a 'pai' (erro_link_orq): a resposta final não volta sozinha; peça a ela por `send` que mande o resultado"]));
+    let unsure = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, false));
+    assert!(unsure.get("link_error").is_none(), "{unsure}");
+    assert_eq!(unsure["avisos"], json!(["a ligação de f com 'pai' não se confirmou (erro_link_registro): a resposta final pode não voltar sozinha; peça a ela por `send` que mande o resultado"]));
+    // O `link: true` acusa a falha, inclusive a incerta.
+    let asked = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, true));
+    assert_eq!(asked["link_error"], json!({"code": "erro_link_grupo", "detail": "erro_link_registro", "uncertain": true}));
+    assert!(asked.get("avisos").is_none(), "{asked}");
 }
 
 #[test]
@@ -108,7 +184,8 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
     assert_eq!(joined.line_parent(Some(false)), Some("pai"));
     assert_eq!(joined.line_parent(Some(true)), None, "grupo orq recusa filha ligada");
     assert_eq!(joined.line_parent(None), None, "sem grupos a ligação falha");
-    assert_eq!(link(r#"{"name":"f","cwd":"/x","creator":"pai"}"#).line_parent(Some(false)), None, "sem link");
+    assert_eq!(link(r#"{"name":"f","cwd":"/x","creator":"pai"}"#).line_parent(Some(false)), Some("pai"), "o padrão liga");
+    assert_eq!(link(r#"{"name":"f","cwd":"/x","creator":"pai","link":false}"#).line_parent(Some(false)), None, "sem ligação");
     assert_eq!(link(r#"{"name":"f","cwd":"/x","link":true}"#).line_parent(Some(false)), None, "sem criadora não há pai a nomear");
 
     // O provedor que vale é o resolvido (o omitido vem da criadora), por isso a linha entra no `Resolved`.
@@ -118,7 +195,9 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         let mut resolved = resolved.clone();
         resolved.spec.provider = provider;
         resolved.initial_prompt = prompt.map(str::to_owned);
-        prefix_child_line(&mut resolved, "pai");
+        let lined = prefix_child_line(&mut resolved, "pai");
+        // Só a filha que leu a linha recebe o recado quando a ligação não se faz.
+        assert_eq!(lined, resolved.initial_prompt.as_deref().is_some_and(|p| p.starts_with(&child_prefix("pai"))), "{provider:?} {prompt:?}");
         resolved.initial_prompt
     };
     for provider in [AgentProvider::Claude, AgentProvider::Codex, AgentProvider::Antigravity] {
@@ -127,6 +206,7 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         assert!(linked.ends_with("faz a busca"), "{provider:?}: o pedido continua inteiro: {linked}");
         assert_eq!(linked.matches(&child_prefix("pai")).count(), 1, "{provider:?}: a linha vai uma vez");
         assert_eq!(first_prompt(provider, None), None, "{provider:?}: sem initial_prompt a filha não ganha um prompt");
+        assert_eq!(first_prompt(provider, Some("")).as_deref(), Some(""), "{provider:?}: prompt vazio não leva a linha");
     }
     // Pi, omp e Kimi não devolvem a resposta: a linha mandaria não responder, e nada voltaria.
     for provider in [AgentProvider::Pi, AgentProvider::Omp, AgentProvider::Kimi] {

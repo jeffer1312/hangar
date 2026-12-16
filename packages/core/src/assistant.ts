@@ -10,7 +10,7 @@ export type AssistantCardBody =
   | { type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[] }
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
-/** `session`: a sessão que o cartão de tarefa abriu (Iniciar ou `assistant_open_session`); servidor antigo não manda. */
+/** `session`: a sessão que o Iniciar do cartão de tarefa abriu; servidor antigo não manda. */
 export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
  * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
@@ -20,9 +20,11 @@ export interface AssistantMessage {
 }
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
+export interface AssistantCall { tool: string; arguments: unknown }
+/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou. Servidor antigo não manda. */
 export interface AssistantRound {
   id: string; trigger: AssistantRoundTrigger; since: string | null; started_at: string; finished_at: string | null;
-  status: AssistantRoundStatus; account: string | null; calls: { tool: string; arguments: unknown }[];
+  status: AssistantRoundStatus; account: string | null; calls: AssistantCall[]; actions?: AssistantCall[]; cost_usd?: number | null;
 }
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
@@ -34,16 +36,34 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
+  /** O que o dono escreveu para ele seguir em toda rodada (até `MAX_INSTRUCTIONS`); servidor antigo não manda. */
+  instructions?: string;
+  /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
+  excluded_integrations?: string[];
 }
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
- * campo ausente voltaria ao padrão, por isso vai tudo. */
-export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
+ * campo ausente fica como está gravado. */
+export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;
+/** O servidor recusa `instructions` maior que isso (`hangar_api::assistant::MAX_INSTRUCTIONS`). */
+export const MAX_INSTRUCTIONS = 2000;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';
 export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected';
 /** Gmail, Google Agenda e Slack vêm sempre (`not_connected` quando o servidor não tem); `readable`: o Assistente lê por ela. */
+/** `used`: o dono não a tirou do Assistente; servidor antigo não manda (conta como usada). */
 export interface AssistantIntegration {
-  id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean;
+  id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean; used?: boolean;
 }
+/** Um dia de `GET /api/assistant/overview`, no fuso da máquina. */
+export interface AssistantDay {
+  date: string; rounds: number; with_news: number; cards: number; cards_accepted: number; sessions_opened: number; cost_usd: number;
+}
+/** Uma rodada terminada, para a atividade recente. */
+export interface AssistantActivity {
+  round: string; at: string; trigger: AssistantRoundTrigger; status: AssistantRoundStatus; posted: boolean; summary: boolean;
+  cards: number; actions: AssistantCall[]; integrations_read: string[]; sessions_read: number;
+}
+/** `GET /api/assistant/overview`: 7 dias do mais antigo a hoje e as últimas rodadas, mais novas primeiro. */
+export interface AssistantOverview { days: AssistantDay[]; activity: AssistantActivity[] }
 /** `GET /api/assistant` (`hangar_api::assistant::Status`). */
 export interface AssistantStatus {
   settings: AssistantSettings; machine: string; running: boolean;
@@ -59,6 +79,8 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 const cardPath = (id: string, action: string) => `${root}/cards/${encodeURIComponent(id)}/${action}`;
 
 export const getAssistant = (server: Server) => apiFetchForServer<AssistantStatus>(server, root);
+/** Servidor antigo: 404. */
+export const getAssistantOverview = (server: Server) => apiFetchForServer<AssistantOverview>(server, `${root}/overview`);
 /** Em ordem crescente: `before` traz as anteriores a ela, `after` as posteriores; sem os dois, as mais novas. */
 export function getAssistantMessages(server: Server, opts: { before?: string; after?: string; limit?: number } = {}) {
   const query = new URLSearchParams();
@@ -88,6 +110,17 @@ export const startAssistantCard = (server: Server, id: string, session?: string)
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
+/** O servidor anterior à API 48 grava o `PUT /settings` como a configuração inteira (campo ausente volta ao padrão: um
+ * `{model}` desligaria o Assistente e zeraria os horários). Ele se reconhece pela leitura: não manda `instructions`, que
+ * chegou junto com a gravação só dos campos enviados. */
+const assistantSettingsReplace = (stored: Pick<AssistantSettings, 'instructions'>) => stored.instructions === undefined;
+/** O corpo do `PUT /settings` para a máquina que tem `stored` gravado: só o que muda; na que substitui tudo, o que ela
+ * tem com a mudança por cima. */
+export function assistantSettingsBody(stored: AssistantSettings, patch: AssistantSettingsInput): AssistantSettingsInput {
+  if (!assistantSettingsReplace(stored)) return patch;
+  const { enabled, times, weekdays, model, budget_usd } = stored;
+  return { enabled, times, weekdays, model, budget_usd, ...patch };
+}
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -165,15 +198,19 @@ export async function discoverAssistant(servers: readonly Server[]): Promise<Ass
 }
 
 /** A máquina que decide o Beta e recebe o interruptor: a dona; sem dona, a que tem o Assistente ligado mesmo fora do
- * Beta (é ela que rodaria); sem nenhuma, a ativa (ou a primeira própria), pela resposta que a descoberta já tem. `null`
- * sem máquina ou quando ela não tem o recurso; a falha de leitura dela sobe. */
+ * Beta (é ela que rodaria); sem nenhuma, a ativa (ou a primeira própria) entre as que responderam, pela resposta que a
+ * descoberta já tem. `null` sem máquina ou quando ela não tem o recurso; sem nenhuma resposta, a falha de leitura sobe. */
 export function assistantBetaMachine(found: AssistantDiscovery, activeId: string | null): AssistantPlace | null {
   if (found.owner) return found.owner;
   const enabled = lowestOwnerKey(found.answers.flatMap((a) => (a.status?.settings.enabled ? [{ server: a.server, status: a.status }] : [])));
   if (enabled) return enabled;
-  const target = found.answers.find((a) => a.server.id === activeId) ?? found.answers[0];
-  if (!target) return null;
-  if ('error' in target) throw target.error;
+  const answered = found.answers.filter((a) => !('error' in a));
+  const target = answered.find((a) => a.server.id === activeId) ?? answered[0];
+  if (!target) {
+    const failed = found.answers.find((a) => 'error' in a);
+    if (failed && 'error' in failed) throw failed.error;
+    return null;
+  }
   return target.status ? { server: target.server, status: target.status } : null;
 }
 

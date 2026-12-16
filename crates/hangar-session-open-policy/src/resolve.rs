@@ -854,7 +854,7 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
 
 /// A sessão da bancada só existe sem terminal (o ambiente limpo é montado no lançador sem terminal). O limpo e o sem
 /// memória só no Claude e no Codex: o `agy acp` não desliga skills, instruções globais, MCP nem memória do usuário, e
-/// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
+/// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o `link: true`.
 fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
     let Some(env) = request.bench_env else { return Ok(()) };
     if let Some((code, text)) = env.unsupported_by(provider) {
@@ -872,7 +872,7 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
         Some("code_mode")
     } else if request.jev == Some(true) {
         Some("jev")
-    } else if request.link {
+    } else if request.link == Some(true) {
         Some("link")
     } else {
         None

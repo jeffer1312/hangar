@@ -145,6 +145,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Settings: 'gearshape',
   Share: 'square.and.arrow.up',
   Share2: 'square.and.arrow.up',
+  Shield: 'shield',
   ShieldAlert: 'exclamationmark.shield',
   ShieldCheck: 'checkmark.shield',
   SlidersHorizontal: 'slider.horizontal.3',

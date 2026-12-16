@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, identity, msys_drive_path, parse, text, truthy};
 
-const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
+const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
 /// Preparar conta e worktree passa dos 30 s; desistir antes dizia "inacessível" com a sessão nascendo.
 const CREATE_TIMEOUT: f64 = 120.0;
 /// Acima do pior caminho do servidor ao abrir noutra máquina: fatos, clone lá e abertura.
@@ -48,7 +48,10 @@ struct Options {
     customizations: String,
     prompt: String,
     resume: String,
+    /// `--link`: a ligação pedida, e a que falha é erro de saída.
     link: bool,
+    /// `--no-link`: nunca liga. Sem nenhum dos dois, a sessão aberta de dentro de outra nasce filha dela quando cabe.
+    no_link: bool,
     force_account: bool,
     /// Id da máquina onde abrir, ou `auto`; vazio = `auto` quando a criadora foi identificada, senão abre aqui.
     machine: String,
@@ -110,10 +113,11 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
                 }
                 *slot = found;
             }
-            "--new-branch" | "--link" | "--remember-provider" | "--read-only" | "--forcar-conta" => {
+            "--new-branch" | "--link" | "--no-link" | "--remember-provider" | "--read-only" | "--forcar-conta" => {
                 let slot = match arg {
                     "--new-branch" => &mut options.new_branch,
                     "--link" => &mut options.link,
+                    "--no-link" => &mut options.no_link,
                     "--forcar-conta" => &mut options.force_account,
                     "--remember-provider" => &mut options.remember_provider,
                     _ => &mut options.read_only,
@@ -177,6 +181,9 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
         }
         index += step;
     }
+    if options.link && options.no_link {
+        return Err(fail(err, "erro: use só um entre --link e --no-link", 2));
+    }
     Ok(options)
 }
 
@@ -204,7 +211,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !remote.is_empty() && !options.machine.is_empty() {
         return fail(err, "erro: use servidor::nome ou --machine, não os dois", 2);
     }
-    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
+    // Só o --link passa pelo servidor daqui, onde a criadora existe; sem ele, a sessão em grupo `orq` ou convidada
+    // seria recusada aqui (`placement_not_here`).
     if options.link && !remote.is_empty() {
         options.machine = std::mem::take(&mut remote);
     }
@@ -316,6 +324,13 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !options.resume.is_empty() {
         return resume(cx, &endpoint, &remote, &name, &options, out, err);
     }
+    // O cliente anexado é palpite: a filha não ganha pai por palpite. A herança segue com ele, como antes.
+    if attached && options.link {
+        return fail(err, &format!("erro: --link não usa a identidade do cliente tmux anexado ('{caller}'); rode de dentro da sessão pai"), 2);
+    }
+    if attached && !creator.is_empty() {
+        options.no_link = true;
+    }
     // Sem servidor:: nem --machine, o servidor daqui escolhe a máquina; o modo do agente gravado nele diz se balanceia.
     // Sem sessão de origem (terminal fora de sessão, vigia da orquestração) abre aqui: não há agente a balancear.
     // A bancada roda na cópia desta máquina: a escolha a mandaria para uma pasta que lá não existe.
@@ -360,7 +375,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         options.provider = text(&result["provider"]);
     }
     // Ligação pedida e resultado ilegível: não dá para dizer que ela vale.
-    let (mut link_failed, mut link_unread) = (String::new(), false);
+    let (mut link_failed, mut link_unread, mut link_unsure) = (String::new(), false, false);
     if options.link {
         match result.as_ref() {
             None => link_unread = true,
@@ -371,6 +386,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
                     let code = if truthy(error.get("code")) { text(&error["code"]) } else { "?".into() };
                     let detail = if truthy(error.get("detail")) { text(&error["detail"]) } else { String::new() };
                     link_failed = format!("{code}: {detail}");
+                    link_unsure = error.get("uncertain").and_then(Value::as_bool) == Some(true);
                 }
                 Some(_) => link_unread = true,
             },
@@ -385,7 +401,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         return 1;
     }
     if !link_failed.is_empty() {
-        let _ = writeln!(err, "erro: a sessão {name} abriu SEM a ligação — {link_failed}");
+        let what = if link_unsure { "abriu, mas a ligação não se confirmou (pode estar ligada sem o retorno sozinho)" } else { "abriu SEM a ligação" };
+        let _ = writeln!(err, "erro: a sessão {name} {what} — {link_failed}");
         return 1;
     }
     0
@@ -452,6 +469,7 @@ fn resume(cx: &Ctx, endpoint: &Endpoint, remote: &str, name: &str, options: &Opt
         ("--prompt", !options.prompt.is_empty()),
         ("--remember-provider", options.remember_provider),
         ("--link", options.link),
+        ("--no-link", options.no_link),
         ("--forcar-conta", options.force_account),
         ("--machine", !options.machine.is_empty()),
         ("--bench-env", !options.bench_env.is_empty()),
@@ -560,8 +578,9 @@ fn creation_body(name: &str, options: &Options, creator: &str, customizations: O
     if !options.prompt.is_empty() {
         put("initial_prompt", options.prompt.as_str().into());
     }
-    if options.link {
-        put("link", true.into());
+    // Ausente sem --link nem --no-link: o servidor liga pelo padrão quando há criadora.
+    if options.link || options.no_link {
+        put("link", options.link.into());
     }
     if !options.machine.is_empty() {
         put("machine", options.machine.as_str().into());

@@ -313,7 +313,8 @@ pub const WARN_CODES: &[&str] = &[
     "org_invite_complete_failed", "org_member_name_unavailable", "org_pair_person_unsaved",
     "keyring_watch_ready", "kimi_approval_no_display", "kimi_persona_failed", "kimi_tool_result_sem_id",
     "kimi_wire_cut", "kimi_wire_read", "launch_cwd_moved", "launcher_source_missing", "leitura_custos", "lifecycle_event_lagged",
-    "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "list_collision", "list_config_dirs_unreadable",
+    "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "link_default_refused",
+    "link_default_unconfirmed", "link_line_correction_failed", "link_pair_warning", "list_collision", "list_config_dirs_unreadable",
     "list_environ_unreadable", "list_external_pairs_unreadable", "list_facts_unknown", "list_plan_dir_unreadable",
     "list_plan_unreadable", "list_problems_truncated", "list_runtime_twice", "list_session_cost_failed", "list_state_file_unreadable",
     "list_task_failed", "login_browser_launch_failed", "login_expiring_catalog_unread", "login_expiring_credentials_unread", "login_link_not_typed", "login_link_task_failed",
@@ -409,7 +410,7 @@ pub const WARN_CODES: &[&str] = &[
     "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
     "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
-    "assistant_machine_failed", "assistant_open_session_card_unsaved", "assistant_open_session_panicked", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable",
+    "assistant_machine_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved",
     "assistant_round_failed", "assistant_round_panicked", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
 ];
@@ -648,5 +649,5 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
     ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
     ("/api/assistant/cards/{}/start", "assistant.cards.start"),
-    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"),
+    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),
 ];

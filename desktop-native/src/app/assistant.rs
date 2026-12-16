@@ -11,13 +11,15 @@ mod feed;
 mod mark;
 #[path = "assistant_onboarding.rs"]
 mod onboarding;
+// A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
+#[path = "settings/assistant_page.rs"]
+mod page;
 use feed::{Block, cited_ids, money, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};
 use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use gpui_kit::component::switch::Switch;
 use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Round, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
@@ -32,8 +34,8 @@ enum Probe {
     Loading,
     /// Servidor sem o recurso (404): conta como desligado.
     Absent,
-    /// Sem resposta útil.
-    Failed,
+    /// Sem resposta útil, com o motivo que a tela mostra.
+    Failed(String),
     Ready(Status),
 }
 
@@ -46,18 +48,8 @@ struct Machine {
     label: String,
     api: Api,
     status: Probe,
-}
-
-/// O formulário do diálogo de configurações.
-struct Form {
-    enabled: bool,
-    times: Entity<InputState>,
-    weekdays: Vec<u32>,
-    model: String,
-    budget: Entity<InputState>,
-    machine: String,
-    saving: bool,
-    error: Option<String>,
+    /// A API do servidor dela (`GET /api/client-api`); `None` enquanto não se sabe.
+    api_level: Option<u32>,
 }
 
 #[derive(Default)]
@@ -91,7 +83,8 @@ pub(super) struct Assistant {
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
-    form: Option<Form>,
+    /// O estado da página Configurações › Assistente.
+    page: page::PageUi,
     /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
     ping: Option<(u64, Instant)>,
     /// Cartões citados abertos por inteiro embaixo do link, pela mensagem e posição.
@@ -108,8 +101,6 @@ pub(super) struct Assistant {
     pub(super) beta: bool,
     /// A conexão e o número de máquinas da última descoberta: mudou, pergunta de novo.
     checked: Option<(u64, usize)>,
-    /// A falha da última gravação do interruptor do Beta.
-    pub(super) beta_error: Option<String>,
     /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
     status_stale: bool,
     /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
@@ -214,9 +205,8 @@ fn quiet_title(times: &[String], single: Option<&str>) -> String {
         [] => String::new(),
         [time] => format!("{time} · {}", single.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("assistant_quiet"))),
         _ => {
-            let (last, head) = times.split_last().unwrap_or((&times[0], &[]));
-            let list = if times.len() > 3 { tr("assistant_until").replace("{a}", &times[0]).replace("{b}", last) }
-                else { tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last) };
+            let list = if times.len() > 3 { tr("assistant_until").replace("{a}", &times[0]).replace("{b}", &times[times.len() - 1]) }
+                else { and_list(times) };
             tr("assistant_quiet_group").replace("{horas}", &list).replace("{n}", &times.len().to_string())
         }
     }
@@ -240,13 +230,18 @@ fn days_label(weekdays: &[u32]) -> String {
 }
 
 /// Os cartões abertos da dona: uma máquina que deixou de ser pode ainda ter cartões abertos, e eles não contam.
-/// A configuração que "Ligar" grava: a lida da máquina, ligada; `None` sem leitura boa dela.
-fn enable_settings(machine: &Machine) -> Option<Settings> {
-    machine.status.ready().map(|s| Settings { enabled: true, ..s.settings.clone() })
-}
-
 fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) -> usize {
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
+}
+
+/// A máquina que a página mostra sem dona nem escolha: só entre as que já responderam, sem esperar as outras; a ligada,
+/// pela ordem da dona, depois a ativa, depois a primeira.
+fn page_fallback<'a>(machines: &'a [Machine], active: &str) -> Option<&'a Machine> {
+    let ready = || machines.iter().filter(|m| m.status.ready().is_some());
+    ready().filter_map(|m| m.status.ready().filter(|s| s.settings.enabled).map(|s| (owner_key(&s.settings, &s.machine), m)))
+        .min_by_key(|(key, _)| *key).map(|(_, m)| m)
+        .or_else(|| ready().find(|m| m.key == active))
+        .or_else(|| ready().next())
 }
 
 /// A máquina que decide o Beta e recebe o interruptor: a dona; sem ela, a que tem o Assistente ligado mesmo fora do Beta
@@ -259,6 +254,24 @@ fn beta_machine<'a>(machines: &'a [Machine], owner: Option<&str>, active: &str) 
             .min_by_key(|(key, _)| *key).map(|(_, m)| m))
         .or_else(|| by_key(active))
         .or_else(|| machines.first())
+}
+
+/// "A", "A e B", "A, B e C"; sem nenhum, vazio.
+fn and_list(items: &[impl AsRef<str>]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        None => String::new(),
+        Some((one, [])) => (*one).to_owned(),
+        Some((last, head)) => tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last),
+    }
+}
+
+/// "Notebook (sem resposta)": a máquina com o motivo, nas listas de falha.
+fn with_reason(label: &str, reason: &str) -> String { format!("{label} ({reason})") }
+
+/// As máquinas cuja pergunta falhou, cada uma com o motivo.
+fn unreachable_machines(machines: &[Machine]) -> Vec<String> {
+    machines.iter().filter_map(|m| match &m.status { Probe::Failed(reason) => Some(with_reason(&m.label, reason)), _ => None }).collect()
 }
 
 /// O corpo de `PUT /api/assistant/beta`: só o Beta, nunca o resto da configuração.
@@ -302,11 +315,21 @@ impl Hangar {
             let seq = self.assistant.ping.map_or(1, |(n, _)| n + 1);
             self.assistant.ping = Some((seq, Instant::now()));
         }
-        if event.messages_changed && self.assistant.open && self.assistant.owner.as_deref() == Some(server) {
-            self.load_assistant_news(cx);
+        // A dona diz se há rodada em curso: o "Rodando" da página e o "lendo…" acompanham sem esperar a releitura.
+        let mut running_changed = false;
+        if self.assistant.owner.as_deref() == Some(server)
+            && let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == server)
+            && status.running != event.running {
+            status.running = event.running;
+            running_changed = true;
+        }
+        let watching = self.assistant.open || self.assistant_page_open();
+        if event.messages_changed && watching && self.assistant.owner.as_deref() == Some(server) {
+            if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
         }
+        let changed = changed || running_changed;
         if changed { cx.notify(); }
         Some(changed)
     }
@@ -362,21 +385,32 @@ impl Hangar {
         self.assistant.seq += 1;
         self.assistant.status_stale = false;
         let seq = self.assistant.seq;
-        let mut before: HashMap<String, Probe> = self.assistant.machines.drain(..).map(|m| (m.key, m.status)).collect();
+        let mut before: HashMap<String, (Probe, Option<u32>)> = self.assistant.machines.drain(..).map(|m| (m.key, (m.status, m.api_level))).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| { let status = before.remove(&key).unwrap_or(Probe::Loading); Machine { key, label, api, status } }).collect();
+            .map(|(key, label, api)| {
+                let (status, api_level) = before.remove(&key).unwrap_or((Probe::Loading, None));
+                Machine { key, label, api, status, api_level }
+            }).collect();
         self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
         for machine in &self.assistant.machines {
             let (key, api) = (machine.key.clone(), machine.api.clone());
-            run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
+            // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
+            let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
+            run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
                 if this.assistant.seq != seq { return; }
+                let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
+                let level = crate::update::client_api(level);
                 let status = match result {
-                    Ok(value) => serde_json::from_value::<Status>(value).map_or(Probe::Failed, Probe::Ready),
+                    Ok(value) => serde_json::from_value::<Status>(value).map_or_else(|_| Probe::Failed(tr("assistant_err_version")), Probe::Ready),
                     Err(error) if error.status == Some(404) => Probe::Absent,
-                    Err(_) => Probe::Failed,
+                    Err(error) => Probe::Failed(Self::assistant_failure(&error)),
                 };
                 this.assistant.pending.remove(&key);
-                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) { machine.status = status; }
+                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                    machine.status = status;
+                    machine.api_level = level.or(machine.api_level);
+                }
+                this.reapply_pending_writes(&key);
                 this.assistant_settle_owner(cx);
             });
         }
@@ -428,30 +462,6 @@ impl Hangar {
         self.assistant.beta
     }
 
-    pub(super) fn assistant_beta_saving(&self) -> bool { self.assistant.busy.contains("beta") }
-
-    /// Onde o interruptor do Beta grava e o Beta que ela tem; `None` sem resposta boa dela.
-    pub(super) fn assistant_beta_target(&self) -> Option<(Api, bool)> {
-        let machine = self.assistant_beta_machine()?;
-        machine.status.ready().map(|s| (machine.api.clone(), s.settings.beta))
-    }
-
-    /// O interruptor do Beta: grava só o Beta na máquina do Assistente e descobre de novo; a resposta lida é o que fica
-    /// marcado. Mandar a configuração inteira gravaria por cima o que outra tela mudou desde a leitura.
-    pub(super) fn set_assistant_beta(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((api, beta)) = self.assistant_beta_target() else { return };
-        if beta == on || !self.assistant.busy.insert("beta".into()) { return; }
-        self.assistant.beta_error = None;
-        let body = beta_body(on);
-        run(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(body), TIMEOUT).await }, window, cx,
-            |this: &mut Self, result, _, cx| {
-                this.assistant.busy.remove("beta");
-                if let Err(error) = result { this.assistant.beta_error = Some(Self::assistant_failure(&error)); }
-                this.discover_assistant(cx);
-            });
-        cx.notify();
-    }
-
     fn assistant_owner(&self) -> Option<&Machine> {
         let key = self.assistant.owner.as_ref()?;
         self.assistant.machines.iter().find(|m| &m.key == key)
@@ -463,8 +473,11 @@ impl Hangar {
         if let Some(owner) = self.assistant_owner() && let Some(status) = owner.status.ready() { return View::Ready(owner, status); }
         // Máquina ainda sem resposta, ou com a falha sendo perguntada de novo (o "tentar de novo"): o carregando, não o
         // erro velho.
-        if a.machines.iter().any(|m| matches!(m.status, Probe::Loading | Probe::Failed) && a.pending.contains(&m.key)) { return View::Loading; }
-        let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Probe::Failed)).map(|m| m.label.clone()).collect();
+        if a.machines.iter().any(|m| matches!(m.status, Probe::Loading | Probe::Failed(_)) && a.pending.contains(&m.key)) { return View::Loading; }
+        // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a
+        // conferência entre máquinas desliga um dos dois.
+        if a.machines.iter().any(|m| m.status.ready().is_some()) { return View::Off; }
+        let failed = unreachable_machines(&a.machines);
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
 
@@ -476,6 +489,7 @@ impl Hangar {
             this.assistant.status_stale = false;
             let off = !status.settings.active();
             if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
+            this.reapply_pending_writes(&key);
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -711,6 +725,7 @@ impl Hangar {
                     Ok(_) => this.reload_assistant_owner(cx),
                     Err(error) => {
                         this.assistant.notice = Some(Self::assistant_failure(&error));
+                        this.assistant_page_run_failed(&error);
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
@@ -818,136 +833,18 @@ impl Hangar {
         });
     }
 
-    /// Grava a configuração numa máquina; `then` recebe o resultado.
-    fn put_assistant_settings(&mut self, api: Api, settings: Settings, window: &mut Window, cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Result<(), Failure>, &mut Window, &mut Context<Self>) + 'static) {
-        let body = serde_json::to_value(&settings).unwrap_or_default();
-        run(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await.map(|_| ()) },
-            window, cx, then);
-    }
-
     /// "Ligar o Assistente" da tela desligada: da primeira vez, pela abertura, que liga na terceira tela.
     fn enable_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_onboarding_seen() { return self.open_assistant_onboarding(true, window, cx); }
         self.enable_assistant_then(window, cx, |this, result, _, _| if let Err(error) = result { this.assistant.notice = Some(error) });
     }
 
-    /// Liga na máquina ativa (ou na primeira), com a configuração que ela já tem; `then` recebe o erro já em texto.
+    /// Liga como o interruptor das Configurações: na dona, na escolhida ou na que o Beta apontaria, com o Beta ligado
+    /// antes se preciso; `then` recebe o erro já em texto.
     fn enable_assistant_then(&mut self, window: &mut Window, cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
-        let active = self.active_key();
-        let a = &self.assistant;
-        let Some(target) = a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()) else { return };
-        // Sem a configuração lida, ligar gravaria o padrão por cima dos horários e do modelo dela.
-        let Some(settings) = enable_settings(target) else {
-            then(self, Err(tr("assistant_err_settings_unread")), window, cx);
-            return cx.notify();
-        };
-        let api = target.api.clone();
-        if !self.assistant.busy.insert("enable".into()) { return; }
         self.assistant.notice = None;
-        self.put_assistant_settings(api, settings, window, cx, move |this, result, window, cx| {
-            this.assistant.busy.remove("enable");
-            if result.is_ok() { this.discover_assistant(cx); }
-            then(this, result.map_err(|error| Self::assistant_failure(&error)), window, cx);
-        });
-    }
-
-    fn delete_assistant_note(&mut self, note: String, cx: &mut Context<Self>) {
-        let Some(owner) = self.assistant_owner() else { return };
-        let (key, api) = (owner.key.clone(), owner.api.clone());
-        let busy = format!("note:{note}");
-        if !self.assistant.busy.insert(busy.clone()) { return; }
-        let id = note.clone();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["assistant", "notes", &id], None, TIMEOUT).await }, cx,
-            move |this: &mut Self, result, _| {
-                this.assistant.busy.remove(&busy);
-                match result {
-                    Ok(_) => if let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                        status.settings.notes.retain(|n| n.id != note);
-                    },
-                    Err(error) => if let Some(form) = this.assistant.form.as_mut() { form.error = Some(Self::assistant_failure(&error)); },
-                }
-            });
-    }
-
-    fn open_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((key, settings)) = self.assistant_owner().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
-        let times = cx.new(|cx| InputState::new(window, cx).placeholder("08:00, 14:00"));
-        times.update(cx, |input, cx| input.set_value(settings.times.join(", "), window, cx));
-        let budget = cx.new(|cx| InputState::new(window, cx).placeholder("0.50"));
-        budget.update(cx, |input, cx| input.set_value(format!("{:.2}", settings.budget_usd), window, cx));
-        self.assistant.form = Some(Form { enabled: settings.enabled, times, weekdays: settings.weekdays.clone(), model: settings.model.clone(),
-            budget, machine: key, saving: false, error: None });
-        let hangar = cx.entity();
-        let body = cx.new(|cx| SettingsBody { _observe: cx.observe(&hangar, |_, _, cx| cx.notify()), hangar: hangar.downgrade() });
-        let weak = hangar.downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let saving = weak.upgrade().is_some_and(|h| h.read(cx).assistant.form.as_ref().is_some_and(|f| f.saving));
-            let (save, cancel, close) = (weak.clone(), weak.clone(), weak.clone());
-            let footer = div().w_full().flex().justify_end().gap_2()
-                .child(Button::new("assistant-settings-cancel").outline().label(tr("cancel")).disabled(saving)
-                    .on_click(move |_, window, cx| { let _ = cancel.update(cx, |this, _| this.assistant.form = None); window.close_dialog(cx); }))
-                .child(Button::new("assistant-settings-save").primary().label(tr("save")).loading(saving).disabled(saving)
-                    .on_click(move |_, window, cx| { let _ = save.update(cx, |this, cx| this.save_assistant_settings(window, cx)); }));
-            popup::dialog(dialog).w(px(520.)).title(tr("assistant_settings_title"))
-                .keyboard(!saving).overlay_closable(!saving).close_button(!saving)
-                .child(body.clone())
-                .footer(footer)
-                .on_close(move |_, _, cx| { let _ = close.update(cx, |this, _| this.assistant.form = None); })
-        });
-    }
-
-    fn save_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(owner) = self.assistant_owner() else { return };
-        let (owner_key, owner_api) = (owner.key.clone(), owner.api.clone());
-        let Some(current) = owner.status.ready().map(|s| s.settings.clone()) else { return };
-        let Some(form) = self.assistant.form.as_mut() else { return };
-        let times = parse_times(&form.times.read(cx).value());
-        let budget = parse_budget(&form.budget.read(cx).value());
-        form.error = match (&times, budget) {
-            (None, _) => Some(tr("assistant_err_times")),
-            (_, None) => Some(tr("assistant_err_budget")),
-            _ if form.weekdays.is_empty() => Some(tr("assistant_err_weekdays")),
-            _ => None,
-        };
-        let (Some(times), Some(budget), None) = (times, budget, &form.error) else { cx.notify(); return };
-        let mut weekdays = form.weekdays.clone();
-        weekdays.sort();
-        let settings = Settings { enabled: form.enabled, times, weekdays, model: form.model.clone(), budget_usd: budget, ..current };
-        form.saving = true;
-        let target = form.machine.clone();
-        let moving = target != owner_key && settings.enabled;
-        let target_api = self.assistant.machines.iter().find(|m| m.key == target).map(|m| m.api.clone());
-        let done = |this: &mut Self, result: Result<(), Failure>, window: &mut Window, cx: &mut Context<Self>| {
-            this.discover_assistant(cx);
-            let Some(form) = this.assistant.form.as_mut() else { return };
-            form.saving = false;
-            match result {
-                Ok(()) => { this.assistant.form = None; window.close_dialog(cx); }
-                Err(error) => form.error = Some(Self::assistant_failure(&error)),
-            }
-        };
-        match (moving, target_api) {
-            // Trocar de máquina: desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
-            (true, Some(api)) => {
-                let off = Settings { enabled: false, ..settings.clone() };
-                self.put_assistant_settings(owner_api, off, window, cx, move |this, result, window, cx| match result {
-                    Ok(()) => this.put_assistant_settings(api, settings, window, cx, done),
-                    Err(error) => done(this, Err(error), window, cx),
-                });
-            }
-            _ => self.put_assistant_settings(owner_api, settings, window, cx, done),
-        }
-    }
-}
-
-/// O corpo do diálogo de configurações, desenhado pelo `Hangar`, dono do formulário.
-struct SettingsBody { hangar: WeakEntity<Hangar>, _observe: Subscription }
-
-impl Render for SettingsBody {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.hangar.update(cx, |hangar, cx| hangar.render_assistant_settings(cx)).unwrap_or_else(|_| div())
+        self.set_assistant_everywhere(true, window, cx, then);
     }
 }
 
@@ -958,10 +855,6 @@ fn assistant_error(error: String, retry: impl Fn(&ClickEvent, &mut Window, &mut 
 }
 
 fn faint_line(text: String) -> Div { div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
-
-fn field(label: String, control: impl IntoElement) -> Div {
-    div().flex().flex_col().gap(px(6.)).child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(label)).child(control)
-}
 
 impl Hangar {
     /// O botão da barra de cima: ✦ Assistente e os cartões abertos.
@@ -1064,7 +957,7 @@ impl Hangar {
             Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
-                .on_click(cx.listener(|this, _, window, cx| this.open_assistant_settings(window, cx))).into_any_element(),
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Assistant, window, cx))).into_any_element(),
         ]);
         div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(12.))
             .when(theme::is_floating(), |el| el.mx(px(4.)))
@@ -1396,74 +1289,35 @@ impl Hangar {
             .child(div().flex_1())
             .child(item(IconName::Lightbulb, cards))
     }
-
-    fn render_assistant_settings(&self, cx: &mut Context<Self>) -> Div {
-        let notes = self.assistant_owner().and_then(|m| m.status.ready()).map(|s| s.settings.notes.as_slice()).unwrap_or_default();
-        // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
-        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some_and(|s| s.settings.beta));
-        let busy = &self.assistant.busy;
-        let Some(form) = self.assistant.form.as_ref() else { return div() };
-        let enabled = Switch::new("assistant-enabled").checked(form.enabled).disabled(form.saving).accessibility_label(tr("assistant_enabled"))
-            .on_click(cx.listener(|this, on: &bool, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.enabled = *on; } cx.notify(); }));
-        let days = div().flex().flex_wrap().gap(px(6.)).children([1u32, 2, 3, 4, 5, 6, 0].into_iter().map(|day| {
-            let on = form.weekdays.contains(&day);
-            Button::new(SharedString::from(format!("assistant-day-{day}"))).small().map(|b| if on { b } else { b.outline() }).selected(on)
-                .label(super::scheduled::weekday(day as usize))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = this.assistant.form.as_mut() {
-                        if form.weekdays.contains(&day) { form.weekdays.retain(|d| *d != day) } else { form.weekdays.push(day) }
-                    }
-                    cx.notify();
-                }))
-        }));
-        let models = div().flex().gap(px(6.)).children(MODELS.into_iter().map(|(id, name)| {
-            let on = form.model == id;
-            Button::new(SharedString::from(format!("assistant-model-{id}"))).small().map(|b| if on { b } else { b.outline() }).selected(on).label(name)
-                .on_click(cx.listener(move |this, _, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.model = id.into(); } cx.notify(); }))
-        }));
-        let machine_row = div().flex().flex_wrap().gap(px(6.)).children(machines.map(|m| {
-            let (key, on) = (m.key.clone(), form.machine == m.key);
-            Button::new(SharedString::from(format!("assistant-machine-{key}"))).small().map(|b| if on { b } else { b.outline() }).selected(on)
-                .icon(IconName::Server).label(m.label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.machine = key.clone(); } cx.notify(); }))
-        }));
-        let note_list = if notes.is_empty() { faint_line(tr("assistant_notes_empty")) } else {
-            div().flex().flex_col().gap(px(4.)).children(notes.iter().map(|note| {
-                let deleting = busy.contains(&format!("note:{}", note.id));
-                let id = note.id.clone();
-                div().flex().items_center().gap(px(8.)).p(px(8.)).rounded(px(8.)).bg(theme::inset())
-                    .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(note.text.clone()))
-                    .child(chrome::icon_button(SharedString::from(format!("assistant-note-{}", note.id)), IconName::Trash,
-                        tr("assistant_note_delete"), cx).loading(deleting).disabled(deleting)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete_assistant_note(id.clone(), cx))))
-            }))
-        };
-        div().flex().flex_col().gap(px(16.))
-            .child(div().flex().items_center().justify_between().gap(px(12.))
-                .child(div().flex().flex_col().gap(px(2.)).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("assistant_enabled")))
-                    .child(faint_line(tr("assistant_enabled_hint"))))
-                .child(enabled))
-            .child(field(tr("assistant_times"), div().flex().flex_col().gap(px(4.)).child(Input::new(&form.times).small())
-                .child(faint_line(tr("assistant_times_hint")))))
-            .child(field(tr("assistant_weekdays"), days))
-            .child(field(tr("assistant_model"), models))
-            .child(field(tr("assistant_budget"), div().w(px(120.)).child(Input::new(&form.budget).small().prefix(div().text_color(theme::faint()).child("US$")))))
-            .child(field(tr("assistant_machine"), div().flex().flex_col().gap(px(4.)).child(machine_row).child(faint_line(tr("assistant_machine_hint")))))
-            .child(field(tr("assistant_notes"), div().flex().flex_col().gap(px(4.)).child(note_list).child(faint_line(tr("assistant_notes_hint")))))
-            .when_some(form.error.clone(), |el, error| el.child(div().id("assistant-settings-error").role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger_text()).whitespace_normal().child(error)))
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, append_after, beta_body,
-        beta_machine, card_open, enable_settings, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr};
+    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
+        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_budget, parse_times, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
         let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
-        Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status) }
+        Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status),
+            api_level: None }
+    }
+
+    #[test]
+    fn without_owner_the_page_picks_a_machine_that_answered() {
+        let mut down = machine("ativa", false, true);
+        down.status = Probe::Failed("sem resposta".into());
+        let mut waiting = machine("lenta", true, true);
+        waiting.status = Probe::Loading;
+        let machines = [down, waiting, machine("b", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("b"), "a ativa calada não prende a página");
+        let machines = [machine("a", false, true), machine("ligada", true, true), machine("ativa", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("ligada"), "a ligada vem antes da ativa");
+        let machines = [machine("a", false, true), machine("ativa", false, true)];
+        assert_eq!(page_fallback(&machines, "ativa").map(|m| m.key.as_str()), Some("ativa"));
+        let mut none = machine("a", false, true);
+        none.status = Probe::Absent;
+        assert!(page_fallback(&[none], "a").is_none(), "sem resposta pronta, nada");
     }
 
     #[test]
@@ -1477,14 +1331,18 @@ mod tests {
     }
 
     #[test]
-    fn enable_keeps_the_read_settings_and_refuses_without_them() {
-        let mut read = machine("casa", false, true);
-        if let Probe::Ready(status) = &mut read.status { status.settings.model = "opus".into(); }
-        let settings = enable_settings(&read).expect("configuração lida");
-        assert!(settings.enabled);
-        assert_eq!(settings.model, "opus");
-        read.status = Probe::Failed;
-        assert!(enable_settings(&read).is_none(), "sem leitura não grava o padrão");
+    fn lists_read_like_a_sentence() {
+        let none: [&str; 0] = [];
+        assert_eq!(and_list(&none), "");
+        assert_eq!(and_list(&["Slack"]), "Slack");
+        assert_eq!(and_list(&["Slack", "Gmail", "GitHub"]), tr("assistant_and").replace("{a}", "Slack, Gmail").replace("{b}", "GitHub"));
+    }
+
+    #[test]
+    fn unreachable_machines_carry_their_reason() {
+        let mut failed = machine("Notebook", false, false);
+        failed.status = Probe::Failed("sem resposta".into());
+        assert_eq!(unreachable_machines(&[machine("Desktop", true, true), failed]), vec!["Notebook (sem resposta)".to_owned()]);
     }
 
     #[test]

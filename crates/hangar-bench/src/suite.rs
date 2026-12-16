@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use hangar_session_open_policy::AgentProvider;
+use hangar_session_open_policy::{AgentProvider, ServiceTier};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +139,8 @@ pub struct Competitor {
     pub engine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_account: Option<String>,
+    /// Sempre explícita na abertura: sem ela, o Codex herda a velocidade do `config.toml` de quem roda.
+    pub service_tier: ServiceTier,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -172,6 +174,8 @@ struct CompetitorEntry {
     engine: Option<String>,
     #[serde(default)]
     engine_account: Option<String>,
+    #[serde(default)]
+    service_tier: Option<ServiceTier>,
 }
 
 impl Suite {
@@ -252,10 +256,24 @@ impl Case {
         if let Some(id) = case.tests.new.iter().chain(&case.tests.passing).find(|id| !seen.insert(id.as_str())) {
             return Err(Error::DuplicateTest { file, id: id.clone() });
         }
+        let entries: Vec<&String> = case.tests.new.iter().chain(&case.tests.passing).collect();
+        for wildcard in entries.iter().filter(|entry| crate::grade::wildcard_parts(entry).is_some()) {
+            if let Some(id) = entries.iter().find(|id| *id != wildcard && crate::grade::entry_matches(wildcard, id)) {
+                return Err(Error::CoveredByWildcard { file, wildcard: (*wildcard).clone(), id: (*id).clone() });
+            }
+        }
         let prompt_file = dir.join("prompt.md");
         let prompt = read_text(&prompt_file)?;
         if let Some(term) = suite.forbidden_in_prompt.iter().find(|term| prompt.contains(term.as_str())) {
             return Err(Error::ForbiddenInPrompt { file: prompt_file, term: term.clone() });
+        }
+        // O `interface.md` entra no pedido junto do enunciado: vale a mesma proibição.
+        let interface_file = dir.join("interface.md");
+        if interface_file.is_file() {
+            let interface = read_text(&interface_file)?;
+            if let Some(term) = suite.forbidden_in_prompt.iter().find(|term| interface.contains(term.as_str())) {
+                return Err(Error::ForbiddenInPrompt { file: interface_file, term: term.clone() });
+            }
         }
         let hidden_dir = dir.join("hidden");
         case.hidden = list_files(&hidden_dir)?;
@@ -302,6 +320,10 @@ impl Competitor {
             if entry.engine.is_some() && harness != Harness::Claude {
                 return Err(Error::EngineOutsideClaude { file: file.to_owned(), id: entry.id, harness });
             }
+            // Fora do Codex (e do Claude por motor) o servidor descarta a velocidade: o placar mostraria uma que não rodou.
+            if entry.service_tier.is_some_and(ServiceTier::is_fast) && harness != Harness::Codex && entry.engine.is_none() {
+                return Err(Error::TierOutsideCodex { file: file.to_owned(), id: entry.id, harness });
+            }
             competitors.push(Self {
                 id: entry.id,
                 name: entry.name,
@@ -311,6 +333,7 @@ impl Competitor {
                 account: entry.account,
                 engine: entry.engine,
                 engine_account: entry.engine_account,
+                service_tier: entry.service_tier.unwrap_or(ServiceTier::Default),
             });
         }
         Ok(competitors)
@@ -406,10 +429,16 @@ fn check_sha(file: &Path, field: &'static str, value: &str) -> Result<(), Error>
     Err(Error::NotSha { file: file.to_owned(), field, value: value.to_owned() })
 }
 
+/// Tamanho máximo de um id de caso ou competidor.
+pub(crate) const MAX_ID: usize = 40;
+
+/// Byte aceito num id: vira nome de pasta e de sessão.
+pub(crate) const fn id_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
 fn check_id(file: &Path, field: &'static str, value: &str) -> Result<(), Error> {
-    let ok = !value.is_empty()
-        && value.len() <= 40
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    let ok = !value.is_empty() && value.len() <= MAX_ID && value.bytes().all(id_byte);
     if !ok {
         return Err(Error::BadId { file: file.to_owned(), field, value: value.to_owned() });
     }
@@ -510,6 +539,21 @@ mod tests {
         let error = load_with(&valid_case().replace("id = \"CASE-1\"", "id = \"CASE-2\"")).unwrap_err();
         assert!(matches!(&error, Error::IdNotFolder { id, folder, .. } if id == "CASE-2" && folder == "CASE-1"), "{error}");
         assert!(error.to_string().ends_with("case.toml: id \"CASE-2\" precisa ser o nome da pasta do caso (\"CASE-1\")"), "{error}");
+    }
+
+    #[test]
+    fn forbidden_text_in_the_interface_is_refused() {
+        let (_root, dir) = fixture(&valid_case());
+        std::fs::write(dir.join("interface.md"), "## Interface esperada\nResumo das alterações: …\n").unwrap();
+        let error = load_case(&dir).unwrap_err();
+        assert!(matches!(&error, Error::ForbiddenInPrompt { file, .. } if file.ends_with("interface.md")), "{error}");
+    }
+
+    #[test]
+    fn id_already_covered_by_a_wildcard_is_refused() {
+        let text = valid_case().replace("passing = []", "passing = [\"tests.test_soma::test_soma[*]\", \"tests.test_soma::test_soma[2]\"]");
+        let error = load_with(&text).unwrap_err();
+        assert!(matches!(&error, Error::CoveredByWildcard { id, .. } if id == "tests.test_soma::test_soma[2]"), "{error}");
     }
 
     #[test]
@@ -637,10 +681,14 @@ mod tests {
     fn competitors_load_in_order() {
         let list = competitors(concat!(
             "[[competitor]]\nid = \"cc\"\nname = \"Claude\"\nharness = \"claude\"\nmodel = \"m\"\nengine = \"e\"\n",
-            "[[competitor]]\nid = \"cx\"\nname = \"Codex\"\nharness = \"codex\"\nmodel = \"m\"\neffort = \"high\"\n",
+            "[[competitor]]\nid = \"cx\"\nname = \"Codex\"\nharness = \"codex\"\nmodel = \"m\"\neffort = \"high\"\nservice_tier = \"priority\"\n",
         ))
         .unwrap();
         assert_eq!(list.iter().map(|c| (c.id.as_str(), c.harness)).collect::<Vec<_>>(), [("cc", Harness::Claude), ("cx", Harness::Codex)]);
+        assert_eq!(list.iter().map(|c| c.service_tier).collect::<Vec<_>>(), [ServiceTier::Default, ServiceTier::Priority]);
+        assert!(competitors("[[competitor]]\nid = \"c\"\nname = \"C\"\nharness = \"codex\"\nmodel = \"m\"\nservice_tier = \"turbo\"\n").is_err());
+        let error = competitors("[[competitor]]\nid = \"c\"\nname = \"C\"\nharness = \"claude\"\nmodel = \"m\"\nservice_tier = \"priority\"\n").unwrap_err();
+        assert!(matches!(&error, Error::TierOutsideCodex { id, .. } if id == "c"), "{error}");
     }
 
     #[test]

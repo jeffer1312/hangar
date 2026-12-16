@@ -307,87 +307,93 @@ async fn assistant_mcp_remembers_only_when_the_owner_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
-    let scene = Scene::new().await;
-    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let open = |cwd: &str, provider: &str| json!({"title": "Revisar o PR", "cwd": cwd, "provider": provider});
-
-    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
-    let mut round = RoundClient::open(scene.addr, &token).await;
-    assert!(!round.tools().await.iter().any(|t| t == "assistant_open_session"), "rodada agendada só sugere");
-    let refused = round.call("assistant_open_session", open("/tmp", "claude")).await;
-    assert!(failure(&refused).starts_with("assistant_open_session_owner_only:"), "{refused}");
-    scene.state.assistant.end_round("agenda");
-
-    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
-    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
-    let mut round = RoundClient::open(scene.addr, &token).await;
-    assert!(round.tools().await.iter().any(|t| t == "assistant_open_session"));
-    let unknown = round.call("assistant_open_session", open("/tmp", "vim")).await;
-    assert!(failure(&unknown).starts_with("assistant_invalid_arguments:"), "{unknown}");
-    let missing = scene._dir.path().join("nao-existe");
-    let refused = round.call("assistant_open_session", open(missing.to_str().unwrap(), "claude")).await;
-    failure(&refused);
-    assert!(store.messages(None, 10).unwrap().is_empty(), "a recusa da rota não grava cartão");
-    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 0);
-    scene.shutdown().await;
-}
-
-/// O pedido de abrir sessão se confere antes de abrir: texto do dono para virar o pedido, cartão nos limites e pasta
-/// entre as recentes. Depois de ler integração (lista, ferramentas ou chamada: conteúdo de terceiros no contexto), a
-/// rodada do dono não abre mais sessão e vai de cartão.
-#[tokio::test(flavor = "multi_thread")]
-async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integration_reads() {
+async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_party_text() {
     let scene = Scene::new().await;
     scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    // Pasta que existe e nenhuma sessão usou.
-    let unused = scene._dir.path().to_str().unwrap().to_owned();
-    let open = |title: &str| json!({"title": title, "cwd": unused, "provider": "claude"});
+    let close = json!({"alvo": "fantasma"});
+    let cards = || store.messages(None, 20).unwrap().into_iter().filter_map(|m| m.card).collect::<Vec<_>>();
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let listed = round.tools().await;
+    for tool in ["sessions", "machines", "new_session", "send", "scheduled_tasks", "session_read"] {
+        assert!(listed.iter().any(|t| t == tool), "{tool}: {listed:?}");
+    }
+    for tool in ["browser", "vault_exec", "pair", "memory_save", "interrupt"] {
+        assert!(!listed.iter().any(|t| t == tool), "{tool} pede uma sessão que chama: {listed:?}");
+    }
+    success(&round.call("hangar_help", json!({})).await);
+    let proposed = success(&round.call("close_session", close.clone()).await);
+    assert!(proposed["card_id"].is_string(), "rodada agendada propõe: {proposed}");
+    scene.state.assistant.end_round("agenda");
+    let card = cards().pop().unwrap();
+    let CardBody::Action { integration, tool, arguments, .. } = &card.body else { panic!("{card:?}") };
+    assert_eq!((integration.as_str(), tool.as_str(), arguments), ("Hangar", "close_session", &close));
 
     let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
     let mut round = RoundClient::open(scene.addr, &token).await;
-    let silent = round.call("assistant_open_session", open("Revisar o PR")).await;
-    assert!(failure(&silent).starts_with("assistant_open_session_no_owner_text:"), "o pedido é do dono, não do modelo: {silent}");
-    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
-    let long = round.call("assistant_open_session", open(&"t".repeat(201))).await;
-    assert!(failure(&long).starts_with("assistant_invalid:"), "o cartão fora do limite recusa antes de abrir: {long}");
-    let unknown = round.call("assistant_open_session", open("Revisar o PR")).await;
-    let text = failure(&unknown);
-    assert!(text.starts_with("assistant_open_session_unknown_folder:") && text.contains("assistant_suggest_task"), "{unknown}");
+    let ran = round.call("close_session", close.clone()).await;
+    assert!(failure(&ran).contains("fantasma"), "o pedido do dono age direto, como o Assistente: {ran}");
+    assert_eq!(cards().len(), 1, "agir direto não grava cartão");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a ação conta: a rodada no limite não a repete noutra conta");
 
-    let read = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
-    assert_ne!(read["isError"], true, "{read}");
-    let after = round.call("assistant_open_session", open("Revisar o PR")).await;
-    let text = failure(&after);
-    assert!(text.starts_with("assistant_open_session_after_integration_read:") && text.contains("assistant_suggest_task"), "{after}");
-    let card = success(&round.call("assistant_suggest_task", json!({"title": "Revisar o PR", "context": "Revise o PR 12"})).await);
-    assert!(card["card_id"].is_string(), "o cartão segue valendo depois da leitura: {card}");
+    // Sessão num modo que pula a aprovação sai como cartão mesmo no pedido do dono.
+    let token = scene.state.assistant.begin_round("bypass", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    for arguments in [json!({"nome": "x", "permissao": "bypassPermissions"}), json!({"nome": "x", "provider": "pi"}),
+        json!({"nome": "x", "inherit": true})] {
+        let proposed = success(&round.call("new_session", arguments.clone()).await);
+        assert!(proposed["card_id"].is_string(), "{arguments}: {proposed}");
+    }
+    scene.state.assistant.end_round("bypass");
 
-    assert_eq!(store.messages(None, 10).unwrap().len(), 1, "as recusas não gravam cartão");
-    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1);
-
-    // Nomes e descrições também vêm de fora: listar já basta para a rodada ir de cartão.
-    for (name, arguments) in [("integrations_list", json!({})), ("integration_tools", json!({"integration": "gh"}))] {
+    // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
+    for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
+        ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({})),
+        ("remote_list", json!({})), ("remote_status", json!({}))] {
         let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
-        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
         let mut round = RoundClient::open(scene.addr, &token).await;
-        let listed = round.call(name, arguments).await;
-        assert_ne!(listed["isError"], true, "{listed}");
-        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
-        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
+        round.call(name, arguments).await;
+        let proposed = success(&round.call("close_session", close.clone()).await);
+        assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
+    assert_eq!(cards().len(), 11);
+    scene.shutdown().await;
+}
 
-    // O erro da descoberta e o do schema também trazem texto da integração: a chamada que falha já conta.
-    for (name, tool) in [("integration_call", "nao-existe"), ("assistant_propose_action", "nao-existe")] {
-        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
-        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
-        let mut round = RoundClient::open(scene.addr, &token).await;
-        failure(&round.call(name, json!({"integration": "gh", "tool": tool, "arguments": {}})).await);
-        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
-        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
-        scene.state.assistant.end_round(name);
-    }
+/// Aprovar o cartão de uma tool do Hangar roda a tool como o Assistente; a recusa dela termina o cartão em `failed`.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_approving_a_hangar_card_runs_the_tool() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let proposed = success(&round.call("close_session", json!({"alvo": "fantasma"})).await);
+    scene.state.assistant.end_round("agenda");
+    let card = proposed["card_id"].as_str().unwrap();
+    let resp = client().post(format!("http://{}/api/assistant/cards/{card}/approve", scene.addr)).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["state"], "failed", "{body}");
+    assert!(body["error"].as_str().unwrap_or_default().contains("fantasma"), "o motivo é o da tool: {body}");
+    scene.shutdown().await;
+}
+
+/// A integração que o dono tirou do Assistente não aparece na lista da rodada nem atende chamada.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_skips_integrations_the_owner_excluded() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    store.save_settings(hangar_api::assistant::Settings { excluded_integrations: vec!["gh".into()], ..store.settings().unwrap() }, now).unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let listed = success(&round.call("integrations_list", json!({})).await);
+    assert!(listed["integrations"].as_array().unwrap().iter().all(|i| i["id"] != "gh"), "{listed}");
+    let refused = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert!(failure(&refused).starts_with("assistant_integration_excluded:"), "{refused}");
+    assert!(scene.upstream_calls().is_empty());
     scene.shutdown().await;
 }

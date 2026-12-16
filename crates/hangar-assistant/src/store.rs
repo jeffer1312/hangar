@@ -7,9 +7,21 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, MAX_ATTACHMENTS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
+    Card, CardBody, CardState, MAX_ATTACHMENTS, MAX_INSTRUCTIONS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
     RoundTrigger, Settings,
 };
+
+/// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoundOutcome {
+    pub actions: Vec<RoundCall>,
+    pub cost_usd: Option<f64>,
+}
+
+/// Integrações que o dono pode tirar do Assistente.
+const EXCLUDED_MAX: usize = 64;
+/// Mensagens lidas para os números da semana: mais que isso em 7 dias, as mais velhas ficam de fora.
+const OVERVIEW_MESSAGES_MAX: i64 = 5000;
 use hangar_scheduled_tasks::{Schedule, next_run};
 
 use crate::{Error, stamp};
@@ -145,45 +157,6 @@ impl Store {
         let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
         message.attachments = attachments;
         self.insert(message)
-    }
-
-    /// Cartão de tarefa que já nasce `started`, com a sessão que a rodada abriu (`assistant_open_session`).
-    ///
-    /// # Errors
-    ///
-    /// `assistant_invalid` para cartão ou nome de sessão fora dos limites.
-    pub fn add_opened_task(
-        &self,
-        round: Option<&str>,
-        body: CardBody,
-        session: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Message, Error> {
-        if !matches!(body, CardBody::Task { .. }) || !short(session, 256) {
-            return Err(Error::invalid("A sessão aberta precisa de um cartão de tarefa e de um nome."));
-        }
-        let mut message = new_message(MessageKind::Assistant, "", round, Some(body), false, now);
-        if let Some(card) = message.card.as_mut() {
-            card.state = CardState::Started;
-            card.session = Some(session.to_owned());
-        }
-        check_message(&message)?;
-        self.transaction(move |tx| {
-            insert_row(tx, &message)?;
-            // O pedido que a rodada levou já virou sessão: outra rodada com o mesmo texto não abre a segunda, mesmo com
-            // esta terminando parada (que não marca o respondido).
-            // Rodada já apagada não tem o que marcar; o cartão entra assim mesmo.
-            let owner = match round.map(|id| read_round(tx, id)) {
-                Some(Ok(found)) => found.last_owner_message,
-                Some(Err(error)) if error.code == "assistant_not_found" => None,
-                Some(Err(error)) => return Err(error),
-                None => None,
-            };
-            if let Some(owner) = owner {
-                advance_mark(tx, OPENED_MARK, &owner)?;
-            }
-            Ok(message)
-        })
     }
 
     fn insert_message(
@@ -370,6 +343,8 @@ impl Store {
             status: RoundStatus::Running,
             account: None,
             calls: Vec::new(),
+            actions: Vec::new(),
+            cost_usd: None,
             last_owner_message: None,
         };
         self.transaction(|tx| {
@@ -395,11 +370,30 @@ impl Store {
         id: &str,
         status: RoundStatus,
         account: Option<&str>,
-        mut calls: Vec<RoundCall>,
+        calls: Vec<RoundCall>,
         now: DateTime<Utc>,
     ) -> Result<Round, Error> {
+        self.finish_round_with(id, status, account, calls, RoundOutcome::default(), now)
+    }
+
+    /// `finish_round` com o que só o fim da rodada sabe (`RoundOutcome`).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de `finish_round`.
+    pub fn finish_round_with(
+        &self,
+        id: &str,
+        status: RoundStatus,
+        account: Option<&str>,
+        mut calls: Vec<RoundCall>,
+        outcome: RoundOutcome,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        let RoundOutcome { mut actions, cost_usd } = outcome;
         calls.truncate(CALLS_MAX);
-        for call in &mut calls {
+        actions.truncate(CALLS_MAX);
+        for call in calls.iter_mut().chain(actions.iter_mut()) {
             let raw = call.arguments.to_string();
             if raw.len() > CALL_ARGUMENTS_MAX {
                 let mut end = CALL_ARGUMENTS_MAX;
@@ -425,6 +419,8 @@ impl Store {
             round.finished_at = Some(stamp(now));
             round.account = account.map(str::to_owned);
             round.calls = calls;
+            round.actions = actions;
+            round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
             write_round(tx, &round)?;
             if round.trigger == RoundTrigger::Owner
                 && status == RoundStatus::Done
@@ -434,6 +430,39 @@ impl Store {
             }
             Ok(round)
         })
+    }
+
+    /// As rodadas que começaram desde `since`, da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn rounds_since(&self, since: DateTime<Utc>) -> Result<Vec<Round>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM rounds WHERE started >= ?1 ORDER BY seq")?;
+        let rows = statement.query_map([since.timestamp()], |row| row.get::<_, String>(0))?;
+        rows.map(|body| parse(&body?)).collect()
+    }
+
+    /// As mensagens gravadas desde `since`, da mais velha para a mais nova, até `OVERVIEW_MESSAGES_MAX`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn messages_since(&self, since: DateTime<Utc>) -> Result<Vec<Message>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM messages ORDER BY seq DESC LIMIT ?1")?;
+        let rows = statement.query_map([OVERVIEW_MESSAGES_MAX], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for body in rows {
+            let message: Message = parse(&body?)?;
+            if crate::parse_stamp(&message.at).is_some_and(|at| at < since) {
+                break;
+            }
+            out.push(message);
+        }
+        out.reverse();
+        Ok(out)
     }
 
     /// Grava na rodada a última mensagem do dono que entrou no pedido dela (`Round::last_owner_message`).
@@ -469,18 +498,6 @@ impl Store {
                 [current],
                 |row| row.get(0),
             )
-            .optional()?)
-    }
-
-    /// A mensagem do dono mais nova que já virou sessão pelo `assistant_open_session` (`Store::add_opened_task`).
-    ///
-    /// # Errors
-    ///
-    /// `assistant_unavailable` quando o banco falha.
-    pub fn opened_owner_message(&self) -> Result<Option<String>, Error> {
-        let connection = self.lock()?;
-        Ok(connection
-            .query_row("SELECT value FROM marks WHERE name = ?1", [OPENED_MARK], |row| row.get(0))
             .optional()?)
     }
 
@@ -826,6 +843,15 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
         };
         next_run(&schedule, now, &Utc).map_err(|error| Error::invalid(error.message))?;
     }
+    settings.instructions = settings.instructions.trim().to_owned();
+    if settings.instructions.chars().count() > MAX_INSTRUCTIONS || settings.instructions.contains('\0') {
+        return Err(Error::invalid(format!("As instruções cabem em até {MAX_INSTRUCTIONS} caracteres.")));
+    }
+    settings.excluded_integrations.sort();
+    settings.excluded_integrations.dedup();
+    if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
+        return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
+    }
     let model_ok = !settings.model.is_empty()
         && settings.model.len() <= 64
         && settings
@@ -891,8 +917,6 @@ fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
 
 /// A última mensagem do dono respondida por uma rodada `done`.
 const ANSWERED_MARK: &str = "answered_owner_message";
-/// A última mensagem do dono que já virou sessão (`Store::add_opened_task`).
-const OPENED_MARK: &str = "opened_owner_message";
 
 /// Avança a marca `name` para `message`; nunca volta para uma mensagem mais velha.
 fn advance_mark(tx: &Transaction<'_>, name: &str, message: &str) -> Result<(), Error> {

@@ -1241,6 +1241,7 @@ dependencies = [
  "hangar-session-open-policy",
  "hangar-transcript",
  "quick-xml",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
