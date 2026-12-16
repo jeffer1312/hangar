@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   startIntegrationOAuth: vi.fn(),
   updateIntegration: vi.fn(),
   registrarDiag: vi.fn(),
+  rnOpenURL: vi.fn(async () => true),
   oauthFinished: new Set<(serverId: string) => void>(),
 }));
 
@@ -26,6 +27,7 @@ vi.mock('react-native', async (original) => {
   return {
     ...native,
     AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
+    Linking: { openURL: mocks.rnOpenURL },
     RefreshControl: () => null,
     TextInput: ({ value, accessibilityLabel }: { value?: string; accessibilityLabel?: string }) =>
       createElement('textarea', { value: value ?? '', 'aria-label': accessibilityLabel, readOnly: true }),
@@ -205,4 +207,95 @@ it('editar a do app do Hangar mostra só nome, política e projetos e não manda
   mocks.updateIntegration.mockResolvedValueOnce(slack({ status: 'ready' }));
   await act(async () => { button(m.integrations_save())!.click(); });
   expect(mocks.updateIntegration).toHaveBeenCalledWith(expect.anything(), 'slack-app', { name: 'Slack', pinned: false });
+});
+
+
+const GMAIL_URL = 'https://gmailmcp.googleapis.com/mcp/v1self';
+const VIDEO_URL = 'https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4';
+
+// Formato do `/catalog` para os Google de um clique: sem `hangar_app`.
+const gmailAppPreset: IntegrationPreset = {
+  id: 'google-gmail-app',
+  name: 'Gmail',
+  category: 'productivity',
+  description: 'E-mail com um clique.',
+  url: GMAIL_URL,
+  url_editable: false,
+  auth_kind: 'oauth_hangar_app',
+  default_scopes: [],
+  requires_loopback_redirect: true,
+  setup_guide: null,
+  brand: { icon: 'gmail', color: '#EA4335' },
+};
+
+const gmailApp = (extra: Partial<IntegrationView> = {}): IntegrationView => ({
+  ...slack(),
+  id: 'google-gmail-app',
+  name: 'Gmail',
+  preset: 'google-gmail-app',
+  transport: { kind: 'remote_http', url: GMAIL_URL, header_names: [] },
+  auth: { kind: 'oauth_hangar_app' },
+  ...extra,
+});
+
+it('Gmail de um clique mostra o aviso do app não verificado; conectar cria a remota e o login segue pelo computador', async () => {
+  mocks.listCatalog.mockResolvedValue([gmailAppPreset]);
+  await renderScreen();
+  await act(async () => { button('Gmail')!.click(); });
+
+  const sheet = container.querySelector('section[aria-label="Gmail"]');
+  expect(sheet!.textContent).toContain(m.integrations_google_app_warning());
+  expect(sheet!.querySelector(`textarea[aria-label="${m.integrations_field_client_id()}"]`)).toBeNull();
+
+  mocks.createIntegration.mockResolvedValueOnce(gmailApp());
+  mocks.listIntegrations.mockResolvedValue([gmailApp()]);
+  mocks.startIntegrationOAuth.mockResolvedValueOnce({
+    mode: 'handoff_desktop',
+    authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=st-1',
+    redirect_uri: 'http://127.0.0.1:8765/api/integrations/oauth/callback',
+  });
+  await act(async () => { button(m.integrations_connect())!.click(); });
+
+  expect(mocks.createIntegration.mock.calls[0][1]).toMatchObject({
+    preset: 'google-gmail-app',
+    transport: { kind: 'remote_http', url: GMAIL_URL },
+    auth: { kind: 'oauth_hangar_app' },
+  });
+  expect(mocks.startIntegrationOAuth).toHaveBeenCalledWith(expect.anything(), 'google-gmail-app', expect.objectContaining({ origin_client: 'mobile' }));
+  expect(button(m.integrations_oauth_open_desktop())).not.toBeNull();
+  expect(Linking.openURL).not.toHaveBeenCalled();
+});
+
+it('Gmail de um clique conectado mostra o e-mail no lugar do endereço, e editar não manda conexão', async () => {
+  mocks.listIntegrations.mockResolvedValue([gmailApp({ status: 'ready', account_label: 'pessoa@gmail.com' })]);
+  await renderScreen();
+  expect(container.textContent).toContain('pessoa@gmail.com');
+
+  await act(async () => { button('Gmail')!.click(); });
+  expect(container.querySelector('section[aria-label="Gmail"]')!.textContent).not.toContain(GMAIL_URL);
+  await act(async () => { button(m.integrations_edit())!.click(); });
+  expect(container.querySelector(`textarea[aria-label="${m.integrations_field_url()}"]`)).toBeNull();
+  expect(container.textContent).not.toContain(m.integrations_field_auth());
+
+  mocks.updateIntegration.mockResolvedValueOnce(gmailApp({ status: 'ready' }));
+  await act(async () => { button(m.integrations_save())!.click(); });
+  expect(mocks.updateIntegration).toHaveBeenCalledWith(expect.anything(), 'google-gmail-app', { name: 'Gmail', pinned: false });
+});
+
+it('guia do projeto próprio oferece o vídeo antes dos passos e o abre no navegador', async () => {
+  mocks.listCatalog.mockResolvedValue([{
+    ...gmailAppPreset,
+    id: 'google-gmail',
+    name: 'Gmail (projeto próprio)',
+    auth_kind: 'oauth_manual_client',
+    setup_guide: { title: 'Criar o acesso no Google Cloud (uma vez)', steps: ['Crie o projeto.'], video_url: VIDEO_URL },
+  }]);
+  await renderScreen();
+  await act(async () => { button('Gmail (projeto próprio)')!.click(); });
+
+  const text = container.textContent ?? '';
+  expect(text.indexOf(m.integrations_setup_video())).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf(m.integrations_setup_video())).toBeLessThan(text.indexOf('1. Crie o projeto.'));
+  await act(async () => { button(m.integrations_setup_video())!.click(); });
+  expect(mocks.rnOpenURL).toHaveBeenCalledWith(VIDEO_URL);
 });

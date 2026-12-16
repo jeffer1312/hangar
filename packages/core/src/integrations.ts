@@ -18,6 +18,8 @@ export interface IntegrationSetupGuide {
   docs_url?: string | null;
   /** Endereço de retorno do OAuth nesta máquina, pronto para copiar. */
   redirect_uri?: string | null;
+  /** Vídeo curto da configuração, aberto no navegador do sistema. */
+  video_url?: string | null;
 }
 
 /** Marca do serviço que o servidor manda: logo embutido nos clientes (`icon`) e a cor dele (`#RRGGBB`). */
@@ -786,18 +788,27 @@ export function cancelIntegrationApproval(s: Server, requestId: string): Promise
   return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
 }
 
-/** Criação de um preset do app do Hangar: só o "Conectar", com transporte nativo e login sem segredo. */
+/**
+ * Criação de um preset do app do Hangar: só o "Conectar". Com `hangar_app.service`, o serviço nativo; sem
+ * `hangar_app`, só nos do Google (o `/catalog` não o manda neles), o MCP remoto no endereço do preset. Outro preset
+ * assim é de um servidor mais novo e fica sem criar.
+ */
 export function hangarAppIntegrationInput(
-  preset: Pick<IntegrationPreset, 'id' | 'name' | 'hangar_app'>,
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'hangar_app' | 'auth_kind' | 'url'>,
   id: string,
 ): CreateIntegrationInput | null {
   const service = preset.hangar_app?.service;
-  if (!service) return null;
+  const transport: IntegrationTransportInput | null = service
+    ? { kind: 'builtin', service }
+    : !preset.hangar_app && isGoogleHangarApp(preset.id, preset.auth_kind)
+      ? { kind: 'remote_http', url: preset.url }
+      : null;
+  if (!transport) return null;
   return {
     id,
     name: preset.name,
     preset: preset.id,
-    transport: { kind: 'builtin', service },
+    transport,
     auth: { kind: 'oauth_hangar_app' },
   };
 }
@@ -805,10 +816,19 @@ export function hangarAppIntegrationInput(
 const KNOWN_TRANSPORTS: ReadonlySet<string> = new Set(['remote_http', 'local_stdio', 'builtin']);
 const KNOWN_AUTHS: ReadonlySet<string> = new Set(['none', 'bearer', 'oauth_dcr', 'oauth_manual_client', 'oauth_hangar_app']);
 
-/** Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar no serviço nativo. */
+/**
+ * Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar, que o servidor só aceita no serviço nativo ou
+ * no MCP remoto do preset.
+ */
 export function supportsIntegrationOAuth(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
-  return (i.transport.kind === 'builtin' && i.auth.kind === 'oauth_hangar_app')
+  if (!KNOWN_TRANSPORTS.has(i.transport.kind)) return false;
+  return i.auth.kind === 'oauth_hangar_app'
     || (i.transport.kind === 'remote_http' && (i.auth.kind === 'oauth_dcr' || i.auth.kind === 'oauth_manual_client'));
+}
+
+/** Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que o desktop. */
+export function isGoogleHangarApp(preset: string | null | undefined, authKind: string): boolean {
+  return authKind === 'oauth_hangar_app' && !!preset?.startsWith('google-');
 }
 
 /** Integração de tipo que este app não conhece (servidor mais novo): a tela pede atualização em vez de quebrar. */

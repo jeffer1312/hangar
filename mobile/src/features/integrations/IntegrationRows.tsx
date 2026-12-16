@@ -73,7 +73,9 @@ export function toolAccessLabel(access: ToolAccess): string {
 export function integrationTransportSummary(integration: IntegrationView): string {
   if (isUnknownIntegration(integration)) return m.integrations_unknown_kind();
   switch (integration.transport.kind) {
-    case 'remote_http': return integration.transport.url;
+    // Google pelo app do Hangar: a conta (e-mail) diz mais que o endereço fixo do preset.
+    case 'remote_http':
+      return (integration.auth.kind === 'oauth_hangar_app' && integration.account_label) || integration.transport.url;
     case 'local_stdio': return integration.transport.command.join(' ');
     case 'builtin': return integration.account_label || m.integrations_transport_builtin();
   }
@@ -224,10 +226,20 @@ export function ToolSummaryRow({ tool, policy, busy, onAllowAlways, onRevokeAlwa
 export function SetupGuideBlock({ guide }: { guide: IntegrationSetupGuide }) {
   // Link vindo do servidor (pode ser outra máquina): só página https.
   const docsUrl = guide.docs_url && /^https:\/\//i.test(guide.docs_url) ? guide.docs_url : null;
+  const videoUrl = guide.video_url && /^https:\/\//i.test(guide.video_url) ? guide.video_url : null;
   const redirectUri = guide.redirect_uri;
   return (
     <MachineGroup>
       <MachineRow title={guide.title} description={guide.docs_hint ?? undefined} />
+      {videoUrl ? (
+        <MachineRow
+          title={m.integrations_setup_video()}
+          action
+          onPress={() => {
+            Linking.openURL(videoUrl).catch(() => toast.erro(m.integrations_open_failed()));
+          }}
+        />
+      ) : null}
       {docsUrl ? (
         <MachineRow
           title={m.integrations_setup_open_docs()}

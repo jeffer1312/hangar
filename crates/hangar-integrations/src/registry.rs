@@ -112,7 +112,7 @@ impl IntegrationRegistry {
     /// [`RegistryError::AlreadyExists`] se o `id` já existir, ou erros de corrupção/E/S.
     pub fn create(&self, mut config: IntegrationConfig) -> Result<IntegrationConfig, RegistryError> {
         config.normalize();
-        config.validate()?;
+        config.validate_for_write(None)?;
         self.mutate(|file| {
             if file.integrations.iter().any(|entry| entry.id == config.id) {
                 return Err(RegistryError::AlreadyExists(config.id.clone()));
@@ -174,7 +174,7 @@ impl IntegrationRegistry {
             }
             next.normalize();
             next.updated_at = change.updated_at.unwrap_or_else(now_secs);
-            next.validate()?;
+            next.validate_for_write(Some(&*entry))?;
             let changed = *entry != next;
             *entry = next.clone();
             Ok((next, changed))

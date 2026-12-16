@@ -84,6 +84,7 @@ mod session_ports;
 mod session_order;
 mod sleep_hidden;
 mod slack_app;
+mod google_app;
 mod speech_pause;
 mod speed_choice;
 mod session_vault;
@@ -228,6 +229,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "slack-um-clique" => Some(slack_app::render),
+        "google-um-clique" => Some(google_app::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),

@@ -51,6 +51,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'status-tabs': return { title: m.mobile_tour_tip_status_tabs_title(), body: m.mobile_tour_tip_status_tabs_body() };
     case 'integrations-found': return { title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body() };
     case 'slack-app': return { title: m.mobile_tour_tip_slack_app_title(), body: m.mobile_tour_tip_slack_app_body() };
+    case 'google-app': return { title: m.mobile_tour_tip_google_app_title(), body: m.mobile_tour_tip_google_app_body() };
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };
     case 'assistant': return { title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() };
