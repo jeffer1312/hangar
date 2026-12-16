@@ -250,6 +250,8 @@ fn served_presets(presets: &[CatalogPreset], port: u16) -> Vec<CatalogPreset> {
                 setup_guide,
                 brand: preset.brand.clone(),
                 hangar_app: preset.hangar_app.as_ref().filter(|app| app.service.is_some()).cloned(),
+                group: preset.group.clone(),
+                short_name: preset.short_name.clone(),
                 hidden: preset.hidden,
             })
         })

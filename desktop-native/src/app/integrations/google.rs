@@ -113,6 +113,7 @@ impl OwnProjectForm {
                     }
                 };
                 let mut first = true;
+                let mut login_id = None;
                 for (preset, result) in results {
                     let created = result.map_err(|error| integrations_failure(&error)).and_then(|value| {
                         value
@@ -129,6 +130,9 @@ impl OwnProjectForm {
                             }
                             let login = first;
                             first = false;
+                            if login {
+                                login_id = Some(item.id.clone());
+                            }
                             let _ = this.page.update(cx, |page, cx| page.saved_with(true, item, login, window, cx));
                         }
                         Err(err) => {
@@ -137,8 +141,14 @@ impl OwnProjectForm {
                     }
                 }
                 if !first {
-                    // Os achados relidos uma vez pelo lote inteiro.
-                    let _ = this.page.update(cx, |page, cx| page.load_found(false, window, cx));
+                    // O detalhe mostra a integração cujo login abriu no navegador, não a última criada.
+                    let _ = this.page.update(cx, |page, cx| {
+                        if let Some(id) = login_id.take() {
+                            page.fresh = Some((id.clone(), Instant::now()));
+                            page.selected = Some(id);
+                        }
+                        page.load_found(false, window, cx);
+                    });
                 }
                 if this.error.is_none() {
                     this.client_secret.update(cx, |input, cx| input.set_value("", window, cx));
