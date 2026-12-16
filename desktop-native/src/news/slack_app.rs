@@ -1,5 +1,6 @@
 //! `slack-um-clique`: o cartão do Slack no catálogo das Integrações; o ponteiro aperta Conectar, o login volta pelo app e
-//! o aviso de conta conectada aparece, com o cartão já marcado como adicionado.
+//! o aviso de conta conectada aparece, com o cartão já marcado como adicionado. O mesmo roteiro serve o Google
+//! (`google_app.rs`), cujo login volta pelo servidor, sem o aviso.
 
 use std::time::Instant;
 use gpui_kit::{assets::IconName, base::Selectable, component::{ActiveTheme, Icon, button::*}, *};
@@ -65,6 +66,27 @@ fn toast(notice: Notice, cx: &App) -> Div {
 }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+    let slack = app::CatalogPreset::one_click_demo(
+        app::SLACK_APP_PRESET,
+        "Slack",
+        tr_shared("news_slack_app_description", &[]),
+        app::Brand { icon: "slack".into(), color: "#4A154B".into() },
+    );
+    render_card(started, width, "news-slack-app", STAGE_HEIGHT, true, &slack, window, cx)
+}
+
+/// O roteiro de um clique sobre o cartão de `preset`; `toast_shown` = o aviso do login que volta pelo app, que só
+/// existe no Slack.
+pub(super) fn render_card(
+    started: Instant,
+    width: Pixels,
+    id: &'static str,
+    stage_height: f32,
+    toast_shown: bool,
+    preset: &app::CatalogPreset,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let f = if cx.reduce_motion() { frame(STILL) } else {
         let t = started.elapsed().as_secs_f32() % CYCLE;
         super::repaint_in(until_next_step(t), window, cx);
@@ -72,8 +94,8 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     };
     let compact = width < px(COMPACT_BELOW);
     let connected = f.notice == Some(Notice::Done);
-    let card = app::slack_app_card_view(connected, !compact, |button| connect_button(button, f));
-    let stage = div().id("news-slack-app").relative().w(width).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.08))
+    let card = app::demo_card_view(preset, connected, !compact, |button| connect_button(button, f));
+    let stage = div().id(id).relative().w(width).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.08))
         .overflow_hidden().text_color(theme::text())
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)));
     // Miniatura só leitura: nada responde ao mouse.
@@ -81,8 +103,8 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     if compact {
         return stage.h(px(COMPACT_HEIGHT)).p(px(8.)).child(card).child(shield).into_any_element();
     }
-    let shown = f.notice.map(|notice| div().absolute().right(px(12.)).bottom(px(12.)).child(toast(notice, cx)));
-    stage.h(px(STAGE_HEIGHT)).p(px(12.)).child(card.w(px(CARD_WIDTH.min(f32::from(width) - 24.)))).children(shown).child(shield)
+    let shown = f.notice.filter(|_| toast_shown).map(|notice| div().absolute().right(px(12.)).bottom(px(12.)).child(toast(notice, cx)));
+    stage.h(px(stage_height)).p(px(12.)).child(card.w(px(CARD_WIDTH.min(f32::from(width) - 24.)))).children(shown).child(shield)
         .into_any_element()
 }
 

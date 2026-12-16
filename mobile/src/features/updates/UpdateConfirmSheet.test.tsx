@@ -23,6 +23,7 @@ vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => n
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
 vi.mock('./SlackAppAnimation', () => ({ SlackAppAnimation: () => null }));
+vi.mock('./GoogleAppAnimation', () => ({ GoogleAppAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
 vi.mock('./VisualPageAnimation', () => ({ VisualPageAnimation: () => null }));
 vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));

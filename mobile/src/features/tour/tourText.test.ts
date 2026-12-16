@@ -88,6 +88,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('slack-app')).toEqual({ title: m.mobile_tour_tip_slack_app_title(), body: m.mobile_tour_tip_slack_app_body() });
   });
 
+  it('a do Google aponta o cartão do Gmail de um clique no catálogo das Integrações', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'google-app', anchor: 'settings-integrations-google', need: 'none', screen: 'settings' });
+    expect(tourText('google-app')).toEqual({ title: m.mobile_tour_tip_google_app_title(), body: m.mobile_tour_tip_google_app_body() });
+  });
+
   it('a da foto aponta o botão Enviar foto da Empresa e fala de quem vê a foto', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' });
     expect(tourText('company-photo')).toEqual({ title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() });

@@ -111,7 +111,7 @@ mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
 pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
     found_add_button, found_agents, found_filter_face, found_head, found_name_cell, found_note_view, found_row_view,
-    found_summary, found_table_view, found_value_row, slack_app_card_view};
+    found_summary, found_table_view, found_value_row, Brand, CatalogPreset, GMAIL_APP_PRESET, SLACK_APP_PRESET, demo_card_view};
 mod chime;
 mod pair_access;
 mod new_look;
@@ -12096,7 +12096,9 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
-        if note.anchor == crate::tour::anchors::SLACK_APP { self.open_settings(settings::Page::Integrations, window, cx); }
+        if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
+            self.open_settings(settings::Page::Integrations, window, cx);
+        }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
@@ -12304,6 +12306,7 @@ impl Hangar {
                 None if surface.kind == crate::tour::Kind::News && crate::tour::anchors::dismiss_missing_news(
                     &surface.anchor, self.settings == Some(settings::Page::Status) && self.api.is_some()
                         && !self.active_invite() && self.device.status.has_tabs(),
+                    self.integrations_page.as_ref().is_some_and(|(_, page)| page.read(cx).catalog_lacks(GMAIL_APP_PRESET)),
                 ) => {
                     self.tour.choose(&surface.id, crate::tour::Choice::Close);
                     return None;

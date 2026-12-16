@@ -16,7 +16,8 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ ch
   (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 330);
 
 import * as m from '@hangar/core/src/paraglide/messages';
-import { SlackAppAnimation, frameAt } from './SlackAppAnimation';
+import { SlackAppAnimation } from './SlackAppAnimation';
+import { frameAt } from './OneClickIntegrationAnimation';
 
 it('movimento reduzido para no Slack já conectado, com o time e o usuário da conta', () => {
   const container = document.createElement('div');

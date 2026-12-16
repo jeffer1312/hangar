@@ -661,7 +661,17 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         *client_id = saved_id;
         initial_secrets.client_secret = Some(saved_secret);
     }
-    if let Err(err) = config.validate() {
+    if let Some(preset) = config.preset.as_deref()
+        && !state.integrations.oauth.offers_preset(preset)
+    {
+        return detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "integration_preset_unavailable",
+            "Este build do Hangar não tem o app do Google: use a versão (projeto próprio) do mesmo serviço.",
+            json!({ "preset": preset }),
+        );
+    }
+    if let Err(err) = config.validate_for_write(None) {
         return registry_error(RegistryError::Validation(err));
     }
     if let Err(msg) = validate_config_and_secrets(&config, &initial_secrets) {
@@ -861,6 +871,10 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
     // O preset é a fonte do Client ID e dos endpoints do login: trocá-lo mudaria a conta por baixo do token.
     if matches!(existing.auth, AuthConfig::OAuthHangarApp) && candidate_config.preset != existing.preset {
         return registry_error(RegistryError::Validation(ValidationError::InvalidPreset));
+    }
+    // Antes de invalidar a conexão e limpar segredos: o endereço do app do Hangar só muda para o do preset.
+    if let Err(err) = candidate_config.validate_for_write(Some(&existing)) {
+        return registry_error(RegistryError::Validation(err));
     }
 
     let remote_url_changed = remote_url(&existing.transport) != remote_url(&candidate_config.transport);
@@ -1412,6 +1426,15 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
             }
             Err(err) => return client_error(state, id, err),
         },
+        // Google pelo app do Hangar: o MCP já conferiu o token; o e-mail só falta se o userinfo falhou no login.
+        Transport::RemoteHttp { .. }
+            if matches!(config.auth, AuthConfig::OAuthHangarApp) && config.account_label.is_none() =>
+        {
+            match state.integrations.clients.google_account_label(&config).await {
+                Ok(label) => label,
+                Err(err) => return client_error(state, id, err),
+            }
+        }
         _ => config.account_label.clone(),
     };
     state.integrations.clear_error(id);
