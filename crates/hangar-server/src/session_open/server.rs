@@ -503,7 +503,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             Ok(link) => link,
             Err(error) => return Decision::Refused(error),
         };
-        let line_parent = child_line_parent(&st, &link).await;
+        let (link, line_parent) = settle_link(&st, link).await;
         let opening = claim.as_ref().map(|g| g.id.clone());
         let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
             (Decision::Opened(opened), Some(guest)) => {
@@ -517,12 +517,12 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
         match decision {
             Decision::Opened(mut opened) => {
                 let child = opened.body["name"].as_str().unwrap_or_default().to_owned();
-                if let Some(error) = link_child(&st, link, &child).await {
+                if let Some(failure) = link_child(&st, link, &child).await {
                     // A filha já leu que a resposta volta sozinha; sem a ligação ela não volta.
                     if line_parent.is_some() {
-                        crate::groups::link_return::line_unlinked(&st, &child, error["detail"].as_str().unwrap_or_default());
+                        crate::groups::link_return::line_unlinked(&st, &child, failure.detail());
                     }
-                    if let Some(body) = opened.body.as_object_mut() { body.insert("link_error".into(), error); }
+                    failure.record(&mut opened.body);
                 }
                 Decision::Opened(opened)
             }
@@ -531,23 +531,53 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
     })).await.unwrap_or_else(|_| Decision::Refused(OpenError::unfinished("a abertura não terminou")))
 }
 
-/// O pai cuja linha a filha recebe (`LinkPlan::line_parent`), com o grupo dele lido agora.
-async fn child_line_parent(st: &AppState, link: &super::LinkPlan) -> Option<String> {
-    let super::LinkPlan::Join(parent) = link else { return None };
+/// O vínculo depois de ler o grupo da criadora agora (`LinkPlan::settled`) e o pai cuja linha a filha recebe
+/// (`LinkPlan::line_parent`).
+async fn settle_link(st: &AppState, link: super::LinkPlan) -> (super::LinkPlan, Option<String>) {
+    let super::LinkPlan::Join { parent, asked } = &link else { return (link, None) };
+    let (parent, asked) = (parent.clone(), *asked);
     let parent_orq = match &st.groups {
-        Some(groups) => groups.link(parent).await.ok().map(|sidecar| sidecar.is_some_and(|s| s.orq)),
+        Some(groups) => groups.link(&parent).await.ok().map(|sidecar| sidecar.is_some_and(|s| s.orq)),
         None => None,
     };
-    link.line_parent(parent_orq).map(str::to_owned)
+    // Só o padrão consulta a orquestração viva: a ligação pedida recebe a recusa do grupo como `link_error`.
+    let orchestrates = !asked && parent_orq == Some(false) && crate::placement::suggest::orchestrates(st, &parent).await != Ok(false);
+    let link = link.settled(parent_orq, orchestrates);
+    let line = link.line_parent(parent_orq).map(str::to_owned);
+    (link, line)
+}
+
+/// A ligação que não deu certo, como ela vai na resposta da abertura.
+enum LinkFailure {
+    /// `link_error` (`code`, `detail`): a ligação pedida (`link: true`) falhou, e quem pediu acusa o erro.
+    Error(Value),
+    /// O padrão que não ligou: só um aviso, a abertura e quem a pediu seguem sem erro.
+    Notice { text: String, detail: String },
+}
+
+impl LinkFailure {
+    fn detail(&self) -> &str {
+        match self {
+            LinkFailure::Error(error) => error["detail"].as_str().unwrap_or_default(),
+            LinkFailure::Notice { detail, .. } => detail,
+        }
+    }
+
+    fn record(self, body: &mut Value) {
+        match self {
+            LinkFailure::Error(error) => if let Some(fields) = body.as_object_mut() { fields.insert("link_error".into(), error); },
+            LinkFailure::Notice { text, .. } => crate::placement::forward::add_avisos(body, vec![text]),
+        }
+    }
 }
 
 /// Põe a sessão aberta (`child`, `srv::nome` quando abriu noutra máquina) no grupo da criadora pela rota
-/// de grupo. Falhar não fecha a sessão: devolve o `link_error` da resposta.
-async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> Option<Value> {
-    let parent = match link {
+/// de grupo. Falhar não fecha a sessão: devolve o `link_error` da resposta, ou o aviso quando a ligação era só o padrão.
+async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> Option<LinkFailure> {
+    let (parent, asked) = match link {
         super::LinkPlan::No => return None,
-        super::LinkPlan::Unlinked(code, detail) => return Some(json!({"code": code, "detail": detail})),
-        super::LinkPlan::Join(parent) => parent,
+        super::LinkPlan::Unlinked(code, detail) => return Some(LinkFailure::Error(json!({"code": code, "detail": detail}))),
+        super::LinkPlan::Join { parent, asked } => (parent, asked),
     };
     let code = match crate::groups::bridge::route(st.clone(), "POST", &parent, "pair", json!({"peer": child, "link": true})).await {
         Ok(reply) if reply["status"] == 200 => return None,
@@ -560,8 +590,13 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> O
             failed.code
         }
     };
+    if !asked {
+        tracing::warn!(code = "link_default_failed", session = %child, parent = %parent, detail = %code, "a sessão abriu solta: a ligação padrão falhou");
+        let text = format!("{child} abriu solta, sem ligação a '{parent}' ({code}): a resposta final dela não volta sozinha");
+        return Some(LinkFailure::Notice { text, detail: code });
+    }
     tracing::warn!(code = "erro_link_grupo", session = %child, parent = %parent, detail = %code, "a sessão abriu sem ligação");
-    Some(json!({"code": "erro_link_grupo", "detail": code}))
+    Some(LinkFailure::Error(json!({"code": "erro_link_grupo", "detail": code})))
 }
 
 /// Resolve e abre o que é do Rust: com terminal de todo provedor, e o Claude e o Codex sem terminal.
@@ -693,8 +728,8 @@ pub(crate) async fn creator_here(st: &Arc<AppState>, name: &str) -> Result<Optio
     }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a leitura da sessão criadora não terminou")))
 }
 
-/// A abertura que a escolha mandou a outra máquina: a resposta é a de lá, com `target`, `placement` e, com
-/// `link`, a ligação feita daqui (a criadora é daqui; lá a filha nasce sem ela). A pasta só fica reservada para
+/// A abertura que a escolha mandou a outra máquina: a resposta é a de lá, com `target`, `placement` e, quando há
+/// vínculo, a ligação feita daqui (a criadora é daqui; lá a filha nasce sem ela e com `link: false`). A pasta só fica reservada para
 /// lá (`reserve`) quando lá confirmou: abertura recusada ou incerta não prende a próxima.
 async fn forwarded(st: &Arc<AppState>, server: &str, body: &Value, placement: Option<Value>, cloned: bool, reserve: Option<(String, String)>,
     mut warnings: Vec<String>, link: super::LinkPlan) -> Response {
@@ -706,9 +741,8 @@ async fn forwarded(st: &Arc<AppState>, server: &str, body: &Value, placement: Op
         Ok(mut info) => {
             if let Some((root, id)) = reserve { st.placement_reservations.reserve(&root, &id); }
             let target = format!("{server}::{}", info["name"].as_str().unwrap_or_default());
-            let link_error = link_child(st, link, &target).await;
+            if let Some(failure) = link_child(st, link, &target).await { failure.record(&mut info); }
             if let Some(fields) = info.as_object_mut() {
-                if let Some(error) = link_error { fields.insert("link_error".into(), error); }
                 fields.insert("target".into(), json!(target));
                 if let Some(placement) = placement { fields.insert("placement".into(), placement); }
             }
@@ -773,6 +807,8 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         Step::Refused(error) => return done(reply(&error)),
         Step::There { server, body, placement, cloned, reserve, warnings } => {
             let message = initial_message(message, &caller, request.initial_prompt.as_deref(), cloned);
+            // Lá a filha nasce sem a linha de filha (o corpo vai sem criadora); só o vínculo é decidido aqui.
+            let (link, _) = settle_link(&st, link).await;
             return done(message.scope(forwarded(&st, &server, &body, placement, cloned, reserve, warnings, link)).await);
         }
     };

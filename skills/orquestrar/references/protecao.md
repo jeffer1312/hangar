@@ -7,7 +7,7 @@ Read when planning or opening research, review, final-review, or verification se
 Add `--read-only` to the contract's opening command (+ authorized account/engine flags):
 
 ```bash
-hangar-send --new <name> <repo> --provider <provider> --model <model> --effort <effort> --read-only
+hangar-send --new <name> <repo> --no-link --provider <provider> --model <model> --effort <effort> --read-only
 ```
 
 - Protects `cwd` repo (including subfolders/worktrees); write reports outside that tree.

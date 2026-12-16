@@ -146,6 +146,8 @@ impl World {
 fn out_of_scope_requests_are_refused_with_422() {
     let base = SessionOpenRequest { cwd: "/tmp".into(), ..Default::default() };
     assert!(scope(&base).is_ok());
+    // Só a ligação pedida sai da reserva: `false` nunca liga, e o padrão sem criadora abre solto.
+    assert!(scope(&SessionOpenRequest { link: Some(false), ..base.clone() }).is_ok());
     let cases: Vec<SessionOpenRequest> = vec![
         SessionOpenRequest { provider: Some("codex".into()), ..base.clone() },
         SessionOpenRequest { headless: Some(false), ..base.clone() },
@@ -153,7 +155,7 @@ fn out_of_scope_requests_are_refused_with_422() {
         SessionOpenRequest { branch: Some("b".into()), ..base.clone() },
         SessionOpenRequest { new_branch: true, ..base.clone() },
         SessionOpenRequest { base: Some("main".into()), ..base.clone() },
-        SessionOpenRequest { link: true, ..base.clone() },
+        SessionOpenRequest { link: Some(true), ..base.clone() },
         SessionOpenRequest { creator: Some("mae".into()), ..base.clone() },
         SessionOpenRequest { read_only: true, ..base.clone() },
     ];

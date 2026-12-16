@@ -49,27 +49,41 @@ pub use hangar_session_open_policy::{
     Surface, WorktreeSpec,
 };
 
-/// O vínculo pedido, decidido antes de abrir; `Err` recusa a abertura.
+/// O vínculo, decidido antes de abrir; `Err` recusa a abertura. `link: true` é estrito: o que não cabe recusa ou
+/// vira `link_error`. `link` omitido é o padrão: a sessão aberta por outra sessão nasce filha dela quando a ligação
+/// cabe, e abre solta, sem erro, quando não cabe. `link: false` nunca liga.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
-    if !request.link { return Ok(LinkPlan::No); }
-    // A ligação sai da máquina da criadora; a filha vai a outra por `machine`, nunca por `srv::` no nome.
-    if [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote) {
-        return Err(OpenError::new(400, "erro_link_remoto", "a criadora é desta máquina; para a filha abrir noutra, use `machine`"));
+    let remote = [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote);
+    let guest = matches!(caller, OpenCaller::Guest { .. });
+    match request.link {
+        Some(false) => Ok(LinkPlan::No),
+        // Sem criadora (app, CLI fora de sessão, voz), convidado, bancada ou criadora de outra máquina: solta.
+        None => Ok(match request.creator.as_deref() {
+            Some(creator) if !remote && !guest && request.bench_env.is_none() => LinkPlan::Join { parent: creator.to_owned(), asked: false },
+            _ => LinkPlan::No,
+        }),
+        Some(true) => {
+            // A ligação sai da máquina da criadora; a filha vai a outra por `machine`, nunca por `srv::` no nome.
+            if remote {
+                return Err(OpenError::new(400, "erro_link_remoto", "a criadora é desta máquina; para a filha abrir noutra, use `machine`"));
+            }
+            // O convidado nunca entra no grupo de uma sessão do dono.
+            if guest {
+                return Err(OpenError::new(403, "erro_link_convidado", "convidado não liga sessões"));
+            }
+            Ok(match request.creator.as_deref() {
+                Some(creator) => LinkPlan::Join { parent: creator.to_owned(), asked: true },
+                None => LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"),
+            })
+        }
     }
-    // O convidado nunca entra no grupo de uma sessão do dono.
-    if matches!(caller, OpenCaller::Guest { .. }) {
-        return Err(OpenError::new(403, "erro_link_convidado", "convidado não liga sessões"));
-    }
-    Ok(match request.creator.as_deref() {
-        Some(creator) => LinkPlan::Join(creator.to_owned()),
-        None => LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"),
-    })
 }
 
 /// O que fazer com o vínculo depois de abrir: nada, entrar no grupo da criadora, ou só avisar
-/// (código e detalhe do `link_error`).
+/// (código e detalhe do `link_error`). `asked`: `link: true` explícito, em que a falha vira `link_error`; sem ele (o
+/// padrão), a ligação que não cabe deixa a sessão solta.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LinkPlan { No, Join(String), Unlinked(&'static str, &'static str) }
+pub enum LinkPlan { No, Join { parent: String, asked: bool }, Unlinked(&'static str, &'static str) }
 
 impl LinkPlan {
     /// O pai cuja linha a filha recebe: só quando a ligação deve dar certo. `parent_orq` é o grupo do pai
@@ -77,8 +91,18 @@ impl LinkPlan {
     /// linha prometeria um retorno que não vem.
     pub fn line_parent(&self, parent_orq: Option<bool>) -> Option<&str> {
         match (self, parent_orq) {
-            (LinkPlan::Join(parent), Some(false)) => Some(parent),
+            (LinkPlan::Join { parent, .. }, Some(false)) => Some(parent),
             _ => None,
+        }
+    }
+
+    /// O padrão depois de ler o grupo da criadora: só liga quando ela está fora de grupo `orq` e não conduz uma
+    /// orquestração viva (o grupo `orq` recusa filha ligada) e os grupos foram lidos; senão a sessão abre solta. A
+    /// ligação pedida segue como está, e a falha dela é dita.
+    pub fn settled(self, parent_orq: Option<bool>, orchestrates: bool) -> LinkPlan {
+        match self {
+            LinkPlan::Join { asked: false, .. } if parent_orq != Some(false) || orchestrates => LinkPlan::No,
+            plan => plan,
         }
     }
 }

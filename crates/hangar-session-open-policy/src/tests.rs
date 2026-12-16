@@ -371,6 +371,9 @@ fn the_clean_bench_refuses_what_brings_back_someones_environment() {
         json!({"link": true}), json!({"headless": false})] {
         assert_eq!(open(extra.clone(), "clean"), Some((400, "bench_env_conflict")), "{extra}");
     }
+    // Só a ligação pedida conflita: omitida, a bancada abre solta (`link_plan`); `false` nunca liga.
+    assert_eq!(open(json!({"link": false}), "clean"), None);
+    assert_eq!(open(json!({}), "clean"), None);
     assert_eq!(open(json!({"jev": true, "code_mode": true}), "user"), None, "o ambiente do usuário aceita as escolhas dele");
     assert_eq!(open(json!({"headless": false}), "user"), Some((400, "bench_env_conflict")), "a bancada só abre sem terminal");
     assert_eq!(open(json!({"provider": "antigravity"}), "clean"), Some((400, "bench_clean_unsupported")));
