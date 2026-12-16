@@ -1373,8 +1373,11 @@ impl Hangar {
         let transcribing = mine && self.dictation.request.is_some();
         // Gravando ou transcrevendo para outro lugar, este espera: um microfone só.
         let elsewhere = !mine && (self.dictation.recorder.is_some() || self.dictation.request.is_some());
-        let error = (self.dictation.failed_field.as_ref() == Some(field)).then(|| self.dictation.result_error.clone()).flatten();
-        FieldMic { recording, transcribing, ready: recording || (!elsewhere && !transcribing && self.dictation_ready(cx)), error }
+        let ready = self.dictation_ready(cx);
+        // A configuração que não se leu deixa o microfone desligado: a causa aparece aqui, já que a faixa do ditado não.
+        let error = (self.dictation.failed_field.as_ref() == Some(field)).then(|| self.dictation.result_error.clone()).flatten()
+            .or_else(|| self.dictation.config_error.clone().filter(|_| !ready && !elsewhere));
+        FieldMic { recording, transcribing, ready: recording || (!elsewhere && !transcribing && ready), error }
     }
 
     /// Texto do ditado no fim do campo da pergunta. `set_value` não avisa mudança: quem marca a pergunta como escrita é

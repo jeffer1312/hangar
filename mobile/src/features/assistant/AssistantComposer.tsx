@@ -32,9 +32,10 @@ export function AssistantComposer({ server, sending, onSend }: {
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const styleLabel = useDictationStyleLabel(server);
+  // O texto vai ao rascunho guardado: a fala que termina depois de abrir Ajustes ainda chega ao campo que remonta.
   const dictation = useHomeDictation(server, (spoken) => {
     setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
-  });
+  }, { deliverAfterUnmount: true });
   // Sair da tela (Conectar, abrir a sessão do cartão) com o microfone aberto para e transcreve, como na conversa.
   const screenFocused = useIsFocused();
   const { gravando, stop } = dictation;

@@ -89,8 +89,8 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
   </View>;
 });
 
-// O nome publicado é único e o anexo que o cofre apagou não volta: a resposta vale enquanto o app vive, e a linha que a
-// lista remonta não pergunta de novo.
+// O nome publicado é único e o anexo que o cofre apagou não volta: o 404 vale enquanto o app vive, e a linha que a lista
+// remonta não pergunta de novo. A sondagem em curso só evita a pergunta repetida; a que achou o original solta a chave.
 const expiredUploads = new Set<string>();
 const probedUploads = new Set<string>();
 
@@ -113,7 +113,7 @@ function OwnerMessage({ text, files, serverId, ts }: { text: string; files: read
     if (!server || probedUploads.has(key)) return;
     probedUploads.add(key);
     fetch(assistantUploadUrlNative(server, f), { method: 'HEAD', headers })
-      .then((r) => { if (r.status === 404) markExpired(f); })
+      .then((r) => { if (r.status === 404) markExpired(f); else probedUploads.delete(key); })
       .catch(() => { probedUploads.delete(key); });
   }, [server, serverId, headers, markExpired]);
   const expired = files.filter((f) => expiredUploads.has(`${serverId}/${f}`));
@@ -292,7 +292,7 @@ function Dot({ index, still }: { index: number; still: boolean }) {
 
 const styles = StyleSheet.create((theme) => ({
   item: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.base.space[1] },
-  // A coluna da bolha do dono (82%, à direita), com as miniaturas e os arquivos embaixo do texto.
+  // A coluna da bolha do dono, à direita, com as miniaturas e os arquivos embaixo do texto.
   owner: { alignSelf: 'stretch', alignItems: 'flex-end', gap: theme.base.space[2] },
   ownerThumbs: { maxWidth: '82%', justifyContent: 'flex-end' },
   // O cartão de arquivo estica até a largura do pai: com largura fixa ele não vaza pela esquerda.

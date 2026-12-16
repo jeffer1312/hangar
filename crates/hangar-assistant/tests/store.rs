@@ -417,3 +417,37 @@ fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
     store.finish_round(&current.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
     assert_eq!(store.answered_owner_message("outra").unwrap().as_deref(), Some(second.id.as_str()));
 }
+
+/// A marca do respondido sobrevive à limpeza das rodadas velhas e não volta para uma mensagem mais antiga.
+#[test]
+fn store_answered_owner_message_survives_the_round_purge() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let newer = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&newer.id, &second.id).unwrap();
+    store.finish_round(&newer.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let older = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&older.id, &first.id).unwrap();
+    store.finish_round(&older.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let later = store.start_round(RoundTrigger::Owner, None, now + Duration::days(31)).unwrap();
+    assert!(store.round(&newer.id).is_err(), "a rodada velha foi apagada");
+    assert_eq!(store.answered_owner_message(&later.id).unwrap().as_deref(), Some(second.id.as_str()));
+}
+
+/// Os anexos pendentes vêm do banco, não da janela do texto: só mensagens do dono com anexo, depois do cursor.
+#[test]
+fn store_owner_attachments_after_skips_answered_and_plain_messages() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let answered = store.add_owner_message("velha", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("sem anexo", Vec::new(), now).unwrap();
+    let pending = store.add_owner_message("nova", vec!["1.png".into()], now).unwrap();
+    for n in 0..40 {
+        store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
+    }
+    let after = store.owner_attachments_after(Some(&answered.id), 30).unwrap();
+    assert_eq!(after.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [pending.id.as_str()]);
+    assert_eq!(store.owner_attachments_after(None, 30).unwrap().len(), 2);
+}

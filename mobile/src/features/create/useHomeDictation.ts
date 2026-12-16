@@ -10,7 +10,9 @@ import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 // Ditado antes de a sessão existir: o servidor só transcreve e limpa (rota sem sessão), e o texto
 // entra no campo. Falhou, o áudio fica na memória para "transcrever de novo".
-export function useHomeDictation(server: Server, onText: (text: string) => void) {
+// `deliverAfterUnmount`: o `onText` grava fora do campo (rascunho guardado), então a fala que termina com o campo já
+// desmontado ainda entra.
+export function useHomeDictation(server: Server, onText: (text: string) => void, { deliverAfterUnmount = false } = {}) {
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState('');
   const [failed, setFailed] = useState<File | null>(null);
@@ -42,7 +44,7 @@ export function useHomeDictation(server: Server, onText: (text: string) => void)
       const trimmed = text.trim();
       if (!trimmed) throw new Error(m.composer_transcricao_vazia());
       clock.enter('finish');
-      if (mounted.current) onTextRef.current(trimmed);
+      if (mounted.current || deliverAfterUnmount) onTextRef.current(trimmed);
       if (stop) recordTiming(server, stop, clock, stop.motivo, undefined, !!aviso);
       if (!mounted.current) return;
       // A limpeza pode desistir e devolver o cru: isso aparece, não passa por limpo.
@@ -57,7 +59,7 @@ export function useHomeDictation(server: Server, onText: (text: string) => void)
       busy.current = false;
       if (mounted.current) setTranscribing(false);
     }
-  }, [server]);
+  }, [server, deliverAfterUnmount]);
 
   // Cancelar para o microfone e joga o áudio fora, sem transcrever nem guardar para "de novo".
   const discard = useRef(false);

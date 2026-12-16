@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
 use hangar_dream::run::ModelError;
@@ -129,7 +129,7 @@ impl Executor for Cli {
     }
 }
 
-/// As pastas onde o dono trabalhou nesta máquina nos últimos 30 dias (`RECENT_SECS`), da mais nova para a mais velha:
+/// As pastas onde o dono trabalhou nesta máquina dentro da janela `RECENT_SECS`, da mais nova para a mais velha:
 /// as mesmas da lista de worktrees e do balanceamento. Lê o disco: fora do executor.
 pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -270,20 +270,24 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     let round_id = round.id.clone();
     let read = blocking(move || {
         let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
-        let (answered, owner_request) = if by_owner {
+        let (pending, owner_request) = if by_owner {
             // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
             let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
             if let Some(last) = last {
                 store.set_last_owner_message(&round_id, &last.id)?;
             }
-            (store.answered_owner_message(&round_id)?, last.map(|m| m.text.clone()))
+            let answered = store.answered_owner_message(&round_id)?;
+            // A mensagem já respondida não autoriza outra sessão: um despertar repetido não reabre o mesmo pedido.
+            let owner_request = last.filter(|m| answered.as_deref() != Some(m.id.as_str())).map(|m| m.text.clone());
+            let pending = store.owner_attachments_after(answered.as_deref(), MESSAGES_IN_PROMPT)?;
+            (pending.into_iter().flat_map(|m| m.attachments).collect::<Vec<String>>(), owner_request)
         } else {
-            (None, None)
+            (Vec::new(), None)
         };
-        Ok((store.settings()?, messages, answered, owner_request, store.open_cards()?, store.last_summary()?))
+        Ok((store.settings()?, messages, pending, owner_request, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, answered, owner_request, cards, last_summary) = match read {
+    let (settings, messages, names, owner_request, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -298,7 +302,6 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         Vec::new()
     });
     let mut attached = if by_owner {
-        let names = owner_attachments(&messages, answered.as_deref());
         let vault = super::uploads(st);
         let unopened = |names: &[String]| Attached {
             unopened: names.iter().map(|name| format!("{name}: {UNOPENED}")).collect(),
@@ -439,14 +442,6 @@ struct Attached {
     unopened: Vec<String>,
 }
 
-/// Os anexos das mensagens do dono depois de `answered` (`Store::answered_owner_message`), pela mensagem e não pela
-/// posição da resposta: a imagem mandada com outra rodada do dono em curso e a que uma rodada no limite deixou sem
-/// resposta ainda vão. `answered` fora da janela já ficou para trás de todas.
-fn owner_attachments(messages: &[Message], answered: Option<&str>) -> Vec<String> {
-    let start = answered.and_then(|id| messages.iter().position(|m| m.id == id)).map_or(0, |index| index + 1);
-    messages[start..].iter().filter(|m| m.kind == MessageKind::Owner).flat_map(|m| m.attachments.iter().cloned()).collect()
-}
-
 /// O motivo do anexo que não abriu, inclusive com o cofre ilegível.
 const UNOPENED: &str = "o arquivo não abriu";
 
@@ -581,25 +576,4 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         let _ = st.assistant.dispatch.set(handle);
         dispatcher.run().await;
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_unanswered_owner_messages_bring_attachments() {
-        let message = |id: &str, kind, attachments: &[&str]| hangar_api::assistant::Message {
-            id: id.into(), at: String::new(), round: None, kind, text: "x".into(), card: None, summary: false,
-            attachments: attachments.iter().map(|a| (*a).to_owned()).collect(),
-        };
-        let messages = [message("m1", MessageKind::Owner, &["velho.png"]), message("m2", MessageKind::Owner, &["a.png"]),
-            message("m3", MessageKind::Assistant, &[]), message("m4", MessageKind::Owner, &["b.pdf"])];
-        // Uma rodada do dono respondeu até m1; a resposta dela (m3) depois de m2 não leva a imagem de m2 junto.
-        assert_eq!(owner_attachments(&messages, Some("m1")), ["a.png", "b.pdf"]);
-        assert!(owner_attachments(&messages, Some("m4")).is_empty());
-        // Nenhuma rodada do dono terminou, ou a que terminou ficou fora da janela: todas vão.
-        assert_eq!(owner_attachments(&messages, None), ["velho.png", "a.png", "b.pdf"]);
-        assert_eq!(owner_attachments(&messages, Some("antiga")), ["velho.png", "a.png", "b.pdf"]);
-    }
 }

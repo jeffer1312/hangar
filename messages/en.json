@@ -6041,6 +6041,7 @@
   "native_assistant_onb_2_body": "Slack, Gmail and your calendar come together here, next to your sessions.",
   "native_assistant_onb_2_checking": "Checking this machine's apps…",
   "native_assistant_onb_2_unread": "Couldn't read this machine's apps right now.",
+  "native_assistant_onb_2_none": "No catalog app on this machine yet. Connect one (like Slack) in integrations.",
   "native_assistant_onb_2_reading": "Ready to read",
   "native_assistant_onb_3_title": "You approve, it does",
   "native_assistant_onb_3_body": "Each heads-up becomes a task: one click opens a session with the request. Nothing goes out without your approval.",

@@ -173,7 +173,8 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 /// O corpo de `GET /api/assistant/messages`.
 /// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
 /// lidas antes do envio, para uma igual mais antiga não passar por esta.
-struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String> }
+/// `owner`: a máquina dona quando o envio saiu; trocada no meio, a confirmação não mexe na conversa da nova.
+struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
 
 impl Sent {
     fn matches(&self, message: &Message) -> bool {
@@ -395,6 +396,17 @@ impl Hangar {
         if changed { a.messages.reset(); a.cursor = None; a.rounds.clear(); }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
         let read = changed || a.messages.ok().is_none();
+        // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
+        // curso, ele termina na dona para quem saiu.
+        if changed && !self.uploading.contains_key(&assistant_key())
+            && let Some(list) = self.attachments.get_mut(&assistant_key())
+        {
+            for attachment in list {
+                if let Some(upload) = attachment.upload.take() { upload.task.abort(); }
+                attachment.state = AttachState::Waiting;
+                attachment.sent = None;
+            }
+        }
         let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
         self.assistant.beta = beta;
         // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
@@ -537,7 +549,10 @@ impl Hangar {
         let Some(api) = self.assistant_api() else { return };
         let key = assistant_key();
         let attached = self.attachments.get(&key).map_or(0, Vec::len);
-        if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key) { return; }
+        // Com o ditado deste campo em curso, a fala entraria depois no campo já limpo e não sairia.
+        let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
+        if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key)
+            || mic.recording || mic.transcribing { return; }
         if attached > MAX_ATTACHMENTS {
             self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()));
             return cx.notify();
@@ -573,6 +588,7 @@ impl Hangar {
     fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = if files.is_empty() { json!({"text": text}) } else { json!({"text": text, "attachments": files}) };
         let known = self.assistant_ids().unwrap_or_default();
+        let owner = self.assistant.owner.clone();
         let confirm = api.clone();
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
@@ -588,7 +604,7 @@ impl Hangar {
                         }
                     }
                     Err(error) => {
-                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known }, window, cx); }
+                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
                         else { this.restore_assistant_text(text, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error));
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
@@ -602,12 +618,12 @@ impl Hangar {
     fn confirm_assistant_message(&mut self, api: Api, sent: Sent, window: &mut Window, cx: &mut Context<Self>) {
         // Até a releitura dizer, o mesmo texto e anexos não saem de novo.
         self.assistant.busy.insert("send".into());
-        let seq = self.assistant.messages.start();
+        let seq = (self.assistant.owner == sent.owner).then(|| self.assistant.messages.start());
         run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
                 let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
-                this.finish_assistant_messages(seq, result);
+                if let Some(seq) = seq { this.finish_assistant_messages(seq, result); }
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
@@ -1302,7 +1318,7 @@ impl Hangar {
             appearance::ComposerButton::Pill => true,
             appearance::ComposerButton::Circle => false,
         };
-        let ready = !empty && !sending && !uploading;
+        let ready = !empty && !sending && !uploading && !mic.recording && !mic.transcribing;
         let label = tr(if sending { "sending" } else { "send" });
         let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));

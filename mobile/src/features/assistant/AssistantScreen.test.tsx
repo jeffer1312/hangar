@@ -77,7 +77,7 @@ vi.mock('../../stores/servers', async () => {
 import { useServers } from '../../stores/servers';
 import { AssistantScreen } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
-import { applyAssistantEvent, clearPendingStart, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
+import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -511,4 +511,12 @@ it('a sessão criada pelo Iniciar fica ligada ao cartão; criada em outra máqui
   await act(async () => h.created!('outra', 'revisar-pr'));
   await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(2));
   expect(calls('/api/assistant/cards/k1/start', 'POST')[1][1]?.body).toBeUndefined();
+});
+
+it('remover a máquina esquece a conversa e o rascunho dela', () => {
+  useAssistantSnapshot.setState({ chats: { casa: { messages: base as never, hasMore: false } } });
+  patchAssistantDraft('casa', { text: 'rascunho velho' });
+  useServers.setState({ servers: [] });
+  expect(useAssistantSnapshot.getState().chats.casa).toBeUndefined();
+  expect(useAssistantSnapshot.getState().drafts.casa).toBeUndefined();
 });

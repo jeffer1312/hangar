@@ -33,7 +33,7 @@ import {
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
-// Anexos que sobem ao mesmo tempo: dez de 100 MiB juntos estrangulam a rede do celular.
+// Anexos que sobem ao mesmo tempo: muitos grandes juntos estrangulam a rede do celular.
 const UPLOADS_AT_ONCE = 2;
 // Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
 const FIRST_STAGGER = 8;
@@ -285,6 +285,9 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // Cada leitura tem o próprio contador: um "só as novas" não descarta a página inteira em voo, nem o contrário.
   const loadGen = useRef(0);
   const afterGen = useRef(0);
+  // A conversa grava no rascunho guardado, que é de todas as montagens: a leitura desta que chega depois de ela sair não
+  // passa por cima da que a montagem nova já leu.
+  useEffect(() => () => { loadGen.current++; afterGen.current++; }, []);
   // Lidos pelos callbacks estáveis da lista sem recriá-los a cada mudança.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -547,7 +550,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
-/** `Promise.all` com no máximo `limit` em curso, na ordem da entrada; depois da primeira falha nenhum outro começa. */
+/** `Promise.all` com no máximo `limit` em curso, na ordem da entrada; depois da primeira falha nenhum outro começa, e a
+ * falha só sobe quando os que já subiam terminam: o envio segue travado enquanto um deles ainda pode publicar. */
 async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
@@ -558,7 +562,9 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: 
       try { out[i] = await run(items[i]); } catch (e) { failed = true; throw e; }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker));
+  const failure = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failure) throw failure.reason;
   return out;
 }
 const sameFiles = (got: readonly string[] | undefined, sent: readonly string[]) =>
@@ -572,7 +578,7 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 1, borderBottomColor: theme.tokens.border.default },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -theme.base.space[2] },
-  // Cabe o anel do radar (1,34 × a marca) sem cortar.
+  // Cabe o anel do radar sem cortar.
   avatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
   headerTexts: { flex: 1 },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },

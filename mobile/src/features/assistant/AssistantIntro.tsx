@@ -134,9 +134,9 @@ function OrbitArt({ still, apps, onConnect }: { still: boolean; apps: AssistantI
   const r = (ORBIT - LOGO) / 2;
   const at = (deg: number) => ({ left: r + r * Math.cos((deg * Math.PI) / 180), top: r + r * Math.sin((deg * Math.PI) / 180) });
   const logos = [['slack', -90], ['gmail', 150], ['googlecalendar', 30]] as const;
-  // Só os apps de destaque; o ✓ é só de quem o Assistente lê de verdade.
+  // Só os apps de destaque nas linhas; a leitura conta todos, inclusive o personalizado sem logo, que fica fora delas.
   const featured = apps ? featuredApps(apps) : null;
-  const reading = featured?.some(readsApp) ?? false;
+  const reading = apps?.some(readsApp) ?? false;
   return <>
     <View style={styles.art}>
       <Animated.View style={[{ position: 'absolute', width: ORBIT, height: ORBIT }, orbit]}>

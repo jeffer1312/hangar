@@ -240,6 +240,24 @@ impl Assistant {
         Ok(out)
     }
 
+    /// Grava o efeito que já aconteceu fora da rodada (a sessão aberta): entra mesmo com a rodada já fechada, porque
+    /// a sessão existe e o cartão é o caminho do dono até ela; com a rodada aberta, conta como gravação dela.
+    ///
+    /// # Errors
+    ///
+    /// O erro da própria gravação.
+    pub fn write_committed<T>(&self, round_id: &str, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let slot = self.slot(round_id);
+        let mut guard = slot.as_deref().map(lock);
+        let out = write()?;
+        if let Some(writes) = guard.as_mut().and_then(|g| g.as_mut()) {
+            writes.messages += 1;
+        }
+        drop(guard);
+        self.mark_changed();
+        Ok(out)
+    }
+
     /// Uma `integration_call` da rodada falhou: o fim dela diz o que não leu no lugar do "Nada novo.".
     pub fn read_failed(&self, round_id: &str, integration: &str, reason: &str) {
         let Some(slot) = self.slot(round_id) else { return };
@@ -280,6 +298,16 @@ mod tests {
         assert_eq!(seen.as_deref(), Some("r2"));
         assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
         assert_eq!(assistant.write("r1", |_| Ok(())), Err(ROUND_CLOSED.to_owned()), "depois do fim nada entra");
+    }
+
+    /// O efeito já feito grava com a rodada fechada; com ela aberta, conta nela.
+    #[test]
+    fn committed_writes_land_after_the_round_ends() {
+        let assistant = Assistant::default();
+        assistant.begin_round("r1", RoundTrigger::Owner);
+        assistant.write_committed("r1", || Ok(())).unwrap();
+        assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
+        assert_eq!(assistant.write_committed("r1", || Ok(7)), Ok(7), "rodada fechada não barra o que já aconteceu");
     }
 
     /// Uma sessão por rodada: a segunda reserva recusa até a primeira ser devolvida.

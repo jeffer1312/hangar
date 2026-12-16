@@ -378,5 +378,16 @@ async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integra
         assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
         scene.state.assistant.end_round(name);
     }
+
+    // O erro da descoberta e o do schema também trazem texto da integração: a chamada que falha já conta.
+    for (name, tool) in [("integration_call", "nao-existe"), ("assistant_propose_action", "nao-existe")] {
+        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
+        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
+        let mut round = RoundClient::open(scene.addr, &token).await;
+        failure(&round.call(name, json!({"integration": "gh", "tool": tool, "arguments": {}})).await);
+        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
+        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
+        scene.state.assistant.end_round(name);
+    }
     scene.shutdown().await;
 }

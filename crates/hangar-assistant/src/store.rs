@@ -67,6 +67,7 @@ impl Store {
                 "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
             )?;
@@ -421,6 +422,12 @@ impl Store {
             round.account = account.map(str::to_owned);
             round.calls = calls;
             write_round(tx, &round)?;
+            if round.trigger == RoundTrigger::Owner
+                && status == RoundStatus::Done
+                && let Some(message) = &round.last_owner_message
+            {
+                advance_answered(tx, message)?;
+            }
             Ok(round)
         })
     }
@@ -440,7 +447,8 @@ impl Store {
 
     /// A mensagem do dono mais nova que uma rodada dele, fora `current`, já respondeu: a maior
     /// `last_owner_message` entre as rodadas do dono terminadas `done`. A que falhou ou parou no limite não conta,
-    /// mesmo tendo escrito: a próxima leva de novo os anexos.
+    /// mesmo tendo escrito: a próxima leva de novo os anexos. A marca fica fora das rodadas, que se apagam com o
+    /// tempo: sem ela, o Assistente desligado por um mês levaria de novo os anexos já respondidos.
     ///
     /// # Errors
     ///
@@ -449,13 +457,38 @@ impl Store {
         let connection = self.lock()?;
         Ok(connection
             .query_row(
-                "SELECT m.id FROM rounds r JOIN messages m ON m.id = json_extract(r.body, '$.last_owner_message')
-                WHERE r.id <> ?1 AND json_extract(r.body, '$.trigger') = 'owner' AND json_extract(r.body, '$.status') = 'done'
+                "SELECT m.id FROM messages m WHERE m.id IN (
+                    SELECT value FROM marks WHERE name = 'answered_owner_message'
+                    UNION SELECT json_extract(r.body, '$.last_owner_message') FROM rounds r
+                    WHERE r.id <> ?1 AND json_extract(r.body, '$.trigger') = 'owner' AND json_extract(r.body, '$.status') = 'done')
                 ORDER BY m.seq DESC LIMIT 1",
                 [current],
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas), da mais velha para a mais nova.
+    /// Fora da janela do texto: a imagem que a conversa já empurrou para trás ainda não foi respondida.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` não é uma mensagem gravada.
+    pub fn owner_attachments_after(&self, after: Option<&str>, limit: usize) -> Result<Vec<Message>, Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = match after {
+            Some(id) => message_seq(&connection, id)?,
+            None => 0,
+        };
+        let mut messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq > ?1 AND json_extract(body, '$.kind') = 'owner'
+            AND json_array_length(body, '$.attachments') > 0 ORDER BY seq DESC LIMIT ?2",
+            params![cursor, limit],
+        )?;
+        messages.reverse();
+        Ok(messages)
     }
 
     /// # Errors
@@ -806,6 +839,18 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
         items.push(parse(&row?)?);
     }
     Ok(items)
+}
+
+/// Avança a marca da última mensagem do dono respondida; nunca volta para uma mais velha.
+fn advance_answered(tx: &Transaction<'_>, message: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO marks(name, value) VALUES('answered_owner_message', ?1)
+        ON CONFLICT(name) DO UPDATE SET value = excluded.value
+        WHERE COALESCE((SELECT seq FROM messages WHERE id = excluded.value), 0)
+            > COALESCE((SELECT seq FROM messages WHERE id = marks.value), 0)",
+        [message],
+    )?;
+    Ok(())
 }
 
 fn purge_rounds(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {

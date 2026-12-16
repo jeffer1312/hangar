@@ -45,6 +45,11 @@ impl Hangar {
         }
     }
 
+    /// Algum app da máquina do Assistente é lido pela rodada, inclusive o personalizado, que fica fora do catálogo.
+    fn assistant_onboarding_reading(&self) -> bool {
+        self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|status| status.integrations.iter().any(super::feed::reads))
+    }
+
     /// Abre a abertura; `enable` com o Assistente desligado.
     pub(super) fn open_assistant_onboarding(&mut self, enable: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.assistant.onboarding_shown = true;
@@ -144,7 +149,7 @@ impl Render for Onboarding {
             2 => (tr("assistant_onb_3_title"), tr("assistant_onb_3_body")),
             // Ligado sem app que ele leia: a rodada não tem o que ler, e a tela não promete leitura.
             _ => {
-                let reading = matches!(self.apps(cx), Apps::Ready(list) if list.iter().any(super::feed::reads));
+                let reading = self.hangar.upgrade().is_some_and(|hangar| hangar.read(cx).assistant_onboarding_reading());
                 (tr("assistant_onb_4_title"), if reading { tr("assistant_onb_4_body") } else { tr("assistant_onb_4_body_no_apps") })
             }
         };
@@ -178,12 +183,15 @@ impl Render for Onboarding {
                         .child(img(super::feed::logo_image(logo)).size(px(22.)).object_fit(ObjectFit::Contain))
                 });
                 let list = match self.apps(cx) {
+                    Apps::Ready(list) if list.is_empty() => div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal()
+                        .child(tr("assistant_onb_2_none")).into_any_element(),
                     Apps::Ready(list) => div().w(px(400.)).flex().flex_col().gap(px(6.)).children(list.into_iter().enumerate().map(|(k, app)| {
                         motion::rise_in(div().child(self.app_row(app, cx)), item_in(since, 150 + 120 * k as u64, reduce))
                     })).into_any_element(),
                     // Sem estado lido não há ✓: o carregando é neutro.
                     Apps::Checking => div().text_size(px(13.)).text_color(theme::muted()).child(tr("assistant_onb_2_checking")).into_any_element(),
-                    Apps::Unread => div().text_size(px(13.)).text_color(theme::warning()).whitespace_normal().child(tr("assistant_onb_2_unread")).into_any_element(),
+                    // A leitura que falhou já foi ao log; a pessoa segue adiante, então o texto fica neutro, sem alerta.
+                    Apps::Unread => div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr("assistant_onb_2_unread")).into_any_element(),
                 };
                 div().flex().flex_col().items_center().gap(px(12.))
                     .child(div().relative().w(px(260.)).h(px(160.)).flex().items_center().justify_center()

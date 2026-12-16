@@ -65,6 +65,12 @@ it('conectado sem leitura não ganha ✓, e sem nenhum app lido a tela pede para
   expect(host.textContent).toContain(m.assistant_intro_2_none());
 });
 
+it('o app personalizado lido conta como leitura, mesmo fora das linhas do catálogo', async () => {
+  await openApps([app('slack', 'Slack', 'slack', 'auth_required'), app('linear', 'Linear', null, 'connected', true)]);
+  expect(host.textContent).not.toContain('Linear');
+  expect(host.textContent).not.toContain(m.assistant_intro_2_none());
+});
+
 it('sem o estado ainda mostra uma linha neutra, sem ✓ nem ações', async () => {
   await openApps(null);
   expect(host.textContent).toContain(m.assistant_intro_2_loading());

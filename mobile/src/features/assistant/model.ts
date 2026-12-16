@@ -5,6 +5,7 @@ import {
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
+import { useServers } from '../../stores/servers';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
 export interface AssistantLive { openCards: number; changes: number; running: boolean }
@@ -54,6 +55,23 @@ export const useAssistantSnapshot = create<{
   drafts: Record<string, AssistantDraft>;
   draftFiles: Map<string, AssistantDraftFiles>;
 }>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map() }));
+
+/** Esquece a conversa e o rascunho das máquinas removidas. */
+export function forgetAssistantServers(ids: readonly string[]): void {
+  useAssistantSnapshot.setState((s) => {
+    const drop = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.includes(id)));
+    for (const id of ids) s.draftFiles.delete(id);
+    return { chats: drop(s.chats), drafts: drop(s.drafts) };
+  });
+}
+
+// Na remoção, não quando o id volta: outra máquina com o mesmo id não pode abrir com a conversa e o texto da anterior.
+useServers.subscribe((state, prev) => {
+  if (state.servers === prev.servers) return;
+  const kept = new Set(state.servers.map((server) => server.id));
+  const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
+  if (gone.length) forgetAssistantServers(gone);
+});
 
 const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);

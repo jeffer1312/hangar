@@ -73,7 +73,7 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
 export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>
   apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', attachments.length ? { text, attachments } : { text }));
 /** Sobe um anexo para a conversa do Assistente e devolve o nome publicado, que vai em `postAssistantMessage`.
- * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Maior que 100 MiB: 413. */
+ * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Acima do teto do servidor: 413. */
 export const uploadAssistantFile = (server: Server, file: { name: string; type: string; size?: number }, body: RequestInit['body'], send?: typeof fetch) =>
   postUpload<{ file: string }>(server, `${root}/uploads`, file, body, send);
 /** URL de um anexo do dono; o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. `width` pede miniatura. */

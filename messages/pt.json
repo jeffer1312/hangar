@@ -6041,6 +6041,7 @@
   "native_assistant_onb_2_body": "Slack, Gmail e agenda chegam juntos aqui, ao lado das suas sessões.",
   "native_assistant_onb_2_checking": "Conferindo os apps desta máquina…",
   "native_assistant_onb_2_unread": "Não deu para ler os apps desta máquina agora.",
+  "native_assistant_onb_2_none": "Ainda não há app do catálogo nesta máquina. Conecte um (como o Slack) nas integrações.",
   "native_assistant_onb_2_reading": "Pronto para ler",
   "native_assistant_onb_3_title": "Você aprova, ele faz",
   "native_assistant_onb_3_body": "Cada aviso vira uma tarefa: um toque abre uma sessão já com o pedido. Nada sai sem você aprovar.",

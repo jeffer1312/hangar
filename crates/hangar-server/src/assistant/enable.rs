@@ -1,6 +1,7 @@
 //! O Assistente liga sozinho quando a máquina tem integração com login válido e ferramenta de leitura, e se
 //! desliga sozinho se, ligado assim, ficar sem nenhuma antes de o dono mexer na configuração. Uma máquina só fica
 //! com ele: com duas ligadas, vence a que ligou primeiro (`Settings::enabled_at`).
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ const CONFLICT_EVERY: Duration = Duration::from_secs(15 * 60);
 static SETTINGS: Mutex<()> = Mutex::new(());
 /// O gancho das integrações: (um liga-sozinho rodando, outro pedido chegou durante ele).
 static READY: Mutex<(bool, bool)> = Mutex::new((false, false));
+/// Muda a cada gancho das integrações: o desliga-sozinho que leu antes de uma mudança não grava com a leitura velha.
+static INTEGRATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// O que o liga-sozinho pergunta à máquina e aos peers; o teste troca.
 pub trait Probe: Send + Sync {
@@ -176,12 +179,15 @@ fn self_enabled(settings: &Settings) -> bool {
 ///
 /// `assistant_unavailable` quando o banco falha.
 pub async fn auto_disable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, Error> {
+    let seen = INTEGRATIONS.load(Ordering::SeqCst);
     if !self_enabled(&with_store(st, |store| store.settings()).await?) || probe.read_integration().await != Ok(false) {
         return Ok(false);
     }
     let now = probe.now();
     let state = st.clone();
-    let turned = with_store(st, move |store| turn_off(&state, store, now, NOTHING_TO_READ, false, self_enabled)).await?;
+    // Uma integração que mudou no meio (login refeito) torna a leitura velha: a conferência que o gancho pede decide.
+    let still = move |settings: &Settings| self_enabled(settings) && INTEGRATIONS.load(Ordering::SeqCst) == seen;
+    let turned = with_store(st, move |store| turn_off(&state, store, now, NOTHING_TO_READ, false, still)).await?;
     if turned {
         tracing::info!(code = "assistant_auto_disabled", "o Assistente se desligou sozinho: nenhuma integração com login válido e leitura");
     }
@@ -305,16 +311,20 @@ fn turn_off(
         store.save_settings(settings, now)?;
     }
     st.assistant.stop_round();
-    store.add_message(MessageKind::System, why, None, None, now)?;
+    // O desligado já está gravado: a tela e o despachante precisam saber mesmo sem o aviso na conversa.
+    let notice = store.add_message(MessageKind::System, why, None, None, now);
     st.assistant.mark_changed();
     if let Some(dispatch) = st.assistant.dispatch() {
         dispatch.settings_changed();
     }
+    if let Err(error) = notice {
+        tracing::warn!(code = error.code, detail = ?error.detail, "aviso do desligamento do Assistente não gravado");
+    }
     Ok(true)
 }
 
-/// A boas-vindas, só na conversa vazia (religar não a repete), e a primeira rodada na hora; o despachante limita o
-/// `since` dela a 24 h antes do ligar.
+/// A boas-vindas, só na conversa vazia (religar não a repete), e a primeira rodada na hora; o despachante limita
+/// até onde o `since` dela olha antes do ligar.
 fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
     let welcome = store.messages(None, 1).and_then(|seen| {
         if seen.is_empty() { store.add_message(MessageKind::System, WELCOME, None, None, now).map(drop) } else { Ok(()) }
@@ -334,6 +344,7 @@ fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
 /// desconectada), ou o Beta ligou. Uma conferência (`self_check`) por vez; os pedidos que chegam durante ela viram um
 /// só, depois dela: cada POST de integração não relê cotas, ferramentas e peers.
 pub fn integrations_changed(st: Arc<AppState>) {
+    INTEGRATIONS.fetch_add(1, Ordering::SeqCst);
     {
         let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
         if ready.0 {
@@ -367,7 +378,7 @@ async fn self_check(st: &Arc<AppState>, probe: &dyn Probe) {
     }
 }
 
-/// A cada 15 min, e a primeira na subida: `self_check` (o login que vence sozinho não passa pelo gancho das
+/// A cada `CONFLICT_EVERY`, e a primeira na subida: `self_check` (o login que vence sozinho não passa pelo gancho das
 /// integrações), depois a conferência das máquinas ligadas. A conferência roda também logo que esta máquina liga (à
 /// mão ou sozinha), pelo `Assistant::changed`.
 pub async fn run(st: Arc<AppState>, probe: impl Probe) {
