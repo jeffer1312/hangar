@@ -198,7 +198,10 @@ export function AssistantPage() {
       try {
         const stored = storedAt(server.id);
         const next = await putAssistantSettings(server, stored ? assistantSettingsBody(stored, patch) : patch);
-        setSettings((s) => (s ? { ...s, ...pick(next, patch) } : s));
+        const saved = pick(next, patch);
+        // A próxima da fila monta o corpo antes do render: a base precisa já trazer esta gravação.
+        if (placeRef.current?.server.id === server.id && settingsRef.current) settingsRef.current = { ...settingsRef.current, ...saved };
+        setSettings((s) => (s ? { ...s, ...saved } : s));
         if (opts.indicator) showSave('saved');
         if (opts.ok) toast.ok(opts.ok);
         return true;
@@ -343,7 +346,7 @@ function withSettings(found: AssistantDiscovery, id: string, settings: Assistant
   if (!settings) return found;
   const place = (p: AssistantPlace): AssistantPlace => (p.server.id === id ? { ...p, status: { ...p.status, settings } } : p);
   return { ...found, owner: found.owner && place(found.owner),
-    answers: found.answers.map((a) => (a.status ? place({ server: a.server, status: a.status }) : a)) };
+    answers: found.answers.map((a) => (a.status && a.server.id === id ? { ...a, status: { ...a.status, settings } } : a)) };
 }
 
 /** Desligado, o resto da página apaga e não responde ao toque. */
