@@ -133,14 +133,18 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  dizendo isso, e elas não mandam a resposta final por recado. Com
                                  servidor::nome (ou --machine) a filha abre lá pelo servidor daqui,
                                  que faz a ligação; a resposta volta como [de: servidor::filha].
-                                 Quando a ligação não cabe (fora de sessão, bancada, grupo de
-                                 orquestração ou com alguém de fora), abre solta, sem erro e sem
-                                 retorno sozinho: peça no --prompt o resultado por hangar-send.
+                                 Quando a ligação não cabe (fora de sessão, identidade só pelo
+                                 cliente tmux anexado, bancada, grupo de orquestração ou com
+                                 alguém de fora), abre solta, sem erro e sem retorno sozinho:
+                                 peça no --prompt o resultado por hangar-send. Se o grupo recusar
+                                 a ligação ou ela não se confirmar, a saída traz uma linha
+                                 "aviso:" e a resposta final virá por recado.
                                  --no-link abre solta: sessão sem relação com o seu trabalho
                                  (o usuário pediu uma sessão para ele usar, num assunto que você
                                  não acompanha). --link exige a ligação: sessão aberta sem ela =
-                                 linha "erro:" e saída 1. --link e --no-link não se combinam, e
-                                 --link não combina com --resume.
+                                 linha "erro:" e saída 1; com a identidade só pelo cliente tmux
+                                 anexado, é recusado. --link e --no-link não se combinam, e
+                                 nenhum dos dois combina com --resume.
                                  Sem servidor:: nem --machine, rodando dentro de uma sessão, o
                                  servidor escolhe a máquina (balanceamento) e a saída diz
                                  "máquina: <id> — <motivo>"; fora de sessão abre aqui. Fale

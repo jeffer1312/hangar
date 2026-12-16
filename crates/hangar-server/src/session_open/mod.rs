@@ -107,10 +107,11 @@ impl LinkPlan {
 /// a linha sozinha abriria um turno que ninguém pediu. Só o provedor que devolve a resposta sozinho:
 /// a Pi, omp e Kimi a linha mandaria não responder, e nada voltaria. Decidido depois da resolução,
 /// porque o provedor omitido vem da criadora. Vai no prompt, não no `SessionStart`: o vínculo só é
-/// gravado depois de o processo subir.
-pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) {
-    if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return; }
-    if let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) {
-        *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
-    }
+/// gravado depois de o processo subir. Devolve se a linha entrou: só a filha que a leu precisa do recado quando a
+/// ligação não se faz.
+pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) -> bool {
+    if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return false; }
+    let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) else { return false };
+    *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
+    true
 }

@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Answer, FakeHost, FakeServer, Home, Route, peer_host};
-use hangar_session_open_fields::{Cli, FIELDS};
+use hangar_session_open_fields::{CLI_OFF, Cli, FIELDS};
 use serde_json::Value;
 
 #[test]
@@ -26,6 +26,23 @@ fn new_says_every_open_field() {
             .unwrap_or_else(|| panic!("{flags:?}: sem POST /api/sessions"));
         let body: Value = serde_json::from_slice(&post.body).unwrap();
         assert!(body.get(field.body).is_some_and(|v| !v.is_null()), "`{}` não chega ao corpo pelo --new {flags:?}: {body}", field.body);
+    }
+}
+
+/// O `false` explícito dos campos cujo omitido o servidor decide chega ao corpo como `false`, nunca ausente.
+#[test]
+fn new_says_the_explicit_off_of_a_server_default() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, r#"{"name": "s", "provider": "claude"}"#)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
+    for (key, flags) in CLI_OFF {
+        let mut args = vec!["--new", "s", "/p"];
+        args.extend_from_slice(flags);
+        let done = home.run(&args, &[], &host);
+        assert_eq!(done.code, 0, "{flags:?}: {}", done.stderr);
+        let post = server.requests().into_iter().rfind(|r| r.path == "/api/sessions").unwrap();
+        let body: Value = serde_json::from_slice(&post.body).unwrap();
+        assert_eq!(body.get(*key), Some(&Value::Bool(false)), "{flags:?}: {body}");
     }
 }
 
@@ -105,6 +122,13 @@ fn new_sends_the_link_as_asked() {
     assert_eq!(both.code, 2, "{}", both.stderr);
     assert!(both.stderr.contains("use só um entre --link e --no-link"), "{}", both.stderr);
     assert_eq!(server.requests().len(), before, "erro de uso não chega ao servidor");
+    // A retomada não liga nem solta: as duas flags são recusadas.
+    for flag in ["--link", "--no-link"] {
+        let resumed = home.run(&["--new", "s", "--resume", "abc", "--provider", "claude", flag], inside, &host);
+        assert_eq!(resumed.code, 2, "{flag}: {}", resumed.stderr);
+        assert!(resumed.stderr.contains(&format!("erro: {flag} não combina com --resume")), "{}", resumed.stderr);
+    }
+    assert_eq!(server.requests().len(), before, "a recusa não chega ao servidor");
 
     // Só com --link a falha da ligação é erro e saída 1.
     let answer = r#"{"name": "s", "provider": "claude", "link_error": {"code": "erro_link_grupo", "detail": "x"}}"#;
@@ -116,6 +140,28 @@ fn new_sends_the_link_as_asked() {
     let asked = home.run(&["--new", "s", "/p", "--link"], inside, &host);
     assert_eq!(asked.code, 1, "{}", asked.stderr);
     assert!(asked.stderr.contains("abriu SEM a ligação"), "{}", asked.stderr);
+}
+
+/// O cliente tmux anexado é palpite: sem flag, a sessão vai com `link: false` (a criadora segue para a herança, como
+/// antes); com --link, é recusado antes de qualquer pedido, como no `--pair --link`.
+#[test]
+fn the_attached_client_guess_never_becomes_a_parent() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, r#"{"name": "s", "provider": "claude"}"#)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() }),
+        ("list-clients".to_owned(), Answer { stdout: "0\tvista\n".into(), ..Answer::default() })]));
+    let attached: &[(&str, &str)] = &[("TMUX", "/tmp/tmux-1000/default,1,0")];
+    let done = home.run(&["--new", "s", "/p"], attached, &host);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    let post = server.requests().into_iter().rfind(|r| r.path == "/api/sessions").unwrap();
+    let body: Value = serde_json::from_slice(&post.body).unwrap();
+    assert_eq!((&body["creator"], &body["link"]), (&Value::from("vista"), &Value::Bool(false)), "{body}");
+
+    let before = server.requests().len();
+    let refused = home.run(&["--new", "s", "/p", "--link"], attached, &host);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains("erro: --link não usa a identidade do cliente tmux anexado ('vista')"), "{}", refused.stderr);
+    assert_eq!(server.requests().len(), before, "a recusa não chega ao servidor");
 }
 
 /// `servidor::nome` só passa pelo servidor daqui com --link, para nascer filha; sem flag ou com --no-link vai direto

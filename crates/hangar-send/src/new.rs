@@ -324,6 +324,13 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !options.resume.is_empty() {
         return resume(cx, &endpoint, &remote, &name, &options, out, err);
     }
+    // O cliente anexado é palpite: a filha não ganha pai por palpite. A herança segue com ele, como antes.
+    if attached && options.link {
+        return fail(err, &format!("erro: --link não usa a identidade do cliente tmux anexado ('{caller}'); rode de dentro da sessão pai"), 2);
+    }
+    if attached && !creator.is_empty() {
+        options.no_link = true;
+    }
     // Sem servidor:: nem --machine, o servidor daqui escolhe a máquina; o modo do agente gravado nele diz se balanceia.
     // Sem sessão de origem (terminal fora de sessão, vigia da orquestração) abre aqui: não há agente a balancear.
     // A bancada roda na cópia desta máquina: a escolha a mandaria para uma pasta que lá não existe.
@@ -460,6 +467,7 @@ fn resume(cx: &Ctx, endpoint: &Endpoint, remote: &str, name: &str, options: &Opt
         ("--prompt", !options.prompt.is_empty()),
         ("--remember-provider", options.remember_provider),
         ("--link", options.link),
+        ("--no-link", options.no_link),
         ("--forcar-conta", options.force_account),
         ("--machine", !options.machine.is_empty()),
         ("--bench-env", !options.bench_env.is_empty()),

@@ -350,10 +350,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Sessão filha ligada: a sessão aberta por outra nasce filha dela por padrão (ou pelo `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.**
   `link` é tri-estado: omitido, liga quando há `creator` e a ligação cabe, e senão abre solta, sem
   `link_error` (convidado, `bench_env`, criadora ou nome de outra máquina, criadora em grupo `orq` ou
-  conduzindo orquestração viva, grupo da criadora visto por alguém de fora pela guarda da mudança de
-  máquina, grupos ilegíveis; falha do `pair` só vai ao log); `false` nunca liga; `true` é o estrito. A
-  filha que já leu a linha de filha e ficou sem a ligação (padrão ou `true`) recebe pela fila dela o
-  recado de mandar a resposta final ao pai por `hangar-send`. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
+  conduzindo orquestração viva, grupo da criadora visto por alguém de fora, conferido só nesta máquina,
+  grupos ilegíveis; falha do `pair` volta em `avisos`); `false` nunca liga; `true` é o estrito; nenhum
+  dos dois combina com `resume`. A filha que leu a linha de filha e ficou sem a ligação, ou com ela
+  incerta (padrão ou `true`), recebe pela fila dela o recado de mandar a resposta final ao pai por
+  `hangar-send`. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
   e o corpo encaminhado a outra máquina vão com `link: false`. Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
@@ -6007,10 +6008,8 @@ provedor e vê "N subagents · X working". O código dele não é aproveitável 
 Effect-TS, ~69 mil linhas); a ideia sim, e o Hangar já tinha quase tudo: `new_session` noutro
 provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
 
-- **Ligar é escolha, não padrão.** Sessão aberta por outra muitas vezes não é "filha": repasse de
-  trabalho noutro repositório, executor e revisor da `orquestrar` (grupo `orq` próprio), sessões da
-  voz. Entrar no grupo funde grupos e manda avisos `[grupo: …]` a quem entra, então só com `link`.
-  Substituído em 16/12/2026 pelo item seguinte.
+- **Ligar é escolha, não padrão** (até 16/12/2026): [superado](superado.md#ligar-é-escolha-não-padrão-1810-a-16122026),
+  substituído pelo item seguinte.
 - **Filha por padrão (16/12/2026).** Pedido do dono: "quando 1 thread abre outra, ela deveria abrir
   como filha" e "se não tem relação ele não deveria abrir como filha"; decidido no Hangar, não no
   plugin que abre sessões. `link` virou tri-estado (`Option<bool>`): omitido com `creator`, liga; `true`
@@ -6018,9 +6017,14 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
   só liga onde cabe e abre solto sem erro onde não cabe, porque quem não pediu a ligação não deve ver
   falha por ela: convidado, `bench_env`, criadora ou nome `srv::`, criadora em grupo `orq` ou que
   conduz orquestração viva (o grupo `orq` recusa filha), grupo da criadora com convite, convidado ou
-  par de fora (a filha ficaria visível a essa pessoa pelo `grant_members`), grupos ilegíveis, e o
-  `pair` que falha (só `tracing::warn`, que distingue recusa de resposta perdida; aviso na tela é para
-  falha ou bloqueio de quem pediu, e quem não pediu a ligação não tem o que fazer com ele). As exceções do item anterior ficam assim: a voz e o app não mandam
+  par de fora (a filha ficaria visível a essa pessoa pelo `grant_members`; conferido só nesta máquina,
+  sem rede, porque toda abertura padrão passa por ali: o grupo cuja dona é outra máquina conta como
+  visto), grupos ilegíveis, e a identidade do `hangar-send` que só saiu do cliente tmux anexado
+  (palpite: vai `link: false`, como o `--pair --link` recusa). O `pair` que falha não vira
+  `link_error`, mas volta à criadora em `avisos` da resposta (o agente que abriu precisa saber que a
+  resposta final não volta sozinha nem há `child_status`), distinguindo a recusa ("abriu solta") da
+  ligação que não se confirmou (resposta perdida ou `erro_link_registro`, o registro do retorno não
+  gravado). As exceções do item anterior ficam assim: a voz e o app não mandam
   `creator`; o árbitro da `orquestrar` abre executor e revisor antes do `--pair --orq` e por isso abre
   com `--no-link`; o conserto de aviso (`notice_actions`) tem retorno próprio e vai com `link: false`;
   o corpo encaminhado a outra máquina leva `link: false`, para lá não ligar de novo. `servidor::nome`

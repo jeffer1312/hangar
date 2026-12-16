@@ -415,7 +415,7 @@ impl NewSession {
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
-            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link == Some(true)), ("forcar_conta", self.forcar_conta),
+            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link.is_some()), ("forcar_conta", self.forcar_conta),
             ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
@@ -2813,6 +2813,13 @@ mod tests {
         assert_eq!(body(json!({"link": false}))["link"], json!(false));
         assert_eq!(body(json!({"link": true}))["link"], json!(true));
         assert!(body(json!({"link": null})).get("link").is_none());
+        // A retomada não liga nem solta: `link` dito, `true` ou `false`, é recusado.
+        let resumed = |link: Value| args::<NewSession>("new_session", json!({"nome": "s", "cwd": "", "resume": "abc", "link": link})
+            .as_object().unwrap().clone()).unwrap().clone_for_resume();
+        for link in [json!(true), json!(false)] {
+            assert_eq!(resumed(link.clone()).unwrap_err(), "link não combina com resume", "{link}");
+        }
+        assert!(resumed(Value::Null).is_ok());
     }
 
     /// Só a ligação pedida que falhou é erro.

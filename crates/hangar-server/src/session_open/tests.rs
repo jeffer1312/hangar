@@ -144,6 +144,37 @@ fn only_a_lost_reply_leaves_the_link_uncertain() {
 }
 
 #[test]
+fn a_link_registered_without_its_return_is_uncertain() {
+    use super::server::pair_failure;
+    let reply = |status: u16, body: Value| json!({"status": status, "body": body});
+    assert_eq!(pair_failure(&reply(200, json!({"ok": true, "warning": null}))), None);
+    // Ligou com outro aviso do grupo: a ligação vale.
+    assert_eq!(pair_failure(&reply(200, json!({"warning": {"code": "erro_link_tarefa_nao_entregue"}}))), None);
+    // Ligou sem gravar o registro do retorno: a resposta final pode não voltar sozinha.
+    let unrecorded = json!({"warning": {"code": "erro_link_registro", "params": {"anterior": null}, "msg": "x"}});
+    assert_eq!(pair_failure(&reply(200, unrecorded)), Some(("erro_link_registro".into(), true)));
+    assert_eq!(pair_failure(&reply(409, json!({"detail": {"code": "erro_link_orq"}}))), Some(("erro_link_orq".into(), false)));
+    assert_eq!(pair_failure(&reply(500, json!({}))), Some(("http_500".into(), false)));
+}
+
+#[test]
+fn the_default_link_failure_tells_the_creator_and_the_asked_one_is_an_error() {
+    use super::server::LinkFailure;
+    let recorded = |failure: LinkFailure| { let mut body = json!({"name": "f"}); failure.record(&mut body); body };
+    // O padrão volta em `avisos`, ao agente que abriu, distinguindo a recusa da ligação incerta; nunca `link_error`.
+    let refused = recorded(LinkFailure::group("f", "pai", "erro_link_orq".into(), false, false));
+    assert!(refused.get("link_error").is_none(), "{refused}");
+    assert_eq!(refused["avisos"], json!(["f abriu solta, sem ligação a 'pai' (erro_link_orq): a resposta final virá por recado"]));
+    let unsure = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, false));
+    assert!(unsure.get("link_error").is_none(), "{unsure}");
+    assert_eq!(unsure["avisos"], json!(["a ligação de f com 'pai' não se confirmou (erro_link_registro): a resposta final virá por recado"]));
+    // O `link: true` acusa a falha, inclusive a incerta.
+    let asked = recorded(LinkFailure::group("f", "pai", "erro_link_registro".into(), true, true));
+    assert_eq!(asked["link_error"], json!({"code": "erro_link_grupo", "detail": "erro_link_registro"}));
+    assert!(asked.get("avisos").is_none(), "{asked}");
+}
+
+#[test]
 fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
     use hangar_delegation::guidance::child_prefix;
     let owner = resolve::OpenCaller::Owner;
@@ -164,7 +195,9 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         let mut resolved = resolved.clone();
         resolved.spec.provider = provider;
         resolved.initial_prompt = prompt.map(str::to_owned);
-        prefix_child_line(&mut resolved, "pai");
+        let lined = prefix_child_line(&mut resolved, "pai");
+        // Só a filha que leu a linha recebe o recado quando a ligação não se faz.
+        assert_eq!(lined, resolved.initial_prompt.as_deref().is_some_and(|p| p.starts_with(&child_prefix("pai"))), "{provider:?} {prompt:?}");
         resolved.initial_prompt
     };
     for provider in [AgentProvider::Claude, AgentProvider::Codex, AgentProvider::Antigravity] {
@@ -173,6 +206,7 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         assert!(linked.ends_with("faz a busca"), "{provider:?}: o pedido continua inteiro: {linked}");
         assert_eq!(linked.matches(&child_prefix("pai")).count(), 1, "{provider:?}: a linha vai uma vez");
         assert_eq!(first_prompt(provider, None), None, "{provider:?}: sem initial_prompt a filha não ganha um prompt");
+        assert_eq!(first_prompt(provider, Some("")).as_deref(), Some(""), "{provider:?}: prompt vazio não leva a linha");
     }
     // Pi, omp e Kimi não devolvem a resposta: a linha mandaria não responder, e nada voltaria.
     for provider in [AgentProvider::Pi, AgentProvider::Omp, AgentProvider::Kimi] {

@@ -197,10 +197,42 @@ pub(crate) async fn ensure_movable(st: &Arc<AppState>, me: &str) -> Result<(), O
         .map_err(move_refusal)
 }
 
-/// Alguém de fora (convite, convidado com login, par externo) vê `me` ou o grupo dela; o que não se confere conta como visto.
-/// A mesma guarda da mudança de máquina: a filha que entrasse no grupo ficaria visível a essa pessoa.
+/// Alguém de fora (convite, convidado com login, par externo) vê `me` ou o grupo dela: a filha que entrasse no grupo
+/// ficaria visível a essa pessoa. Só o que esta máquina sabe, sem rede, porque toda abertura padrão passa por aqui; o
+/// que não se confere (o que não se lê, o grupo cuja dona é outra máquina) conta como visto.
 pub(crate) async fn seen_from_outside(st: &AppState, me: &str) -> bool {
-    ensure(st, None, me, MACHINE_MOVE, RemotePolicy::OutsideOnly).await.is_err()
+    seen_here(st, me).await.is_err()
+}
+
+async fn seen_here(st: &AppState, me: &str) -> Result<(), String> {
+    let messages = MACHINE_MOVE;
+    let link = match &st.groups {
+        Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível"))?,
+        None => None,
+    };
+    if outside_member(link.as_ref(), &own_peer_ids(st).await) {
+        return Err(messages.shared_refusal.into());
+    }
+    share_unshared(st, me, link.as_ref(), messages)?;
+    let members: Vec<String> = local_members(me, link.as_ref()).into_iter().map(str::to_owned).collect();
+    let lives = futures_util::future::join_all(members.iter().map(|m| session_life(st, m))).await;
+    guest_unseen(st, members.into_iter().zip(lives).collect(), messages).await?;
+    let (Some(link), Some(groups)) = (link, &st.groups) else { return Ok(()) };
+    let here = groups.server_id();
+    if owner_elsewhere(Some(&link), &here) {
+        return Err(messages.failed("a dona do grupo é outra máquina"));
+    }
+    let Some(fed) = &link.fed else { return Ok(()) };
+    let record = fetch_owner_record(st, None, &link.gid, &fed.owner, &here, messages).await?;
+    match record_has_outside(&record) {
+        Some(false) => Ok(()),
+        _ => Err(messages.shared_refusal.into()),
+    }
+}
+
+/// O grupo entre máquinas cuja dona não é esta: quem está nele só se confere lá.
+fn owner_elsewhere(link: Option<&Sidecar>, here: &str) -> bool {
+    link.and_then(|l| l.fed.as_ref()).is_some_and(|fed| fed.owner != here)
 }
 
 /// O texto da guarda como recusa da rota: compartilhada é 409, não conferida é 503; o código é o mesmo.
@@ -900,10 +932,24 @@ mod tests {
 
         // A filha pelo padrão não entra em grupo que não se sabe se é visto de fora.
         assert!(seen_from_outside(&st, "eu").await);
+        let mut st = Arc::try_unwrap(st).ok().unwrap();
+        st.share_unavailable = false;
+        assert!(!seen_from_outside(&st, "eu").await, "sem grupo, convite nem convidado: ninguém de fora vê");
 
         let shared = move_refusal(MACHINE_MOVE.shared_refusal.to_owned());
         assert_eq!((shared.status, shared.code), (409, Some("machine_move_shared_session")));
         assert!(shared.msg.starts_with("esta sessão tem convidado"), "{}", shared.msg);
+    }
+
+    /// A abertura padrão não pergunta à dona de outra máquina: o grupo dela conta como visto de fora.
+    #[test]
+    fn a_group_owned_by_another_machine_is_not_checked_from_here() {
+        use crate::groups::model::Fed;
+        let fed = |owner: &str| Sidecar { fed: Some(Fed { owner: owner.into(), local: false, version: 1 }), ..group(&["lab::s1"]) };
+        assert!(owner_elsewhere(Some(&fed("lab")), "casa"));
+        assert!(!owner_elsewhere(Some(&fed("casa")), "casa"), "a dona é esta: o registro se lê aqui");
+        assert!(!owner_elsewhere(Some(&group(&["s1"])), "casa"), "grupo só desta máquina");
+        assert!(!owner_elsewhere(None, "casa"));
     }
 
     #[test]
