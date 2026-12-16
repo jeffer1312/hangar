@@ -11,7 +11,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import {
   assistantBetaMachine, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, MAX_INSTRUCTIONS, putAssistantSettings,
   readsApp, runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
-  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput,
+  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
 } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { Icon } from '../../ui/Icon';
@@ -26,10 +26,10 @@ import {
   Button, Collapse, Disclosure, HoldButton, Marquee, PageCard, PingRing, Reveal, SavedIndicator, Shimmer, Spark, Tap, Toggle, useCountUp, usePalette,
   type Palette, type SaveState,
 } from './AssistantPageParts';
-import { errorStatus, formatBudget, refreshAssistantBeta, useAssistantLive } from './model';
+import { errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
 import {
   WEEK_ORDER, activityLine, activityTime, daysText, machineIcon, moveAssistant, nextRunPhrase, readWhat, turnOffAssistant, turnOnAssistant,
-  weekStat, weekdayName,
+  unreachableMachines, weekStat, weekdayName,
 } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -61,7 +61,6 @@ const HANGAR = 'Hangar';
 const HANGAR_GLYPH = '⌘';
 const SAVED_MS = 1600;
 const DEBOUNCE_MS = 700;
-const POLL_MS = 3000;
 
 const pick = (from: AssistantSettings, patch: AssistantSettingsInput) =>
   Object.fromEntries(Object.keys(patch).map((k) => [k, from[k as keyof AssistantSettings]])) as Partial<AssistantSettings>;
@@ -112,9 +111,8 @@ export function AssistantPage() {
       let target: AssistantPlace | null;
       try { target = found.owner ?? assistantBetaMachine(found, state.activeId); }
       catch {
-        const machines = found.answers.flatMap((a) => ('error' in a ? [`${a.server.label} (${errorText(a.error)})`] : [])).join(', ');
         if (quiet) setError('master', m.assistant_status_stale());
-        else setLoad({ kind: 'error', text: m.assistant_error_unreachable({ machines }) });
+        else setLoad({ kind: 'error', text: m.assistant_error_unreachable({ machines: unreachableMachines(found) }) });
         return;
       }
       if (!target) { setLoad({ kind: 'none' }); return; }
@@ -163,7 +161,8 @@ export function AssistantPage() {
   };
   const openChat = () => router.navigate('/assistant' as never);
 
-  // Gravações em fila: a resposta de cada uma traz só os campos que ela mandou, sem desfazer o que veio antes.
+  // Gravações em fila: a resposta de cada uma traz só os campos que ela mandou, sem desfazer o que veio antes, e a mais nova
+  // do mesmo campo chega por último. O indicador "Salvando/Salvo" é só das instruções; as outras seções avisam por toast.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [save, setSave] = useState<{ state: SaveState; text: string }>({ state: 'idle', text: '' });
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -173,14 +172,14 @@ export function AssistantPage() {
     if (state === 'saved') savedTimer.current = setTimeout(() => setSave({ state: 'idle', text: '' }), SAVED_MS);
   }, []);
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current); }, []);
-  const persist = useCallback((patch: AssistantSettingsInput, scope: Scope, opts: { revert?: () => void; indicator?: boolean; ok?: string } = {}) => {
-    const at = placeRef.current;
-    if (!at) return Promise.resolve(false);
+  const persist = useCallback((patch: AssistantSettingsInput, scope: Scope, opts: PersistOpts = {}) => {
+    const server = opts.server ?? placeRef.current?.server;
+    if (!server) return Promise.resolve(false);
     setError(scope, '');
     if (opts.indicator) showSave('saving');
     const run = async () => {
       try {
-        const next = await putAssistantSettings(at.server, patch);
+        const next = await putAssistantSettings(server, patch);
         setSettings((s) => (s ? { ...s, ...pick(next, patch) } : s));
         if (opts.indicator) showSave('saved');
         if (opts.ok) toast.ok(opts.ok);
@@ -191,6 +190,7 @@ export function AssistantPage() {
         haptic.error();
         setError(scope, text);
         if (opts.indicator) showSave('error', text);
+        if (opts.away) toast.erro(text);
         return false;
       }
     };
@@ -217,7 +217,7 @@ export function AssistantPage() {
     if (load.kind !== 'ready' || masterBusy) return;
     setOptimistic(next); setMasterBusy(true); setError('master', '');
     try {
-      if (next) await turnOnAssistant(load.found, useServers.getState().activeId);
+      if (next) await turnOnAssistant(assistantBetaMachine(load.found, useServers.getState().activeId));
       else await turnOffAssistant(load.found);
       toast.ok(next ? m.assistant_page_master_on() : m.assistant_page_master_off());
     } catch (e) { haptic.error(); setError('master', errorText(e)); }
@@ -226,32 +226,29 @@ export function AssistantPage() {
     void refreshAssistantBeta(useServers.getState().servers, useServers.getState().activeId);
   };
 
-  // Rodar agora: gira até a máquina dizer que a rodada acabou.
+  // Rodar agora: gira até o evento ao vivo da máquina dizer que a rodada acabou. Antes do primeiro evento vale o estado lido.
   const [runBusy, setRunBusy] = useState(false);
-  const liveRunning = useAssistantLive((s) => (placeId ? s.byServer[placeId]?.running === true : false));
-  const running = runBusy || !!place?.status.running || liveRunning;
+  const liveRunning = useAssistantLive((s) => (placeId ? s.byServer[placeId]?.running : undefined));
+  const roundRunning = liveRunning ?? !!place?.status.running;
+  const running = runBusy || roundRunning;
   const run = async () => {
     if (!place || running) return;
     setRunBusy(true); setError('master', '');
-    try { await runAssistant(place.server); }
-    catch (e) { setRunBusy(false); haptic.error(); setError('master', errorText(e)); }
+    const seen = useAssistantLive.getState().byServer[place.server.id];
+    try { await runAssistant(place.server); markAssistantRunning(place.server.id, seen); }
+    catch (e) { haptic.error(); setError('master', errorText(e)); }
+    finally { setRunBusy(false); }
   };
+  // Só a rodada que a máquina rodou termina com a atividade relida; o pedido recusado não.
+  const wasRunning = useRef(roundRunning);
   useEffect(() => {
-    if (!running || !placeId) return;
-    const id = setInterval(() => {
-      void refreshStatus().then((status) => { if (status && !status.running) setRunBusy(false); });
-    }, POLL_MS);
-    return () => clearInterval(id);
-  }, [running, placeId, refreshStatus]);
-  const wasRunning = useRef(running);
-  useEffect(() => {
-    const ended = wasRunning.current && !running;
-    wasRunning.current = running;
+    const ended = wasRunning.current && !roundRunning;
+    wasRunning.current = roundRunning;
     if (!ended) return;
     void loadOverview().then((data) => {
       if (data) toast.ok(data.activity[0]?.posted === false ? m.assistant_page_round_done_quiet() : m.assistant_page_round_done());
     });
-  }, [running, loadOverview]);
+  }, [roundRunning, loadOverview]);
 
   // Partes que só animam à vista: o topo e a faixa de logos.
   const { height: viewport } = useWindowDimensions();
@@ -307,7 +304,7 @@ export function AssistantPage() {
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
                 setError={setError} refreshStatus={refreshStatus} />
-              <ModelCard settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
+              <ModelCard owner={at.server.id} settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
               <ActivityCard overview={overview} place={at} onAll={openChat} />
             </View>
           </Dim>
@@ -317,7 +314,9 @@ export function AssistantPage() {
   );
 }
 
-type Persist = (patch: AssistantSettingsInput, scope: Scope, opts?: { revert?: () => void; indicator?: boolean; ok?: string }) => Promise<boolean>;
+/** `server`: grava nessa máquina mesmo com a página já fora dela; `away`: a falha avisa por toast, porque a seção já saiu. */
+type PersistOpts = { revert?: () => void; indicator?: boolean; ok?: string; server?: Server; away?: boolean };
+type Persist = (patch: AssistantSettingsInput, scope: Scope, opts?: PersistOpts) => Promise<boolean>;
 type SetSettings = React.Dispatch<React.SetStateAction<AssistantSettings | null>>;
 
 /** Desligado, o resto da página apaga e não responde ao toque. */
@@ -449,12 +448,12 @@ function HowCard({ place, settings, persist, save, showSave, error, notesError, 
     const t = setTimeout(() => { dirty.current = false; void persist({ instructions: text }, 'how', { indicator: true }); }, DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [text, persist]);
-  // Sair antes da pausa não perde o que foi escrito: grava na hora, e a falha avisa por fora da página.
+  // Sair antes da pausa não perde o que foi escrito: grava na hora, pela mesma fila (o texto mais novo chega por último), e
+  // a falha avisa por fora da página.
   useEffect(() => () => {
     if (!dirty.current) return;
-    putAssistantSettings(serverRef.current, { instructions: textRef.current })
-      .catch((e: unknown) => toast.erro(m.assistant_page_save_failed({ error: errorText(e) })));
-  }, []);
+    void persist({ instructions: textRef.current }, 'how', { server: serverRef.current, away: true });
+  }, [persist]);
   const change = (next: string) => { dirty.current = true; setText(next); showSave('saving'); };
   const examples = EXAMPLES.map((ex) => ex()).filter((ex) => !text.includes(ex));
   const addExample = (ex: string) => { haptic.selection(); change(`${text.trim() ? `${text.trim()}\n` : ''}${ex}.`); };
@@ -722,7 +721,7 @@ function WhenCard({ place, settings, persist, setSettings, error, setError, refr
   const setTimes = (next: string[]) => {
     const before = times;
     setSettings((s) => (s ? { ...s, times: next } : s));
-    void persist({ times: next }, 'when', { indicator: true, revert: () => setSettings((s) => (s ? { ...s, times: before } : s)) })
+    void persist({ times: next }, 'when', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, times: before } : s)) })
       .then((ok) => { if (ok) void refreshStatus(); });
   };
   const addTime = () => {
@@ -779,11 +778,15 @@ function WhenCard({ place, settings, persist, setSettings, error, setError, refr
   );
 }
 
-function ModelCard({ settings, persist, setSettings, error, setError }: {
-  settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
+function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
+  owner: string; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
 }) {
   const p = usePalette();
-  const [budget, setBudget] = useState(formatBudget(settings.budget_usd));
+  const [draft, setDraft] = useState({ owner, text: formatBudget(settings.budget_usd) });
+  // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
+  if (draft.owner !== owner) setDraft({ owner, text: formatBudget(settings.budget_usd) });
+  const budget = draft.owner === owner ? draft.text : formatBudget(settings.budget_usd);
+  const setBudget = (text: string) => setDraft({ owner, text });
   const current = MODELS.find((x) => x.id === settings.model);
   const choose = (id: string) => {
     if (id === settings.model) return;
@@ -799,6 +802,8 @@ function ModelCard({ settings, persist, setSettings, error, setError }: {
     setSettings((s) => (s ? { ...s, budget_usd: value } : s));
     void persist({ budget_usd: value }, 'model', { ok: m.assistant_page_saved(), revert: () => {
       setSettings((s) => (s ? { ...s, budget_usd: before } : s));
+      // A gravação falhou: o campo volta ao teto salvo, se a dona ainda é a mesma.
+      setDraft((d) => (d.owner === owner ? { owner, text: formatBudget(before) } : d));
     } });
   };
   return (

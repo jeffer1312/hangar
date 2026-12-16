@@ -12,6 +12,8 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, navigate: h.na
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: h.ok, erro: h.erro } }));
+// O nome dos dias vem da lista de tarefas, que traz o menu nativo.
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: { rows: unknown[] }) => unknown) => pick({ rows: [] }), { getState: () => ({ retain: () => () => {} }) }),
@@ -25,6 +27,7 @@ vi.mock('../../stores/servers', async () => {
 
 import { useServers } from '../../stores/servers';
 import { AssistantPage } from './AssistantPage';
+import { applyAssistantEvent, formatBudget, useAssistantLive } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -56,6 +59,7 @@ const order: string[] = [];
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
   h.push.mockReset(); h.navigate.mockReset(); h.ok.mockReset(); h.erro.mockReset(); order.length = 0;
+  useAssistantLive.setState({ byServer: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   states = {
@@ -99,6 +103,14 @@ const until = (check: () => void, timeout = 1000) => act(async () => { await vi.
 const find = (label: string) => [...host.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent === label);
 const opened = () => until(() => expect(find(m.assistant_page_master())).toBeTruthy());
 const checked = (label: string) => find(label)?.getAttribute('aria-checked');
+const field = (label: string) => host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+const type = (label: string, value: string) => act(async () => { const input = field(label); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); });
+/** As props do TextInput no DOM do mock, onde o onEndEditing não vira evento. */
+const inputProps = (label: string) => {
+  const el = field(label) as unknown as Record<string, Record<string, () => void>>;
+  return el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))!];
+};
+const failPut = (hostName: string) => { routes[`PUT ${hostName}/api/assistant/settings`] = () => json({ detail: { code: 'boom', msg: 'x' } }, 500); };
 
 it('o interruptor único desliga em toda máquina ligada e religa na dona', async () => {
   useServers.setState({ servers: [casa, note], activeId: 'casa' });
@@ -185,4 +197,59 @@ it('mostra os números da semana e a atividade montada da rodada', async () => {
   await until(() => expect(host.textContent).toContain(m.assistant_page_stat_rounds_sub({ count: 7 })));
   expect(host.textContent).toContain('21');
   expect(host.textContent).toContain(`${m.assistant_page_act_quiet()} · ${m.assistant_page_act_read({ what: m.assistant_page_and({ a: 'Slack', b: m.assistant_page_sessions({ count: 6 }) }) })}`);
+});
+
+it('falha ao gravar o horário aparece no cartão de horário, não sob as instruções', async () => {
+  await mount(); await opened();
+  failPut('casa.test');
+  await act(async () => find(m.assistant_page_remove_time({ time: '14:00' }))!.click());
+  await until(() => expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1));
+  expect(host.textContent).toContain('14:00');
+  expect(host.textContent).toContain(m.assistant_page_saved_auto());
+  expect(host.textContent).not.toContain(m.assistant_page_saving());
+});
+
+it('teto que não grava volta ao valor salvo', async () => {
+  await mount(); await opened();
+  failPut('casa.test');
+  await type(m.assistant_page_budget_label(), '2');
+  await act(async () => inputProps(m.assistant_page_budget_label()).onEndEditing());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
+  expect(field(m.assistant_page_budget_label()).value).toBe(formatBudget(0.5));
+});
+
+it('sair com texto não gravado grava pela fila, depois da gravação anterior', async () => {
+  await mount(); await opened();
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => { release = resolve; });
+  routes['PUT casa.test/api/assistant/settings'] = async (init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.instructions === 'A') await first;
+    states['casa.test'].settings = { ...states['casa.test'].settings, ...body };
+    return json(states['casa.test'].settings);
+  };
+  await type(m.assistant_page_how_label(), 'A');
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ instructions: 'A' }]), 3000);
+  await type(m.assistant_page_how_label(), 'AB');
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ instructions: 'A' }]);
+  await act(async () => release());
+  await until(() => expect(states['casa.test'].settings.instructions).toBe('AB'));
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ instructions: 'A' }, { instructions: 'AB' }]);
+});
+
+it('Rodar agora fica rodando até o evento ao vivo dizer que acabou, sem reler o estado', async () => {
+  routes['POST casa.test/api/assistant/run'] = () => new Response(null, { status: 204 });
+  await mount(); await opened();
+  const reads = sent('casa.test', '/api/assistant', 'GET').length;
+  const overviews = sent('casa.test', '/api/assistant/overview', 'GET').length;
+  await act(async () => find(m.assistant_run_now())!.click());
+  await until(() => expect(find(m.assistant_page_running())).toBeTruthy());
+  await until(() => expect(sent('casa.test', '/api/assistant/run', 'POST')).toHaveLength(1));
+  expect(find(m.assistant_page_running())).toBeTruthy();
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: true, open_cards: 0, running: false })));
+  await until(() => expect(find(m.assistant_run_now())).toBeTruthy());
+  await until(() => expect(sent('casa.test', '/api/assistant/overview', 'GET').length).toBe(overviews + 1));
+  expect(sent('casa.test', '/api/assistant', 'GET')).toHaveLength(reads);
 });

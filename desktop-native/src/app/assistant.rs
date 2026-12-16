@@ -203,9 +203,8 @@ fn quiet_title(times: &[String], single: Option<&str>) -> String {
         [] => String::new(),
         [time] => format!("{time} · {}", single.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("assistant_quiet"))),
         _ => {
-            let (last, head) = times.split_last().unwrap_or((&times[0], &[]));
-            let list = if times.len() > 3 { tr("assistant_until").replace("{a}", &times[0]).replace("{b}", last) }
-                else { tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last) };
+            let list = if times.len() > 3 { tr("assistant_until").replace("{a}", &times[0]).replace("{b}", &times[times.len() - 1]) }
+                else { and_list(times) };
             tr("assistant_quiet_group").replace("{horas}", &list).replace("{n}", &times.len().to_string())
         }
     }
@@ -243,6 +242,24 @@ fn beta_machine<'a>(machines: &'a [Machine], owner: Option<&str>, active: &str) 
             .min_by_key(|(key, _)| *key).map(|(_, m)| m))
         .or_else(|| by_key(active))
         .or_else(|| machines.first())
+}
+
+/// "A", "A e B", "A, B e C"; sem nenhum, vazio.
+fn and_list(items: &[impl AsRef<str>]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        None => String::new(),
+        Some((one, [])) => (*one).to_owned(),
+        Some((last, head)) => tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last),
+    }
+}
+
+/// "Notebook (sem resposta)": a máquina com o motivo, nas listas de falha.
+fn with_reason(label: &str, reason: &str) -> String { format!("{label} ({reason})") }
+
+/// As máquinas cuja pergunta falhou, cada uma com o motivo.
+fn unreachable_machines(machines: &[Machine]) -> Vec<String> {
+    machines.iter().filter_map(|m| match &m.status { Probe::Failed(reason) => Some(with_reason(&m.label, reason)), _ => None }).collect()
 }
 
 /// O corpo de `PUT /api/assistant/beta`: só o Beta, nunca o resto da configuração.
@@ -437,8 +454,7 @@ impl Hangar {
         // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a
         // conferência entre máquinas desliga um dos dois.
         if a.machines.iter().any(|m| m.status.ready().is_some()) { return View::Off; }
-        let failed: Vec<String> = a.machines.iter()
-            .filter_map(|m| match &m.status { Probe::Failed(reason) => Some(format!("{} ({reason})", m.label)), _ => None }).collect();
+        let failed = unreachable_machines(&a.machines);
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
 
@@ -804,31 +820,6 @@ impl Hangar {
         then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
         self.assistant.notice = None;
         self.set_assistant_everywhere(true, window, cx, then);
-    }
-
-    fn delete_assistant_note(&mut self, note: String, cx: &mut Context<Self>) {
-        let Some(owner) = self.assistant_owner() else { return };
-        let (key, api) = (owner.key.clone(), owner.api.clone());
-        let busy = format!("note:{note}");
-        if !self.assistant.busy.insert(busy.clone()) { return; }
-        let id = note.clone();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["assistant", "notes", &id], None, TIMEOUT).await }, cx,
-            move |this: &mut Self, result, cx| {
-                this.assistant.busy.remove(&busy);
-                match result {
-                    Ok(_) => {
-                        if let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                            status.settings.notes.retain(|n| n.id != note);
-                        }
-                        this.assistant.page.gone.remove(&note);
-                        this.page_toast(tr("assistant_page_note_deleted"), cx);
-                    }
-                    Err(error) => {
-                        this.assistant.page.gone.remove(&note);
-                        this.assistant.page.error = Some(tr("assistant_page_note_failed").replace("{erro}", &Self::assistant_failure(&error)));
-                    }
-                }
-            });
     }
 }
 
@@ -1277,8 +1268,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, append_after, beta_body,
-        beta_machine, card_open, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr};
+    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
+        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
@@ -1294,6 +1285,21 @@ mod tests {
         let off = [machine("a", false, false), machine("b", false, true)];
         assert_eq!(beta_machine(&off, None, "b").map(|m| m.key.as_str()), Some("b"));
         assert_eq!(beta_machine(&off, None, "sumiu").map(|m| m.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn lists_read_like_a_sentence() {
+        let none: [&str; 0] = [];
+        assert_eq!(and_list(&none), "");
+        assert_eq!(and_list(&["Slack"]), "Slack");
+        assert_eq!(and_list(&["Slack", "Gmail", "GitHub"]), tr("assistant_and").replace("{a}", "Slack, Gmail").replace("{b}", "GitHub"));
+    }
+
+    #[test]
+    fn unreachable_machines_carry_their_reason() {
+        let mut failed = machine("Notebook", false, false);
+        failed.status = Probe::Failed("sem resposta".into());
+        assert_eq!(unreachable_machines(&[machine("Desktop", true, true), failed]), vec!["Notebook (sem resposta)".to_owned()]);
     }
 
     #[test]

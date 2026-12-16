@@ -64,20 +64,19 @@ pub struct ActiveRound {
 /// O que a rodada acumula entre as chamadas do MCP para decidir se age direto ou propõe cartão.
 #[derive(Debug, Default)]
 struct RoundGuards {
-    integration_read: AtomicBool,
+    third_party_read: AtomicBool,
 }
 
 impl ActiveRound {
-    /// A rodada leu uma integração (lista, ferramentas ou chamada): conteúdo de terceiros entrou no contexto dela.
-    pub(crate) fn mark_integration_read(&self) {
-        self.guards.integration_read.store(true, Ordering::SeqCst);
+    /// A rodada leu texto de terceiros (integração, WhatsApp, conversa de outra sessão, arquivo).
+    pub(crate) fn mark_third_party_read(&self) {
+        self.guards.third_party_read.store(true, Ordering::SeqCst);
     }
 
-    /// A rodada já leu alguma integração: o que ela pedir dali em diante pode ter vindo de terceiros.
-    pub(crate) fn read_integrations(&self) -> bool {
-        self.guards.integration_read.load(Ordering::SeqCst)
+    /// O que a rodada pedir dali em diante pode ter vindo de terceiros.
+    pub(crate) fn read_third_party(&self) -> bool {
+        self.guards.third_party_read.load(Ordering::SeqCst)
     }
-
 }
 
 /// O que a rodada gravou pelo MCP: o fim dela decide entre a linha `quiet` e o push.
@@ -217,12 +216,19 @@ impl Assistant {
         Ok(out)
     }
 
-    /// Uma tool do Hangar agiu direto: conta como gravação (a rodada que bate no limite depois dela não repete a ação noutra
-    /// conta) e entra no registro da rodada.
-    pub(crate) fn record_action(&self, round_id: &str, call: RoundCall) {
+    /// Uma tool do Hangar vai agir direto: conta como gravação antes, para a rodada que bate no limite depois dela não
+    /// repetir a ação noutra conta.
+    pub(crate) fn mark_acting(&self, round_id: &str) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
             writes.messages += 1;
+        }
+    }
+
+    /// A ação direta deu certo: entra no registro da rodada (`Round::actions`).
+    pub(crate) fn record_action(&self, round_id: &str, call: RoundCall) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
             writes.actions.push(call);
         }
         self.mark_changed();

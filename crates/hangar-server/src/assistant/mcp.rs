@@ -64,6 +64,16 @@ const HANGAR_TOOLS: [(&str, Kind); 17] = [
     ("whatsapp_chats", Kind::External), ("whatsapp_read", Kind::External), ("whatsapp_search", Kind::External),
 ];
 
+/// Sessão nova num modo que não pede aprovação: o pedido dela pode carregar texto de terceiros que já estava na conversa
+/// (cartão, resumo), então só sai como cartão.
+fn skips_approval(name: &str, raw: &JsonObject) -> bool {
+    name == "new_session"
+        && raw.get("permissao").and_then(Value::as_str).is_some_and(|mode| {
+            let mode = mode.to_ascii_lowercase();
+            ["bypass", "full", "danger", "yolo", "never"].iter().any(|word| mode.contains(word))
+        })
+}
+
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
 pub(crate) fn hangar_action(name: &str) -> bool { HANGAR_TOOLS.contains(&(name, Kind::Act)) }
 
@@ -225,13 +235,13 @@ impl Handler {
         match name {
             "integrations_list" => {
                 // Nomes e estado vêm do servidor da integração: texto de terceiros no contexto.
-                round.mark_integration_read();
-                integrations_list(st, &self.excluded().await).await.map(dict)
+                round.mark_third_party_read();
+                integrations_list(st, &self.excluded().await?).await.map(dict)
             }
             "integration_tools" => {
                 let a: IntegrationArgs = parse(raw)?;
                 // Nome e descrição de cada ferramenta são do servidor de fora, e até o erro da descoberta.
-                round.mark_integration_read();
+                round.mark_third_party_read();
                 let (config, tools) = self.usable(&a.integration).await?;
                 let tools: Vec<Value> = tools.iter().filter_map(|tool| {
                     let access = match access(&config, tool)? { Access::Read => "read", Access::Propose => "propose" };
@@ -243,7 +253,7 @@ impl Handler {
                 let a: ToolArgs = parse(raw)?;
                 let integration = a.integration.clone();
                 // Antes da descoberta: o erro dela e até a resposta de erro da chamada são texto de terceiros.
-                round.mark_integration_read();
+                round.mark_third_party_read();
                 let result = async {
                     let arguments = object(a.arguments)?;
                     let (config, tools) = self.usable(&a.integration).await?;
@@ -274,7 +284,7 @@ impl Handler {
             "assistant_propose_action" => {
                 let a: ToolArgs = parse(raw)?;
                 // A descoberta e os nomes de campo do schema que voltam no erro são da integração.
-                round.mark_integration_read();
+                round.mark_third_party_read();
                 let arguments = object(a.arguments)?;
                 let (config, tools) = self.usable(&a.integration).await?;
                 let tool = find(&config, tools, &a.tool)?;
@@ -313,12 +323,22 @@ impl Handler {
     /// nela: o pedido pode ter vindo de um e-mail ou de uma mensagem, e aí vira cartão que o dono aprova.
     async fn hangar(&self, round: &ActiveRound, name: &str, kind: Kind, raw: JsonObject) -> Result<CallToolResult, String> {
         match kind {
-            // Antes da chamada: até o erro dela traz texto de terceiros.
-            Kind::External => round.mark_integration_read(),
-            Kind::Act if round.trigger != RoundTrigger::Owner || round.read_integrations() => return self.propose_hangar(round, name, raw).await,
-            // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
-            Kind::Act => self.st.assistant.record_action(&round.id, RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()) }),
             Kind::Read => {}
+            // Antes da chamada: até o erro dela traz texto de terceiros.
+            Kind::External => round.mark_third_party_read(),
+            Kind::Act if round.trigger != RoundTrigger::Owner || round.read_third_party() || skips_approval(name, &raw) => {
+                return self.propose_hangar(round, name, raw).await;
+            }
+            Kind::Act => {
+                // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
+                self.st.assistant.mark_acting(&round.id);
+                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()) };
+                let result = self.tools.call_as_assistant(name, raw).await;
+                if result.is_error != Some(true) {
+                    self.st.assistant.record_action(&round.id, call);
+                }
+                return Ok(result);
+            }
         }
         Ok(self.tools.call_as_assistant(name, raw).await)
     }
@@ -334,7 +354,7 @@ impl Handler {
     async fn usable(&self, id: &str) -> Result<(IntegrationConfig, Vec<DiscoveredTool>), String> {
         let st = &*self.st;
         let config = checked::load_integration(st, id)?;
-        if self.excluded().await.contains(&config.id) {
+        if self.excluded().await?.contains(&config.id) {
             return Err(format!("assistant_integration_excluded: o dono tirou a integração '{}' do Assistente", config.id));
         }
         if !config.enabled {
@@ -354,12 +374,13 @@ impl Handler {
     }
 
     /// As integrações que o dono tirou do Assistente (`Settings::excluded_integrations`).
-    async fn excluded(&self) -> Vec<String> {
+    /// Sem a configuração lida não se sabe o que o dono tirou: a rodada não lê integração nenhuma.
+    async fn excluded(&self) -> Result<Vec<String>, String> {
         let st = self.st.clone();
         let read = off_thread(move || st.assistant.store(&st.hangar_dir).map_err(store_error)?.settings().map_err(store_error)).await;
-        read.map(|settings| settings.excluded_integrations).unwrap_or_else(|error| {
-            tracing::warn!(code = "assistant_settings_unreadable", %error, "configuração do Assistente ilegível; nenhuma integração fica de fora");
-            Vec::new()
+        read.map(|settings| settings.excluded_integrations).map_err(|error| {
+            tracing::warn!(code = "assistant_settings_unreadable", %error, "configuração do Assistente ilegível; a rodada não lê integrações");
+            format!("assistant_unavailable: a configuração do Assistente não abriu ({error})")
         })
     }
 

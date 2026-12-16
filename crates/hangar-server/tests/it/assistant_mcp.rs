@@ -338,6 +338,13 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     assert_eq!(cards().len(), 1, "agir direto não grava cartão");
     assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a ação conta: a rodada no limite não a repete noutra conta");
 
+    // Sessão num modo que pula a aprovação sai como cartão mesmo no pedido do dono.
+    let token = scene.state.assistant.begin_round("bypass", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let proposed = success(&round.call("new_session", json!({"nome": "x", "permissao": "bypassPermissions"})).await);
+    assert!(proposed["card_id"].is_string(), "{proposed}");
+    scene.state.assistant.end_round("bypass");
+
     // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
     for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
         ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({}))] {
@@ -348,7 +355,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
         assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
-    assert_eq!(cards().len(), 6);
+    assert_eq!(cards().len(), 7);
     scene.shutdown().await;
 }
 

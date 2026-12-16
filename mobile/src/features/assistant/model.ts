@@ -22,6 +22,14 @@ export function applyAssistantEvent(serverId: string, data: string): void {
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 
+/** A máquina aceitou o "Rodar agora": marca rodando até o evento dizer que acabou. Um evento que chegou durante o pedido
+ *  (o registro já não é `seen`) já diz o estado e vale ele. */
+export function markAssistantRunning(serverId: string, seen: AssistantLive | undefined): void {
+  const byServer = useAssistantLive.getState().byServer;
+  if (byServer[serverId] !== seen) return;
+  useAssistantLive.setState({ byServer: { ...byServer, [serverId]: { openCards: seen?.openCards ?? 0, changes: seen?.changes ?? 0, running: true } } });
+}
+
 /** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. `owner` é o id do
  * servidor dono, `null` sem nenhum ativo. */
 export const useAssistantBeta = create<{ beta: boolean; owner: string | null }>(() => ({ beta: false, owner: null }));

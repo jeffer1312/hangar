@@ -1057,7 +1057,7 @@ impl Hangar {
         let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
             .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
         let server = self.render_server_picker(cx);
-        let nav =div().w(px(284.)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
+        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
@@ -1161,7 +1161,7 @@ impl Hangar {
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
             .when(floating, |el| el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
             .children(header).child(middle).children(footer);
-        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
+        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(FLOATING_GAP)).gap(px(FLOATING_GAP))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
     /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
@@ -1324,12 +1324,21 @@ pub(crate) fn page_column(el: Div) -> Div {
     el.w_full().max_w(px(COMFORT_WIDTH)).px(px(COLUMN_INSET))
 }
 
+/// Largura da navegação das Configurações.
+const NAV_WIDTH: f32 = 284.;
+/// Na caixa solta: a margem das pontas e o vão entre os dois painéis.
+const FLOATING_GAP: f32 = 10.;
+
+/// O painel da página: a janela menos a navegação e, na caixa solta, as duas pontas e o vão entre os painéis.
+fn panel_width(window: f32) -> f32 {
+    window - NAV_WIDTH - if theme::is_floating() { 3. * FLOATING_GAP } else { 0. }
+}
+
 /// Largura útil da coluna larga para a janela dada: menos a navegação, as margens da caixa solta (as duas pontas e o vão
 /// entre os painéis) e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre
 /// colunas que a coluna larga não comporta.
 pub(crate) fn wide_column_width(window: f32) -> f32 {
-    let floating_margins = if theme::is_floating() { 30. } else { 0. };
-    (window - 284. - floating_margins).min(WIDE_WIDTH) - 2. * COLUMN_INSET
+    panel_width(window).min(WIDE_WIDTH) - 2. * COLUMN_INSET
 }
 
 /// A coluna das páginas em grade de cartões.
@@ -1339,9 +1348,15 @@ pub(crate) fn wide_column(el: Div) -> Div {
 
 /// Teto da página do Assistente, centralizada no painel (o desenho aprovado dela).
 const CENTERED_WIDTH: f32 = 1040.;
+const CENTERED_INSET: f32 = 36.;
 
 fn centered_column(el: Div) -> Div {
-    el.w_full().max_w(px(CENTERED_WIDTH + 72.)).mx_auto().px(px(36.))
+    el.w_full().max_w(px(CENTERED_WIDTH + 2. * CENTERED_INSET)).mx_auto().px(px(CENTERED_INSET))
+}
+
+/// Largura útil da coluna centralizada para a janela dada, a mesma conta de `centered_column`.
+pub(crate) fn centered_column_width(window: f32) -> f32 {
+    panel_width(window).min(CENTERED_WIDTH + 2. * CENTERED_INSET) - 2. * CENTERED_INSET
 }
 
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.

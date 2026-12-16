@@ -134,15 +134,7 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             // `beta` (do `PUT /beta`) e `notes` são ignorados.
             let patch: serde_json::Map<String, Value> = body(req).await?;
             let state = st.clone();
-            let saved = with_store(st, move |store| {
-                let mut merged = serde_json::to_value(store.settings()?).map_err(|e| Error::invalid(e.to_string()))?;
-                if let Some(current) = merged.as_object_mut() {
-                    current.extend(patch);
-                }
-                let settings: Settings = serde_json::from_value(merged).map_err(|e| Error::invalid(format!("Configuração inválida: {e}")))?;
-                super::enable::save(&state, store, settings, Utc::now())
-            })
-            .await?;
+            let saved = with_store(st, move |store| super::enable::save_patch(&state, store, &patch, Utc::now())).await?;
             Ok(json!(saved))
         }
         ("GET", ["overview"]) => {

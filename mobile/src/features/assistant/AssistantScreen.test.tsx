@@ -233,7 +233,7 @@ it('sem conversa mostra o vazio', async () => {
   await until(() => expect(host.textContent).toContain(m.assistant_empty()));
 });
 
-it('desligado oferece ligar, manda a configuração inteira e abre a conversa', async () => {
+it('desligado oferece ligar, manda só o ligar e abre a conversa', async () => {
   status = { ...status, settings: { ...settings, enabled: false } };
   routes['PUT /api/assistant/settings'] = (init) => {
     status = { ...status, settings: { ...status.settings, enabled: true } };
@@ -244,7 +244,7 @@ it('desligado oferece ligar, manda a configuração inteira e abre a conversa', 
   expect(host.textContent).toContain(m.assistant_off_title());
   await act(async () => button(m.assistant_turn_on())!.click());
   await opened();
-  expect(JSON.parse(String(calls('/api/assistant/settings', 'PUT')[0][1]?.body))).toEqual({ enabled: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5 });
+  expect(JSON.parse(String(calls('/api/assistant/settings', 'PUT')[0][1]?.body))).toEqual({ enabled: true });
 });
 
 it('máquina que não responde vira erro com o nome dela e o tentar de novo', async () => {

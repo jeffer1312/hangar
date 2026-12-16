@@ -1,15 +1,20 @@
 import {
-  assistantBetaMachine, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
+  errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
   type AssistantPlace, type AssistantSettings,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { hhmm } from './model';
 
-const WEEKDAYS = () => [m.scheduled_weekday_sun(), m.scheduled_weekday_mon(), m.scheduled_weekday_tue(), m.scheduled_weekday_wed(),
-  m.scheduled_weekday_thu(), m.scheduled_weekday_fri(), m.scheduled_weekday_sat()];
 /** Segunda primeiro, como o mock: o índice é o do servidor (domingo = 0). */
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
-export const weekdayName = (day: number) => WEEKDAYS()[day];
+export const weekdayName = (day: number) => taskWeekdays()[day];
+
+/** "Casa (sem conexão)": a máquina e o motivo, nas listas de quem falhou. */
+export const machineReason = (label: string, error: unknown) => `${label} (${errorText(error)})`;
+/** As máquinas que não responderam à descoberta, cada uma com o motivo. */
+export const unreachableMachines = (found: AssistantDiscovery) =>
+  found.answers.flatMap((a) => ('error' in a ? [machineReason(a.server.label, a.error)] : [])).join(', ');
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
 const dayAfter = (d: Date) => { const next = new Date(d); next.setDate(d.getDate() + 1); return next; };
@@ -81,10 +86,10 @@ export function weekStat(days: readonly AssistantDay[], key: DayKey, sub?: DayKe
 /** Ícone da máquina pelo nome: notebook vira laptop, o resto monitor. */
 export const machineIcon = (...names: string[]) => (/note|book|laptop/i.test(names.join(' ')) ? 'Laptop' as const : 'Monitor' as const);
 
-/** Ligar vale para todas: liga na máquina que recebe o interruptor (a dona; sem ela, a ativa; sem ela, a primeira), com o
- *  Beta ligado antes, porque fora dele a máquina não roda. */
-export async function turnOnAssistant(found: AssistantDiscovery, activeId: string | null): Promise<void> {
-  const target = assistantBetaMachine(found, activeId);
+/** Ligar vale para todas: liga na máquina que recebe o interruptor (`assistantBetaMachine`: a dona; sem ela, a ativa;
+ *  sem ela, a primeira), com o Beta ligado antes, porque fora dele a máquina não roda. Manda só o `enabled`: o resto da
+ *  configuração já está nela. */
+export async function turnOnAssistant(target: AssistantPlace | null): Promise<void> {
   if (!target) throw new Error(m.assistant_page_none());
   if (target.status.settings.beta !== true) await putAssistantBeta(target.server, true);
   await putAssistantSettings(target.server, { enabled: true });
@@ -96,7 +101,7 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
   const on = found.answers.flatMap((a) => (a.status?.settings.enabled ? [a] : []));
   const results = await Promise.allSettled(on.map((a) => putAssistantSettings(a.server, { enabled: false })));
   const failed = [
-    ...results.flatMap((r, i) => (r.status === 'rejected' ? [`${on[i].server.label} (${errorText(r.reason)})`] : [])),
+    ...results.flatMap((r, i) => (r.status === 'rejected' ? [machineReason(on[i].server.label, r.reason)] : [])),
     ...found.unknown.map((s) => s.label),
   ];
   if (failed.length) throw new Error(m.assistant_page_off_failed({ machines: failed.join(', ') }));

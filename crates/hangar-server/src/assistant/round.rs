@@ -188,7 +188,7 @@ pub async fn run_round(
     let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, now };
     let outcome = attempt(st, executor, &run, &mut account).await;
     let stopped = matches!(outcome, Outcome::Stopped);
-    let writes = st.assistant.end_round(&round.id).unwrap_or_default();
+    let mut writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     let (status, note) = match outcome {
         Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| unwritten(&writes))),
@@ -202,7 +202,7 @@ pub async fn run_round(
         }
     };
     let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let recorded = RoundOutcome { actions: writes.actions.clone(), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
+    let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
     let finished = blocking(move || {

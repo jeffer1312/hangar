@@ -6,7 +6,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
-  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant, uploadAssistantFile,
+  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, runAssistant, uploadAssistantFile,
   type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
@@ -30,6 +30,7 @@ import {
   useAssistantLive, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
+import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
@@ -41,11 +42,6 @@ type Phase =
   | { kind: 'loading' }
   | { kind: 'error'; text: string }
   | { kind: 'off' | 'on'; server: Server; status: AssistantStatus };
-
-async function turnOnAssistant(server: Server, status: AssistantStatus) {
-  const { times, weekdays, model, budget_usd } = status.settings;
-  await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
-}
 
 // Só a volta das integrações relê as máquinas: a de uma sessão aberta pelo cartão não muda o Assistente.
 let integrationsOpened = false;
@@ -140,8 +136,7 @@ export function AssistantScreen() {
     // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a conferência
     // entre máquinas desliga um dos dois.
     if (found.unknown.length && !found.answers.some((a) => a.status)) {
-      const machines = found.answers.flatMap((a) => ('error' in a ? [`${a.server.label} (${errorText(a.error)})`] : [])).join(', ');
-      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines }) });
+      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: unreachableMachines(found) }) });
       return;
     }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
@@ -188,7 +183,7 @@ export function AssistantScreen() {
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
-        onTurnOn={async () => { if (off) await turnOnAssistant(off.server, off.status); }}
+        onTurnOn={async () => { if (off) await turnOnAssistant({ server: off.server, status: off.status }); }}
         onConnect={() => openIntegrations(router, place.server.id)}
         onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
     </Screen>
@@ -245,7 +240,7 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   const turnOn = async () => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await turnOnAssistant(server, status); haptic.success(); onDone(); }
+    try { await turnOnAssistant({ server, status }); haptic.success(); onDone(); }
     catch (e) { haptic.error(); setError(errorText(e)); setBusy(false); }
   };
   return (

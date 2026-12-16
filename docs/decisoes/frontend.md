@@ -116,6 +116,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e manutenção entram em telas próprias. Preserve as funções ao reorganizar, sem cartões por
   informação, cabeçalhos duplicados ou botões repetidos em cada item. Ao melhorar outras
   configurações, siga a [direção aprovada em Servidores](#configurações-do-expo-listas-de-ajustes-agrupados-23102026).
+  Exceção: Configurações › Assistente segue, no celular como no desktop, o desenho em cartões aprovado pelo dono.
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours

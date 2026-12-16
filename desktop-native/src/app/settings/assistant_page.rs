@@ -3,13 +3,11 @@
 //! ela, a que o interruptor ligaria), mandando só o campo que mudou; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, settings_alert_banner};
+use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview, RoundStatus, RoundTrigger};
 
-/// Largura da coluna da página, centralizada no painel.
-const COLUMN: f32 = 1040.;
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
 /// O indicador "Salvo" volta a "Salvo automaticamente" depois disto.
@@ -63,7 +61,15 @@ impl Save {
 struct Hold { note: String, since: Instant, _timer: Task<()> }
 
 /// O que a resposta de uma gravação faz além de atualizar a configuração.
-enum After { Toast(String), Instructions(u64), Quiet }
+enum After { Toast(String), Instructions(u64) }
+
+/// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
+/// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field { Master, Move, Instructions, Notes, Apps, Times, Weekdays, Model, Budget }
+
+/// Como a troca de máquina terminou quando a escolhida recusou: a dona religada ou não.
+enum MoveFailure { Kept(Failure), LeftOff(Failure) }
 
 /// O estado vivo da página; os dados vêm das máquinas descobertas pelo Assistente.
 #[derive(Default)]
@@ -96,14 +102,49 @@ pub(super) struct PageUi {
     hold: Option<Hold>,
     /// A faixa vermelha voltando quando a pessoa solta antes do fim: nota, quando soltou e quanto tinha enchido.
     released: Option<(String, Instant, f32)>,
-    pub(super) gone: HashMap<String, Instant>,
-    /// A falha da última gravação ou leitura, até a próxima dar certo.
-    pub(super) error: Option<String>,
+    /// Notas com o DELETE em voo: a linha recolhe já.
+    gone: HashMap<String, Instant>,
+    /// Os avisos de erro em vigor, um por lugar da página.
+    errors: Vec<(Field, String)>,
     toast: Option<(String, Instant)>,
     was_running: bool,
     /// A última gravação de cada máquina: resposta de uma anterior não desfaz a mais nova.
     writes: HashMap<String, u64>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl PageUi {
+    /// A pessoa mexeu de novo no lugar: o aviso dele sai.
+    fn touch(&mut self, field: Field) { self.errors.retain(|(f, _)| *f != field); }
+
+    /// O aviso do lugar troca pelo novo e fica até a pessoa mexer ali de novo.
+    fn fail(&mut self, field: Field, text: String) {
+        self.touch(field);
+        self.errors.push((field, text));
+    }
+}
+
+/// O que a troca de máquina leva da dona para a escolhida, ligada: o jeito de agir, a agenda, o modelo e os apps.
+fn carried_settings(settings: &Settings) -> Value {
+    json!({
+        "times": settings.times, "weekdays": settings.weekdays, "model": settings.model, "budget_usd": settings.budget_usd,
+        "instructions": settings.instructions, "excluded_integrations": settings.excluded_integrations,
+    })
+}
+
+/// Liga o Assistente na máquina `api` com o que mais vier em `settings`; fora do Beta ela não roda, então o Beta liga antes.
+async fn enable_on(api: &Api, beta: bool, mut settings: Value) -> Result<(), Failure> {
+    if !beta { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(beta_body(true)), TIMEOUT).await?; }
+    settings["enabled"] = json!(true);
+    api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(settings), TIMEOUT).await.map(|_| ())
+}
+
+/// O aviso do desligar: onde a gravação falhou e as máquinas que não responderam, onde ele pode continuar ligado.
+fn off_outcome(failed: &[String], unchecked: &[String]) -> Result<(), String> {
+    let mut parts = Vec::new();
+    if !failed.is_empty() { parts.push(tr("assistant_page_off_failed").replace("{maquinas}", &failed.join(", "))); }
+    if !unchecked.is_empty() { parts.push(tr("assistant_err_unreachable").replace("{maquinas}", &and_list(unchecked))); }
+    if parts.is_empty() { Ok(()) } else { Err(parts.join(". ")) }
 }
 
 fn s2() -> Hsla { theme::hover() }
@@ -161,11 +202,7 @@ fn days_hint(weekdays: &[u32]) -> String {
 fn reading_list(apps: &[String], sessions: u32) -> String {
     let mut items: Vec<String> = apps.to_vec();
     if sessions > 0 { items.push(if sessions == 1 { tr("assistant_page_one_session") } else { tr("assistant_page_sessions").replace("{n}", &sessions.to_string()) }); }
-    match items.split_last() {
-        None => String::new(),
-        Some((one, [])) => one.clone(),
-        Some((last, head)) => tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last),
-    }
+    and_list(&items)
 }
 
 fn cards_count(n: u32) -> String {
@@ -408,7 +445,9 @@ impl Hangar {
     /// Abrir a página relê as máquinas: o que outra tela mudou aparece.
     pub(in crate::app) fn assistant_page_opened(&mut self, cx: &mut Context<Self>) {
         let page = &mut self.assistant.page;
-        (page.moving, page.adding_time, page.error) = (None, false, None);
+        (page.moving, page.adding_time, page.hold, page.released) = (None, false, None, None);
+        page.errors.clear();
+        page.gone.clear();
         page.overview_for = None;
         self.discover_assistant(cx);
     }
@@ -457,7 +496,7 @@ impl Hangar {
     }
 
     /// Grava só o que mudou na máquina `key`; a tela já mostra a mudança, e a resposta é o que fica.
-    fn patch_assistant(&mut self, key: String, patch: Value, after: After, cx: &mut Context<Self>) {
+    fn patch_assistant(&mut self, key: String, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
         let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
         let api = machine.api.clone();
         if let Probe::Ready(status) = &mut machine.status && let Some(next) = apply_patch(&status.settings, &patch) { status.settings = next; }
@@ -474,7 +513,6 @@ impl Hangar {
                             && let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
                             status.settings = saved;
                         }
-                        this.assistant.page.error = None;
                         match after {
                             After::Toast(text) => this.page_toast(text, cx),
                             After::Instructions(at) if this.assistant.page.instructions_seq == at => {
@@ -488,7 +526,7 @@ impl Hangar {
                         }
                     }
                     Err(error) => {
-                        this.assistant.page.error = Some(tr("assistant_page_save_failed").replace("{erro}", &Self::assistant_failure(&error)));
+                        this.assistant.page.fail(field, tr("assistant_page_save_failed").replace("{erro}", &Self::assistant_failure(&error)));
                         if let After::Instructions(_) = after { this.assistant.page.save = Save::Failed; }
                         // A tela mostrou a mudança antes da resposta: relida, volta ao que está gravado.
                         if latest { this.discover_assistant(cx); }
@@ -497,9 +535,11 @@ impl Hangar {
             });
     }
 
-    fn patch_page(&mut self, patch: Value, after: After, cx: &mut Context<Self>) {
+    /// Grava o que a pessoa acabou de mexer em `field` na máquina da página; o aviso velho dali sai.
+    fn patch_page(&mut self, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
         let Some(key) = self.page_machine().map(|m| m.key.clone()) else { return };
-        self.patch_assistant(key, patch, after, cx);
+        self.assistant.page.touch(field);
+        self.patch_assistant(key, field, patch, after, cx);
     }
 
     /// O interruptor do topo, que vale para todas as máquinas. Ligar: na dona (sem ela, na escolhida ou na que o Beta
@@ -514,10 +554,7 @@ impl Hangar {
             };
             let api = machine.api.clone();
             self.assistant.busy.insert("master".into());
-            run(&self.runtime, async move {
-                if !beta { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(beta_body(true)), TIMEOUT).await?; }
-                api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": true })), TIMEOUT).await.map(|_| ())
-            }, window, cx, move |this: &mut Self, result, window, cx| {
+            run(&self.runtime, async move { enable_on(&api, beta, json!({})).await }, window, cx, move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("master");
                 this.discover_assistant(cx);
                 then(this, result.map_err(|error| Self::assistant_failure(&error)), window, cx);
@@ -525,7 +562,10 @@ impl Hangar {
         } else {
             let targets: Vec<(String, Api)> = self.assistant.machines.iter()
                 .filter(|m| m.status.ready().is_some_and(|s| s.settings.enabled)).map(|m| (m.label.clone(), m.api.clone())).collect();
-            if targets.is_empty() { return then(self, Ok(()), window, cx); }
+            // A que não respondeu não dá para desligar nem conferir: lá ele pode continuar ligado.
+            let mut unchecked = unreachable_machines(&self.assistant.machines);
+            unchecked.extend(self.assistant.machines.iter().filter(|m| matches!(m.status, Probe::Loading)).map(|m| m.label.clone()));
+            if targets.is_empty() { return then(self, off_outcome(&[], &unchecked), window, cx); }
             self.assistant.busy.insert("master".into());
             run(&self.runtime, async move {
                 let saves = targets.into_iter().map(|(label, api)| async move {
@@ -536,32 +576,43 @@ impl Hangar {
                 this.assistant.busy.remove("master");
                 this.discover_assistant(cx);
                 let failed: Vec<String> = match result {
-                    Ok(saves) => saves.into_iter().filter_map(|(label, r)| r.err().map(|e| format!("{label} ({})", Self::assistant_failure(&e)))).collect(),
+                    Ok(saves) => saves.into_iter().filter_map(|(label, r)| r.err().map(|e| with_reason(&label, &Self::assistant_failure(&e)))).collect(),
                     Err(error) => vec![Self::assistant_failure(&error)],
                 };
-                then(this, if failed.is_empty() { Ok(()) } else { Err(tr("assistant_page_off_failed").replace("{maquinas}", &failed.join(", "))) }, window, cx);
+                then(this, off_outcome(&failed, &unchecked), window, cx);
             });
         }
     }
 
-    /// "Mover": liga o Beta na escolhida se preciso, desliga a dona (ligada antes, ela continuaria vencendo) e liga a
-    /// escolhida. A primeira falha para a troca ali e aparece na página.
+    /// "Mover": desliga a dona (ligada antes, ela continuaria vencendo) e liga a escolhida com a configuração da dona, o
+    /// Beta antes se preciso. Se a escolhida recusar, a dona religa; se nem isso der, o aviso diz que ele ficou desligado.
     fn move_assistant(&mut self, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(owner) = self.assistant_owner().map(|m| m.api.clone()) else { return };
+        let Some((owner, owner_label, carried)) = self.assistant_owner()
+            .and_then(|m| Some((m.api.clone(), m.label.clone(), carried_settings(&m.status.ready()?.settings)))) else { return };
         let Some((api, beta, label)) = self.assistant.machines.iter().find(|m| m.key == to)
             .and_then(|m| Some((m.api.clone(), m.status.ready()?.settings.beta, m.label.clone()))) else { return };
         if !self.assistant.busy.insert("move".into()) { return; }
-        self.assistant.page.error = None;
+        self.assistant.page.touch(Field::Move);
         run(&self.runtime, async move {
-            if !beta { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(beta_body(true)), TIMEOUT).await?; }
-            owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": false })), TIMEOUT).await?;
-            api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": true })), TIMEOUT).await.map(|_| ())
+            let moved: Result<(), MoveFailure> = async {
+                owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": false })), TIMEOUT).await
+                    .map_err(MoveFailure::Kept)?;
+                if let Err(error) = enable_on(&api, beta, carried).await {
+                    let back = owner.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(json!({ "enabled": true })), TIMEOUT).await;
+                    return Err(if back.is_ok() { MoveFailure::Kept(error) } else { MoveFailure::LeftOff(error) });
+                }
+                Ok(())
+            }.await;
+            Ok::<_, Failure>(moved)
         }, window, cx, move |this: &mut Self, result, _, cx| {
             this.assistant.busy.remove("move");
             this.assistant.page.moving = None;
-            match result {
+            match result.unwrap_or_else(|error| Err(MoveFailure::Kept(error))) {
                 Ok(()) => this.page_toast(tr("assistant_page_moved").replace("{maquina}", &label), cx),
-                Err(error) => this.assistant.page.error = Some(tr("assistant_page_move_failed").replace("{erro}", &Self::assistant_failure(&error))),
+                Err(MoveFailure::Kept(error)) => this.assistant.page.fail(Field::Move,
+                    tr("assistant_page_move_failed").replace("{erro}", &Self::assistant_failure(&error))),
+                Err(MoveFailure::LeftOff(error)) => this.assistant.page.fail(Field::Move, tr("assistant_page_move_left_off")
+                    .replace("{erro}", &Self::assistant_failure(&error)).replace("{maquina}", &owner_label)),
             }
             this.discover_assistant(cx);
         });
@@ -628,6 +679,7 @@ impl Hangar {
         let Some(key) = self.assistant.page.instructions_for.clone() else { return };
         let saved = self.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).map(|s| s.settings.instructions.clone());
         let page = &mut self.assistant.page;
+        page.touch(Field::Instructions);
         page.instructions_seq += 1;
         let seq = page.instructions_seq;
         // Voltou ao que está gravado (ou é o próprio texto posto pela leitura): nada a gravar.
@@ -640,7 +692,7 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_PAUSE).await;
             let _ = this.update(cx, |this, cx| if this.assistant.page.instructions_seq == seq {
-                this.patch_assistant(key, json!({ "instructions": text }), After::Instructions(seq), cx);
+                this.patch_assistant(key, Field::Instructions, json!({ "instructions": text }), After::Instructions(seq), cx);
             });
         }).detach();
     }
@@ -657,8 +709,8 @@ impl Hangar {
         let Some(current) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.budget_usd) else { return };
         match parse_budget(&input.read(cx).value()) {
             Some(value) if (value - current).abs() < 0.0001 => {}
-            Some(value) => self.patch_page(json!({ "budget_usd": value }), After::Toast(tr("assistant_page_saved")), cx),
-            None => { self.assistant.page.error = Some(tr("assistant_err_budget")); cx.notify(); }
+            Some(value) => self.patch_page(Field::Budget, json!({ "budget_usd": value }), After::Toast(tr("assistant_page_saved")), cx),
+            None => { self.assistant.page.fail(Field::Budget, tr("assistant_err_budget")); cx.notify(); }
         }
     }
 
@@ -666,7 +718,7 @@ impl Hangar {
         let Some(input) = self.assistant.page.new_time.clone() else { return };
         let Some(mut times) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.times.clone()) else { return };
         let Some(added) = parse_times(&input.read(cx).value()).and_then(|t| t.into_iter().next()) else {
-            self.assistant.page.error = Some(tr("assistant_err_times"));
+            self.assistant.page.fail(Field::Times, tr("assistant_err_times"));
             return cx.notify();
         };
         input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -676,7 +728,7 @@ impl Hangar {
         page.fresh_times.insert(added.clone(), Instant::now());
         times.push(added);
         times.sort();
-        self.patch_page(json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
+        self.patch_page(Field::Times, json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
     }
 
     /// O × do horário: a etiqueta sai em 120 ms e só então a lista nova grava.
@@ -688,7 +740,7 @@ impl Hangar {
                 this.assistant.page.leaving_times.remove(&time);
                 let Some(mut times) = this.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.times.clone()) else { return };
                 times.retain(|t| *t != time);
-                this.patch_page(json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
+                this.patch_page(Field::Times, json!({ "times": times }), After::Toast(tr("assistant_page_saved")), cx);
             });
         }).detach();
         cx.notify();
@@ -698,7 +750,7 @@ impl Hangar {
         let Some(mut days) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.weekdays.clone()) else { return };
         if days.contains(&day) { days.retain(|d| *d != day) } else { days.push(day) }
         days.sort();
-        self.patch_page(json!({ "weekdays": days }), After::Toast(tr("assistant_page_saved")), cx);
+        self.patch_page(Field::Weekdays, json!({ "weekdays": days }), After::Toast(tr("assistant_page_saved")), cx);
     }
 
     fn toggle_app(&mut self, id: String, use_it: bool, cx: &mut Context<Self>) {
@@ -710,7 +762,7 @@ impl Hangar {
         if let Some(Machine { status: Probe::Ready(status), .. }) = self.page_machine_key().and_then(|key| self.assistant.machines.iter_mut().find(|m| m.key == key)) {
             for app in &mut status.integrations { app.used = !excluded.contains(&app.id); }
         }
-        self.patch_page(json!({ "excluded_integrations": excluded }), After::Toast(toast), cx);
+        self.patch_page(Field::Apps, json!({ "excluded_integrations": excluded }), After::Toast(toast), cx);
     }
 
     fn page_machine_key(&self) -> Option<String> { self.page_machine().map(|m| m.key.clone()) }
@@ -725,6 +777,8 @@ impl Hangar {
     }
 
     fn start_hold(&mut self, note: String, cx: &mut Context<Self>) {
+        // A tecla segurada se repete: a espera que já corre segue.
+        if self.assistant.page.hold.as_ref().is_some_and(|h| h.note == note) { return; }
         let id = note.clone();
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(motion::ASSISTANT_HOLD).await;
@@ -747,9 +801,36 @@ impl Hangar {
         let page = &mut self.assistant.page;
         if page.hold.as_ref().is_none_or(|h| h.note != note) { return; }
         page.hold = None;
-        page.gone.insert(note.to_owned(), Instant::now());
         self.delete_assistant_note(note.to_owned(), cx);
         cx.notify();
+    }
+
+    /// Apaga na máquina da página, de onde vêm as notas mostradas (apagar não pede o Assistente ligado). A linha só
+    /// recolhe com o DELETE a caminho; sem máquina, fica e o aviso diz.
+    fn delete_assistant_note(&mut self, note: String, cx: &mut Context<Self>) {
+        self.assistant.page.touch(Field::Notes);
+        let Some((key, api)) = self.page_machine().map(|m| (m.key.clone(), m.api.clone())) else {
+            return self.assistant.page.fail(Field::Notes, tr("assistant_page_note_nowhere"));
+        };
+        let busy = format!("note:{note}");
+        if !self.assistant.busy.insert(busy.clone()) { return; }
+        self.assistant.page.gone.insert(note.clone(), Instant::now());
+        let id = note.clone();
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["assistant", "notes", &id], None, TIMEOUT).await }, cx,
+            move |this: &mut Self, result, cx| {
+                this.assistant.busy.remove(&busy);
+                this.assistant.page.gone.remove(&note);
+                match result {
+                    Ok(_) => {
+                        if let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                            status.settings.notes.retain(|n| n.id != note);
+                        }
+                        this.page_toast(tr("assistant_page_note_deleted"), cx);
+                    }
+                    Err(error) => this.assistant.page.fail(Field::Notes,
+                        tr("assistant_page_note_failed").replace("{erro}", &Self::assistant_failure(&error))),
+                }
+            });
     }
 }
 
@@ -792,8 +873,7 @@ impl Hangar {
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = f32::from(window.viewport_size().width) - 284. - if theme::is_floating() { 30. } else { 0. } - 72.;
-        let wide = width.min(COLUMN) >= TWO_COLUMNS;
+        let wide = centered_column_width(f32::from(window.viewport_size().width)) >= TWO_COLUMNS;
         let on = self.assistant.owner.is_some();
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("assistant-page-reveal-{n}")),
             motion::ASSISTANT_PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
@@ -820,7 +900,7 @@ impl Hangar {
         let dim = |el: Div| if on { el } else { el.opacity(0.45) };
         div().relative().w_full().flex().flex_col()
             .child(rise(div(), r0).child(head))
-            .children(self.assistant.page.error.clone().map(|error| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error))))
+            .children(self.assistant.page.errors.iter().map(|(_, error)| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error.clone()))))
             .child(rise(div().mt(px(24.)), r1).child(dim(div()).child(stats)))
             .child(rise(div().mt(px(24.)), r2).child(dim(div()).child(columns)))
             .children(self.render_page_toast(window, cx))
@@ -864,10 +944,13 @@ impl Hangar {
             .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
         let weak = cx.entity().downgrade();
         let master = toggle("assistant-page-master".into(), on, busy_master, tr("assistant_page_master_label"), window, cx, move |next, window, cx| {
-            let _ = weak.update(cx, |this, cx| this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
-                Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
-                Err(error) => this.assistant.page.error = Some(error),
-            }));
+            let _ = weak.update(cx, |this, cx| {
+                this.assistant.page.touch(Field::Master);
+                this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
+                    Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
+                    Err(error) => this.assistant.page.fail(Field::Master, error),
+                })
+            });
         });
         let glow = div().absolute().right(px(-40.)).bottom(px(-60.)).size(px(1.)).rounded_full()
             .shadow(vec![BoxShadow { color: accent.opacity(0.10), offset: point(px(0.), px(0.)), blur_radius: px(140.), spread_radius: px(90.), inset: false }]);
@@ -996,13 +1079,28 @@ impl Hangar {
                 _ => 0.,
             };
             let holding = page.hold.as_ref().is_some_and(|h| h.note == note.id);
-            let start = id.clone();
-            let button = div().id(SharedString::from(format!("assistant-page-note-{id}"))).relative().overflow_hidden().flex_shrink_0()
+            let (start, start_key) = (id.clone(), id.clone());
+            let element = SharedString::from(format!("assistant-page-note-{id}"));
+            let focus = window.use_keyed_state(element.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            // Enter ou Espaço segurados fazem o que o clique segurado faz; a tecla solta antes do fim desiste.
+            let hold_key = |event: &str| matches!(event, "enter" | "space");
+            let button = div().id(element).track_focus(&focus.tab_index(0).tab_stop(true))
+                .role(Role::Button).aria_label(tr("assistant_page_hold_label").replace("{nota}", &note.text))
+                .relative().overflow_hidden().flex_shrink_0()
                 .px(px(12.)).py(px(6.)).rounded_full().border_1().border_color(theme::border_strong()).text_size(px(12.5)).cursor_pointer()
                 .text_color(if holding { theme::danger_text() } else { theme::muted() })
+                .focus_visible(|s| s.border_color(theme::accent_focus()))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("assistant_page_hold")).build(window, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.start_hold(start.clone(), cx)))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.stop_hold(cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| if hold_key(&event.keystroke.key) {
+                    cx.stop_propagation();
+                    this.start_hold(start_key.clone(), cx);
+                }))
+                .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| if hold_key(&event.keystroke.key) {
+                    cx.stop_propagation();
+                    this.stop_hold(cx);
+                }))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| if !*hovered { this.stop_hold(cx) }))
                 .child(div().absolute().top_0().bottom_0().left_0().w(relative(level)).bg(theme::danger().opacity(0.28)))
                 .child(div().relative().child(tr("assistant_page_hold")));
@@ -1087,9 +1185,11 @@ impl Hangar {
 
     fn render_page_apps(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let machine = self.page_machine().map(|m| m.label.clone()).unwrap_or_default();
-        let connected = |app: &Integration| app.status != IntegrationState::NotConnected;
+        // Só a conectada conta e tem o "Ele usa"; a que pede login, desativada ou com erro mostra o estado e o Conectar.
+        let connected = |app: &Integration| app.status == IntegrationState::Connected;
+        let listed = |app: &Integration| app.status != IntegrationState::NotConnected;
         let mut apps: Vec<&Integration> = status.integrations.iter().collect();
-        apps.sort_by_key(|app| !connected(app));
+        apps.sort_by_key(|app| !listed(app));
         let count = apps.iter().filter(|a| connected(a)).count();
         let using = apps.iter().filter(|a| connected(a) && a.used).count();
         let pill = div().flex_shrink_0().px(px(12.)).py(px(5.)).rounded_full().bg(s2()).border_1().border_color(theme::border())
@@ -1105,7 +1205,7 @@ impl Hangar {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut hangar_done = false;
         for app in &apps {
-            if !connected(app) && !hangar_done {
+            if !listed(app) && !hangar_done {
                 rows.push(row(svg().path(crate::HANGAR_MARK).size(px(20.)).text_color(theme::text()).into_any_element(), "Hangar".into(),
                     tr("assistant_page_app_hangar"),
                     div().flex().items_center().gap(px(5.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::success()).whitespace_nowrap()
@@ -1129,11 +1229,7 @@ impl Hangar {
             };
             let id = app.id.clone();
             let right = match app.status {
-                IntegrationState::NotConnected | IntegrationState::AuthRequired => press(SharedString::from(format!("assistant-page-connect-{}", app.id)), Look::Plain)
-                    .rounded_full().px(px(14.)).py(px(6.))
-                    .child(tr(if app.status == IntegrationState::AuthRequired { "assistant_app_login" } else { "assistant_app_connect" }))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_assistant_integrations(window, cx))).into_any_element(),
-                _ => {
+                IntegrationState::Connected => {
                     let weak = weak.clone();
                     let (used, label) = (app.used, tr("assistant_page_app_uses_label").replace("{app}", &app.name));
                     div().flex().items_center().gap(px(10.))
@@ -1141,6 +1237,12 @@ impl Hangar {
                         .child(AppToggle { id: SharedString::from(format!("assistant-page-app-{}", app.id)), on: used, label,
                             change: Rc::new(move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.toggle_app(id.clone(), next, cx)); }) })
                         .into_any_element()
+                }
+                _ => {
+                    let action = tr(if app.status == IntegrationState::AuthRequired { "assistant_app_login" } else { "assistant_app_connect" });
+                    press(SharedString::from(format!("assistant-page-connect-{}", app.id)), Look::Plain)
+                        .rounded_full().px(px(14.)).py(px(6.)).accessibility_label(format!("{action} {}", app.name)).child(action)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_assistant_integrations(window, cx))).into_any_element()
                 }
             };
             rows.push(row(logo_mark(app_logo(app), 22.), app.name.clone(), desc, right).into_any_element());
@@ -1222,7 +1324,7 @@ impl Hangar {
                     .when(on, |el| el.bg(s3()).text_color(theme::text()).border_1().border_color(theme::border_strong()))
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| if this.page_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.model != id) {
-                        this.patch_page(json!({ "model": id }), After::Toast(tr("assistant_page_saved")), cx);
+                        this.patch_page(Field::Model, json!({ "model": id }), After::Toast(tr("assistant_page_saved")), cx);
                     }))
             }));
         let model_hint = match model { "opus" => tr("assistant_page_model_opus"), "haiku" => tr("assistant_page_model_haiku"), _ => tr("assistant_page_model_sonnet") };
@@ -1316,7 +1418,8 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, RoundStatus, RoundTrigger, Settings, activity_line, apply_patch, days_hint, next_round, reading_list, tr};
+    use super::{Activity, Field, PageUi, RoundStatus, RoundTrigger, Settings, activity_line, apply_patch, carried_settings, days_hint, next_round, off_outcome,
+        reading_list, tr};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1359,6 +1462,40 @@ mod tests {
         assert_eq!(days_hint(&[]), tr("assistant_page_days_none"));
         assert_eq!(reading_list(&[], 0), "");
         assert_eq!(reading_list(&["Slack".into()], 0), "Slack");
+    }
+
+    #[test]
+    fn moving_carries_the_owner_settings() {
+        let settings = Settings { times: vec!["08:00".into()], weekdays: vec![1, 2], model: "opus".into(), budget_usd: 0.8,
+            instructions: "curto".into(), excluded_integrations: vec!["slack".into()], ..Settings::default() };
+        let carried = carried_settings(&settings);
+        let moved = apply_patch(&Settings::default(), &carried).expect("vira configuração");
+        assert_eq!((moved.times, moved.weekdays, moved.model, moved.instructions, moved.excluded_integrations),
+            (settings.times, settings.weekdays, settings.model, settings.instructions, settings.excluded_integrations));
+        assert!((moved.budget_usd - 0.8).abs() < f64::EPSILON);
+        assert!(carried.get("enabled").is_none() && carried.get("notes").is_none(), "ligar é de quem liga; notas não vão pelo PUT");
+    }
+
+    #[test]
+    fn turning_off_names_the_machines_left_unchecked() {
+        assert_eq!(off_outcome(&[], &[]), Ok(()));
+        let unchecked = off_outcome(&[], &["Notebook (sem resposta)".into()]).expect_err("sem conferir não é sucesso");
+        assert!(unchecked.contains("Notebook"), "{unchecked}");
+        let both = off_outcome(&["Desktop (erro)".into()], &["Notebook".into()]).expect_err("falhou");
+        assert!(both.contains("Desktop") && both.contains("Notebook"), "{both}");
+    }
+
+    #[test]
+    fn an_error_stays_until_its_own_field_is_touched() {
+        let mut page = PageUi::default();
+        page.fail(Field::Model, "modelo".into());
+        page.fail(Field::Budget, "teto".into());
+        page.touch(Field::Times);
+        assert_eq!(page.errors.len(), 2, "mexer em outro campo não apaga");
+        page.fail(Field::Model, "modelo de novo".into());
+        assert_eq!(page.errors.iter().filter(|(f, _)| *f == Field::Model).count(), 1, "um aviso por campo");
+        page.touch(Field::Model);
+        assert_eq!(page.errors, vec![(Field::Budget, "teto".to_owned())]);
     }
 
     #[test]
