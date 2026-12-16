@@ -127,12 +127,13 @@ beforeEach(() => {
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     // `MÉTODO host/caminho` responde só por aquela máquina; sem host, por todas.
-    const at = new URL(String(url));
-    const route = routes[`${init?.method ?? 'GET'} ${at.host}${at.pathname}`] ?? routes[`${init?.method ?? 'GET'} ${at.pathname}`];
+    const method = init?.method ?? 'GET';
+    const target = new URL(String(url));
+    const route = routes[`${method} ${target.host}${target.pathname}`] ?? routes[`${method} ${target.pathname}`];
     // O tempo do ditado vai para o diário da máquina; aqui não importa.
-    if (!route && new URL(String(url)).pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
-    if (!route) throw new Error(`Rota inesperada: ${init?.method ?? 'GET'} ${String(url)}`);
-    return route(init, new URL(String(url)));
+    if (!route && target.pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
+    if (!route) throw new Error(`Rota inesperada: ${method} ${String(url)}`);
+    return route(init, target);
   });
   host = document.createElement('div'); root = createRoot(host);
 });

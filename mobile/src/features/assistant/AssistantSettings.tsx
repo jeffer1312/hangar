@@ -30,19 +30,17 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
-  const servers = useServers((x) => x.servers);
   const [machine, setMachine] = useState(server.id);
-  const [places, setPlaces] = useState<AssistantPlace[]>(() => [{ server, status }]);
+  const [others, setOthers] = useState<AssistantPlace[]>([]);
   // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
   useEffect(() => {
     let live = true;
-    void discoverAssistant(servers).then((found) => {
-      if (!live) return;
-      const others = found.answers.flatMap((a) => (a.status?.settings.beta === true && a.server.id !== server.id ? [{ server: a.server, status: a.status }] : []));
-      setPlaces((current) => [current[0], ...others]);
+    void discoverAssistant(useServers.getState().servers).then((found) => {
+      if (live) setOthers(found.answers.flatMap((a) => (a.status?.settings.beta === true && a.server.id !== server.id ? [{ server: a.server, status: a.status }] : [])));
     });
     return () => { live = false; };
-  }, [servers, server.id]);
+  }, [server.id]);
+  const places = [{ server, status }, ...others];
   const target = places.find((p) => p.server.id === machine) ?? places[0];
   const moving = enabled && target.server.id !== server.id;
 
@@ -53,18 +51,14 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
     if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) { setError(m.assistant_settings_budget_invalid()); return; }
     setBusy(true); setError(''); setSaved('');
     const input = { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget };
-    if (moving) {
-      try {
+    try {
+      if (moving) {
         // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
         await putAssistantSettings(server, { ...input, enabled: false });
         await putAssistantSettings(target.server, input);
         haptic.success();
-      } catch (e) { haptic.error(); setError(errorText(e)); }
-      // Mesmo na falha a dona pode ter mudado (ou desligado): a tela relê onde ele está.
-      finally { setBusy(false); onMoved(); }
-      return;
-    }
-    try {
+        return;
+      }
       const settings = await putAssistantSettings(server, input);
       haptic.success(); setSaved(m.assistant_settings_saved());
       // A próxima rodada e o resto do estado saem da máquina, que recalculou com a configuração nova.
@@ -73,7 +67,11 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
       catch { fresh = { ...status, settings }; setError(m.assistant_status_stale()); }
       onSaved(fresh);
     } catch (e) { haptic.error(); setError(errorText(e)); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      // Mesmo na falha a dona pode ter mudado (ou desligado): a tela relê onde ele está.
+      if (moving) onMoved();
+    }
   };
   const removeNote = async (id: string) => {
     setBusy(true); setError('');
@@ -95,7 +93,7 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
         actions={places.map((p) => ({ id: p.server.id, title: placeName(p), state: p.server.id === machine ? 'on' as const : 'off' as const }))}
         onAction={(id) => { haptic.selection(); setMachine(id); }} />
     </MachineGroup>
-    <MachineHelp>{m.assistant_settings_machine_hint()}</MachineHelp>
+    <MachineHelp>{m.native_assistant_machine_hint()}</MachineHelp>
     <MachineGroup>
       <MachineField label={m.assistant_settings_times()} value={times} onChangeText={setTimes} placeholder="08:00, 14:00" editable={!busy} />
     </MachineGroup>
