@@ -592,10 +592,9 @@ async fn memory_layer_history_marks_the_conversation_as_exposed() {
         .unwrap();
     let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
     assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
-    // A conversa que viu o conteúdo privado não pode mais receber convidados.
     let life = format!("k:{KEY}");
     let identity = hangar_memory::privacy::Identity::life(NAME, &life);
-    assert!(hangar_memory::privacy::share(&hangar, identity).is_err());
+    assert!(hangar_memory::privacy::disclosed(&hangar, identity));
 }
 
 #[tokio::test]

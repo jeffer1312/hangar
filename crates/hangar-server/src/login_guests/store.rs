@@ -269,11 +269,7 @@ impl Store {
     fn protect_memory(&self, name: &str, life: Option<&str>) -> Result<()> {
         if let (Some(dir), Some(life)) = (self.memory_home.get(), life) {
             hangar_memory::privacy::share(dir, hangar_memory::privacy::Identity::life(name, life))
-                .map_err(|error| match error {
-                    hangar_memory::Error::Conflict => Failure::code(409, "memory_private_history",
-                        "Esta conversa já recebeu memória privada. Abra uma conversa nova para compartilhar."),
-                    _ => Failure::io(io::Error::other(error)),
-                })?;
+                .map_err(|error| Failure::io(io::Error::other(error)))?;
         }
         Ok(())
     }
@@ -388,7 +384,6 @@ impl Store {
             !other_life && guests.iter().any(|g| entry["guest"] == g.id.as_str())
         });
         let visible = owned || guests.iter().any(|g| g.sees_owner);
-        if visible { self.protect_memory(name, life)?; }
         Ok(visible)
     }
     pub(crate) fn bind_memory(&self, home:PathBuf) {
@@ -404,8 +399,7 @@ impl Store {
             (Some(viewer), None) => viewer.sees_owner,
             (Some(viewer), Some(owner)) => viewer.id == owner.id,
         };
-        // A entrega ao convidado e a entrega de uma nota disputam a mesma trava.
-        granted && (viewer.is_none() || self.protect_memory(name, life).is_ok())
+        granted
     }
 }
 fn missing() -> Failure {
@@ -458,21 +452,3 @@ fn privacy_guest_claim_excludes_the_conversation_after_the_guest_leaves() {
     assert!(privacy::excluded(dir.path(),Identity {name:"renamed",life:"k:new",key:None,sid:Some("sid")}));
 }
 
-#[cfg(test)]
-#[test]
-fn privacy_guest_visibility_marks_only_the_life_actually_exposed() {
-    use hangar_memory::privacy::{self, Identity};
-    let dir = tempfile::tempdir().unwrap();
-    let service = Store::new(dir.path().join("guests.json"));
-    service.bind_memory(dir.path().to_owned());
-    hangar_memory::settings::set(dir.path(),true).unwrap();
-    let root = dir.path().to_string_lossy();
-    service.create("ana", &root, true, false, "ana".into(), "test".into()).unwrap();
-    let viewer = service.by_id("ana").unwrap().unwrap();
-    assert!(service.visible(Some(&viewer), "chat", Some("k:old")));
-    service.update("ana", &root, false, false).unwrap();
-    assert!(privacy::excluded(dir.path(),Identity::life("chat","k:old")));
-    assert!(!privacy::excluded(dir.path(),Identity::life("chat","k:new")));
-    privacy::disclose(dir.path(), Identity::life("chat","k:new")).unwrap();
-    assert!(!service.visible(Some(&viewer), "chat", Some("k:new")));
-}

@@ -1,4 +1,4 @@
-//! A mesma vida não pode receber memória privada e ser publicada para terceiros.
+//! A sessão do convidado fica fora da memória privada do dono.
 use std::path::Path;
 
 use hangar_core::fs::{atomic_write, lock_file};
@@ -191,20 +191,6 @@ pub fn excluded(home: &Path, identity: Identity<'_>) -> bool {
         .unwrap_or(true)
 }
 
-/// A origem já está parada. A trava espera uma entrega de contexto iniciada antes da parada.
-///
-/// # Errors
-/// Recusa a transferência se houver memória privada ou não for possível conferir a identidade.
-pub fn check_transfer(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    locked(home, || {
-        let ids = targets(home, identity, false)?;
-        if marked(home, "disclosed", &ids)? {
-            return Err(Error::Conflict);
-        }
-        Ok(())
-    })
-}
-
 /// Chamar sob a trava de acesso, antes de devolver uma nota ao agente.
 ///
 /// # Errors
@@ -220,16 +206,13 @@ pub fn disclose(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
 /// Registra a exclusão de uma conversa já sob a trava de acesso.
 ///
 /// # Errors
-/// Uma conversa com conteúdo privado nunca admite convidados.
+/// Recusa uma conversa sem identidade verificável.
 pub fn exclude_locked(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     let ids = targets(home, identity, true)?;
-    if marked(home, "disclosed", &ids)? {
-        return Err(Error::Conflict);
-    }
     mark(home, "excluded", &ids)
 }
 
-/// Uma conversa que recebeu dados privados não admite convidados.
+/// A sessão do convidado não recebe a memória privada do dono.
 pub fn share(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     locked(home, || exclude_locked(home, identity))
 }
@@ -261,14 +244,12 @@ mod tests {
         let first = identity("alpha", "t:5", Some("alpha-key"), Some("sid1"));
         disclose(dir, first).unwrap();
         assert!(share(dir, identity("beta", "t:5", Some("beta-key"), Some("sid2"))).is_ok());
-        assert!(share(dir, identity("alpha", "k:alpha-key", None, None)).is_err());
+        assert!(share(dir, identity("alpha", "k:alpha-key", None, None)).is_ok());
         assert!(private_conversation(dir, "sid1"));
         bind(dir, identity("new", "k:other", None, Some("sid1"))).unwrap();
         settings::set(dir, false).unwrap();
-        assert!(matches!(
-            share(dir, identity("new", "k:other", None, None)),
-            Err(Error::Conflict)
-        ));
+        share(dir, identity("new", "k:other", None, None)).unwrap();
+        assert!(excluded(dir, identity("new", "k:other", None, None)));
         let next = identity("alpha", "t:5", Some("clean"), Some("sid3"));
         bind(dir, next).unwrap();
         assert!(share(dir, next).is_ok());
@@ -310,9 +291,10 @@ mod tests {
         assert!(summary::excluded(home, "k:shared"));
         assert!(disclose(home, session("k:shared")).is_err());
         disclose(home, session("k:private")).unwrap();
-        assert!(share(home, session("k:private")).is_err());
+        share(home, session("k:private")).unwrap();
+        assert!(excluded(home, session("k:private")));
+        assert!(disclose(home, session("k:private")).is_err());
         settings::set(home, false).unwrap();
-        assert!(share(home, session("k:private")).is_err());
         share(home, session("k:new")).unwrap();
     }
 
@@ -325,9 +307,7 @@ mod tests {
         settings::set(dir, true).unwrap();
         disclose(dir, identity("chat", "t:19", None, Some(&stem))).unwrap();
         assert!(private_conversation(dir, sid));
-        assert!(matches!(
-            share(dir, Identity::life("chat", "t:19")),
-            Err(Error::Conflict)
-        ));
+        share(dir, Identity::life("chat", "t:19")).unwrap();
+        assert!(excluded(dir, Identity::life("chat", "t:19")));
     }
 }
