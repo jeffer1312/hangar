@@ -643,7 +643,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
   abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
   oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
-  `browser_open` avisa que ele não vê o navegador. Celular e web mostram os arquivos do
+  `browser_open` avisa que ele não vê o navegador. Com o navegador da sessão no app de outra máquina, o
+  `browser_open` (e o `goto`, também pelo `hangar-preview`) abre o rascunho do `html_render` por uma porta local só dele
+  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. Celular e web mostram os arquivos do
   `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
   citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
@@ -1037,9 +1039,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
-- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
-  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
-  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+- **A síntese de voz dos vídeos no Colab é o único uso de Python fora das ferramentas de git e CI.**
+  `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
+  de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
 
 ## Login recusado não troca de agente (15/12/2026)
@@ -8930,3 +8932,12 @@ túnel de portas que o app já tinha, só para porta que a sessão listou (a reg
 Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
 (memória do projeto, conferida na v2.1.195): por isso a rota `/file` também aceita o caminho que a
 pergunta pendente cita, lida pelo mesmo arquivo de captura que leva a pergunta aos apps.
+
+Rascunho no navegador de outra máquina (16/12/2026): com o dono no desktop do notebook e a sessão no PC, a
+sessão errou três vezes antes de mostrar uma página, todas com `ERR_SOCKS_CONNECTION_FAILED`. O caminho relativo
+do rascunho ia cru ao app de lá e virava `http://api/…`; a porta 8765 é recusada pelo túnel de portas (que leva
+qualquer porta de loopback, menos as do próprio servidor); e o IP do Tailscale não é loopback. Só funcionou um
+`http.server` em 127.0.0.1 subido pela sessão. Agora o servidor abre, na primeira vez, uma porta de loopback
+que serve só a rota da página e só com o bilhete dela, e o `browser_open` remoto troca o caminho relativo por
+esse endereço; o resto que o túnel não alcança volta com o motivo e o caminho certo, e o aviso de outra máquina
+e os guias do MCP dizem o mesmo.

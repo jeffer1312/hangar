@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { accounts, leftover, withGpu } from '../scripts/colab.mjs';
+import { accounts, leftover, runRemote, withGpu } from '../scripts/colab.mjs';
 
 // Dublê da CLI do Colab: guarda as chamadas e mantém a lista de sessões ligadas.
 function fakeColab({ balance = { padrão: 50, reserva: 50 }, refuse = [], live = {} } = {}) {
@@ -68,6 +68,21 @@ test('antes de ligar, desliga só a sobra de execução morta desta máquina', a
   assert.deepEqual(Object.keys(colab.sessions).sort(),
     ['hangar-voz-222-def456-maquina', 'hangar-voz-333-ghi789-outra', 'treino']);
   assert.equal(leftover({ name: 'treino' }, 'maquina', () => false), false);
+});
+
+test('falha de síntese informa a etapa sem expor conteúdo da CLI ou da fala', async t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'colab-status-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const messages = [];
+  const privateText = 'fala-reservada';
+  const run = async () => {
+    const state = { ok: false, stage: 'síntese', error: privateText };
+    return { ok: true, out: `STATUS${JSON.stringify(state)}\nCLIPS2\nLOG"${privateText}"` };
+  };
+  await assert.rejects(runRemote({ run }, {
+    scratch, files: {}, script: 'job.py', wait: 0, log: (...args) => messages.push(args),
+  }), error => error.message.includes('síntese') && !error.message.includes(privateText));
+  assert.ok(!JSON.stringify(messages).includes(privateText));
 });
 
 test('interrupção pelo terminal desliga a GPU antes de sair', async () => {
@@ -144,8 +159,9 @@ test('interrupção depois de um new que estourou o tempo também desliga a aloc
   assert.ok(stopped.includes(late));
 });
 
-test('alocação interrompida que a CLI mostra como [?] é desligada pelo endpoint, sem tocar nas alheias', async () => {
+test('uma GPU nova sem nome exige conferência, mesmo se o tipo for o solicitado', async () => {
   const stops = [];
+  const notices = [];
   let timedOut = false;
   const listing = () => [
     '[?] m-s-alheia | Hardware: L4 | Shape: Standard',
@@ -164,9 +180,10 @@ test('alocação interrompida que a CLI mostra como [?] é desligada pelo endpoi
     if (args[0] === 'stop') stops.push(args[2]);
     return { ok: true, out: '' };
   };
-  await assert.rejects(withGpu(async () => {}, { ...quiet, run, settle: 0 }), /Nenhuma conta/);
-  assert.ok(stops.includes('m-s-nossa'));
+  await assert.rejects(withGpu(async () => {}, { ...quiet, run, settle: 0, log: line => notices.push(line) }), /Nenhuma conta/);
+  assert.ok(!stops.includes('m-s-nossa'));
   assert.ok(!stops.includes('m-s-alheia'));
+  assert.ok(notices.some(line => line.includes('m-s-nossa') && line.includes('padrão')));
 });
 
 test('todo comando da narração vai para a sessão criada', async () => {

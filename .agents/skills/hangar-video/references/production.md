@@ -5,7 +5,7 @@ Os comandos abaixo partem da raiz do checkout. Mantenha o Node de `.node-version
 ```sh
 npm --prefix site/tools/video ci
 npm --prefix site/tools/video run preview
-npm --prefix site/tools/video run render
+npm --prefix site/tools/video run render -- --no-voice
 ```
 
 O primeiro comando instala as dependências locais. O Remotion pode baixar o Chrome Headless Shell ao abrir uma composição pela primeira vez. Em máquina sem esse acesso, forneça um executável de Chrome compatível em `VIDEO_BROWSER`. Falha na abertura interrompe antes da síntese. Rode o exemplo sem credenciais.
@@ -35,19 +35,37 @@ Para uma animação HTML com HyperFrames, use um projeto isolado em `site/tools/
 
 ## Voz e trilha
 
-Há duas vozes sintetizadas. Escolha uma por execução, só depois de autorizar a síntese do roteiro:
+### Lia natural, a voz padrão
+
+O comando `render` lê o perfil pessoal de `$XDG_CONFIG_HOME/hangar/video/voz-padrao.json` (por padrão, `~/.config/hangar/video/voz-padrao.json`). A chave `perfil` é relativa a essa pasta. O WAV é relativo ao arquivo de perfil. A voz aprovada é Lia natural, sintética e original, gerada pelo VoxCPM2. Nunca grave o perfil, a referência ou as credenciais no Git. Não sobrescreva as vozes anteriores.
+
+Para entregar um vídeo narrado, use a primeira linha com o texto aprovado. A segunda usa apenas falas salvas e falha se alguma faltar, sem alocar GPU.
+
+```sh
+npm --prefix site/tools/video run render -- --story local/meu-video.json --lia
+npm --prefix site/tools/video run render -- --story local/meu-video.json --lia --cache-only
+```
+
+Sem opção de voz, `render` usa a Lia quando o perfil está configurado. Em máquinas sem configuração, mantém a exportação sem narração e avisa. Com `--lia`, se faltar o perfil ou o WAV, recupere a cópia privada da voz antes de narrar. Não substitua a Lia por outra voz automaticamente. Para música sem locução, combine `--no-voice` e `--music`. A prévia não sintetiza falas.
+
+O render aplica o dicionário de pronúncia da Lia junto ao do projeto, preservando a grafia nas legendas. Use uma frase ou oração completa por trecho de `captions`. Ajuste a interpretação pela redação e confira no áudio se houve palavras extras, finais cortados ou pronúncias estranhas. Não altere tom, formantes, ritmo ou velocidade. Nivele o volume e ajuste só as pausas. O estilo `calmo` ou `animado` pertence à Thalia.
+
+Para uma composição própria fora do modelo, importe `loadLia` de `site/tools/video/scripts/voxcpm.mjs`. A chamada `await loadLia().synthesize([{ text: 'Abra o Hangar.' }])` recebe texto na grafia original e devolve os caminhos dos WAVs em ordem. Passe `{ cacheOnly: true }` como segundo argumento de `synthesize` para impedir qualquer síntese nova.
+
+### Escolhas de narração
 
 | Opção | Quando usar | Custo e requisitos |
 |---|---|---|
+| `--lia` (VoxCPM2) | Padrão pessoal em pt-BR | Envia a referência e as falas novas à VM temporária do Colab e usa a cota de GPU |
 | `--voice` (ElevenLabs, Ana Alice) | Peça já aprovada nessa voz, ou quando a legenda precisa seguir cada palavra | Cobra por caractere na conta ElevenLabs; exige `ELEVENLABS_API_KEY` |
-| `--omnivoice thalia` (OmniVoice no Google Colab) | Tutoriais e séries longas, revisões frequentes, sem chave paga | GPU do Colab por alguns minutos; exige a CLI `colab` logada |
+| `--omnivoice thalia` (OmniVoice no Google Colab) | Somente quando pedirem Thalia | GPU do Colab por alguns minutos; exige a CLI `colab` logada |
 
 - Voz opcional da ElevenLabs: execute `npm --prefix site/tools/video run render -- --voice` só depois de autorizar a síntese do roteiro. A [API com alinhamento](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) recebe o texto de cada cena. A mesma faixa serve aos dois formatos. Uma nova execução com essa opção pode cobrar de novo. Não repita automaticamente após erro.
 - Cada pessoa disponibiliza a própria `ELEVENLABS_API_KEY` no ambiente do processo pela gestão de segredos local. Nunca solicite o valor pelo chat, imprima o ambiente ou grave credenciais no projeto. Não inclua a chave em argumentos, arquivos de exemplo, saída ou pacote. Para limitar a chave ao processo de voz, instale as dependências sem ela e injete-a só no comando final. Uma prévia com `--voice` é recusada.
 - Referência de voz Ana Alice, modelo `eleven_multilingual_v2`, idioma pt. Acesso varia por conta. Permita `VIDEO_VOICE_ID` e `VIDEO_VOICE_MODEL` compatíveis. Valide uma nova pronúncia em trecho curto antes da série. Se faltar alinhamento ou a duração exceder a cena, a execução falha. Revise os MP3 já gerados em `out/` antes de decidir refazer. Para reaproveitá-los, monte uma única faixa local com os silêncios do roteiro e use `--narration`.
 - Voz OmniVoice: `npm --prefix site/tools/video run render -- --story local/meu-video.json --omnivoice thalia --style calmo`. A voz e os estilos estão em [voices.json](../../../../site/tools/video/voices.json). `--style` vale para as cenas sem `style` próprio; uma cena pode trazer `"style": "animado"` no roteiro. Use `calmo` em tutorial e passo a passo, e `animado` em apresentação e novidade. O clone copia a entonação da referência, que é entusiasmada; o OmniVoice não tem controle de emoção, então o `calmo` pede tom grave (`instruct`) e troca as exclamações por ponto na entrada da voz. Para mudar o tom, edite o estilo e valide num trecho curto antes da série.
 - Cada trecho de `captions` vira uma fala separada, com a pronúncia aprovada aplicada. A legenda troca quando a fala anterior termina, com uma pausa maior depois de ponto. Corte as legendas em fim de frase ou de oração: uma frase partida no meio perde a entonação contínua. Se alguma fala exceder a cena, a execução lista todas as cenas a alongar. As falas ficam em `site/tools/video/out/voice-cache/`, chaveadas pelo texto e pelo estilo: repetir depois de ajustar durações não liga a GPU, e só o texto alterado é sintetizado de novo.
-- A GPU liga só quando falta alguma fala no cache e é desligada no fim, inclusive em erro ou Ctrl+C. Antes de ligar, a ferramenta desliga a sobra de uma execução interrompida nesta máquina e avisa sobre outras sessões com GPU. Tenta L4, G4 e T4 na conta padrão do `colab` e passa à conta seguinte quando falta vaga ou saldo (mínimo de 2 unidades). Na referência medida, 30 falas curtas custaram 0,14 unidade numa L4; a espera vai de 3 a 10 minutos, quase toda na alocação da máquina e na instalação. Confira depois com `colab sessions`. Se uma execução for morta à força, rode `colab stop -s <nome>` com o nome `hangar-voz-…` impresso.
+- O Colab só é acionado quando faltam falas no cache. A chave da Lia inclui a referência, o texto falado, o modelo, os parâmetros e o código de síntese. Tanto a Lia quanto a Thalia encerram a própria GPU ao terminar, inclusive em erro ou Ctrl+C. Na próxima síntese, a ferramenta também tenta encerrar sessões nomeadas de narração desta máquina quando o processo responsável já terminou. Uma GPU sem nome nunca é encerrada automaticamente. Se houver falha no encerramento, confira `colab sessions` na conta usada e identifique a sessão exata antes de desligá-la. Nunca interrompa uma geração de outra sessão.
 - Conta extra do Colab: rode `npm --prefix site/tools/video run colab-login -- <nome>` e aprove no navegador com a outra conta Google. A credencial fica em `~/.config/hangar/video/colab/<nome>/` (ou sob `XDG_CONFIG_HOME`), fora do checkout, e as contas extras entram em ordem alfabética depois da padrão. Nunca copie essa pasta para o projeto nem imprima o conteúdo.
 - Crédito obrigatório da voz Thalia (CC BY 4.0): coloque na descrição ou nos créditos da publicação o texto do campo `credit` em [voices.json](../../../../site/tools/video/voices.json), que o render também imprime. A licença do modelo OmniVoice foi aceita para vídeos de apresentação e tutoriais do projeto.
 - Para áudio próprio, coloque os arquivos autorizados em `site/tools/video/local/`. Os caminhos de mídia partem da raiz. As opções de música e locução local funcionam separadas e juntas. A locução local é uma faixa contínua a partir de zero e substitui a síntese.
