@@ -749,6 +749,10 @@ describe('página de integrações', () => {
     expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('z', { preset: 'gmail' })]))
       .toMatchObject({ kind: 'connected', integration: { id: 'z' } });
     expect(presetConnection('gmail', []).kind).toBe('none');
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('e', { preset: 'gmail', status: 'error' })]))
+      .toMatchObject({ kind: 'broken', integration: { id: 'e' } });
+    expect(presetConnection('gmail', [view('f', { preset: 'gmail', status: 'auth_required', last_error: 'oauth discovery' })]).kind).toBe('broken');
+    expect(presetConnection('gmail', [view('e', { preset: 'gmail', status: 'error' }), view('z', { preset: 'gmail' })]).kind).toBe('connected');
     expect(suggestIntegrationId('gmail', ['gmail', 'gmail-2'])).toBe('gmail-3');
   });
 

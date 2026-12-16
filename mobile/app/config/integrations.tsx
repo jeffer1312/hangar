@@ -86,6 +86,8 @@ export default function IntegrationsScreen() {
   const [howShown, setHowShown] = useState(() => !readHowHidden());
   const [ownOpen, setOwnOpen] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
+  // O estado só chega no próximo render: dois toques seguidos passariam pela checagem dele.
+  const connectingRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
   const addY = useRef<number | null>(null);
   const header = useHeaderHeight();
@@ -221,6 +223,7 @@ export default function IntegrationsScreen() {
     setEditor(null);
     setOwnOpen(false);
     setConnecting(null);
+    connectingRef.current = false;
     foundLoadedRef.current = false;
     setFound(null);
     setFoundError('');
@@ -297,12 +300,13 @@ export default function IntegrationsScreen() {
   const connectHangarApp = async (preset: IntegrationPreset) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || connecting) return;
+    if (!current || !key || connectingRef.current) return;
     const input = hangarAppIntegrationInput(preset, suggestIntegrationId(preset.id, existingIds));
     if (!input) {
       toast.erro(m.integrations_unknown_kind());
       return;
     }
+    connectingRef.current = true;
     setConnecting(preset.id);
     try {
       const created = await createIntegration(current, input);
@@ -314,7 +318,10 @@ export default function IntegrationsScreen() {
     } catch (e) {
       if (sameServerScope(key)) toast.erro(integrationErrorText(e));
     } finally {
-      if (sameServerScope(key)) setConnecting(null);
+      if (sameServerScope(key)) {
+        connectingRef.current = false;
+        setConnecting(null);
+      }
     }
   };
 

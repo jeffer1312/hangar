@@ -14512,6 +14512,7 @@
   "integrations_saving": "Saving…",
   "integrations_saved": "Integration saved",
   "integrations_created": "Integration created",
+  "integrations_created_partial": "{created} of {total} created",
   "integrations_removed": "Integration removed",
   "integrations_close": "Close",
   "integrations_optional": "optional",

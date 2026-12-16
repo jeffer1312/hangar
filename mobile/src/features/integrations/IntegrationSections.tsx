@@ -6,6 +6,7 @@ import {
   catalogCategories,
   catalogGridPresets,
   integrationCategoryLabel,
+  integrationIsBroken,
   isUnknownIntegration,
   presetConnection,
   type AgentMcpAgent,
@@ -112,9 +113,9 @@ export function AttentionBanner({ item, onView, onLogin }: { item: IntegrationVi
 /** Linha de baixo da integração: a conta ou o endereço; o que trava diz o que fazer. */
 function rowSubtitle(item: IntegrationView, theme: ReturnType<typeof useUnistyles>['theme'], p: ReturnType<typeof usePalette>) {
   if (isUnknownIntegration(item)) return { text: m.integrations_unknown_kind(), color: theme.tokens.status.warning };
-  const text = item.status === 'error' ? m.integrations_status_error()
-    : item.status === 'auth_required' || item.status === 'auth_expired' ? m.integrations_needs_login()
-      : item.status === 'disabled' ? m.integrations_status_disabled() : null;
+  if (integrationIsBroken(item)) return { text: m.integrations_status_error(), color: theme.tokens.status.error };
+  const text = item.status === 'auth_required' || item.status === 'auth_expired' ? m.integrations_needs_login()
+    : item.status === 'disabled' ? m.integrations_status_disabled() : null;
   return text ? { text, color: integrationStatusColor(item.status, theme, p.ter) } : { text: integrationTransportSummary(item), color: p.sub };
 }
 
@@ -130,7 +131,7 @@ export function MineList({ groups, onOpen, onAdd }: { groups: IntegrationGroup[]
           {group.items.map((item) => {
             const sub = rowSubtitle(item, theme, p);
             return (
-              <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.name} accessibilityHint={sub.text}
+              <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.name}, ${sub.text}`}
                 onPress={() => onOpen(item)}
                 style={({ pressed }) => [styles.row, { borderTopColor: p.line }, pressed && { backgroundColor: p.s3 }]}>
                 <IntegrationIcon brand={item.brand} name={item.name} local={item.transport.kind === 'local_stdio'} status={item.status} />
@@ -183,14 +184,14 @@ function ServiceStatus({ preset, state, busy, onConnect, onOpen, connectKind = '
       </View>
     );
   }
-  const warn = state.kind === 'needs_login';
+  const tone = state.kind === 'broken' ? theme.tokens.status.error : state.kind === 'needs_login' ? theme.tokens.status.warning : p.ter;
+  const label = state.kind === 'broken' ? m.integrations_status_error()
+    : state.kind === 'needs_login' ? m.integrations_needs_login() : m.integrations_status_disabled();
   return (
     <View style={[styles.buttons, styles.between]}>
       <View style={[styles.heroLine, styles.flex]}>
-        <Dot color={warn ? theme.tokens.status.warning : p.ter} />
-        <Text style={[styles.meta, { color: warn ? theme.tokens.status.warning : p.ter }]} numberOfLines={1}>
-          {warn ? m.integrations_needs_login() : m.integrations_status_disabled()}
-        </Text>
+        <Dot color={tone} />
+        <Text style={[styles.meta, { color: tone }]} numberOfLines={1}>{label}</Text>
       </View>
       <ActionButton label={m.integrations_attention_view()} a11yLabel={`${m.integrations_attention_view()} ${state.integration.name}`}
         onPress={() => onOpen(state.integration)} />

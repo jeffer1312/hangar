@@ -535,8 +535,6 @@ pub(super) struct IntegrationsPage {
     selected: Option<String>,
     /// Detalhes com a lista de ferramentas inteira, além das primeiras.
     tools_all: HashSet<String>,
-    /// "Onde vale" em "Só alguns" ainda sem projeto salvo.
-    where_some: HashSet<String>,
     /// Erros com os detalhes técnicos abertos.
     tech_open: HashSet<String>,
     search: Entity<InputState>,
@@ -664,7 +662,6 @@ impl IntegrationsPage {
             found_filter: None,
             selected: None,
             tools_all: HashSet::new(),
-            where_some: HashSet::new(),
             tech_open: HashSet::new(),
             search,
             category: None,
@@ -776,7 +773,9 @@ impl IntegrationsPage {
         let open = self.selected.clone().filter(|id| alive.contains(id));
         self.items = Some(Ok(list));
         self.settle_pending_logins();
-        if let Some(id) = open {
+        if let Some(id) = open
+            && self.item(&id).is_some_and(tools_listable)
+        {
             self.load_tools(&id, window, cx);
         }
         self.sync_selection(window, cx);
@@ -980,7 +979,8 @@ impl IntegrationsPage {
                             // Se Atualizar estava em voo e foi invalidado por `this.seq += 1`, dispara leitura substituta.
                             this.reload_items(true, window, cx);
                         }
-                        if this.selected.as_deref() == Some(id.as_str()) {
+                        // Só a aberta no detalhe se relê, e só com o que listar; desligada ou sem login, o cache sai.
+                        if this.selected.as_deref() == Some(id.as_str()) && this.item(&id).is_some_and(tools_listable) {
                             this.load_tools(&id, window, cx);
                         } else {
                             this.bump_tools_seq(&id);

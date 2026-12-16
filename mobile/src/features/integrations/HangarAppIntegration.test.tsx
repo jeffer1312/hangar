@@ -202,7 +202,7 @@ it('login concluído pelo link com a tela aberta lê a lista de novo, só se for
 it('editar a do app do Hangar mostra só nome, política e projetos e não manda conexão', async () => {
   mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready' })]);
   await renderScreen();
-  await act(async () => { button('Slack')!.click(); });
+  await act(async () => { button(`Slack, ${m.integrations_transport_builtin()}`)!.click(); });
   await act(async () => { button(m.integrations_edit())!.click(); });
 
   expect(container.querySelector(`textarea[aria-label="${m.integrations_field_name()}"]`)).not.toBeNull();
@@ -279,7 +279,7 @@ it('Gmail de um clique conectado mostra o e-mail no lugar do endereço, e editar
   await renderScreen();
   expect(container.textContent).toContain('pessoa@gmail.com');
 
-  await act(async () => { button('Gmail')!.click(); });
+  await act(async () => { button('Gmail, pessoa@gmail.com')!.click(); });
   expect(container.querySelector('section[aria-label="Gmail"]')!.textContent).not.toContain(GMAIL_URL);
   await act(async () => { button(m.integrations_edit())!.click(); });
   expect(container.querySelector(`textarea[aria-label="${m.integrations_field_url()}"]`)).toBeNull();

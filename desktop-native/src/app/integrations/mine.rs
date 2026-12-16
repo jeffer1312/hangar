@@ -706,7 +706,7 @@ impl IntegrationsPage {
     fn render_where(&self, item: &IntegrationItem, cx: &mut Context<Self>) -> Div {
         let id = item.id.clone();
         let locked = self.locked(&id) || item.is_unknown();
-        let some = !item.projects.is_empty() || self.where_some.contains(&id);
+        let some = !item.projects.is_empty();
         let labels = [tr_shared("integrations_projects_all", &[]), tr_shared("integrations_where_some", &[])];
         let pick_id = id.clone();
         let picker = segments_where::<IntegrationsPage>(
@@ -720,16 +720,11 @@ impl IntegrationsPage {
             move |this, n, window, cx| {
                 let id = pick_id.clone();
                 let saved = this.item(&id).is_some_and(|item| !item.projects.is_empty());
-                if n == 0 {
-                    this.where_some.remove(&id);
-                    if saved {
-                        this.patch_field(id, json!({ "projects": [] }), window, cx);
-                    }
-                } else {
-                    this.where_some.insert(id.clone());
-                    if !saved {
-                        this.edit_by_id(&id, window, cx);
-                    }
+                // "Só alguns" vale quando os projetos forem salvos; até lá a edição abre e a escolha fica em "Todos".
+                if n == 0 && saved {
+                    this.patch_field(id, json!({ "projects": [] }), window, cx);
+                } else if n == 1 && !saved {
+                    this.edit_by_id(&id, window, cx);
                 }
                 cx.notify();
             },

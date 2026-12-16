@@ -116,18 +116,16 @@ impl OwnProjectForm {
                 let mut login_id = None;
                 for (preset, result) in results {
                     let created = result.map_err(|error| integrations_failure(&error)).and_then(|value| {
-                        value
-                            .get("integration")
-                            .cloned()
-                            .and_then(|v| serde_json::from_value::<IntegrationItem>(v).ok())
-                            .ok_or_else(|| tr("invalid_response"))
+                        let raw = value.get("integration").cloned().ok_or_else(|| tr("invalid_response"))?;
+                        // Criada no servidor, mesmo que a resposta não se leia: sai das marcadas, e tentar de novo não a
+                        // duplica.
+                        if let Some(slot) = this.services.iter_mut().find(|(candidate, _)| candidate.id == preset) {
+                            slot.1 = false;
+                        }
+                        serde_json::from_value::<IntegrationItem>(raw).map_err(|err| format!("{}: {err}", tr("invalid_response")))
                     });
                     match created {
                         Ok(item) => {
-                            // A criada sai da lista de marcadas: tentar de novo não a duplica.
-                            if let Some(slot) = this.services.iter_mut().find(|(candidate, _)| candidate.id == preset) {
-                                slot.1 = false;
-                            }
                             let login = first;
                             first = false;
                             if login {

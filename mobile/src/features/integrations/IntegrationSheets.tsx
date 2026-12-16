@@ -302,14 +302,15 @@ export function IntegrationDetailSheet({
     }
   };
 
-  const patch = async (change: Parameters<typeof updateIntegration>[2], reloadTools = false) => {
-    if (busy) return;
+  /** `true` quando o servidor gravou a mudança desta integração. */
+  const patch = async (change: Parameters<typeof updateIntegration>[2], reloadTools = false): Promise<boolean> => {
+    if (busy) return false;
     const snap = { serverId: server.id, baseUrl: server.baseUrl, id: view.id };
     setBusy(true);
     setError('');
     try {
       const updated = await updateIntegration(server, view.id, change);
-      if (!isSameTarget(snap)) return;
+      if (!isSameTarget(snap)) return false;
       // Aplica o estado retornado antes de reabilitar as chaves para evitar PATCH repetido com valor velho.
       setLocalIntegration(updated);
       if (
@@ -325,11 +326,13 @@ export function IntegrationDetailSheet({
       if (reloadTools) await refreshTools();
       toast.ok(m.integrations_saved());
       onChanged(updated);
+      return true;
     } catch (e) {
       if (isSameTarget(snap)) {
         setError(integrationErrorText(e));
         haptic.error();
       }
+      return false;
     } finally {
       if (isSameTarget(snap)) setBusy(false);
     }
@@ -516,8 +519,9 @@ export function IntegrationDetailSheet({
           ]}
           onChange={(next) => {
             haptic.selection();
-            setSomeProjects(next === 'some');
-            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] });
+            // Voltar para "todos" só muda a escolha depois que o servidor apagou a lista.
+            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] }).then((ok) => { if (ok) setSomeProjects(false); });
+            else setSomeProjects(next === 'some');
           }}
         />
         {someProjects ? (

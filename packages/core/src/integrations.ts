@@ -874,9 +874,14 @@ type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;
 
 const isGoogleFamily = (p: Pick<IntegrationPreset, 'group'>) => p.group === 'google';
 
-/** Login vencido, erro, ou login pendente com falha registrada: entra na faixa de atenção. */
+/** Erro, ou login pendente que falhou com motivo: fazer login de novo não resolve sozinho. */
+export function integrationIsBroken(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
+  return i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
+}
+
+/** Login vencido ou com erro: entra na faixa de atenção. */
 export function integrationNeedsAttention(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
-  return i.status === 'auth_expired' || i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
+  return i.status === 'auth_expired' || integrationIsBroken(i);
 }
 
 const CATEGORY_LABELS: Record<string, () => string> = {
@@ -968,13 +973,18 @@ export const googleOwnPresets = <T extends GooglePreset>(presets: readonly T[]):
 
 export type PresetConnection =
   | { kind: 'none' }
-  | { kind: 'connected' | 'needs_login' | 'off'; integration: IntegrationView };
+  | { kind: 'connected' | 'broken' | 'needs_login' | 'off'; integration: IntegrationView };
 
-/** Estado de um serviço no catálogo pelas integrações dele: conectada vence login pendente, que vence desligada. */
+/**
+ * Estado de um serviço no catálogo pelas integrações dele: conectada vence a com erro, que vence login pendente, que
+ * vence desligada. Erro (ou login que falhou com motivo) não vira "falta login": fazer login não resolve.
+ */
 export function presetConnection(presetId: string, list: readonly IntegrationView[]): PresetConnection {
   const mine = list.filter((i) => i.preset === presetId);
   const ready = mine.find((i) => i.status === 'ready');
   if (ready) return { kind: 'connected', integration: ready };
+  const broken = mine.find(integrationIsBroken);
+  if (broken) return { kind: 'broken', integration: broken };
   const pending = mine.find((i) => i.status !== 'disabled');
   if (pending) return { kind: 'needs_login', integration: pending };
   return mine[0] ? { kind: 'off', integration: mine[0] } : { kind: 'none' };

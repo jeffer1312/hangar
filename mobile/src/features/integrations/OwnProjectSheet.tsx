@@ -93,8 +93,11 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
     if (created.length === 0) return;
     // O que já foi criado sai das marcadas: tentar de novo não cria a mesma conta duas vezes.
     setPicked((cur) => new Set([...cur].filter((id) => !created.some((item) => item.preset === id))));
-    toast.ok(m.integrations_created());
-    onCreated(created, created.length === chosen.length);
+    const complete = created.length === chosen.length;
+    // Falha no meio: o erro fica na folha e o aviso diz quantas entraram.
+    if (complete) toast.ok(m.integrations_created());
+    else toast.aviso(m.integrations_created_partial({ created: created.length, total: chosen.length }));
+    onCreated(created, complete);
   };
 
   return (

@@ -164,7 +164,9 @@ impl IntegrationsPage {
     /// Mostra ou esconde a faixa "Como funciona"; a escolha fica neste aparelho.
     fn set_how_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         let next = appearance::Appearance { integrations_how_hidden: hidden, ..appearance::get() };
-        let _ = self.hangar.update(cx, |hangar, cx| hangar.apply_appearance(next, true, cx));
+        if self.hangar.update(cx, |hangar, cx| hangar.apply_appearance(next, true, cx)).is_err() {
+            eprintln!("[integrações] \"Como funciona\" não gravado: a janela principal já fechou");
+        }
         cx.notify();
     }
 
