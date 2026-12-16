@@ -1076,11 +1076,12 @@ impl ClaudeEngine {
         if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && release_turn {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
         }
-        // O comando local que não saiu (o `/compact` da sessão parada) também solta o turno; recusado de fato, pode tentar de novo.
-        if kind == "local" && self.local_command_active && self.active_local.as_deref() == Some(operation_id.as_str()) && release_turn {
+        // O comando local (o `/compact` da sessão parada) só solta o turno recusado de fato: o `Unknown` não tem eco que prove
+        // a execução de comando local, e soltar no meio do resumo entregaria a fila durante ele.
+        if kind == "local" && self.local_command_active && self.active_local.as_deref() == Some(operation_id.as_str()) && outcome == WriteOutcome::NotWritten {
             self.active_local = None;
             self.in_progress = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None;
-            if outcome == WriteOutcome::NotWritten && self.idle_compact.auto { self.idle_compact.auto = false; self.idle_compact.tried = false; }
+            if self.idle_compact.auto { self.idle_compact.auto = false; self.idle_compact.tried = false; }
         }
         if kind == "effort" && outcome != WriteOutcome::Written {
             self.effort_deadline = None;

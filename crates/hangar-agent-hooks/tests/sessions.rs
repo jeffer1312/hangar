@@ -141,6 +141,25 @@ fn a_compacted_conversation_gets_the_whole_list_again() {
     assert_eq!(context_text(&prompt("oi"), &ctx), whole);
 }
 
+/// A conversa troca de conta no limite e volta: o que ela já recebeu segue a conversa, não a pasta da conta.
+#[test]
+fn the_sent_list_follows_the_conversation_across_accounts() {
+    let root = tempfile::tempdir().unwrap();
+    world(root.path());
+    let mut ctx = context(root.path());
+    ctx.vars.insert("CP_PROVIDER".into(), "claude".into());
+    assert!(context_text(&prompt("oi"), &ctx).is_some());
+    ctx.vars.insert("CLAUDE_CONFIG_DIR".to_owned(), root.path().join("outra").to_string_lossy().into_owned());
+    sidecar(root.path(), "claude-headless", "nova.json", json!({"name": "nova", "cwd": "/n"}));
+    let changed = context_text(&prompt("na outra conta"), &ctx).unwrap();
+    assert!(changed.contains("- nova — /n") && !changed.contains(HEADER), "{changed}");
+    ctx.vars.insert("CLAUDE_CONFIG_DIR".to_owned(), root.path().join("cfg").to_string_lossy().into_owned());
+    fs::remove_file(root.path().join("home/.hangar/claude-headless/nova.json")).unwrap();
+    let back = context_text(&prompt("de volta"), &ctx).unwrap();
+    assert!(back.contains("Saíram: nova"), "{back}");
+    assert!(root.path().join("home/.hangar/roster/s.json").exists());
+}
+
 #[cfg(unix)]
 mod multiplexer {
     use super::*;

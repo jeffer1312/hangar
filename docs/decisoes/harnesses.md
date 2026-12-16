@@ -800,8 +800,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [compactação da sessão parada](#compactação-da-sessão-parada-sem-terminal-08112026) e
   [com comando ao fundo](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
 - **No Claude, a lista de sessões vivas do `nav-hook` vai inteira uma vez por conversa; depois, só o que mudou.**
-  O que já foi mandado fica em `<config>/.hangar-roster/<session_id>.json`, e o `SessionStart` que não é
-  `resume` (compactação, `/clear`, abertura) o apaga. Os outros agentes recebem a lista inteira em todo
+  O que já foi mandado fica em `~/.hangar/roster/<session_id>.json`, fora da pasta da conta (a conversa troca de
+  conta no limite e volta), e o `SessionStart` que não é `resume` (compactação, `/clear`, abertura) o apaga. Os outros agentes recebem a lista inteira em todo
   prompt, porque não avisam a compactação a esse hook. Ver
   [gasto de tokens](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
 - **A recarga completa de configuração do Claude sem terminal relança o processo.**

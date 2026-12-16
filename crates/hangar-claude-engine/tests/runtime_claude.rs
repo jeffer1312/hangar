@@ -449,6 +449,18 @@ fn an_unwritten_idle_compact_releases_the_turn_and_can_retry() {
     assert_eq!(writes(&effects)[0]["message"]["content"][0]["text"],"/compact");
 }
 
+/// Ack `Unknown` do resumo não prova que ele parou: o turno segue até o `result`.
+#[test]
+fn an_unknown_ack_keeps_the_idle_compact_turn() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3400.0)).unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id:"op-1".into(),outcome:WriteOutcome::Unknown },clock(3400.1)).unwrap();
+    assert_eq!(engine.view()["in_progress"],true);
+}
+
 #[test]
 fn first_150ms_last_and_clear() {
     let mut engine = engine(json!({"name":"session","initialized":true}));

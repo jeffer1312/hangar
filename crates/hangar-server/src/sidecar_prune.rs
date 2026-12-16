@@ -133,6 +133,9 @@ fn sweep(discovered: Result<Discovered, ListError>, recorded: io::Result<Recorde
     if !bases.contains(&base) && let Some(stems) = live.stems.as_ref().filter(|s| !s.is_empty()) {
         merge(&mut report, hangar_sidecar_prune::prune_conversations(&base, recall::MARKERS, stems, now));
     }
+    if let Some(stems) = live.stems.as_ref().filter(|s| !s.is_empty()) {
+        merge(&mut report, hangar_sidecar_prune::prune_conversations(&home.join(".hangar"), hangar_agent_hooks::ROSTER, stems, now));
+    }
     Ok((report, degraded))
 }
 

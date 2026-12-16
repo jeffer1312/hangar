@@ -40,7 +40,7 @@ pub(crate) fn exhausted(row: &Value) -> bool {
 
 /// Pastas de config na ordem de tentativa; `None` é a conta padrão (o ambiente do servidor). A
 /// padrão vai primeiro salvo leitura dela esgotada; as outras só com leitura boa e folga, pela
-/// menor semana gasta. Conta Pro, a padrão inclusive, vai depois das maiores.
+/// menor semana gasta. Conta Pro abaixo do limite, a padrão inclusive, vai depois das maiores abaixo dele.
 pub fn order(rows: &[Value]) -> Vec<Option<String>> {
     let claude: Vec<&Value> = rows.iter().filter(|r| r["provedor"] == "claude").collect();
     let default = claude.iter().find(|r| r["ativa"] == true);
@@ -48,14 +48,18 @@ pub fn order(rows: &[Value]) -> Vec<Option<String>> {
         && r["janelas"].as_array().is_some_and(|w| !w.is_empty()) && !exhausted(r)).collect();
     let week = |r: &Value| r["janelas"].as_array().into_iter().flatten().filter(|j| j["rotulo"] == "7d")
         .filter_map(|j| j["pct"].as_f64()).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).unwrap_or(0.0);
-    let small = |r: &Value| hangar_quota_priority::is_small_plan_row(r);
-    others.sort_by(|a, b| small(a).cmp(&small(b)).then(week(a).total_cmp(&week(b))));
+    let now = crate::accounts::quotas::now();
+    let below = |r: &Value| r["janelas"].as_array().and_then(|w| hangar_quota_priority::general_usage(w, now))
+        .is_some_and(|u| u < hangar_quota_priority::QUOTA_LIMIT);
+    // A ordem de `Priority::for_plan`: abaixo do limite primeiro, e ali a Pro atrás; acima dele, só a semana.
+    let small = |r: &Value| hangar_quota_priority::is_small_plan_row(r) && below(r);
+    others.sort_by(|a, b| (!below(a), small(a)).cmp(&(!below(b), small(b))).then(week(a).total_cmp(&week(b))));
     let mut out: Vec<Option<String>> = others.iter().map(|r| {
         let id = r["id"].as_str().unwrap_or("");
         Some(id.strip_prefix("claude:").unwrap_or(id).to_owned())
     }).collect();
     if !default.is_some_and(|r| exhausted(r)) {
-        out.insert(if default.is_some_and(|r| small(r)) { others.partition_point(|r| !small(r)) } else { 0 }, None);
+        out.insert(if default.is_some_and(|r| small(r)) { others.partition_point(|r| below(r) && !small(r)) } else { 0 }, None);
     }
     if out.is_empty() { out.push(None); }
     out
@@ -197,6 +201,12 @@ mod reading_tests {
         assert_eq!(order(&[row("/max", true, "max", 60.0), row("/pro", false, "pro", 5.0), row("/b", false, "max", 70.0)]),
             [None, some("/b"), some("/pro")]);
         assert_eq!(order(&[row("/pro", true, "pro", 5.0)]), [None], "só a Pro: ela continua valendo");
+        let full = |id: &str, plan: &str, five: f64| json!({"id": format!("claude:{id}"), "provedor": "claude", "estado": "lida",
+            "ativa": false, "plano": plan, "janelas": [{"rotulo": "5h", "pct": five}, {"rotulo": "7d", "pct": 40.0}]});
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0), full("/max", "max", 98.0)]), [None, some("/max")],
+            "Max a 98% não passa na frente da Pro com folga");
+        assert_eq!(order(&[row("/max", true, "max", 60.0), full("/b", "max", 98.0), full("/pro", "pro", 10.0)]),
+            [None, some("/pro"), some("/b")]);
     }
 
     #[test]

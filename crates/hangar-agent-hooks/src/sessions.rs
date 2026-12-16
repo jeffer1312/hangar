@@ -11,10 +11,8 @@ use hangar_core::pycompat::{py, truthy};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::PathBuf;
 
-/// `<config>/.hangar-roster/<session_id>.json`: a lista que esta conversa já recebeu, por nome.
-const SENT: &str = ".hangar-roster";
 const HEADER: &str = "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). Para falar com uma destas sessões use `hangar-send <nome> \"...\"` com o nome desta lista: o SendMessage só aceita os apelidos e recusa o nome real.";
 /// Sessões de terminal do próprio Hangar, que a pessoa não abriu.
 const INTERNAL: &str = "term-cp-";
@@ -55,16 +53,16 @@ fn full(lines: &BTreeMap<String, String>) -> String {
 fn unsent(stdin: &[u8], context: &Context, lines: &BTreeMap<String, String>) -> Option<String> {
     let event = input::parse(&input::decode(stdin))?;
     let sid = event.get("session_id").filter(|_| context.var("CP_PROVIDER") == Some("claude"));
-    let (Some(sid), Some(base)) = (sid, context.config_base()) else { return Some(full(lines)) };
+    let (Some(sid), Some(base)) = (sid, roster_base(context)) else { return Some(full(lines)) };
     let Some(key) = input::file_key(sid) else { return Some(full(lines)) };
-    let sent: Option<BTreeMap<String, String>> = hangar_core::fs::read_replaced(&base.join(SENT).join(format!("{key}.json"))).ok()
+    let sent: Option<BTreeMap<String, String>> = hangar_core::fs::read_replaced(&base.join(crate::ROSTER).join(format!("{key}.json"))).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     if sent.as_ref() == Some(lines) {
         return None;
     }
     // Sem a marca nova, a velha sai junto: a próxima diferença sairia contra uma lista que a conversa já não tem.
-    if crate::state::marker(context, &base, SENT, sid, &serde_json::json!(lines)).is_none() {
-        forget(context, &base, sid);
+    if crate::state::marker(context, &base, crate::ROSTER, sid, &serde_json::json!(lines)).is_none() {
+        forget(context, sid);
         return Some(full(lines));
     }
     let all = full(lines);
@@ -85,13 +83,17 @@ fn changes(sent: &BTreeMap<String, String>, lines: &BTreeMap<String, String>) ->
 }
 
 /// O contexto da conversa recomeçou (compactação, `/clear`, abertura): o próximo prompt leva a lista inteira.
-pub(crate) fn forget(context: &Context, base: &Path, sid: &Value) {
-    let Some(key) = input::file_key(sid) else { return };
-    if let Err(error) = std::fs::remove_file(base.join(SENT).join(format!("{key}.json")))
+pub(crate) fn forget(context: &Context, sid: &Value) {
+    let (Some(base), Some(key)) = (roster_base(context), input::file_key(sid)) else { return };
+    if let Err(error) = std::fs::remove_file(base.join(crate::ROSTER).join(format!("{key}.json")))
         && error.kind() != ErrorKind::NotFound
     {
-        crate::log::record(context, crate::state::LOG, &format!("{SENT} não apagado ({error})"));
+        crate::log::record(context, crate::state::LOG, &format!("{} não apagado ({error})", crate::ROSTER));
     }
+}
+
+fn roster_base(context: &Context) -> Option<PathBuf> {
+    context.home.as_ref().map(|home| home.join(".hangar"))
 }
 
 /// O prompt da pessoa; `None` fora do `UserPromptSubmit` e em aviso automático (fim de subagente, tarefa em
