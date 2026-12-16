@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(served[0].auth_kind, PresetAuthKind::OAuthHangarApp);
         assert_eq!(served[0].hangar_app, None);
         let raw = serde_json::to_string(&served).expect("serializar");
-        assert!(!raw.contains("segredo-de-teste") && !raw.contains("hangar_app"), "{raw}");
+        assert!(!raw.contains("segredo-de-teste") && !raw.contains("\"hangar_app\""), "{raw}");
     }
 
     #[test]
