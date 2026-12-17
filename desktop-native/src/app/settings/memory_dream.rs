@@ -25,6 +25,15 @@ pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) user_memory: bool,
     #[serde(default)]
     pub(in crate::app::settings) this_machine: String,
+    /// Como entra o projeto que ainda não tem escolha gravada (o que aparece depois da troca).
+    #[serde(default)]
+    pub(in crate::app::settings) new_projects_enabled: bool,
+    #[serde(default = "key_mode")]
+    pub(in crate::app::settings) new_projects_mode: String,
+}
+
+fn key_mode() -> String {
+    "key".into()
 }
 
 #[derive(Clone, Deserialize)]
@@ -45,6 +54,9 @@ pub(in crate::app::settings) struct Project {
     pub(in crate::app::settings) last_error: Option<String>,
     #[serde(default)]
     pub(in crate::app::settings) needs_confirm: bool,
+    /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
+    #[serde(default)]
+    pub(in crate::app::settings) path: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -223,7 +235,13 @@ pub(super) struct DreamPage {
     pub(in crate::app::settings) busy: HashSet<String>,
     pub(in crate::app::settings) field_error: Option<(Field, String)>,
     pub(in crate::app::settings) unconfirmed: Vec<String>,
+    /// A marca de ocupado da última gravação que o servidor recusou: o aviso do pé diz "não salvou" em vez do feito.
+    pub(in crate::app::settings) failed: Option<String>,
+    /// A configuração antes da troca otimista de "Projetos novos": volta se o servidor recusar.
+    config_rollback: Option<Config>,
     inputs: Vec<(Field, Entity<InputState>)>,
+    /// "Filtrar projetos" da lista do Sonho.
+    pub(in crate::app::settings) search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     /// A rodada no ar (pelo `events` da máquina que sonha) e a última que acabou com a página aberta.
     pub(in crate::app::settings) progress: Option<Progress>,
@@ -342,6 +360,8 @@ impl DreamPage {
             }));
             inputs.push((field, input));
         }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("memory_page_dream_filter")));
+        subscriptions.push(cx.subscribe(&search, |_: &mut Self, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); }));
         let mut page = Self {
             api,
             runtime,
@@ -355,7 +375,10 @@ impl DreamPage {
             busy: HashSet::new(),
             field_error: None,
             unconfirmed: Vec::new(),
+            failed: None,
+            config_rollback: None,
             inputs,
+            search,
             _subscriptions: subscriptions,
             progress: None,
             finished: None,
@@ -648,6 +671,9 @@ impl DreamPage {
         if !self.busy.insert("config".into()) {
             return;
         }
+        if self.failed.as_deref() == Some("config") {
+            self.failed = None;
+        }
         if field.is_some() {
             self.field_error = None;
         }
@@ -661,6 +687,7 @@ impl DreamPage {
                 this.busy.remove("config");
                 match result {
                     Ok(config) => {
+                        this.config_rollback = None;
                         if let Some(target) = this.targets.iter_mut().find(|t| t.active) {
                             target.config = Some(config.clone());
                         }
@@ -673,6 +700,12 @@ impl DreamPage {
                         this.show_config(window, cx);
                     }
                     Err(error) => {
+                        if let Some(before) = this.config_rollback.take() {
+                            this.config = Some(before);
+                        }
+                        if field.is_none() {
+                            this.failed = Some("config".into());
+                        }
                         let text = match field {
                             Some(Field::Hour) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_hour"),
                             Some(_) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_cap"),
@@ -737,6 +770,9 @@ impl DreamPage {
         if !self.busy.insert(busy.clone()) {
             return;
         }
+        if self.failed.as_ref() == Some(&busy) {
+            self.failed = None;
+        }
         let api = self.dreamer_api();
         run(
             &self.runtime,
@@ -754,11 +790,77 @@ impl DreamPage {
                         done(this, value, window, cx);
                         this.load(window, cx);
                     }
-                    Err(error) => window.push_notification(Notification::error(failure_text(&error)), cx),
+                    Err(error) => {
+                        this.failed = Some(busy.clone());
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
                 }
             },
         );
         cx.notify();
+    }
+
+    /// Liga, desliga ou troca quem paga de vários projetos numa ida. A tela muda antes da resposta e volta como estava se
+    /// o servidor recusar; o aviso de erro diz o motivo.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app::settings) fn update_projects(
+        &mut self,
+        busy: String,
+        ids: Vec<String>,
+        enabled: Option<bool>,
+        mode: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() || !self.busy.insert(busy.clone()) {
+            return;
+        }
+        if self.failed.as_ref() == Some(&busy) {
+            self.failed = None;
+        }
+        let before = self.status.as_mut().map(|s| patch_projects(&mut s.projects, &ids, enabled, mode)).unwrap_or_default();
+        let mut patch = serde_json::Map::new();
+        if let Some(on) = enabled {
+            patch.insert("enabled".into(), json!(on));
+        }
+        if let Some(mode) = mode {
+            patch.insert("mode".into(), json!(mode));
+        }
+        let api = self.dreamer_api();
+        run(&self.runtime, send_projects(api, ids, patch), window, cx, move |this, result: Result<(), Failure>, window, cx| {
+            this.busy.remove(&busy);
+            match result {
+                Ok(()) => this.load(window, cx),
+                Err(error) => {
+                    if let Some(status) = this.status.as_mut() {
+                        restore_projects(&mut status.projects, before);
+                    }
+                    this.failed = Some(busy);
+                    window.push_notification(Notification::error(failure_text(&error)), cx);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Projetos novos": muda na tela antes da resposta e volta se o servidor recusar.
+    pub(in crate::app::settings) fn save_new_projects(&mut self, enabled: Option<bool>, mode: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.contains("config") {
+            return;
+        }
+        let Some(config) = self.config.as_mut() else { return };
+        let before = config.clone();
+        let mut body = serde_json::Map::new();
+        if let Some(on) = enabled {
+            config.new_projects_enabled = on;
+            body.insert("new_projects_enabled".into(), json!(on));
+        }
+        if let Some(mode) = mode {
+            config.new_projects_mode = mode.into();
+            body.insert("new_projects_mode".into(), json!(mode));
+        }
+        self.config_rollback = Some(before);
+        self.save(Value::Object(body), None, window, cx);
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1703,6 +1805,64 @@ fn failure_text(error: &Failure) -> String {
         // A mensagem traz o detalhe (`dream_memory_changed: vps, notebook`); o código sozinho o perde.
         Some(code) if code.starts_with("dream_") => error_text(Some(error.detail.as_str()).filter(|d| d.starts_with(code)).unwrap_or(code)),
         _ => Hangar::fetch_failure(error),
+    }
+}
+
+/// O lote que o servidor aceita numa ida.
+const PROJECTS_BATCH: usize = 1000;
+
+/// Os projetos numa ida (de mil em mil); um só vai pela rota de um projeto. Servidor de antes da rota de lote (404) recebe
+/// um por vez, em fila: cada gravação dele lê e grava o estado inteiro, e duas juntas perderiam uma.
+async fn send_projects(api: Api, ids: Vec<String>, patch: serde_json::Map<String, Value>) -> Result<(), Failure> {
+    if ids.len() > 1 {
+        let mut old_server = false;
+        for chunk in ids.chunks(PROJECTS_BATCH) {
+            let mut body = patch.clone();
+            body.insert("ids".into(), json!(chunk));
+            match api.server_send(reqwest::Method::PUT, &["dream", "projects"], Some(Value::Object(body)), 30).await {
+                Err(error) if error.status == Some(404) => {
+                    old_server = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        if !old_server {
+            return Ok(());
+        }
+    }
+    for id in &ids {
+        api.server_send_query(reqwest::Method::PUT, &["dream", "project"], &[("id", id.as_str())], Some(Value::Object(patch.clone())), 30).await?;
+    }
+    Ok(())
+}
+
+/// Aplica a troca nos projetos da tela e devolve como cada um estava.
+pub(in crate::app::settings) fn patch_projects(projects: &mut [Project], ids: &[String], enabled: Option<bool>, mode: Option<&str>) -> Vec<(String, bool, String)> {
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    projects
+        .iter_mut()
+        .filter(|p| ids.contains(p.id.as_str()))
+        .map(|p| {
+            let before = (p.id.clone(), p.enabled, p.mode.clone());
+            if let Some(on) = enabled {
+                p.enabled = on;
+            }
+            if let Some(mode) = mode {
+                p.mode = mode.to_owned();
+            }
+            before
+        })
+        .collect()
+}
+
+/// Devolve os projetos ao que eram antes da troca recusada.
+pub(in crate::app::settings) fn restore_projects(projects: &mut [Project], before: Vec<(String, bool, String)>) {
+    for (id, enabled, mode) in before {
+        if let Some(p) = projects.iter_mut().find(|p| p.id == id) {
+            (p.enabled, p.mode) = (enabled, mode);
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use super::super::page_kit::{Day, Look, day_label, parse_local, press, s2, s3, s
 use super::explorer::{Busy, KINDS, PlaceKey, Sort};
 use super::places::{ICON_FOLDER, home_short};
 
-const ICON_SEARCH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
+pub(super) const ICON_SEARCH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
 const ICON_CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg>"#;
 
 /// O anel de 1 px que o desenho põe no lugar da borda, sem mexer no tamanho.
@@ -60,7 +60,7 @@ pub(super) struct Row {
 pub(super) fn note_row(row: Row) -> Stateful<Div> {
     let accent = theme::accent();
     let line = theme::settings_card_border();
-    let excerpt = row.excerpt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_owned();
+    let excerpt = plain_preview(&row.excerpt);
     let meta = div().flex_shrink_0().ml_auto().flex().flex_col().items_end().text_size(px(11.5)).line_height(relative(1.5)).text_color(theme::faint())
         .children(row.uses.map(|n| div().id(SharedString::from(format!("{}-uses", row.id))).text_size(px(11.))
             .text_color(if n > 0 { theme::accent_text() } else { theme::faint() })
@@ -79,6 +79,51 @@ pub(super) fn note_row(row: Row) -> Stateful<Div> {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(row.title)))
             .child(div().mt(px(2.)).text_size(px(12.)).text_color(theme::faint()).truncate().child(excerpt)))
         .child(meta)
+}
+
+/// A primeira linha com texto, sem as marcas do markdown (títulos, negrito, crases, marcadores de lista, citação e
+/// link), para a prévia de uma linha da lista.
+pub(super) fn plain_preview(text: &str) -> String {
+    let mut fenced = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; continue; }
+        if fenced { continue; }
+        let plain = plain_line(line);
+        if !plain.is_empty() { return plain; }
+    }
+    String::new()
+}
+
+fn plain_line(line: &str) -> String {
+    if matches!(line, "---" | "***" | "___") { return String::new(); }
+    let mut s = line;
+    let hashes = s.len() - s.trim_start_matches('#').len();
+    if (1..=6).contains(&hashes) && (s.len() == hashes || s[hashes..].starts_with(' ')) { s = s[hashes..].trim_start(); }
+    while let Some(rest) = s.strip_prefix('>') { s = rest.trim_start(); }
+    for bullet in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(bullet) { s = rest.trim_start(); break; }
+    }
+    if let Some((number, rest)) = s.split_once(". ") && !number.is_empty() && number.len() <= 3 && number.chars().all(|c| c.is_ascii_digit()) {
+        s = rest.trim_start();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        // [texto](url) e ![alt](url) ficam só com o texto.
+        let link_at = if rest.starts_with("![") { Some(2) } else if c == '[' { Some(1) } else { None };
+        if let Some(skip) = link_at && let Some(close) = rest[skip..].find("](") && !rest[skip..skip + close].contains(']')
+            && let Some(end) = rest[skip + close + 2..].find(')') {
+            out.push_str(&rest[skip..skip + close]);
+            rest = &rest[skip + close + 2 + end + 1..];
+            continue;
+        }
+        if let Some(after) = ["**", "__", "~~"].iter().find_map(|m| rest.strip_prefix(m)) { rest = after; continue; }
+        if c == '`' { rest = &rest[1..]; continue; }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.trim().to_owned()
 }
 
 /// "N de M · as mais recentes primeiro", ou "N de pelo menos M" quando a busca parou no teto.
@@ -216,10 +261,11 @@ impl Hangar {
         let failure = ex.teach_failure.clone();
         let hint = div().mx(px(10.)).mb(px(6.)).text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(hint_key);
         let body = if team { self.render_memory_team_list(window, cx) } else { self.render_memory_note_list(window, cx) };
-        div().flex().flex_col().min_w_0()
-            .child(head).child(teach).child(hint)
-            .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f)))
-            .child(div().flex_1().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
+        // O cabeçalho (título, busca, filtros e "Ensinar algo") fica parado; só a lista rola.
+        div().flex().flex_col().min_w_0().min_h_0()
+            .child(div().flex_shrink_0().flex().flex_col().child(head).child(teach).child(hint)
+                .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f))))
+            .child(div().id("memory-notes-list").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
     }
 
     fn render_memory_note_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -285,12 +331,25 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sort, shown_line};
+    use super::{Sort, plain_preview, shown_line};
 
     #[test]
     fn the_line_under_the_list_says_how_many_and_in_which_order() {
         crate::i18n::english_in_this_thread(false);
         assert_eq!(shown_line(30, 318, false, Sort::Recent), "30 de 318 · as mais recentes primeiro");
         assert_eq!(shown_line(30, 100, true, Sort::Recent), "30 de pelo menos 100");
+    }
+
+    #[test]
+    fn the_list_preview_is_plain_text() {
+        assert_eq!(plain_preview("## Build pesado\nresto"), "Build pesado");
+        assert_eq!(plain_preview("\n\n- **Um** por vez, `cargo build`"), "Um por vez, cargo build");
+        assert_eq!(plain_preview("```rust
+let x = 1;
+```\n1. Veja [o guia](https://x.dev) e ![fig](a.png)"), "Veja o guia e fig");
+        assert_eq!(plain_preview("> citado ~~velho~~"), "citado velho");
+        assert_eq!(plain_preview("#tag e snake_case_name"), "#tag e snake_case_name");
+        assert_eq!(plain_preview("- [x] feito"), "feito");
+        assert_eq!(plain_preview("---\n  "), "");
     }
 }
