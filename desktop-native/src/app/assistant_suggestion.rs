@@ -263,10 +263,10 @@ pub(super) struct Created { session: String, opened: Opened }
 #[derive(Debug, PartialEq)]
 pub(super) enum Settle { Marked(Card), Unmarked(Created, String), Failed(String) }
 
-/// Uma criação noutra máquina sem confirmação (a resposta se perdeu ou veio ilegível): a sessão pode ter nascido lá, e o
-/// próximo Iniciar confere na máquina (`key`, a chave do app) antes de criar outra.
+/// Uma criação sem confirmação (a resposta se perdeu ou veio ilegível, e a releitura não a achou): a sessão pode ter nascido,
+/// e o próximo Iniciar confere na máquina (`key`, a chave do app) antes de criar outra.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Attempt { key: String, name: String, cwd: String, launch: Launch }
+pub(super) struct Attempt { key: String, name: String, cwd: String }
 
 /// O que a criação devolveu: a sessão (e o `start`) ou a tentativa que ficou sem resposta.
 enum Begun { Created(Created, Result<Value, Failure>), Unsure(Attempt) }
@@ -352,7 +352,7 @@ pub(in crate::app) struct Suggest {
     undo_seq: u64,
     /// Sessões criadas cujo cartão ficou sem marca, pelo cartão.
     created: HashMap<String, Created>,
-    /// Criações noutra máquina sem confirmação, pelo cartão.
+    /// Criações sem confirmação, pelo cartão.
     unsure: HashMap<String, Attempt>,
     /// Quando o Iniciar deu certo, para o ✓ do botão.
     done: HashMap<String, Instant>,
@@ -1248,11 +1248,17 @@ impl Hangar {
                 name = session_name(basename(&cwd), &taken);
                 created = post(&name).await;
             }
+            let unsure = unanswered(&created);
             // A lista da dona não tem a sessão da outra máquina: sem resposta clara, o próximo Iniciar confere lá.
-            if remote && let Some(key) = key && unanswered(&created) {
-                return Ok(Begun::Unsure(Attempt { key, name, cwd, launch }));
+            if remote && unsure && let Some(key) = key.clone() {
+                return Ok(Begun::Unsure(Attempt { key, name, cwd }));
             }
-            let session = create::opened(&api, created, &name, &cwd, None, !remote).await.map_err(Failure::local)?.session;
+            let session = match (create::opened(&api, created, &name, &cwd, None, !remote).await, key) {
+                (Ok(opened), _) => opened.session,
+                // Sem resposta e sem a sessão na releitura (ou sem releitura): pode ter nascido; o próximo Iniciar confere.
+                (Err(_), Some(key)) if unsure => return Ok(Begun::Unsure(Attempt { key, name, cwd })),
+                (Err(error), _) => return Err(Failure::local(error)),
+            };
             let created = Created { opened: opened_of(&launch, Some(&session)), session: started_session(launch.machine.as_deref(), own.as_deref(), &session.name) };
             let marked = mark_started(&api, &id, &created, with_opened).await;
             Ok(Begun::Created(created, marked))
@@ -1260,30 +1266,27 @@ impl Hangar {
         cx.notify();
     }
 
-    /// O Iniciar depois de uma criação sem resposta noutra máquina: a sessão que nasceu lá só marca o cartão; a que não
-    /// nasceu deixa criar de novo.
+    /// O Iniciar depois de uma criação sem resposta: sem a sessão de mesmo nome e pasta, cria de novo. Com ela, não marca o
+    /// cartão: sem a resposta da criação nada prova que é a deste pedido (outra tela pode ter aberto o mesmo nome), e o
+    /// dono confere nela antes de o próximo Iniciar abrir outra.
     fn reconcile_suggestion(&mut self, id: &str, attempt: Attempt, cx: &mut Context<Self>) {
-        let (Some(api), Some(owner)) = (self.suggestion_api(&attempt.key), self.assistant_api()) else {
+        let Some(api) = self.suggestion_api(&attempt.key) else {
             self.assistant.card_errors.insert(id.to_owned(), tr("assistant_sug_start_unsure").replace("{session}", &attempt.name));
             cx.notify();
             return;
         };
         if !self.assistant.busy.insert(id.to_owned()) { return; }
         self.assistant.card_errors.remove(id);
-        let own = self.suggestion_machines().own_id;
-        let with_opened = self.suggestion_sends_opened();
-        let (card, done_id) = (id.to_owned(), id.to_owned());
+        let done_id = id.to_owned();
         run_no_window(&self.runtime, async move {
             let list = api.sessions().await?;
-            let Some(session) = attempt_landed(&attempt, &list) else { return Ok(None) };
-            let created = Created { opened: opened_of(&attempt.launch, Some(session)),
-                session: started_session(attempt.launch.machine.as_deref(), own.as_deref(), &session.name) };
-            let marked = mark_started(&owner, &card, &created, with_opened).await;
-            Ok(Some((created, marked)))
+            Ok::<_, Failure>(attempt_landed(&attempt, &list).map(|session| session.name.clone()))
         }, cx, move |this: &mut Self, result, cx| match result {
-            Ok(Some(done)) => {
+            Ok(Some(session)) => {
+                this.assistant.busy.remove(&done_id);
                 this.assistant.suggest.unsure.remove(&done_id);
-                this.suggestion_settled(&done_id, Ok(done), cx);
+                this.assistant.card_errors.insert(done_id.clone(), tr("assistant_sug_start_found").replace("{session}", &session));
+                cx.notify();
             }
             Ok(None) => {
                 this.assistant.busy.remove(&done_id);
@@ -1843,10 +1846,10 @@ mod tests {
 
     #[test]
     fn assistant_suggestion_remote_attempt_is_found_by_name_and_folder() {
-        let attempt = Attempt { key: "casa".into(), name: "repo".into(), cwd: "/home/j/repo".into(), launch: Launch::default() };
+        let attempt = Attempt { key: "casa".into(), name: "repo".into(), cwd: "/home/j/repo".into() };
         let list = [SessionInfo { name: "repo".into(), cwd: Some("/home/j/outra".into()), ..SessionInfo::default() },
             SessionInfo { name: "repo".into(), cwd: Some("/home/j/repo/".into()), ..SessionInfo::default() }];
-        assert_eq!(attempt_landed(&attempt, &list).and_then(|s| s.cwd.as_deref()), Some("/home/j/repo/"), "nasceu lá: só marca");
+        assert_eq!(attempt_landed(&attempt, &list).and_then(|s| s.cwd.as_deref()), Some("/home/j/repo/"), "a de mesmo nome e pasta: o dono confere nela");
         assert!(attempt_landed(&attempt, &list[..1]).is_none(), "mesmo nome noutra pasta não é a tentativa");
     }
 
