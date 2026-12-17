@@ -133,7 +133,12 @@ impl Hangar {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = true; cx.notify(); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = false; cx.notify(); }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = false; cx.notify(); }))
-            .on_click(move |_, window, cx| (clip.play)(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // O cartão some debaixo do ponteiro sem o on_hover(false): o aceso não pode passar para o próximo cartão.
+                let page = &mut this.settings_ui.memory_page;
+                (page.video_hover, page.video_press) = (false, false);
+                (clip.play)(window, cx);
+            }))
     }
 
     /// O cartão grande: a capa 16:9 sobre o degradê do destaque, o play no centro e a legenda embaixo. Em cima
