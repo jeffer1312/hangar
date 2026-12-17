@@ -23,7 +23,7 @@ type Filter = 'all' | UpdateNewsKind;
 type Day = { date: string; items: NewsHistoryItem[] };
 
 /** A linha abre a página quando há o que mostrar além do resumo: mais texto ou a animação que o app tem. */
-const newsOpens = (item: NewsHistoryItem) => item.more || !!animationFor(item.animation);
+const newsOpens = (item: NewsHistoryItem) => item.more || !!item.video || !!animationFor(item.animation);
 
 export default function Updates() {
   const router = useRouter();

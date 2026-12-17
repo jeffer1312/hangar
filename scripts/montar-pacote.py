@@ -161,6 +161,26 @@ def _for_system(value: str, system: str):
     return not names or system in names
 
 
+def _hosted_media(url: str) -> bool:
+    """O `hosted_media` do crates/hangar-docs: arquivo no site do Hangar, sem caractere que confunda o host."""
+    path = url.removeprefix("https://hangar.dev.br/")
+    return path != url and path != "" and all(33 <= ord(c) <= 126 and c not in "@\\\"'<>" for c in path)
+
+
+def _clock(text: str) -> bool:
+    parts = text.split(":")
+    return 2 <= len(parts) <= 3 and all(p.isascii() and p.isdigit() and len(p) <= 2 and (i == 0 or len(p) == 2)
+                                        for i, p in enumerate(parts))
+
+
+def _video(f: dict):
+    """O `video` do crates/hangar-docs: os quatro campos juntos, arquivos no site do Hangar; senão nenhum."""
+    url, preview, poster, duration = (f.get(k) or "" for k in ("video", "previa", "capa", "duracao"))
+    if not (all(_hosted_media(u) for u in (url, preview, poster)) and _clock(duration)):
+        return None
+    return {"url": url, "preview": preview, "poster": poster, "duration": duration}
+
+
 def notes(root: Path, os_name: str) -> dict:
     """Avisos e novidades da versão, no formato do `GET /api/update/notes`. As regras são as do
     crates/hangar-server/src/update_notes e, nas novidades, do `news_item` do crates/hangar-docs
@@ -189,6 +209,9 @@ def notes(root: Path, os_name: str) -> dict:
                 "animation": None if kind == "fix" else f.get("animacao") or None}
         if f.get("ancora"):
             item["anchor"] = f["ancora"]  # ausente sai sem a chave, como no news_item do hangar-docs
+        video = None if kind == "fix" else _video(f)
+        if video:
+            item["video"] = video
         news.append(item)
     order = list(kinds.values())
     news.sort(key=lambda n: (order.index(n["kind"]), n["id"]))

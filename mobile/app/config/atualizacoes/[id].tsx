@@ -8,6 +8,7 @@ import { Pagina } from '../../../src/features/config/Pagina';
 import { Pill } from '../../../src/features/config/PageHeader';
 import { useSettingsColors } from '../../../src/features/config/colors';
 import { animationFor } from '../../../src/features/updates/animations';
+import { NewsVideo } from '../../../src/features/updates/NewsVideo';
 import { dayLabel, forPhone, useNewsHistory } from '../../../src/features/updates/docs';
 import { DocStatus, EmptyText, KindPill } from '../../../src/features/updates/DocParts';
 import { useServers } from '../../../src/stores/servers';
@@ -23,7 +24,9 @@ export default function NewsPage() {
   const [state, retry] = useNewsHistory(server, false);
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const item = state.status === 'ok' ? state.data.news.find((n) => n.id === id && forPhone(n.platforms)) : undefined;
-  const Animation = animationFor(item?.animation ?? null);
+  // O vídeo toma o lugar da animação, como no cartão da novidade.
+  const Animation = item?.video ? null : animationFor(item?.animation ?? null);
+  const tryIt = item?.try_it ?? (item?.video ? m.update_news_video_try_tap() : null);
   const back = <Stack.Screen options={{ headerBackTitle: m.updates_history_title() }} />;
 
   if (state.status !== 'ok') return <Pagina>{back}<DocStatus state={state} onRetry={retry} /></Pagina>;
@@ -39,9 +42,10 @@ export default function NewsPage() {
         </View>
       </View>
       {/* Largura da página menos o recuo dela dos dois lados. */}
+      {item.video ? <NewsVideo video={item.video} title={item.title} /> : null}
       {Animation ? <Animation width={width - theme.base.space[3] * 2} /> : null}
       {item.text ? <View style={styles.body}><EnrichedMarkdownText markdown={item.text} markdownStyle={md} flavor="github" /></View> : null}
-      {item.try_it ? <Text selectable style={[styles.tryIt, { color: c.muted }]}>{m.update_notes_try_it({ text: item.try_it })}</Text> : null}
+      {tryIt ? <Text selectable style={[styles.tryIt, { color: c.muted }]}>{m.update_notes_try_it({ text: tryIt })}</Text> : null}
       {item.manual ? (
         <View style={styles.actions}>
           <Pill label={m.updates_history_read_manual()} icon="BookOpen"

@@ -36,6 +36,8 @@ pub(super) struct NewsItem {
     /// Artigo do Manual que explica a novidade.
     #[serde(default)]
     pub(super) manual: Option<String>,
+    #[serde(default)]
+    pub(super) video: Option<crate::news::NewsVideo>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -145,7 +147,9 @@ fn parse_arrived(value: Value) -> Option<(HashSet<String>, u64)> {
 }
 
 /// A linha abre página própria quando há mais a mostrar que o resumo.
-pub(super) fn opens(item: &NewsItem) -> bool { item.more || item.animation.as_deref().and_then(crate::news::animation).is_some() }
+pub(super) fn opens(item: &NewsItem) -> bool {
+    item.more || item.video.is_some() || item.animation.as_deref().and_then(crate::news::animation).is_some()
+}
 
 /// `filter` é o índice em `FILTER_KINDS`; a busca olha título, resumo e texto, sem acento nem caixa.
 pub(super) fn shown_news<'a>(news: &'a [NewsItem], filter: usize, query: &str) -> Vec<&'a NewsItem> {
@@ -464,9 +468,11 @@ mod tests {
             {"id": "a", "date": "2026-11-12", "title": "t", "kind": "new", "platforms": "mobile"},
             {"id": "b", "date": "2026-11-12", "title": "t", "kind": "new", "platforms": "desktop", "animation": "scheduled-tasks"},
             {"id": "c", "date": "2026-11-12", "title": "t", "kind": "fix", "platforms": "all", "animation": "nao-existe"},
-            {"id": "d", "date": "2026-11-12", "title": "t", "kind": "fix", "platforms": "all", "more": true}]});
+            {"id": "d", "date": "2026-11-12", "title": "t", "kind": "fix", "platforms": "all", "more": true},
+            {"id": "e", "date": "2026-11-12", "title": "t", "kind": "improvement", "platforms": "all", "video": {"url": "https://hangar.dev.br/v.mp4",
+                "preview": "https://hangar.dev.br/p.mp4", "poster": "https://hangar.dev.br/c.jpg", "duration": "1:23"}}]});
         let news = parse_news(value).unwrap();
-        assert_eq!(news.iter().map(|n| (n.id.as_str(), opens(n))).collect::<Vec<_>>(), [("b", true), ("c", false), ("d", true)]);
+        assert_eq!(news.iter().map(|n| (n.id.as_str(), opens(n))).collect::<Vec<_>>(), [("b", true), ("c", false), ("d", true), ("e", true)]);
         let arrived = parse_arrived(serde_json::json!({"news": [{"id": "a", "platforms": "mobile"}, {"id": "b", "platforms": "all"}], "through": 9}));
         assert_eq!(arrived, Some((HashSet::from(["b".to_owned()]), 9)));
         assert_eq!(parse_arrived(serde_json::json!({"news": []})), None, "sem `through` não marca nada");

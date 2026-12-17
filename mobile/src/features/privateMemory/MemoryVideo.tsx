@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { StyleSheet } from 'react-native-unistyles';
-import { MEMORY_VIDEO_LENGTH, MEMORY_VIDEO_THUMBNAIL, MEMORY_VIDEO_URL } from '@hangar/core';
+import { MEMORY_VIDEO_LENGTH, MEMORY_VIDEO_POSTER, MEMORY_VIDEO_URL } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { toast } from '../../ui/Toast';
 import { Tap, usePalette } from '../assistant/AssistantPageParts';
+import { useVideoOpener } from '../updates/NewsVideo';
 import { useMemoryVideoSeen } from './memoryVideoSeen';
 
 const PLAY = 'M8 5.5v13l11-6.5z';
@@ -15,17 +15,16 @@ const ON_PHOTO = '#ffffff';
 const SHADE = '#000000';
 const length = MEMORY_VIDEO_LENGTH;
 
-/** O vídeo do "Como funciona": cartão grande até a primeira abertura neste aparelho, depois o botão compacto. */
+/** O vídeo do "Como funciona": cartão grande até a primeira abertura neste aparelho, depois o botão compacto. Os dois
+ *  abrem o vídeo no visor do app, o mesmo da novidade que o anuncia. */
 export function MemoryVideo() {
   const seen = useMemoryVideoSeen((s) => s.seen);
-  const markSeen = useMemoryVideoSeen((s) => s.markSeen);
-  const open = () => {
-    Linking.openURL(MEMORY_VIDEO_URL)
-      // Como no mock, o cartão vira botão depois que o aperto termina.
-      .then(() => { setTimeout(markSeen, 300); })
-      .catch(() => toast.erro(m.mobile_memory_video_open_failed()));
-  };
-  return seen ? <VideoPill onPress={open} /> : <VideoCard onPress={open} />;
+  const opener = useVideoOpener();
+  const open = () => opener.open({ url: MEMORY_VIDEO_URL, title: m.memory_video_title(), duration: length });
+  return <>
+    {seen ? <VideoPill onPress={open} /> : <VideoCard onPress={open} />}
+    {opener.modal}
+  </>;
 }
 
 function VideoCard({ onPress }: { onPress: () => void }) {
@@ -47,7 +46,7 @@ function VideoCard({ onPress }: { onPress: () => void }) {
           <Rect x="0" y="0" width="100" height="100" fill="url(#memoryVideoBase)" />
           <Rect x="0" y="0" width="100" height="100" fill="url(#memoryVideoTint)" />
         </Svg>
-        {failed ? null : <Image source={{ uri: MEMORY_VIDEO_THUMBNAIL }} style={StyleSheet.absoluteFill} contentFit="cover"
+        {failed ? null : <Image source={{ uri: MEMORY_VIDEO_POSTER }} style={StyleSheet.absoluteFill} contentFit="cover"
           onError={() => setFailed(true)} accessible={false} />}
         <View style={[StyleSheet.absoluteFill, styles.outline]} pointerEvents="none" />
         <View style={[StyleSheet.absoluteFill, styles.center]} pointerEvents="none">
@@ -65,7 +64,7 @@ function VideoCard({ onPress }: { onPress: () => void }) {
             <Rect x="0" y="0" width="100" height="100" fill="url(#memoryVideoCap)" />
           </Svg>
           <Text style={[styles.capText, styles.capTitle]} numberOfLines={1}>{m.mobile_memory_video_caption()}</Text>
-          <Text style={styles.capText}>{m.mobile_memory_video_where({ length })}</Text>
+          <Text style={styles.capText}>{length}</Text>
         </View>
       </View>
     </Tap>

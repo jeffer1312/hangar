@@ -73,7 +73,10 @@ impl Hangar {
         let date = guide::day_label(&item.date, chrono::Local::now().date_naive(), true)
             .map(|(day, weekday)| format!("{day} · {weekday}")).unwrap_or_else(|| item.date.clone());
         let started = *self.guide.started.get_or_insert_with(Instant::now);
-        let animation = item.animation.as_deref().and_then(crate::news::animation);
+        // O vídeo toma o lugar da animação, como no cartão do aviso.
+        let video = item.video.as_ref().map(|video| crate::news::video_slot(&item.id, &item.title, video, Some(self.runtime.handle()), window, cx));
+        let animation = item.animation.as_deref().and_then(crate::news::animation).filter(|_| video.is_none());
+        let try_it = item.try_it.clone().or_else(|| item.video.as_ref().map(|_| tr_shared("update_news_video_try_click", &[])));
         let body = if item.text.is_empty() { item.summary.clone() } else { item.text.clone() };
         let note = guide::note(&item.id, item.anchor.as_deref(), &item.title, item.try_it.clone().unwrap_or_else(|| item.summary.clone()));
         let show = note.map(|note| self.show_in_app_button("updates-show-in-app", note, cx));
@@ -83,11 +86,12 @@ impl Hangar {
         let header = PageHeader::new(item.title.clone()).back(back).lead(date)
             .when_some(guide::kind_pill(&item.kind, cx), |header, pill| header.badge(pill));
         let page = div().flex().flex_col().gap(px(16.))
+            .children(video)
             // Largura do primeiro quadro: a coluna menos o respiro; depois vale a medida da própria animação.
             .when_some(animation, |el, draw| el.child(div()
                 .child(crate::update::confirm::stage_slot(&item.id, px(688.), draw, started, window, cx))))
             .when(!body.is_empty(), |el| el.child(guide::markdown_block(format!("updates-text-{}", item.id), body)))
-            .when_some(item.try_it.clone(), |el, text| el.child(div().text_size(px(13.5)).text_color(theme::muted())
+            .when_some(try_it, |el, text| el.child(div().text_size(px(13.5)).text_color(theme::muted())
                 .whitespace_normal().child(tr_shared("update_notes_try_it", &[("text", &text)]))))
             .when(show.is_some() || manual.is_some(), |el| el.child(div().flex().flex_wrap().gap_2().children(show).children(manual)));
         SettingsPage::new(header, page)

@@ -22,6 +22,9 @@ pub(crate) struct News {
     /// A peça da tela onde a novidade mora (`tour::anchors`). Servidor anterior ao campo não o manda.
     #[serde(default)]
     anchor: Option<String>,
+    /// O vídeo do cartão, no lugar da animação. Servidor anterior ao campo não o manda.
+    #[serde(default)]
+    video: Option<crate::news::NewsVideo>,
 }
 
 /// "Mostrar no app": fecha o modal quando pode navegar e aponta a peça da novidade com o balão do tour.
@@ -354,16 +357,26 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
     let text = (!item.text.is_empty()).then(|| div().text_size(px(11.8)).line_height(px(16.5)).text_color(theme::muted())
         .child(TextView::markdown(SharedString::from(format!("update-news-{}", item.id)), item.text.clone()).selectable(true).scrollable(false)));
     let base = div().rounded(px(10.)).border_1().border_color(palette::edge()).bg(palette::fill(0.035));
+    // O vídeo toma o lugar da animação.
+    let video = item.video.as_ref().map(|video| {
+        let runtime = crate::app::tutorials::runtime(cx);
+        crate::news::video_slot(&item.id, &item.title, video, runtime.as_ref(), window, cx)
+    });
+    let animation = animation.filter(|_| video.is_none());
     let Some(stage) = stage else {
         return base.flex().items_center().gap(px(12.)).p(px(10.))
+            .when_some(video, |el, video| el.child(div().flex_shrink_0().w(px(160.)).child(video)))
             .when_some(animation, |el, draw| el.child(div().flex_shrink_0().w(px(160.))
                 .child(stage_slot(&item.id, px(160.), draw, started, window, cx))))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(heading).children(text));
     };
+    // Sem "Experimente" no arquivo, o cartão com vídeo diz onde clicar.
+    let try_it = item.try_it.clone().or_else(|| item.video.as_ref().map(|_| tr_shared("update_news_video_try_click", &[])));
     base.flex().flex_col().gap(px(10.)).p(px(12.))
+        .children(video)
         .when_some(animation, |el, draw| el.child(stage_slot(&item.id, stage, draw, started, window, cx)))
         .child(div().flex().flex_col().gap(px(3.)).child(heading).children(text))
-        .when_some(item.try_it.clone(), |el, text| el.child(div().text_size(px(11.5)).text_color(badge_text).whitespace_normal()
+        .when_some(try_it, |el, text| el.child(div().text_size(px(11.5)).text_color(badge_text).whitespace_normal()
             .child(tr_shared("update_notes_try_it", &[("text", &text)]))))
         .children(point)
 }
@@ -594,7 +607,7 @@ pub(crate) fn show_legacy_pending(window: &mut Window, cx: &mut App) {
 pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
     let news = |id: &str, title: &str, kind: &str, text: &str, try_it: Option<&str>, animation: Option<&str>| News { id: id.into(),
         title: title.into(), kind: kind.into(), text: text.into(), platforms: "desktop".into(), try_it: try_it.map(Into::into),
-        animation: animation.map(Into::into), anchor: None };
+        animation: animation.map(Into::into), anchor: None, video: None };
     let items = vec![
         news("historico", "Histórico do que você digitou", "new",
             "A seta para cima no compositor traz de volta o que você já mandou nesta conversa, do mais recente para o mais antigo.",
@@ -613,7 +626,13 @@ pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
         let more = ["codex-atividade", "etiquetas-maquina-conta", "sugestao-de-nome", "cofre-de-senhas", "relatorio-automatico", "ocultar-da-lista", "tour-nativo"]
             .map(|name| news(name, name, "new", "Texto de amostra da novidade, com duas linhas para o cartão ter a altura de um real.",
                 Some("abra e teste"), Some(name)));
-        return open_whats_new(items.into_iter().chain(more).collect(), Some(close_only), window, cx);
+        let site = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1";
+        let video = News { anchor: Some(crate::tour::anchors::PRIVATE_MEMORY.into()),
+            video: Some(crate::news::NewsVideo { url: format!("{site}.mp4"), preview: format!("{site}-preview.mp4"),
+                poster: format!("{site}.jpg"), duration: "1:23".into() }),
+            ..news("memoria-video", "Vídeo de como a Memória funciona", "improvement", "Um vídeo de 1 minuto e meio mostra a Memória em ação. \
+                Ele toca aqui mesmo no Hangar, com som, e fica em Configurações › Memória para rever quando quiser.", None, None) };
+        return open_whats_new(std::iter::once(video).chain(items).chain(more).collect(), Some(close_only), window, cx);
     }
     let notes = Notes { version: Some("0.1.0.8242 → 0.1.0.8311".into()), news: items, server: "preview".into(), failed: false,
         incomplete: false, label: None,
@@ -651,10 +670,20 @@ mod tests {
     #[test]
     fn a_later_arrival_joins_the_open_whats_new_newest_first_without_repeats() {
         let item = |id: &str, title: &str| News { id: id.into(), title: title.into(), kind: "new".into(), text: String::new(),
-            platforms: "desktop".into(), try_it: None, animation: None, anchor: None };
+            platforms: "desktop".into(), try_it: None, animation: None, anchor: None, video: None };
         let merged = merge_news(vec![item("c", "C"), item("a", "novo A")], &[item("a", "velho A"), item("b", "B")]);
         assert_eq!(merged.iter().map(|n| (n.id.as_str(), n.title.as_str())).collect::<Vec<_>>(),
             [("c", "C"), ("a", "novo A"), ("b", "B")]);
+    }
+
+    #[test]
+    fn news_video_reads_and_an_old_server_has_none() {
+        let old: News = serde_json::from_value(serde_json::json!({"id": "a", "title": "t", "kind": "new"})).unwrap();
+        assert_eq!(old.video, None);
+        let with: News = serde_json::from_value(serde_json::json!({"id": "b", "title": "t", "kind": "improvement",
+            "video": {"url": "https://hangar.dev.br/v.mp4", "preview": "https://hangar.dev.br/p.mp4", "poster": "https://hangar.dev.br/c.jpg",
+                "duration": "1:23"}})).unwrap();
+        assert_eq!(with.video.map(|v| (v.url, v.duration)), Some(("https://hangar.dev.br/v.mp4".to_owned(), "1:23".to_owned())));
     }
 
     #[test]

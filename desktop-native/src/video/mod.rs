@@ -60,6 +60,11 @@ pub struct VideoPlayer {
     released: bool,
     /// A ponte do vídeo remoto; sai junto com o player.
     proxy: Option<proxy::Proxy>,
+    /// Prévia: sem som, em laço, só o quadro, sem controles nem teclado. Quem a mostra decide quando toca.
+    preview: bool,
+    /// O último pedido de tocar ou pausar da prévia e quando saiu: o estado da libmpv chega depois, e o mesmo pedido não
+    /// sai a cada quadro enquanto isso.
+    asked: Option<(bool, Instant)>,
     _open: Task<()>,
     _watch: Task<()>,
 }
@@ -74,15 +79,20 @@ impl VideoPlayer {
                 .map(|started| { let address = std::ffi::OsString::from(started.address()); proxy = Some(started); address })
                 .map_err(|error| VideoError::Init(format!("local proxy: {error}"))),
         };
-        Self::open(address, proxy, cx)
+        Self::open(address, proxy, false, cx)
     }
 
-    /// Apenas endereços fixos do catálogo público, sem a ponte autenticada da conversa.
-    pub(crate) fn tutorial(url: &'static str, cx: &mut Context<Self>) -> Self {
-        Self::open(Ok(url.into()), None, cx)
+    /// Só arquivos públicos do site do Hangar (catálogo e vídeos das novidades), sem a ponte autenticada da conversa.
+    pub(crate) fn tutorial(url: impl Into<std::ffi::OsString>, cx: &mut Context<Self>) -> Self {
+        Self::open(Ok(url.into()), None, false, cx)
     }
 
-    fn open(address: Result<std::ffi::OsString, VideoError>, proxy: Option<proxy::Proxy>, cx: &mut Context<Self>) -> Self {
+    /// A prévia sem som e em laço de uma novidade, que começa pausada: `set_running` a solta quando ela aparece.
+    pub(crate) fn preview(url: impl Into<std::ffi::OsString>, cx: &mut Context<Self>) -> Self {
+        Self::open(Ok(url.into()), None, true, cx)
+    }
+
+    fn open(address: Result<std::ffi::OsString, VideoError>, proxy: Option<proxy::Proxy>, preview: bool, cx: &mut Context<Self>) -> Self {
         // Um aviso guardado basta: a tela relê o estado inteiro quando acorda.
         let (tx, rx) = async_channel::bounded::<()>(1);
         let (phase, _open) = match address {
@@ -100,7 +110,18 @@ impl VideoPlayer {
                         if this.released { return; }
                         match result {
                             // O aviso de um erro logo na abertura pode ter chegado antes do player: o estado é lido já.
-                            Ok(player) => { this.core.borrow_mut().player = Some(player); this.phase = Phase::Ready; this.changed(cx); }
+                            Ok(player) => {
+                                if this.preview {
+                                    player.set_muted(true);
+                                    player.set_looping(true);
+                                    // Pausada até alguém pedir: o pedido que veio antes de abrir não chegou à libmpv.
+                                    player.set_paused(!this.asked.is_some_and(|(run, _)| run));
+                                    this.asked = this.asked.map(|(run, _)| (run, Instant::now()));
+                                }
+                                this.core.borrow_mut().player = Some(player);
+                                this.phase = Phase::Ready;
+                                this.changed(cx);
+                            }
                             Err(error) => {
                                 crate::log_line(&format!("video: {error}"));
                                 this.phase = Phase::Failed(error);
@@ -125,7 +146,23 @@ impl VideoPlayer {
         VideoPlayer {
             core: Rc::new(RefCell::new(Core { player: None, surface: surface::Surface::new(), target: (0, 0), unpainted_since: None })),
             phase, state: Snapshot::default(), focus: cx.focus_handle(), bar: Rc::new(Cell::new(None)),
-            scrubbing: false, fullscreen_by_us: false, released: false, proxy, _open, _watch,
+            scrubbing: false, fullscreen_by_us: false, released: false, proxy, preview, asked: None, _open, _watch,
+        }
+    }
+
+    /// Toca ou pausa a prévia. Chamado a cada quadro de quem a mostra; só manda à libmpv quando o estado dela difere e o
+    /// último pedido igual já teve tempo de chegar.
+    pub(crate) fn set_running(&mut self, run: bool) {
+        const SETTLE: Duration = Duration::from_millis(500);
+        let paused = self.state.paused || !self.state.loaded;
+        let stale = self.asked.is_none_or(|(asked, at)| asked != run || at.elapsed() >= SETTLE);
+        if !self.ready() {
+            if self.asked.is_none_or(|(asked, _)| asked != run) { self.asked = Some((run, Instant::now())); }
+            return;
+        }
+        if paused == run && stale {
+            self.with_player(|player| player.set_paused(!run));
+            self.asked = Some((run, Instant::now()));
         }
     }
 
@@ -236,8 +273,20 @@ impl VideoPlayer {
             return div().id("video-problem").size_full().flex().items_center().justify_center().px_6().role(Role::Alert)
                 .text_sm().text_color(theme::warning()).whitespace_normal().text_center().child(problem).into_any_element();
         }
+        let frame = self.frame();
+        let waiting = (!self.state.loaded).then(|| tr("video_loading")).or_else(|| self.state.buffering.then(|| tr("video_buffering")));
+        div().id("video-stage").relative().size_full().cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+            .child(frame)
+            .when_some(waiting, |el, text| el.child(div().id("video-waiting").absolute().inset_0().flex().items_center().justify_center().role(Role::Status)
+                .child(div().px_3().py_1().rounded_md().bg(theme::scrim()).text_sm().text_color(theme::muted()).child(text))))
+            .into_any_element()
+    }
+
+    /// O quadro do vídeo, pintado no tamanho da área que recebe.
+    fn frame(&self) -> AnyElement {
         let core = self.core.clone();
-        let frame = canvas(|_, _, _| (), move |bounds, (), window, _| {
+        canvas(|_, _, _| (), move |bounds, (), window, _| {
             let mut core = core.borrow_mut();
             let core = &mut *core;
             let Some(player) = core.player.as_ref() else { return };
@@ -249,14 +298,7 @@ impl VideoPlayer {
             let before = core.surface.seq();
             core.surface.paint(player, bounds, window);
             if core.surface.seq() > before || player.frame_seq() <= core.surface.seq() { core.unpainted_since = None; }
-        }).absolute().size_full();
-        let waiting = (!self.state.loaded).then(|| tr("video_loading")).or_else(|| self.state.buffering.then(|| tr("video_buffering")));
-        div().id("video-stage").relative().size_full().cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
-            .child(frame)
-            .when_some(waiting, |el, text| el.child(div().id("video-waiting").absolute().inset_0().flex().items_center().justify_center().role(Role::Status)
-                .child(div().px_3().py_1().rounded_md().bg(theme::scrim()).text_sm().text_color(theme::muted()).child(text))))
-            .into_any_element()
+        }).absolute().size_full().into_any_element()
     }
 
     fn render_controls(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -310,6 +352,11 @@ impl VideoPlayer {
 
 impl Render for VideoPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A prévia é só o quadro; sem ele (libmpv ausente, erro), fica a capa que quem a mostra pôs embaixo.
+        if self.preview {
+            return div().id("video-preview").relative().size_full()
+                .when(self.problem().is_none(), |el| el.child(self.frame())).into_any_element();
+        }
         let stage = self.render_stage(cx);
         let controls = self.render_controls(window, cx);
         div().id("video-player").track_focus(&self.focus).key_context("VideoPlayer").on_key_down(cx.listener(Self::on_key))
@@ -318,5 +365,6 @@ impl Render for VideoPlayer {
             // Fundo preto: o quadro encaixado deixa sobra nos lados, como em qualquer player.
             .child(div().flex_1().min_h_0().rounded_md().overflow_hidden().bg(gpui_kit::black()).child(stage))
             .child(controls)
+            .into_any_element()
     }
 }
