@@ -314,8 +314,7 @@ async fn stopped_server(name: &str, entry: &str) {
         .env("HANGAR_INTERNAL_SECRET",SECRET).env("CP_AUTH_TOKEN",OWNER)
         .env("CP_RUST_NO_ORPHAN_SWEEP","1").env("HANGAR_SERVER_LOG",&log)
         .env(hangar_boot::settings::KEEP_INHERITED,"1");
-    #[cfg(target_os = "linux")]
-    unsafe { command.pre_exec(crate::die_with_tests); }
+    hangar_core::terminal_process::die_with_parent(&mut command);
     drop(public_reservation); drop(guest_reservation);
     let mut serving = command.spawn().unwrap();
     let pid = serving.id().unwrap();

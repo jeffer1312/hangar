@@ -402,8 +402,8 @@ fn b35_killing_the_launcher_takes_the_server_along_and_frees_the_port() {
         .env("CP_RUST_SERVER_BIN", env!("CARGO_BIN_EXE_hangar-server"))
         .env("CP_RUST_NO_ORPHAN_SWEEP", "1").env("HANGAR_SERVER_GUEST_LISTEN", "127.0.0.1:0")
         .env(hangar_boot::settings::KEEP_INHERITED, "1").stdin(std::process::Stdio::null());
-    #[cfg(target_os = "linux")]
-    unsafe { std::os::unix::process::CommandExt::pre_exec(&mut command, crate::die_with_tests); }
+    // Num aborto dos testes o `Drop` que o mata não roda, e ele seguia segurando as portas da máquina.
+    hangar_core::terminal_process::die_with_parent_std(&mut command);
     let mut launcher = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     while !health() {
