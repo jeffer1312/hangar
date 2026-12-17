@@ -413,7 +413,7 @@ fn humanize(name: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// A data do `after:` da busca (Slack `2026-12-15`, Gmail `2026/12/15`), como `AAAA-MM-DD`.
+/// A data do `after:` da busca (Slack `AAAA-MM-DD`, Gmail `AAAA/MM/DD`), como `AAAA-MM-DD`.
 fn after(query: &str) -> Option<String> {
     query.split_whitespace().find_map(|token| token.strip_prefix("after:")).and_then(day)
 }

@@ -55,7 +55,7 @@ fn only_what_the_owner_sent_and_the_calendar_period() {
         integration("slack-app", "search_messages", json!({"query": "from:me after:2026-12-14"})),
         integration("google-calendar-app", "list_events",
             json!({"timeMin": "2026-12-16T00:00:00-03:00", "timeMax": "2026-12-17T23:59:00-03:00"})),
-        // 03:00 UTC é meia-noite em São Paulo: ainda dia 16.
+        // O começo do dia em São Paulo escrito em UTC continua no mesmo dia de lá.
         integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16T03:00:00Z"})),
     ];
     assert_eq!(steps(&calls, &[]), vec![
@@ -242,7 +242,7 @@ fn the_store_keeps_only_the_calls_and_never_builds_steps() {
 #[test]
 fn calendar_days_are_the_machine_zone_days() {
     let calls = vec![
-        // 01:30 UTC do dia 16 ainda é dia 15 em São Paulo; 23:00 de lá no dia 17 já é dia 18 em UTC.
+        // Perto da meia-noite, o dia em UTC e o de São Paulo diferem, para os dois lados.
         integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16T01:30:00Z", "timeMax": "2026-12-18T02:00:00Z"})),
     ];
     assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Calendar, "Agenda", Some("de 15/12 a 17/12"))]);
