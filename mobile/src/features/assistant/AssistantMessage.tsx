@@ -88,7 +88,8 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
 }) {
   const { theme } = useUnistyles();
   const ts = Date.parse(message.at) / 1000;
-  if (message.done) return <View style={styles.item}><DoneCard message={message} done={message.done} onOpenSession={handlers.pending?.onOpenSession} /></View>;
+  if (message.done) return <View style={styles.item}><DoneCard message={message} done={message.done} ownerServerId={handlers.suggestion?.ownerServerId ?? serverId}
+    onOpenSession={handlers.pending?.onOpenSession} /></View>;
   if (message.kind === 'quiet') {
     const id = message.round;
     return <View style={styles.quietWrap}>

@@ -79,6 +79,9 @@ pub struct DoneAction {
     /// Não deu: o motivo, como o servidor escreveu.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// Deu, com um porém (a sessão abriu sem a ligação pedida): o aviso, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.
@@ -93,6 +96,9 @@ pub enum DoneKind {
     TaskCreate,
     TaskDelete,
     TaskChange,
+    TaskRun,
+    TaskEnable,
+    TaskDisable,
     Memory,
     /// Mensagem mandada por uma integração (Slack, e-mail).
     Message,

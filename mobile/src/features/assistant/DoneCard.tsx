@@ -2,7 +2,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { providerName, type AssistantDoneAction, type AssistantDoneKind, type AssistantMessage } from '@hangar/core';
+import { machineLabel, providerName, type AssistantDoneAction, type AssistantDoneKind, type AssistantMessage } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -10,13 +10,16 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { effortLabel } from '../pills/pills';
 import { LOGOS } from './AssistantApps';
 import { hhmm } from './model';
+import { useChoiceServer } from './SuggestionCard';
+import { useSessions } from '../../stores/sessions';
 
 /** Marca o lugar do alvo no título traduzido: o texto em volta vem da chave, o alvo vai em negrito. */
 const TARGET = '\u0001';
 
 const ICONS: Record<AssistantDoneKind, IconName> = {
   send: 'MessageSquare', new_session: 'SquareTerminal', close_session: 'SquareX', rename_session: 'Pencil', describe_session: 'Pencil',
-  task_create: 'CalendarClock', task_delete: 'CalendarClock', task_change: 'CalendarClock', memory: 'BookMarked', message: 'MessageSquare',
+  task_create: 'CalendarClock', task_delete: 'CalendarClock', task_change: 'CalendarClock', task_run: 'CalendarClock', task_enable: 'CalendarClock',
+  task_disable: 'CalendarClock', memory: 'BookMarked', message: 'MessageSquare',
   integration: 'Plug', other: 'Plug',
 };
 
@@ -30,6 +33,9 @@ const TITLES: Record<AssistantDoneKind, [Title, Title]> = {
   task_create: [m.assistant_done_task_create, m.assistant_done_task_create_failed],
   task_delete: [m.assistant_done_task_delete, m.assistant_done_task_delete_failed],
   task_change: [m.assistant_done_task_change, m.assistant_done_task_change_failed],
+  task_run: [m.assistant_done_task_run, m.assistant_done_task_run_failed],
+  task_enable: [m.assistant_done_task_enable, m.assistant_done_task_enable_failed],
+  task_disable: [m.assistant_done_task_disable, m.assistant_done_task_disable_failed],
   memory: [m.assistant_done_memory, m.assistant_done_memory_failed],
   message: [m.assistant_done_message, m.assistant_done_message_failed],
   integration: [m.assistant_done_integration, m.assistant_done_integration_failed],
@@ -50,13 +56,18 @@ export function doneTitle(done: AssistantDoneAction): [string, string, string] {
 
 const homeShort = (path: string) => path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~').replace(/^~$/, '~/');
 
-/** A linha cinza: onde a sessão abriu, quando a tarefa roda, em que camada a nota ficou, o nome de antes. */
-function detail(done: AssistantDoneAction): string {
+/** A linha cinza: onde a sessão abriu, quando a tarefa roda, em que camada a nota ficou, o nome de antes, e o aviso da ação que
+ * deu com um porém. `machine` é o nome que a pessoa conhece. */
+function detail(done: AssistantDoneAction, machine: string | null): string {
+  return [kindDetail(done, machine), done.note ?? ''].filter(Boolean).join(' · ');
+}
+
+function kindDetail(done: AssistantDoneAction, machine: string | null): string {
   switch (done.kind) {
     case 'new_session':
-      return [done.machine, done.cwd ? homeShort(done.cwd) : '', done.provider ? providerName(done.provider as never) : '',
+      return [machine, done.cwd ? homeShort(done.cwd) : '', done.provider ? providerName(done.provider as never) : '',
         done.effort ? effortLabel(done.effort) : ''].filter(Boolean).join(' · ');
-    case 'task_create': case 'task_change': {
+    case 'task_create': case 'task_change': case 'task_run': case 'task_enable': {
       const at = done.when ? new Date(done.when) : null;
       return at && !Number.isNaN(at.getTime())
         ? m.assistant_done_next_run({ when: `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')} ${hhmm(at)}` }) : '';
@@ -69,14 +80,20 @@ function detail(done: AssistantDoneAction): string {
 
 /** O registro de uma ação que o Assistente fez (ou tentou) direto: ícone ou logo, ✓ e o título com o alvo em negrito, a hora,
  * o detalhe, o texto que foi junto e o atalho. Falhou: borda e ícone laranja, com o motivo. */
-export function DoneCard({ message, done, onOpenSession }: { message: AssistantMessage; done: AssistantDoneAction; onOpenSession?: (session: string) => void }) {
+export function DoneCard({ message, done, ownerServerId, onOpenSession }: {
+  message: AssistantMessage; done: AssistantDoneAction; ownerServerId: string; onOpenSession?: (session: string) => void;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const router = useRouter();
   const failed = !!done.failed;
   const warn = theme.tokens.status.warning;
   const [before, target, after] = doneTitle(done);
-  const line = detail(done);
+  // A máquina pelo nome da lista, como no cartão de sugestão; desconhecida, o identificador.
+  const { server } = useChoiceServer(done.machine ?? null, ownerServerId);
+  const tags = useSessions((s) => (server ? s.tags?.[server.id] ?? null : null));
+  const machine = done.kind === 'new_session' ? server ? machineLabel(server, tags) : done.machine ?? null : null;
+  const line = detail(done, machine);
   const session = !failed && done.session && ['send', 'new_session', 'rename_session', 'describe_session'].includes(done.kind) ? done.session : null;
   const logo = !failed ? done.logo : undefined;
   // O atalho contornado do mock: 28 de altura, ícone e texto.
@@ -100,7 +117,8 @@ export function DoneCard({ message, done, onOpenSession }: { message: AssistantM
       </View>
       {line ? <Text style={styles.detail}>{line}</Text> : null}
       {done.failed ? <Text style={[styles.detail, { color: warn }]} accessibilityRole="alert">{done.failed}</Text> : null}
-      {done.text && !failed ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
+      {/* Falhou: o que ia junto continua à vista, para saber o que não saiu. */}
+      {done.text ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
         <Text style={styles.quoteText} numberOfLines={2}>{done.text}</Text>
       </View> : null}
       {session && onOpenSession ? link(m.assistant_open_session(), () => onOpenSession(session))

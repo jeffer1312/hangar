@@ -593,9 +593,14 @@ impl Handler {
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 let result = self.tools.call_as_assistant(name, raw).await;
                 let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
-                let value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
-                let failed = (result.is_error == Some(true)).then_some(text);
-                self.record_done(round, call, value.as_ref(), failed.as_deref(), None).await;
+                let mut value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
+                let mut failed = (result.is_error == Some(true)).then_some(text);
+                // A sessão que abriu sem a ligação pedida abriu: o cartão conta como feito, com o aviso.
+                let mut note = None;
+                if name == "new_session" && let Some((answer, warning)) = failed.as_deref().and_then(hangar_assistant::opened_without_link) {
+                    (value, failed, note) = (Some(answer), None, Some(warning));
+                }
+                self.record_done_noted(round, call, value.as_ref(), failed.as_deref(), None, note).await;
                 return Ok(result);
             }
         }
@@ -714,9 +719,16 @@ impl Handler {
     /// rodada parada não marca a mensagem do dono como respondida). Só a feita entra no registro da rodada. `result` é o que
     /// a tool devolveu; `logo`, o da integração, quando ela tem.
     async fn record_done(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>) {
+        self.record_done_noted(round, call, result, failed, logo, None).await;
+    }
+
+    /// O `record_done` com o aviso da ação que deu com um porém (`DoneAction::note`).
+    async fn record_done_noted(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>,
+        note: Option<String>) {
         let mut done = hangar_assistant::done_action(&call, result, failed)
             .unwrap_or_else(|| DoneAction { target: Some(call.tool.clone()), failed: failed.map(str::to_owned), ..DoneAction::default() });
         if logo.is_some() { done.logo = logo; }
+        done.note = note;
         if failed.is_none() { self.st.assistant.record_action(&round.id, call); }
         let (st, round_id) = (self.st.clone(), round.id.clone());
         let saved = off_thread(move || {
@@ -784,6 +796,8 @@ impl Handler {
 fn action_card(integration: String, tool: String, config_fingerprint: String, arguments: Value) -> Result<CardBody, String> {
     let preview = checked_preview(&arguments)
         .map_err(|_| format!("assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"))?;
+    // A ação do Hangar se lê como frase ("Recado para x:"), não como os argumentos crus.
+    let preview = if integration == HANGAR { hangar_assistant::proposal_preview(&tool, &arguments).unwrap_or(preview) } else { preview };
     Ok(CardBody::Action { integration, tool, preview, arguments, config_fingerprint })
 }
 

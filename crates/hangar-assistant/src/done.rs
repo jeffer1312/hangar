@@ -21,12 +21,18 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
         }
         "new_session" => {
             done.kind = DoneKind::NewSession;
-            done.target = text(args, "nome");
-            done.session = match (text(args, "machine"), &done.target) {
+            // O que abriu de fato manda: o nome final e o `servidor::nome` de onde ele ficou (a máquina "auto" escolhe lá).
+            let opened = got("target");
+            done.target = got("name").or_else(|| text(args, "nome"));
+            done.machine = match opened.as_deref().and_then(|t| t.rsplit_once("::")) {
+                Some((server, _)) => Some(server.to_owned()),
+                None if opened.is_some() => None,
+                None => text(args, "machine").filter(|m| m != "auto"),
+            };
+            done.session = opened.or_else(|| match (&done.machine, &done.target) {
                 (Some(machine), Some(name)) if !name.contains("::") => Some(format!("{machine}::{name}")),
                 (_, name) => name.clone(),
-            };
-            done.machine = text(args, "machine");
+            });
             done.cwd = text(args, "cwd");
             done.provider = text(args, "provider");
             done.effort = text(args, "effort");
@@ -37,7 +43,7 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
         }
         "session_rename" => {
             done.kind = DoneKind::RenameSession;
-            done.target = text(args, "new_name");
+            done.target = got("name").or_else(|| text(args, "new_name"));
             done.from = text(args, "alvo");
             // O nome novo na mesma máquina do antigo: o "Abrir sessão" vai à sessão renomeada.
             done.session = done.target.as_ref().map(|name| match done.from.as_deref().and_then(|from| from.rsplit_once("::")) {
@@ -55,10 +61,14 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
             done.kind = match text(args, "action").as_deref() {
                 Some("create") => DoneKind::TaskCreate,
                 Some("delete") => DoneKind::TaskDelete,
+                Some("run") => DoneKind::TaskRun,
+                Some("enable") => DoneKind::TaskEnable,
+                Some("disable") => DoneKind::TaskDisable,
                 _ => DoneKind::TaskChange,
             };
+            // O nome da tarefa (do pedido ou do que voltou); o id só quando nenhum dos dois diz.
             done.target = args.get("task").and_then(|task| text(task, "name")).or_else(|| got("name")).or_else(|| text(args, "id"));
-            done.when = got("next_run_at").filter(|_| done.kind != DoneKind::TaskDelete);
+            done.when = got("next_run_at").filter(|_| !matches!(done.kind, DoneKind::TaskDelete | DoneKind::TaskDisable));
         }
         "assistant_memory_save" => {
             done.kind = DoneKind::Memory;
@@ -77,12 +87,73 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
             } else {
                 done.kind = DoneKind::Integration;
                 done.target = Some(humanize(&tool));
+                // O que foi escrito, em poucas palavras: a rodada seguinte lê e não repete.
+                done.text = ["title", "subject", "name", "summary"].iter().find_map(|key| text(inner, key)).map(cut);
             }
             done.tool = Some(tool);
         }
         _ => return None,
     }
     Some(done)
+}
+
+/// A prévia do cartão de uma ação do Hangar que espera o dono aprovar: o que vai acontecer, no vocabulário do registro
+/// (`done_text`), em vez dos argumentos crus. O texto que vai junto entra inteiro: o dono aprova o que vê. `None` para o
+/// que não é ação do Hangar (a integração segue com a prévia dela).
+#[must_use]
+pub fn proposal_preview(tool: &str, args: &Value) -> Option<String> {
+    let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
+    let done = done_action(&call, None, None)?;
+    let target = done.target.clone().unwrap_or_default();
+    let task = |verb: &str| format!("{verb} a tarefa agendada {target}");
+    let line = match done.kind {
+        DoneKind::Send => format!("Recado para {target}"),
+        DoneKind::NewSession => {
+            let detail: Vec<String> = [done.cwd.as_deref().map(home_short), done.provider.as_deref().map(provider_name)].into_iter().flatten().collect();
+            let mut line = format!("Abrir a sessão {target}");
+            if let Some(machine) = &done.machine { line.push_str(&format!(" no {machine}")); }
+            if !detail.is_empty() { line.push_str(&format!(" · {}", detail.join(" · "))); }
+            line
+        }
+        DoneKind::CloseSession => format!("Fechar a sessão {target}"),
+        DoneKind::RenameSession => match &done.from {
+            Some(from) => format!("Renomear a sessão {from} para {target}"),
+            None => format!("Renomear a sessão para {target}"),
+        },
+        DoneKind::DescribeSession => format!("Descrição da sessão {target}"),
+        DoneKind::TaskCreate => format!("Agendar a tarefa {target}"),
+        DoneKind::TaskDelete => task("Apagar"),
+        DoneKind::TaskChange => task("Alterar"),
+        DoneKind::TaskRun => task("Executar agora"),
+        DoneKind::TaskEnable => task("Ativar"),
+        DoneKind::TaskDisable => task("Pausar"),
+        DoneKind::Memory => format!("Guardar na Memória: {target}"),
+        DoneKind::Message | DoneKind::Integration | DoneKind::Other => return None,
+    };
+    let body = match tool {
+        "send" | "session_description" => text(args, "texto"),
+        "scheduled_tasks" => args.get("task").and_then(|task| text(task, "prompt")),
+        _ => None,
+    };
+    Some(match body {
+        Some(body) => format!("{line}:\n\n{body}"),
+        None => line,
+    })
+}
+
+/// `/home/<usuário>/x` como `~/x`; a própria pasta pessoal, `~/`.
+fn home_short(path: &str) -> String {
+    for root in ["/home/", "/Users/"] {
+        if let Some(rest) = path.strip_prefix(root) {
+            return match rest.split_once('/') { Some((_, tail)) => format!("~/{tail}"), None => "~/".to_owned() };
+        }
+    }
+    path.to_owned()
+}
+
+fn provider_name(provider: &str) -> String {
+    let mut chars = provider.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// A linha da conversa que vai junto do registro: o cliente antigo a mostra, e a rodada seguinte a lê para não repetir.
@@ -99,6 +170,9 @@ pub fn done_text(done: &DoneAction) -> String {
         DoneKind::TaskCreate => (format!("Tarefa agendada: {target}"), format!("Não consegui agendar a tarefa {target}")),
         DoneKind::TaskDelete => (format!("Tarefa agendada apagada: {target}"), format!("Não consegui apagar a tarefa {target}")),
         DoneKind::TaskChange => (format!("Tarefa agendada alterada: {target}"), format!("Não consegui alterar a tarefa {target}")),
+        DoneKind::TaskRun => (format!("Tarefa agendada executada: {target}"), format!("Não consegui executar a tarefa {target}")),
+        DoneKind::TaskEnable => (format!("Tarefa agendada ativada: {target}"), format!("Não consegui ativar a tarefa {target}")),
+        DoneKind::TaskDisable => (format!("Tarefa agendada pausada: {target}"), format!("Não consegui pausar a tarefa {target}")),
         DoneKind::Memory => (format!("Guardado na Memória: {target}"), format!("Não consegui guardar na Memória: {target}")),
         DoneKind::Message => match done.target.as_deref() {
             Some(to) => (format!("Mensagem enviada no {app} para {to}"), format!("Não consegui mandar a mensagem no {app} para {to}")),
@@ -110,6 +184,9 @@ pub fn done_text(done: &DoneAction) -> String {
         Some(why) => format!("{fail}: {why}"),
         None => ok,
     };
+    if let Some(note) = &done.note {
+        out.push_str(&format!(" ({note})"));
+    }
     if let Some(text) = &done.text {
         out.push_str(&format!(" — \"{text}\""));
     }
@@ -119,8 +196,9 @@ pub fn done_text(done: &DoneAction) -> String {
 /// O motivo como o dono lê: sem o código técnico que a tool põe na frente (`assistant_invalid: ...`).
 fn reason(raw: &str) -> String {
     let raw = raw.trim();
+    // Só código de verdade (`palavra_palavra`): "timeout: ..." ou "slack: ..." já são parte do motivo.
     let body = match raw.split_once(": ") {
-        Some((code, rest)) if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') => rest,
+        Some((code, rest)) if code.contains('_') && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') => rest,
         _ => raw,
     };
     cut(body.trim().to_owned())
@@ -140,7 +218,20 @@ fn text(value: &Value, key: &str) -> Option<String> {
 /// Ferramenta que manda mensagem a alguém (Slack, e-mail): o cartão diz para quem e cita o texto.
 fn is_message(tool: &str) -> bool {
     let tool = tool.to_ascii_lowercase();
-    ["send", "post", "reply", "message"].iter().any(|word| tool.contains(word))
+    if tool == "chat_postmessage" { return true; }
+    // O verbo de envio no começo e o que se manda: `send_invite` e `delete_message` não são mensagem enviada.
+    let sends = ["send_", "post_", "reply"].iter().any(|verb| tool.starts_with(verb));
+    sends && ["message", "mail", "email", "dm", "chat", "reply", "comment"].iter().any(|what| tool.contains(what))
+}
+
+/// O `new_session` com `link: true` que abriu mas não ligou volta erro com a resposta inteira no fim: a sessão abriu. A
+/// resposta e o aviso, para o cartão contar como feito.
+#[must_use]
+pub fn opened_without_link(error: &str) -> Option<(Value, String)> {
+    let (warning, answer) = error.rsplit_once(" — ")?;
+    let answer: Value = serde_json::from_str(answer.trim()).ok()?;
+    answer.get("name")?.as_str()?;
+    warning.contains(" abriu").then(|| (answer, cut(warning.trim().to_owned())))
 }
 
 /// Para quem foi, quando os argumentos dizem de um jeito que a pessoa lê. O id do Slack (`C0123ABCD`, `D…`) não diz.
@@ -203,11 +294,69 @@ mod tests {
     }
 
     #[test]
+    fn a_new_session_takes_what_actually_opened() {
+        let args = json!({"nome": "x", "machine": "auto"});
+        let remote = done_action(&call("new_session", args.clone()), Some(&json!({"name": "x-2", "target": "note::x-2"})), None).unwrap();
+        assert_eq!((remote.target.as_deref(), remote.session.as_deref(), remote.machine.as_deref()), (Some("x-2"), Some("note::x-2"), Some("note")));
+        let here = done_action(&call("new_session", args.clone()), Some(&json!({"name": "x", "target": "x"})), None).unwrap();
+        assert_eq!((here.session.as_deref(), here.machine), (Some("x"), None), "aberta na dona: nem \"auto::x\" nem máquina");
+        let failed = done_action(&call("new_session", args), None, Some("boom")).unwrap();
+        assert_eq!((failed.session.as_deref(), failed.machine), (Some("x"), None), "\"auto\" não é máquina");
+    }
+
+    #[test]
+    fn only_a_send_verb_is_a_message_and_other_writes_keep_a_summary() {
+        let tool = |tool: &str| done_action(&call("integration_send", json!({"app": "Slack", "integration": "slack", "tool": tool,
+            "arguments": {"title": "Corrigir o login", "text": "oi"}})), None, None).unwrap();
+        for sent in ["send_message", "post_message", "reply_to_thread", "chat_postMessage", "send_email"] {
+            assert_eq!(tool(sent).kind, DoneKind::Message, "{sent}");
+        }
+        for other in ["delete_message", "update_message", "edit_message", "send_invite", "create_issue"] {
+            let done = tool(other);
+            assert_eq!(done.kind, DoneKind::Integration, "{other}");
+            assert_eq!(done.text.as_deref(), Some("Corrigir o login"), "{other}");
+        }
+    }
+
+    #[test]
+    fn scheduled_tasks_say_what_happened_to_the_task() {
+        let task = |action: &str, result: Option<Value>| done_action(&call("scheduled_tasks", json!({"action": action, "id": "t-9f2"})), result.as_ref(), None).unwrap();
+        assert_eq!(task("run", None).kind, DoneKind::TaskRun);
+        assert_eq!(task("enable", None).kind, DoneKind::TaskEnable);
+        assert_eq!(task("disable", None).kind, DoneKind::TaskDisable);
+        assert_eq!(task("delete", Some(json!({"name": "Resumo do Slack"}))).target.as_deref(), Some("Resumo do Slack"), "o nome, não o id");
+        assert_eq!(task("delete", None).target.as_deref(), Some("t-9f2"), "sem nome, o id");
+    }
+
+    #[test]
+    fn a_session_that_opened_without_its_link_counts_as_opened() {
+        let error = "sessão 'x' abriu SEM a ligação: link_refused: a filha recusou — {\"name\":\"x\",\"target\":\"note::x\"}";
+        let (answer, warning) = opened_without_link(error).unwrap();
+        assert_eq!(answer["target"], "note::x");
+        assert!(warning.starts_with("sessão 'x' abriu SEM a ligação"), "{warning}");
+        assert!(opened_without_link("new_session: a pasta não existe").is_none());
+    }
+
+    #[test]
+    fn a_hangar_proposal_reads_like_what_will_happen() {
+        let send = proposal_preview("send", &json!({"alvo": "verificar-erro-connect", "texto": "Acompanhe o CI até terminar."})).unwrap();
+        assert_eq!(send, "Recado para verificar-erro-connect:\n\nAcompanhe o CI até terminar.");
+        let open = proposal_preview("new_session", &json!({"nome": "limpar-gmail", "machine": "Notebook", "cwd": "/home/j", "provider": "claude"})).unwrap();
+        assert_eq!(open, "Abrir a sessão limpar-gmail no Notebook · ~/ · Claude");
+        assert_eq!(proposal_preview("close_session", &json!({"alvo": "x"})).as_deref(), Some("Fechar a sessão x"));
+        assert_eq!(proposal_preview("scheduled_tasks", &json!({"action": "create", "task": {"name": "Resumo", "prompt": "Resuma o Slack"}})).as_deref(),
+            Some("Agendar a tarefa Resumo:\n\nResuma o Slack"));
+        assert!(proposal_preview("integration_send", &json!({"tool": "send_message"})).is_none(), "integração segue com a prévia dela");
+    }
+
+    #[test]
     fn a_failure_keeps_the_reason_without_the_code() {
         let done = done_action(&call("close_session", json!({"alvo": "x"})), None, Some("session_not_found: a sessão x não existe")).unwrap();
         assert_eq!(done.failed.as_deref(), Some("a sessão x não existe"));
         assert_eq!(done_text(&done), "Não consegui fechar a sessão x: a sessão x não existe");
         let ok = done_action(&call("send", json!({"alvo": "y", "texto": "oi"})), None, None).unwrap();
         assert_eq!(done_text(&ok), "Recado enviado para y — \"oi\"");
+        let timeout = done_action(&call("close_session", json!({"alvo": "x"})), None, Some("timeout: a máquina não respondeu")).unwrap();
+        assert_eq!(timeout.failed.as_deref(), Some("timeout: a máquina não respondeu"), "sem \"_\" não é código");
     }
 }

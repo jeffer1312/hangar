@@ -13,7 +13,7 @@ fn icon(kind: DoneKind) -> IconName {
         DoneKind::NewSession => IconName::SquareTerminal,
         DoneKind::CloseSession => IconName::SquareX,
         DoneKind::RenameSession | DoneKind::DescribeSession => IconName::Pencil,
-        DoneKind::TaskCreate | DoneKind::TaskDelete | DoneKind::TaskChange => IconName::CalendarClock,
+        DoneKind::TaskCreate | DoneKind::TaskDelete | DoneKind::TaskChange | DoneKind::TaskRun | DoneKind::TaskEnable | DoneKind::TaskDisable => IconName::CalendarClock,
         DoneKind::Memory => IconName::BookMarked,
         DoneKind::Message => IconName::MessageSquare,
         DoneKind::Integration | DoneKind::Other => IconName::Plug,
@@ -32,6 +32,9 @@ pub(super) fn title(done: &DoneAction) -> (String, Option<std::ops::Range<usize>
         DoneKind::TaskCreate => "assistant_done_task_create",
         DoneKind::TaskDelete => "assistant_done_task_delete",
         DoneKind::TaskChange => "assistant_done_task_change",
+        DoneKind::TaskRun => "assistant_done_task_run",
+        DoneKind::TaskEnable => "assistant_done_task_enable",
+        DoneKind::TaskDisable => "assistant_done_task_disable",
         DoneKind::Memory => "assistant_done_memory",
         DoneKind::Message if done.target.is_none() => "assistant_done_message_plain",
         DoneKind::Message => "assistant_done_message",
@@ -67,7 +70,8 @@ impl Hangar {
             .child(div().flex_none().text_xs().text_color(theme::faint()).child(when(&m.at)));
         let detail = self.done_detail(done, cx).map(|line| div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(line));
         let reason = done.failed.clone().map(|why| div().text_size(px(12.)).text_color(warn).whitespace_normal().child(why));
-        let quote = done.text.clone().filter(|_| !failed).map(|text| div().mt(px(2.)).pl(px(10.)).border_l_2().border_color(theme::border_strong())
+        // Falhou: o que ia junto continua à vista, para saber o que não saiu.
+        let quote = done.text.clone().map(|text| div().mt(px(2.)).pl(px(10.)).border_l_2().border_color(theme::border_strong())
             .text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().line_clamp(2).text_ellipsis().child(text));
         let open = done.session.clone().filter(|_| !failed && matches!(done.kind, DoneKind::Send | DoneKind::NewSession | DoneKind::RenameSession | DoneKind::DescribeSession));
         // O atalho contornado do mock: 28 px, ícone e texto.
@@ -100,12 +104,13 @@ impl Hangar {
                     done.provider.as_deref().map(|p| create::provider_name(p).to_owned()), done.effort.as_deref().map(controls::effort_label)]
                     .into_iter().flatten().collect()
             }
-            DoneKind::TaskCreate | DoneKind::TaskChange => done.when.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            DoneKind::TaskCreate | DoneKind::TaskChange | DoneKind::TaskRun | DoneKind::TaskEnable => done.when.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| tr_shared("assistant_done_next_run", &[("when", &at.with_timezone(&Local).format("%d/%m %H:%M").to_string())])).into_iter().collect(),
             DoneKind::Memory => vec![tr_shared("assistant_done_memory_layer", &[])],
             DoneKind::RenameSession => done.from.as_deref().map(|from| tr_shared("assistant_done_renamed_from", &[("name", from)])).into_iter().collect(),
             _ => Vec::new(),
         };
+        let parts: Vec<String> = parts.into_iter().chain(done.note.clone()).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
