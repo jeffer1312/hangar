@@ -8,6 +8,8 @@ pub const PREFIX: &str = "hangar-auth-";
 pub const ALIVE: &str = "state.alive";
 /// Folga entre o backend criar o marcador e travá-lo; bem acima de qualquer subida.
 pub const MIN_AGE: Duration = Duration::from_secs(6 * 3600);
+/// Pasta sem marcador só nascia do backend Python, que não sobe mais; a idade protege a volta para uma versão com ele.
+pub const LEGACY_MIN_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// `skipped`: pastas com o prefixo que não deu para comparar com a nossa (ou entradas ilegíveis da raiz) e por isso
 /// ficaram. `first_failure`: a primeira órfã que não saiu, para o log dizer qual e por quê.
@@ -15,9 +17,8 @@ pub const MIN_AGE: Duration = Duration::from_secs(6 * 3600);
 pub struct Sweep { pub removed: usize, pub failed: usize, pub skipped: usize,
     pub first_failure: Option<(std::path::PathBuf, std::io::ErrorKind)> }
 
-/// Apaga as pastas órfãs direto em `root`. Pasta sem marcador nunca sai: nada prova que o dono morreu.
-/// `current` é a pasta do contexto deste processo; na dúvida sobre qualquer pasta, ela fica.
-#[cfg(unix)]
+/// Apaga as pastas órfãs direto em `root`. Pasta sem marcador só sai com o `state.json` parado há
+/// `LEGACY_MIN_AGE`. `current` é a pasta do contexto deste processo; na dúvida sobre qualquer pasta, ela fica.
 pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> std::io::Result<Sweep> {
     use std::fs;
     let current = current.map(fs::canonicalize);
@@ -35,13 +36,33 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
             _ => { outcome.skipped += 1; continue; }
         }
         let marker = dir.join(ALIVE);
-        let Ok(meta) = fs::symlink_metadata(&marker) else { continue };
-        let aged = meta.modified().ok().and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age >= MIN_AGE);
-        if !meta.file_type().is_file() || !aged { continue; }
-        // A trava exclusiva só passa sem nenhum limitador vivo na pasta; fica presa até a pasta sair. Um filho
-        // recém-criado de outro processo pode segurá-la por um instante: a órfã espera a próxima subida.
-        let Ok(alive) = fs::File::open(&marker) else { continue };
-        if alive.try_lock().is_err() { continue; }
+        let held = match fs::symlink_metadata(&marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
+                // A trava de transação do contador: ocupada, alguém está escrevendo nele agora.
+                let Ok(transaction) = fs::File::open(dir.join("state.lock")) else { continue };
+                if transaction.try_lock().is_err() { continue; }
+                if !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
+                // O marcador passa a ser nosso: um `attach` no Unix que chegou antes já o criou e a pasta fica; o que
+                // chegar depois o acha tomado e falha como se a pasta já tivesse saído.
+                let Ok(claim) = fs::OpenOptions::new().write(true).create_new(true).open(&marker) else { continue };
+                if claim.try_lock().is_err() { continue; }
+                vec![transaction, claim]
+            }
+            _ => {
+                if !aged(&marker, now, MIN_AGE) { continue; }
+                // A trava exclusiva só passa sem nenhum limitador vivo na pasta; fica presa até a pasta sair. Um filho
+                // recém-criado de outro processo pode segurá-la por um instante: a órfã espera a próxima subida.
+                let Ok(alive) = fs::File::open(&marker) else { continue };
+                if alive.try_lock().is_err() { continue; }
+                vec![alive]
+            }
+        };
+        // No Windows arquivo aberto só sai da pasta quando fecha; que ninguém a usa já está conferido.
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(not(windows))]
+        let _held = held;
         match fs::remove_dir_all(&dir) {
             Ok(()) => outcome.removed += 1,
             Err(error) => { outcome.failed += 1; outcome.first_failure.get_or_insert((dir, error.kind())); }
@@ -50,10 +71,10 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
     Ok(outcome)
 }
 
-/// Fora do Unix nada é varrido: o marcador não existe lá.
-#[cfg(not(unix))]
-pub fn sweep_orphans(_root: &Path, _current: Option<&Path>, _now: SystemTime) -> std::io::Result<Sweep> {
-    Ok(Sweep::default())
+/// Arquivo comum (link não conta) modificado há pelo menos `min`.
+fn aged(path: &Path, now: SystemTime, min: Duration) -> bool {
+    std::fs::symlink_metadata(path).ok().filter(|meta| meta.file_type().is_file())
+        .and_then(|meta| meta.modified().ok()).and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age >= min)
 }
 
 #[cfg(all(test, unix))]
@@ -84,6 +105,9 @@ mod tests {
         let marker = fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(ALIVE)).unwrap();
         marker.set_modified(now() - age).unwrap();
     }
+    fn age_state(dir: &Path, age: Duration) {
+        fs::OpenOptions::new().write(true).open(dir.join("state.json")).unwrap().set_modified(now() - age).unwrap();
+    }
     fn config(dir: &Path, mode: &str) -> AuthConfig {
         AuthConfig { abi: AUTH_ABI, store_version: AUTH_STORE, mode: mode.into(), state_path: dir.join("state.json"),
             parent_epoch: "a".repeat(32), expected_token: "owner".into(), receipt_key: "00".repeat(32) }
@@ -113,6 +137,15 @@ mod tests {
         let current = folder(&root, "hangar-auth-current", Some(old()));
         let recent = folder(&root, "hangar-auth-recent", Some(MIN_AGE - Duration::from_secs(1)));
         let legacy = folder(&root, "hangar-auth-legacy", None);
+        age_state(&legacy, LEGACY_MIN_AGE - Duration::from_secs(1));
+        File::create(legacy.join("state.lock")).unwrap();
+        let abandoned = folder(&root, "hangar-auth-abandoned", None);
+        age_state(&abandoned, LEGACY_MIN_AGE);
+        File::create(abandoned.join("state.lock")).unwrap();
+        let busy = folder(&root, "hangar-auth-busy", None);
+        age_state(&busy, LEGACY_MIN_AGE);
+        let writer = File::create(busy.join("state.lock")).unwrap();
+        writer.lock().unwrap();
         let other = folder(&root, "outro-prefixo", Some(old()));
         let target = folder(&outside, "hangar-auth-target", Some(old()));
         std::os::unix::fs::symlink(&target, root.join("hangar-auth-link")).unwrap();
@@ -123,12 +156,15 @@ mod tests {
         assert!(held.join("state.json").exists(), "saiu a pasta com o marcador travado por outro descritor");
         assert!(current.join("state.json").exists(), "saiu a pasta do contexto atual");
         assert!(recent.join("state.json").exists(), "saiu a pasta recente");
-        assert!(legacy.join("state.json").exists(), "saiu a pasta sem marcador");
+        assert!(legacy.join("state.json").exists(), "saiu a pasta sem marcador com o contador recente");
+        assert!(!abandoned.exists(), "a pasta sem marcador com o contador parado há uma semana ficou");
+        assert!(busy.join("state.json").exists(), "saiu a pasta sem marcador no meio de uma transação");
         assert!(other.join("state.json").exists(), "saiu a pasta de outro prefixo");
         assert!(target.join("state.json").exists(), "o link simbólico foi seguido");
         assert!(fs::symlink_metadata(root.join("hangar-auth-link")).is_ok(), "o link simbólico saiu");
-        assert_eq!(outcome, Sweep { removed: 1, ..Sweep::default() });
+        assert_eq!(outcome, Sweep { removed: 2, ..Sweep::default() });
         drop(holder);
+        drop(writer);
     }
 
     #[test]

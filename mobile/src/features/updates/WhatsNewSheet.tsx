@@ -3,11 +3,12 @@ import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import type { UpdateNews } from '@hangar/core';
+import { newsVideo, type UpdateNews } from '@hangar/core';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
 import { animationFor } from './animations';
+import { NewsVideo, ScrollWatch, useScrollWatch } from './NewsVideo';
 import { markShownNews, peekShownNews } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -54,16 +55,20 @@ function NewsCard({ item, width }: { item: UpdateNews; width: number }) {
   const c = useSettingsColors();
   const t = useNewsTones();
   const md = useSmallMarkdown(c.muted);
-  const Animation = animationFor(item.animation);
+  // O vídeo toma o lugar da animação; sem "Experimente" no arquivo, o cartão diz onde tocar.
+  const video = newsVideo(item.video);
+  const Animation = video ? null : animationFor(item.animation);
+  const tryIt = item.try_it ?? (video ? m.update_news_video_try_tap() : null);
   const kind = item.kind === 'new' ? m.update_news_kind_new() : item.kind === 'improvement' ? m.update_news_kind_improvement() : null;
   return <View style={[styles.card, { backgroundColor: t.card, borderColor: t.cardLine }]}>
+    {video ? <NewsVideo video={video} title={item.title} /> : null}
     {Animation ? <Animation width={width} /> : null}
     <View style={styles.cardTitle}>
       <Text style={[styles.cardName, { color: c.text }]}>{item.title}</Text>
       {kind ? <Text style={[styles.pill, { color: t.violet, backgroundColor: t.violetBg }]}>{kind}</Text> : null}
     </View>
     {item.text ? <EnrichedMarkdownText markdown={item.text} markdownStyle={md} flavor="github" /> : null}
-    {item.try_it ? <Text selectable style={[styles.tryIt, { color: t.violet }]}>{m.update_notes_try_it({ text: item.try_it })}</Text> : null}
+    {tryIt ? <Text selectable style={[styles.tryIt, { color: t.violet }]}>{m.update_notes_try_it({ text: tryIt })}</Text> : null}
   </View>;
 }
 
@@ -111,7 +116,9 @@ export function WhatsNewSheet({ serverId, onClose }: { serverId: string; onClose
   // Lido uma vez e marcado visto ao abrir: a tela aparece uma só vez, mesmo se fechar pelo gesto.
   const [news] = useState(() => peekShownNews(serverId));
   useEffect(() => { markShownNews(serverId); }, [serverId]);
-  return <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
+  const watch = useScrollWatch();
+  return <ScrollWatch.Provider value={watch.value}>
+  <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} onScroll={watch.onScroll} scrollEventThrottle={100}>
     <SheetHeader title={m.update_whats_new_title()} onClose={onClose} />
     {news.cards.length || news.fixes.length
       ? <NewsSections cards={news.cards} fixes={news.fixes} label={false} />
@@ -119,7 +126,8 @@ export function WhatsNewSheet({ serverId, onClose }: { serverId: string; onClose
     <View style={styles.actions}>
       <PrimaryButton label={m.sessao_fechar()} onPress={onClose} />
     </View>
-  </ScrollView>;
+  </ScrollView>
+  </ScrollWatch.Provider>;
 }
 
 export const styles = StyleSheet.create((theme) => ({

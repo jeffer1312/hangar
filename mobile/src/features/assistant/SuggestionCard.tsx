@@ -457,7 +457,7 @@ const styles = StyleSheet.create((theme) => ({
   rows: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], padding: theme.base.space[3] },
   field: { flexBasis: '46%', flexGrow: 1, minWidth: 0, gap: theme.base.space[1] },
   fieldWide: { flexBasis: '100%' },
-  fieldLabel: { paddingLeft: 2, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.muted },
+  fieldLabel: { paddingLeft: theme.base.space[0.5], fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.muted },
   token: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 38, borderWidth: 1,
     borderRadius: theme.base.radius.sm, paddingLeft: theme.base.space[2], paddingRight: theme.base.space[2] },
   tokenPlain: { backgroundColor: 'transparent', borderColor: 'transparent', paddingLeft: 0 },

@@ -74,6 +74,7 @@ mod presence;
 mod disk;
 mod player;
 mod machines;
+pub(crate) use machines::enter_to_focused;
 mod status;
 pub(crate) mod resource_catalog;
 mod orchestration;

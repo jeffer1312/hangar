@@ -81,6 +81,12 @@ vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null 
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
+// A prévia toca no expo-video, módulo nativo; aqui só importa onde ela aparece.
+vi.mock('./NewsVideo', () => ({
+  NewsVideo: ({ title }: { title: string }) => React.createElement('figure', { 'data-news-video': title }),
+  ScrollWatch: React.createContext(null),
+  useScrollWatch: () => ({ value: null, onScroll: () => {} }),
+}));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { createMachineChecks, type ConfirmRequest } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -157,6 +163,14 @@ describe('folha "Atualizar?"', () => {
     await act(async () => update.click());
     expect(request.resolve).toHaveBeenCalledWith(true, { srv: { ids: ['w1'] } });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('cartão com vídeo mostra a prévia no lugar da animação e, sem "Experimente", diz onde tocar', async () => {
+    const video = { url: 'https://hangar.dev.br/v.mp4', preview: 'https://hangar.dev.br/p.mp4', poster: 'https://hangar.dev.br/c.jpg', duration: '1:23' };
+    await open(() => json({ ...notes, warnings: [], news: [{ ...notes.news[0], try_it: null, animation: 'memory-team', video }] }));
+    expect(el.querySelector('[data-news-video]')?.getAttribute('data-news-video')).toBe('fixture-card');
+    expect(el.textContent).not.toContain(m.memory_team_review());
+    expect(el.textContent).toContain(m.update_notes_try_it({ text: m.update_news_video_try_tap() }));
   });
 
   it('falha ao ler os avisos mostra uma linha e deixa atualizar', async () => {

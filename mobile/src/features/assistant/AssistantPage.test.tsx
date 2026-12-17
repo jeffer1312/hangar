@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({ push: vi.fn(), navigate: vi.fn(), ok: vi.fn(), err
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, navigate: h.navigate, back: vi.fn(), canGoBack: () => true }), useIsFocused: () => true }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+// O player do vídeo puxa módulos nativos do Expo; o cartão dele não é o que esta página testa.
+vi.mock('./AssistantVideo', () => ({ AssistantVideo: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: h.ok, erro: h.erro } }));
 // O menu nativo vira os filhos e um botão por ação (o "Avisar depois de" escolhe por ele).
 vi.mock('@react-native-menu/menu', () => ({

@@ -13,6 +13,7 @@ import { canShareFile, isAbort, saveImage, shareFile, type DownloadOptions } fro
 import { DownloadRing } from './DownloadRing';
 import { percentOf, useDownload } from './useDownload';
 import { toast } from '../../ui/Toast';
+import { openTextLink } from '../../chat/openTextLink';
 import { haptic } from '../../ui/haptics';
 import { SPACE } from '../../theme/scale';
 import { useVoiceAudioState } from '../voice/audioSession';
@@ -45,6 +46,10 @@ export interface LightboxProps {
   onShowInChat?: () => void;
   /** Faixa de miniaturas embaixo; o toque troca de mídia. */
   strip?: { items: LightboxStripItem[]; index: number; onSelect: (i: number) => void };
+  /** Sem Salvar nem Compartilhar: o vídeo do próprio Hangar só toca. */
+  hideActions?: boolean;
+  /** Um endereço fora do app junto das ações, como "Abrir no YouTube". */
+  link?: { label: string; url: string };
 }
 
 const ARRASTO_PASSA = 60;
@@ -74,7 +79,7 @@ export function clampPan(v: number, limit: number): number {
 }
 
 export function Lightbox({
-  visible, uri, headers, filename, onClose, kind = 'image', counter, onStep, imageBackground, details, onShowInChat, strip,
+  visible, uri, headers, filename, onClose, kind = 'image', counter, onStep, imageBackground, details, onShowInChat, strip, hideActions, link,
 }: LightboxProps) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
@@ -283,6 +288,8 @@ export function Lightbox({
     ...(canShareFile ? [{ icon: 'Share' as IconName, label: m.gallery_share(), a11y: m.gallery_share_named({ nome: filename }), onPress: share, slot: pending === 'share' ? ring : null }] : []),
     ...(onShowInChat ? [{ icon: 'MessageSquare' as IconName, label: m.gallery_in_chat(), a11y: m.gallery_in_chat(), onPress: onShowInChat }] : []),
   ];
+  const linked: LightboxAction[] = link ? [{ icon: 'ExternalLink', label: link.label, a11y: link.label, onPress: () => openTextLink(link.url) }] : [];
+  const shown = hideActions ? linked : [...actions, ...linked];
   // Arrastar não existe para quem usa o VoiceOver: deslizar para cima/baixo passa de mídia.
   const stepA11y = onStep ? {
     accessibilityRole: 'adjustable' as const,
@@ -302,7 +309,7 @@ export function Lightbox({
           <Icon name="X" size={20} color={theme.ink.onAccent} />
         </Pressable>
         <Text style={styles.counter} numberOfLines={1} accessibilityLiveRegion="polite">{counter ?? ''}</Text>
-        {canShareFile ? (
+        {canShareFile && !hideActions ? (
           <Pressable onPress={share} disabled={dl.busy} style={styles.roundBtn} hitSlop={2}
             accessibilityLabel={m.gallery_share_named({ nome: filename })} accessibilityRole="button" accessibilityState={{ busy: pending === 'share' }}>
             {pending === 'share' ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Icon name="Share" size={20} color={theme.ink.onAccent} />}
@@ -369,7 +376,7 @@ export function Lightbox({
       </View>
       <Animated.View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, theme.base.space[4]) }, bottomStyle]}>
         <LightboxCaption filename={filename} details={details} />
-        <LightboxActions actions={actions} />
+        {shown.length ? <LightboxActions actions={shown} /> : null}
         {strip && strip.items.length > 1 ? <Strip items={strip.items} index={strip.index} onSelect={strip.onSelect} /> : null}
       </Animated.View>
     </View>

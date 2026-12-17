@@ -78,6 +78,7 @@ vi.mock('expo-video', async () => {
 });
 
 import { clampPan, Lightbox, panLimits, type LightboxProps } from './Lightbox';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ImageThumb } from '../../chat/ImageThumb';
 import { useVoiceAudioState } from '../voice/audioSession';
 
@@ -419,4 +420,13 @@ it('an image that does not load says so and retries; another image starts clean'
 it('without "in chat" the action is not offered', async () => {
   const { container } = await render();
   expect(container.querySelector('[aria-label="in_chat"]')).toBeNull();
+});
+
+it('o vídeo do próprio Hangar só toca: sem Salvar nem Compartilhar, com o fechar e o nome', async () => {
+  const { container } = await render({ kind: 'video', uri: 'https://hangar.dev.br/v.mp4', filename: 'fixture-video', hideActions: true,
+    details: 'fixture-details', onStep: undefined });
+  expect(container.querySelector(`[aria-label="${m.anexos_baixar({ nome: 'fixture-video' })}"]`)).toBeNull();
+  expect(container.querySelector(`[aria-label="${m.gallery_share_named({ nome: 'fixture-video' })}"]`)).toBeNull();
+  expect(container.querySelector(`[aria-label="${m.anexos_fechar_imagem()}"]`)).not.toBeNull();
+  expect(container.textContent).toContain('fixture-details');
 });

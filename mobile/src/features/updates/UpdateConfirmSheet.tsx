@@ -10,6 +10,7 @@ import { haptic } from '../../ui/haptics';
 import { Notice } from '../machines/parts';
 import { UpdateRow, UpdateSummary, checkText, checkTone } from '../machines/UpdateAllRows';
 import { NewsSections, PrimaryButton, SheetHeader, styles, useNewsTones, useSmallMarkdown } from './WhatsNewSheet';
+import { ScrollWatch, useScrollWatch } from './NewsVideo';
 import { type ConfirmRequest, type MachineChecks, type UpdateAcceptances } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -65,6 +66,7 @@ export function UpdateConfirmSheet({ request, onClose }: { request: ConfirmReque
   const [understood, setUnderstood] = useState(false);
   const [modes, setModes] = useState<Record<string, UpdateMode>>({});
   const answered = useRef(false);
+  const watch = useScrollWatch();
 
   useEffect(() => {
     if (!request) return;
@@ -96,7 +98,8 @@ export function UpdateConfirmSheet({ request, onClose }: { request: ConfirmReque
   };
   const all = request.count !== undefined;
 
-  return <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
+  return <ScrollWatch.Provider value={watch.value}>
+  <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} onScroll={watch.onScroll} scrollEventThrottle={100}>
     <SheetHeader onClose={close} subtitle={loaded?.version || undefined} title={all
       ? m.update_confirm_all_title({ n: String(request.count) })
       : m.mobile_machines_confirm_operation({ action: m.mobile_machines_update(), name: request.server.label })} />
@@ -120,7 +123,8 @@ export function UpdateConfirmSheet({ request, onClose }: { request: ConfirmReque
       </Pressable>
       <PrimaryButton label={m.update_confirm_action()} disabled={blocked} onPress={confirm} />
     </View>
-  </ScrollView>;
+  </ScrollView>
+  </ScrollWatch.Provider>;
 }
 
 /** Uma linha por máquina, preenchida enquanto cada uma responde; a fora do ar já aparece de fora. */
