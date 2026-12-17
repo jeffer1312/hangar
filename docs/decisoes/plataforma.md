@@ -994,14 +994,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ou dispositivo prenderia a thread). A falha da transcrição (a do provedor, ou texto vazio como
   `assistant_media_empty_transcript`) entra no fim da rodada como leitura do `whatsapp` que não deu ("Não consegui ler
   …" no lugar do "Nada novo."), e um áudio ouvido depois na mesma rodada a apaga; a recusa (caminho, tipo, tamanho) é
-  pedido errado do modelo, que a resposta já corrige, e não entra. A chamada marca leitura de terceiros antes de abrir, como
+  pedido errado do modelo, que a resposta já corrige, e não entra; vale o tipo do arquivo que abriu, não a extensão
+  pedida. Sem o pacote WhatsApp instalado (`mcp::whatsapp_enabled`), nada abre (`assistant_media_not_installed`):
+  desinstalar revoga a leitura sem apagar a mídia. A chamada marca leitura de terceiros antes de abrir, como
   as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
   detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
   dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
-  a chamada cujo resultado voltou com erro (`RoundCall::failed`) não conta como feita, mas a leitura que falhou
-  (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`, `fleet_search`) vira a linha do mesmo app
-  com o detalhe "não conseguiu ler", depois das outras: uma linha por
+  a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
+  feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
+  `fleet_search`, e o áudio que a transcrição não ouviu, `RoundCall::unread`, pelo código do erro; a recusa do caminho
+  não) vira a linha do mesmo app com o detalhe "não conseguiu ler", depois das outras: uma linha por
   coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
   ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
   texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
@@ -1009,8 +1012,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
   e o app da integração, do logo do preset dela (`brand_for`, o mesmo da tela do Assistente) ou, sem integração
   configurada com aquele id, do próprio id (`IntegrationLogo::from_integration_id`). As datas da Agenda caem no dia do
-  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; ação direta repetida é
-  contada ("Agendou 2 tarefas"), não some.
+  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; o `-from:` do Gmail é
+  "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
+  contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
+  agenda não vira "Propôs".
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
