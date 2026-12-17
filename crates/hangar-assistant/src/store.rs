@@ -347,11 +347,8 @@ impl Store {
 
     /// O descarte do dono: o cartão aberto some (`hidden`) com o motivo. `Done` resolve a pendência ligada ainda aberta;
     /// `Never` põe o título entre os que a rodada não sugere de novo (`never_suggest_titles`); `Later`, entre os que ela
-    /// só sugere de novo com novidade (`later_suggest_titles`).
-    ///
-    /// # Errors
-    ///
-    /// `dismissal` é o id deste descarte que o cliente guarda para o Desfazer; sem ele, o servidor sorteia um.
+    /// só sugere de novo com novidade (`later_suggest_titles`). `dismissal` é o id deste descarte que o cliente guarda para o
+    /// Desfazer; sem ele, o servidor sorteia um.
     ///
     /// # Errors
     ///
