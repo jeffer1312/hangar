@@ -187,11 +187,17 @@ fn the_isolated_bench_session_gets_an_envelope_per_harness() {
         assert!(claude.hide_history.contains(&hidden), "{hidden:?}: {:?}", claude.hide_history);
     }
 
-    let codex = envelope("codex", &codex_env);
-    let own = home.join("b/harness/codex-home");
-    assert_eq!(codex.env, [("CODEX_HOME".to_owned(), own.to_string_lossy().into_owned())]);
-    assert_eq!(std::fs::read_link(own.join("auth.json")).unwrap(), home.join(".codex/auth.json"));
-    assert!(codex.hide_history.contains(&home.join(".codex/sessions")) && codex.keep.is_empty());
+    #[cfg(unix)]
+    {
+        let codex = envelope("codex", &codex_env);
+        let own = home.join("b/harness/codex-home");
+        assert_eq!(codex.env, [("CODEX_HOME".to_owned(), own.to_string_lossy().into_owned())]);
+        assert_eq!(std::fs::read_link(own.join("auth.json")).unwrap(), home.join(".codex/auth.json"));
+        assert!(codex.hide_history.contains(&home.join(".codex/sessions")) && codex.keep.is_empty());
+    }
+    // Sem atalho de arquivo, o `CODEX_HOME` próprio não monta e o Codex isolado não sobe.
+    #[cfg(not(unix))]
+    assert_eq!(bench_isolation::envelope("codex", &meta, &home, &projects, &codex_env).unwrap_err().code, "bench_isolation_io");
 
     let agy = envelope("antigravity", &BTreeMap::new());
     assert!(!agy.hide_history.iter().any(|path| path.starts_with(home.join(".gemini"))), "o Antigravity grava a conversa ali");
