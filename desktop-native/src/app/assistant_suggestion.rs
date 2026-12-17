@@ -1346,6 +1346,21 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O Iniciar pelo diálogo terminou: marca o cartão como o Iniciar direto, com o que abriu e, nascida noutra máquina
+    /// (`born`, a chave do app), com `máquina::nome`. Sem o id dela, o nome sozinho apontaria para a dona: o cartão fica
+    /// sem a sessão.
+    pub(in crate::app) fn assistant_dialog_started(&mut self, task: create::AssistantTask, born: &str, session: &SessionInfo, cx: &mut Context<Self>) {
+        let here = super::super::servers::norm(born) == super::super::servers::norm(&task.server);
+        let machines = self.suggestion_machines();
+        let machine = if here { None } else { identity_of(born, &machines.ids).map(str::to_owned) };
+        if !here && machine.is_none() { return self.assistant_task_started(&task.server, task.card, None, cx); }
+        let launch = self.assistant_card(&task.card).map(|card| self.suggestion_launch(card, &machines)).unwrap_or_default();
+        let launch = Launch { machine: machine.clone(), ..launch };
+        let created = Created { opened: opened_of(&launch, Some(session)),
+            session: started_session(machine.as_deref(), machines.own_id.as_deref(), &session.name) };
+        self.mark_suggestion_started(&task.card, created, cx);
+    }
+
     /// O servidor dono aceita `opened` no `start`; sem a versão lida, só a sessão: o anterior recusaria o corpo.
     fn suggestion_sends_opened(&self) -> bool { sends_opened(self.assistant_owner().and_then(|m| m.api_level)) }
 
