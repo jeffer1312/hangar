@@ -575,16 +575,25 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       const found = answered ? undefined : await getAssistantMessages(server, { limit: PAGE })
         .then((page) => page.messages.map((x) => x.card).filter((c): c is AssistantCard => c?.id === card.id).at(-1) ?? null, () => undefined);
       const seen = dismissalReread(found, dismissal);
-      if (found) applyCard(found);
-      // Recusa clara: nada mudou no servidor. O cartão que já não está aberto, ou que a releitura não achou, vem da conversa.
-      else if (answered && errorCode(e) !== 'assistant_card_not_open') applyCard(card);
-      else void load();
-      if (seen === 'mine' && found?.dismissal === dismissal) return true;
-      setUndo((u) => {
+      const dropUndo = () => setUndo((u) => {
         const items = u?.items.filter((x) => x.card.id !== card.id) ?? [];
         return u && items.length ? { ...u, items } : null;
       });
-      if (seen === 'mine' || seen === 'other') return false;
+      // O descarte gravou: o cartão segue escondido. Sem `dismissal` (servidor antigo) a volta não se confere, e o Desfazer sai.
+      if (found && seen === 'mine') {
+        applyCard(found);
+        if (found.dismissal === dismissal) return true;
+        dropUndo();
+        setNotice(m.assistant_suggest_undo_unavailable());
+        return false;
+      }
+      if (found) applyCard(found);
+      // Recusa clara: nada mudou no servidor. O cartão que já não está aberto, ou que a releitura não achou, vem da conversa.
+      else if (answered && errorCode(e) !== 'assistant_card_not_open') applyCard(card);
+      // O item fica no Desfazer até a conversa relida chegar: antes disso o cartão sumiria sem volta nem aviso.
+      else await load();
+      dropUndo();
+      if (seen === 'other') return false;
       haptic.error();
       setNotice(!answered && seen === 'unknown' ? m.assistant_send_uncertain() : errorText(e));
       return false;

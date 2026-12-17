@@ -313,6 +313,23 @@ it('descarte sem resposta que gravou continua escondido e com o Desfazer', async
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
+it('descarte sem resposta num servidor sem dismissal continua escondido, sem Desfazer e com aviso', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason } = JSON.parse(String(init?.body));
+    messages = [{ ...base[3], card: { ...task, state: 'hidden', dismissed: reason } }];
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_undo_unavailable()));
+  expect(button(m.assistant_start())).toBeUndefined();
+  expect(button(m.assistant_suggest_undo())).toBeUndefined();
+  expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(0);
+});
+
 it('descarte sem resposta que não gravou devolve o cartão relido', async () => {
   definirSemPrazo(() => true);
   routes['POST /api/assistant/cards/k1/dismiss'] = () => { throw new TypeError('Network request failed'); };

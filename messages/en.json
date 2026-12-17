@@ -15830,6 +15830,7 @@
   "assistant_suggest_toast_later": "Suggestion saved for later",
   "assistant_suggest_toast_never": "I won't suggest this again",
   "assistant_suggest_undo": "Undo",
+  "assistant_suggest_undo_unavailable": "Dismissed. This server can't undo it.",
   "assistant_suggest_count_none": "no open suggestions",
   "assistant_suggest_count_one": "1 open suggestion",
   "assistant_suggest_count_many": "{n} open suggestions",

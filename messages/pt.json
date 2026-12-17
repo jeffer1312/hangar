@@ -15830,6 +15830,7 @@
   "assistant_suggest_toast_later": "Sugestão guardada para depois",
   "assistant_suggest_toast_never": "Não vou sugerir isso de novo",
   "assistant_suggest_undo": "Desfazer",
+  "assistant_suggest_undo_unavailable": "Descartada. Este servidor não permite desfazer.",
   "assistant_suggest_count_none": "nenhuma sugestão aberta",
   "assistant_suggest_count_one": "1 sugestão aberta",
   "assistant_suggest_count_many": "{n} sugestões abertas",
