@@ -420,8 +420,9 @@ const styles = StyleSheet.create((theme) => ({
   tokenText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
   tokenSub: { color: theme.tokens.text.secondary },
   edited: { position: 'absolute', top: -3, right: -3, width: 9, height: 9, borderRadius: theme.base.radius.full, borderWidth: 2 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  reset: { minHeight: 32, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
+  // Linha própria: dividindo a linha com o link, o botão encolhia em vez de ocupar a largura toda.
+  reset: { width: '100%', minHeight: 32, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   resetText: { fontSize: theme.base.text.xs },
   primary: { flexGrow: 1, minHeight: 40, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
   primaryRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
