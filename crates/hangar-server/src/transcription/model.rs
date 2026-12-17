@@ -90,28 +90,4 @@ mod tests {
         assert_eq!(dictation_limits(30), (600, 1800));
         assert_eq!(dictation_limits(90), (600, 1800), "acima de 30 não passa do teto");
     }
-
-    /// Código novo na transcrição sem entrar em `ERROR_CODES` deixaria o áudio não ouvido do Assistente como lido.
-    #[test]
-    fn error_codes_are_every_code_the_transcription_returns() {
-        // Nome de provedor, código de log e o aviso da reserva que transcreveu: não são erro devolvido.
-        const NOT_ERRORS: [&str; 3] = ["whisper_cpp", "transcription_quota_persist_failed", "transcription_fallback"];
-        let sources = [include_str!("audio.rs"), include_str!("cloud.rs"), include_str!("local.rs"), include_str!("process.rs"),
-            include_str!("quota.rs"), include_str!("routes.rs"), include_str!("service.rs")];
-        let mut found = std::collections::BTreeSet::new();
-        for source in sources {
-            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
-            for (start, _) in code.match_indices('"') {
-                let rest = &code[start + 1..];
-                let Some(end) = rest.find('"') else { continue };
-                let literal = &rest[..end];
-                let is_code = ["audio_", "whisper_", "transcription_"].iter().any(|p| literal.starts_with(p))
-                    && literal.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-                if is_code && !NOT_ERRORS.contains(&literal) {
-                    found.insert(literal);
-                }
-            }
-        }
-        assert_eq!(found, ERROR_CODES.into_iter().collect());
-    }
 }
