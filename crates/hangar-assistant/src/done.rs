@@ -104,8 +104,8 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
 /// (`done_text`), em vez dos argumentos crus. A frase é a primeira linha; depois de uma linha em branco vem TUDO o que ela
 /// não diz (`chave: valor`, um por linha) e, por último, o texto longo inteiro (recado, pedido inicial, pedido da
 /// tarefa): o dono aprova o que vê, e um argumento que a frase não cobre nunca some. `None` para o que não é ação do
-/// Hangar (a integração segue com a prévia dela). `current_task` é o nome que a tarefa existente tem hoje, quando o
-/// servidor o acha pelo `id`.
+/// Hangar (a integração segue com a prévia dela). `current_task` é o nome que a tarefa existente tem hoje, pelo `id`;
+/// `None` com `id` diz que ela não foi encontrada.
 #[must_use]
 pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) -> Option<String> {
     let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
@@ -114,7 +114,7 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
     // A tarefa existente é a do `id`, que é o que o executor usa: o nome novo em `task.name` não diz qual muda.
     let existing = match (current_task, text(args, "id")) {
         (Some(name), Some(id)) => format!("{name} ({id})"),
-        (_, Some(id)) => id,
+        (None, Some(id)) => format!("{id} (tarefa não encontrada)"),
         (_, None) => target.clone(),
     };
     let task = |verb: &str| format!("{verb} a tarefa agendada {existing}");
@@ -398,12 +398,12 @@ mod tests {
         }
         assert!(!change.contains("revision: 1"), "a revisão de dentro da tarefa não vale: {change}");
         let unknown = proposal_preview("scheduled_tasks", &json!({"action": "update", "id": "t1", "revision": 3, "task": {"name": "Novo"}}), None).unwrap();
-        assert!(unknown.starts_with("Alterar a tarefa agendada t1:"), "{unknown}");
+        assert!(unknown.starts_with("Alterar a tarefa agendada t1 (tarefa não encontrada):"), "{unknown}");
         // Executar e apagar ignoram a tarefa; executar ignora também a revisão.
         let run = json!({"action": "run", "id": "t1", "revision": 3, "task": {"name": "Outra", "prompt": "x"}});
         assert_eq!(proposal_preview("scheduled_tasks", &run, Some("Resumo")).as_deref(), Some("Executar agora a tarefa agendada Resumo (t1)"));
         let delete = json!({"action": "delete", "id": "t1", "revision": 3, "task": {"name": "Outra"}});
-        assert_eq!(proposal_preview("scheduled_tasks", &delete, None).as_deref(), Some("Apagar a tarefa agendada t1:\n\nrevision: 3"));
+        assert_eq!(proposal_preview("scheduled_tasks", &delete, None).as_deref(), Some("Apagar a tarefa agendada t1 (tarefa não encontrada):\n\nrevision: 3"));
     }
 
     #[test]

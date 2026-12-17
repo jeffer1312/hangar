@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { configureApi, type Server } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
+import { _limparEsfriamentoParaTestes } from '../../../../packages/core/src/esfriamento';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { checkTypedFolder, loadAccounts, loadModels, loadProjects, modelsKey, typedFolder } from './suggestionData';
 
 const server: Server = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -57,6 +59,30 @@ it('o caminho digitado vai à raiz que o contém; só o 404 é "não existe", e 
   expect((await checkTypedFolder(server, '/srv/trancada', ['/srv'])).state).toBe('failed');
   expect(await checkTypedFolder(server, '/etc', ['/srv'])).toEqual({ state: 'outside' });
   expect(await checkTypedFolder(server, '~/estudos', ['/home/j/sistemas', '/home/j'])).toEqual({ state: 'use', path: '/home/j/estudos' });
+});
+
+it('o prazo estourado diz que a máquina não respondeu; o cancelamento de quem chama sobe; o ~ sem a pasta aberta é servidor antigo', async () => {
+  // O prazo é o AbortSignal.timeout trocado por um sinal que o teste dispara: sem esperar o relógio.
+  const teto = new AbortController();
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(teto.signal);
+  fetchMock.mockImplementation((url, init) => {
+    // Como o fetch real: sinal já disparado não chega a pedir.
+    if (init?.signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
+    if (new URL(String(url)).searchParams.get('path') !== '/srv/lenta') return Promise.resolve(new Response(JSON.stringify({ entries: [], error: null }), { status: 200 }));
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('signal timed out', 'TimeoutError'))));
+  });
+  expect(await checkTypedFolder(server, '~/x', ['/home/j'])).toEqual({ state: 'failed', error: m.assistant_suggest_path_server_old() });
+  const gone = new AbortController();
+  gone.abort();
+  await expect(checkTypedFolder(server, '/srv/x', ['/srv'], gone.signal)).rejects.toBeDefined();
+  const slow = checkTypedFolder(server, '/srv/lenta', ['/srv']);
+  teto.abort(new DOMException('signal timed out', 'TimeoutError'));
+  try {
+    expect(await slow).toEqual({ state: 'failed', error: m.assistant_suggest_path_timeout() });
+  } finally {
+    // O prazo estourado esfria a máquina, como no uso real: o teste seguinte começa com ela de volta.
+    _limparEsfriamentoParaTestes();
+  }
 });
 
 it('raiz que não lê aparece no erro dos projetos, e a leitura das raízes que falha não vira lista vazia', async () => {

@@ -16017,6 +16017,8 @@
   "assistant_suggest_projects_on": "Projects on {machine}",
   "assistant_suggest_checking_path": "Checking {path}…",
   "assistant_suggest_path_missing": "{path} does not exist on this machine",
+  "assistant_suggest_path_timeout": "the machine did not respond",
+  "assistant_suggest_path_server_old": "the machine's server is out of date and can't open ~; type the full path",
   "assistant_suggest_path_outside": "{path} is outside the folders Hangar allows on this machine",
   "assistant_suggest_model": "Model",
   "assistant_suggest_effort": "Effort",

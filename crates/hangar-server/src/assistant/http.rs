@@ -487,8 +487,9 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
     };
-    // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura.
-    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()) {
+    // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura. Só o
+    // aberto: o já resolvido guarda a prévia que o dono viu, e a tarefa dele pode nem existir mais.
+    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()).filter(|card| card.state == CardState::Open) {
         if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
             && integration == super::mcp::HANGAR {
             let current = super::mcp::current_task_name(tasks, tool, arguments);

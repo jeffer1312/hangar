@@ -258,8 +258,9 @@ fn typed_reply(result: Result<Value, Failure>, typed: &str) -> Result<Typed, (Op
         Ok(value) => match value.get("error").and_then(Value::as_str) {
             Some(code) => Ok(Typed::Failed(super::super::folder_picker::scan_of(Ok(json!({ "entries": [], "error": code }))).ok()
                 .and_then(|s| s.error).unwrap_or_else(|| code.to_owned()))),
-            // Só o `~` precisa da pasta que o servidor resolveu (e o antigo não a diz); o resto vale como foi digitado.
-            None => Ok(Typed::Use(value.get("path").and_then(Value::as_str).filter(|_| typed.starts_with('~')).unwrap_or(typed).to_owned())),
+            None if !typed.starts_with('~') => Ok(Typed::Use(typed.to_owned())),
+            // Só o `~` precisa da pasta que o servidor abriu; o antigo não a diz, e "~/x" literal criaria a sessão no lugar errado.
+            None => Ok(value.get("path").and_then(Value::as_str).map_or_else(|| Typed::Failed(tr_shared("assistant_suggest_path_server_old", &[])), |path| Typed::Use(path.to_owned()))),
         },
         Err(error) if error.status == Some(404) => Ok(Typed::Missing),
         Err(error) => Err((error.status, Hangar::fetch_failure(&error))),
@@ -2479,5 +2480,7 @@ mod tests {
         let found = |path: &str, typed: &str| typed_reply(Ok(json!({ "entries": [], "error": null, "path": path })), typed);
         assert_eq!(found("/home/j/x", "~/x"), Ok(Typed::Use("/home/j/x".into())), "o ~ aberto pelo servidor");
         assert_eq!(found("/home/j/x", "/home/j/x/"), Ok(Typed::Use("/home/j/x/".into())), "o resto como foi digitado");
+        let old = typed_reply(Ok(json!({ "entries": [], "error": null })), "~/x");
+        assert!(matches!(old, Ok(Typed::Failed(_))), "servidor antigo não abre o ~: {old:?}");
     }
 }

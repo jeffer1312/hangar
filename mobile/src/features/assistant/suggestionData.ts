@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   accountUsedPct, errorText, getCodexAccountsForServer, getProvidersForServer, getRootsForServer, listClaudeConfigsForServer, modelOptionsForServer, probeServerResponse,
-  apiFetchForServer, comTeto, cotaDaConta, folderPathKey, pickFolderRoot, scanDirForServer,
+  apiFetchForServer, comTeto, cotaDaConta, folderPathKey, isTimeoutError, pickFolderRoot, scanDirForServer,
   type CotaContaResumo, type ModelOption, type Server,
 } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O que os menus da frase leem de cada máquina, guardado um minuto: abrir de novo o mesmo menu não espera a rede. Uma entrada
 // por chave, trocada na releitura, que leva junto o último valor bom.
@@ -112,11 +113,17 @@ export async function checkTypedFolder(server: Server, typed: string, roots: str
   const candidates = home ? roots : root ? [root] : [];
   for (const candidate of candidates) {
     const qs = new URLSearchParams(folderPathKey(typed) === folderPathKey(candidate) ? { root: candidate } : { root: candidate, path: typed });
+    const each = comTeto(signal, 8000);
     try {
-      const scan = await apiFetchForServer<{ error?: string | null; path?: string }>(server, `/api/fs/scan?${qs}`, { signal: comTeto(signal, 8000) });
+      const scan = await apiFetchForServer<{ error?: string | null; path?: string }>(server, `/api/fs/scan?${qs}`, { signal: each });
       if (scan.error) return { state: 'failed', error: scan.error };
-      return { state: 'use', path: home ? scan.path ?? typed : typed };
+      if (!home) return { state: 'use', path: typed };
+      // O servidor antigo não diz a pasta em que abriu o ~: gravar "~/x" literal criaria a sessão no lugar errado.
+      return scan.path ? { state: 'use', path: scan.path } : { state: 'failed', error: m.assistant_suggest_path_server_old() };
     } catch (e) {
+      // O cancelamento de quem chamou (a busca mudou) não é falha da pasta: sobe para ele descartar.
+      if (signal?.aborted) throw e;
+      if (isTimeoutError(e) || each.aborted) return { state: 'failed', error: m.assistant_suggest_path_timeout() };
       const status = (e as { status?: number } | null)?.status;
       if (status === 404) return { state: 'missing' };
       // O `~` fora desta raiz (400 escapa, 403 não liberada): a próxima pode tê-lo.

@@ -820,7 +820,11 @@ fn action_card(integration: String, tool: String, config_fingerprint: String, ar
 /// O nome de hoje da tarefa agendada que a ação muda, achado pelo `id` que o executor usa.
 pub(crate) fn current_task_name(tasks: Option<&[hangar_scheduled_tasks::Task]>, tool: &str, arguments: &Value) -> Option<String> {
     let id = arguments.get("id").and_then(Value::as_str).filter(|_| tool == "scheduled_tasks")?;
-    tasks?.iter().find(|task| task.id == id).map(|task| task.input.name.clone())
+    let name = tasks.and_then(|tasks| tasks.iter().find(|task| task.id == id)).map(|task| task.input.name.clone());
+    if name.is_none() {
+        tracing::info!(code = "assistant_task_name_unresolved", id, published = tasks.is_some(), "a prévia não achou a tarefa agendada pelo id");
+    }
+    name
 }
 
 /// A prévia do cartão de ação, também a do rascunho editado pelo dono. `Err` = os argumentos não cabem inteiros nela.
