@@ -9,6 +9,8 @@ use super::costs::page_frame;
 mod done;
 #[path = "assistant_feed.rs"]
 mod feed;
+#[path = "assistant_help.rs"]
+mod help;
 #[path = "assistant_mark.rs"]
 mod mark;
 #[path = "assistant_onboarding.rs"]
@@ -129,6 +131,8 @@ pub(super) struct Assistant {
     pending_menu: Option<String>,
     /// O rascunho de resposta em edição: o cartão e o campo.
     reply_edit: Option<(String, Entity<TextareaState>)>,
+    /// O título em edição junto do rascunho, no cartão que tem um (a PM do Help).
+    reply_title: Option<Entity<gpui_kit::component::input::InputState>>,
     /// Mensagens com a lista do "Deixei de fora" aberta.
     filtered_open: HashSet<String>,
     /// Os cartões de sugestão: a frase trocada, o menu aberto, as listas por máquina e o descarte com Desfazer.
@@ -1232,6 +1236,7 @@ impl Hangar {
     /// O cartão da conversa: a tarefa vira o cartão de sugestão; a ação, o cartão de pedido com Ocultar e Aprovar ligados.
     fn render_assistant_card(&self, card: &Card, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, window, cx); }
+        if help::is_help_create(card) { return self.render_help_card(card, cx); }
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
@@ -1458,6 +1463,16 @@ impl Hangar {
             done("d10", serde_json::json!({ "kind": "new_session", "target": "deploy-prod", "failed": "a máquina Notebook não respondeu" })),
             done("d11", serde_json::json!({ "kind": "message", "app": "Slack", "integration": "slack", "logo": "slack", "target": "#geral",
                 "failed": "o Slack recusou: not_in_channel" })),
+            done("d12", serde_json::json!({ "kind": "help_create", "target": "ABC-123", "text": "Som de entrada no iOS",
+                "url": "https://help.example.com/pm/ABC-123" })),
+            done("d13", serde_json::json!({ "kind": "help_comment", "target": "ABC-120", "text": "Conferi no iOS 18: o som toca depois do primeiro toque na tela.",
+                "url": "https://help.example.com/pm/ABC-120" })),
+            { "id": "d14", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": { "id": "k14", "type": "action", "state": "open",
+                "integration": "Hangar", "tool": "help_create", "arguments": { "titulo": "Som de entrada não toca no app iOS",
+                    "body": "Na sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
+                    "tipo": "Bug", "responsavel": "triagem", "versoes": "2.4" },
+                "preview": "Criar PM no Help: Som de entrada não toca no app iOS:\n\ntipo: Bug\nresponsavel: triagem\n\nNa sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
+                "config_fingerprint": "Hangar" } },
         ] });
         self.take_message_pendings(Some(Ok(Vec::new())));
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
