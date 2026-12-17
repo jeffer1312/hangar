@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  dismissDreamSuggestion, dreamErrorText, dreamFactsText, dreamLastText, dreamRowState, intlLocale, memoryDayText, parseDreamCap, putDreamConfig,
+  dismissDreamSuggestion, intlLocale, memoryDayText, parseDreamCap, putDreamConfig,
   startDream, validDreamHour, type DreamConfigPatch, type DreamRunSummary,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,6 +13,7 @@ import { hhmm } from '../assistant/model';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { ProgressCard } from '../dream/ProgressCard';
 import type { useDream } from '../dream/useDream';
+import { DreamProjectsBlock, ExpandChevron } from './DreamProjectsBlock';
 import { ChoiceSheet, InputSheet, useSheet } from './MemorySheets';
 import { Foot, Group, Row, Section, StateRow, Switch, Value } from './pageParts';
 import { capFillPercent, usd } from './memoryPageModel';
@@ -92,23 +93,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         <Row title={m.dream_hour()} chevron disabled={busy} right={<Value text={config.hour} />} onPress={() => fieldSheet.show('hour')} />
         <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
           right={<Value text={config.machine ? d.labelOf(config.machine) : '—'} />} onPress={() => machineSheet.show(true)} />
-        {status.projects.length ? <Row title={m.mobile_memory_dream_projects()} chevron
-          right={<Value text={m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })} />}
-          onPress={() => setProjectsOpen((v) => !v)} /> : null}
       </Group>
-      {status.projects.length ? <Collapse open={projectsOpen}>
-        <Group style={styles.gap}>
-          {status.projects.map((x) => {
-            // Com a rodada no ar (ou recém-acabada), a linha diz o que o sonho está fazendo com o projeto.
-            const row = dreamRowState(d.progress ?? d.finished, x.id);
-            const error = row?.tone === 'error' ? row.text : !row && x.last_error ? dreamErrorText(x.last_error) : '';
-            return <Row key={x.id} title={x.name} chevron
-              description={error || [dreamFactsText(x.machines.map(d.labelOf).join(', '), x.new_sessions, x.id),
-                row?.text ?? dreamLastText(x.last_dream_at, x.last_cost_usd)].filter(Boolean).join('\n')}
-              onPress={() => router.push({ pathname: '/config/memoria-project', params: { id: x.id } } as never)} />;
-          })}
-        </Group>
-      </Collapse> : null}
       <Group style={styles.gap}>
         <Row icon="CircleDollarSign" accent title={m.mobile_memory_stat_month()}
           description={cap === null ? m.mobile_memory_dream_spent_no_cap({ spent: usd(spent, locale) })
@@ -128,6 +113,15 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
           onPress={() => fieldSheet.show('month_cap_usd')} />
       </Group>
       <Foot>{m.mobile_memory_dream_cap_foot()}</Foot>
+      {/* Depois do custo, como no mock: a dica de quem paga fala da chave "acima". */}
+      {status.projects.length ? <Group style={styles.gap}>
+        <Row title={m.mobile_memory_dream_projects()}
+          label={`${m.mobile_memory_dream_projects()}, ${m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })}`}
+          right={<><Value text={m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })} />
+            <ExpandChevron open={projectsOpen} /></>}
+          onPress={() => setProjectsOpen((v) => !v)} />
+      </Group> : null}
+      {status.projects.length ? <Collapse open={projectsOpen}><DreamProjectsBlock d={d} /></Collapse> : null}
       {d.progress || d.finished ? <View style={styles.gap}>
         <ProgressCard live={d.progress} finished={d.finished} busy={busy} onStop={d.stop} nextHour={config.enabled ? config.hour : null}
           onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run } } as never)}

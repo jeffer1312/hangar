@@ -73,14 +73,17 @@ export function Button({ label, onPress, kind = 'plain', disabled, busy, icon, h
  * O interruptor do mock: o polegar estica ao apertar e o trilho acende ligado. `large` é o 51×31 da página Memória,
  * com sombra no polegar e sem o brilho em volta.
  */
-export function Toggle({ value, onChange, label, disabled, large }: {
+export function Toggle({ value, onChange, label, disabled, large, mixed }: {
   value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; large?: boolean;
+  /** Parte ligada: o polegar fica no meio e o trilho meio aceso. */
+  mixed?: boolean;
 }) {
   const p = usePalette();
   const reduced = useReducedMotion();
-  const on = useSharedValue(value ? 1 : 0);
+  const target = mixed ? 0.5 : value ? 1 : 0;
+  const on = useSharedValue(target);
   const press = useSharedValue(0);
-  useEffect(() => { on.value = withTiming(value ? 1 : 0, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [value, reduced, on]);
+  useEffect(() => { on.value = withTiming(target, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [target, reduced, on]);
   const off = p.line2;
   const lit = p.acc;
   const { thumb: size, stretch, travel } = large ? TOGGLE_LARGE : TOGGLE;
@@ -88,7 +91,7 @@ export function Toggle({ value, onChange, label, disabled, large }: {
   const thumb = useAnimatedStyle(() => ({ width: size + stretch * press.value, transform: [{ translateX: on.value * (travel - stretch * press.value) }] }));
   const glow = useAnimatedStyle(() => ({ opacity: on.value }));
   return (
-    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled: !!disabled }} disabled={disabled}
+    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: mixed ? 'mixed' : value, disabled: !!disabled }} disabled={disabled}
       hitSlop={large ? 8 : 10} onPress={() => { haptic.selection(); onChange(!value); }}
       onPressIn={() => { if (!reduced) press.value = withTiming(1, { duration: 160, easing: EASE_OUT }); }}
       onPressOut={() => { press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT }); }}>
