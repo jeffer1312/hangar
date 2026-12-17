@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
-    CardBody, CardState, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings, WatchedChannel,
+    CardBody, CardState, DoneAction, DoneKind, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings, WatchedChannel,
 };
 use hangar_assistant::Store;
 
@@ -500,4 +500,16 @@ fn a_renamed_slack_channel_takes_the_new_name_only_for_its_slack() {
     let names: Vec<String> = store.settings().unwrap().watched_channels.into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["novo", "geral", "outro"], "o canal de outro Slack fica com o nome dele");
     assert!(!store.rename_watched_channels("slack", &std::collections::HashMap::new(), now).unwrap(), "sem nome novo, nada grava");
+}
+
+#[test]
+fn a_done_action_is_a_system_line_that_keeps_the_action() {
+    let (_dir, store) = open();
+    let now = at("2026-12-17T12:00:00Z");
+    let done = DoneAction { kind: DoneKind::Send, target: Some("revisar".into()), text: Some("Pode revisar?".into()), ..DoneAction::default() };
+    store.add_done(Some("r1"), done.clone(), now).unwrap();
+    let saved = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(saved.kind, MessageKind::System);
+    assert_eq!(saved.done, Some(done));
+    assert!(saved.text.starts_with("Recado enviado para revisar"), "o cliente antigo lê o texto: {}", saved.text);
 }

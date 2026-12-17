@@ -46,6 +46,7 @@ fn summary_at(at: &str) -> Message {
         pendings: Vec::new(),
         filtered: Vec::new(),
         open_pendings: None,
+        done: None,
     }
 }
 
