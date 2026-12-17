@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::mcp::tools::dict;
 use crate::runtime::local_policy::{IMAGE_CAP, ImageSkip, image_bytes, image_mime};
-use crate::transcription::model::{Transcription, TranscriptionError};
+use crate::transcription::model::{ERROR_CODES, Transcription, TranscriptionError};
 
 /// O áudio do WhatsApp passa folgado; mais que isso não é mensagem de voz.
 pub(crate) const MEDIA_MAX: u64 = 25 * 1024 * 1024;
@@ -152,11 +152,11 @@ const EMPTY_TRANSCRIPT: &str = "assistant_media_empty_transcript";
 /// O arquivo certo que não abriu: grande demais, ilegível ou sem o WhatsApp instalado.
 const UNREAD_REFUSALS: [&str; 3] = ["assistant_media_too_large", "assistant_media_unreadable", "assistant_media_not_installed"];
 
-/// O código do erro de `assistant_media` diz que a mídia ficou sem ler: a transcrição falhou ou o arquivo pedido não
-/// abriu (`UNREAD_REFUSALS`). A extensão fora da lista, o caminho fora da pasta, o argumento inválido e qualquer outra
-/// falha são pedido errado do modelo.
+/// O código do erro de `assistant_media` diz que a mídia ficou sem ler: a transcrição falhou (`ERROR_CODES`) ou o
+/// arquivo pedido não abriu (`UNREAD_REFUSALS`). A extensão fora da lista, o caminho fora da pasta, o argumento inválido
+/// e qualquer outra falha são pedido errado do modelo.
 pub(crate) fn unread(code: &str) -> bool {
-    code == EMPTY_TRANSCRIPT || code.starts_with("transcription_") || UNREAD_REFUSALS.contains(&code)
+    code == EMPTY_TRANSCRIPT || ERROR_CODES.contains(&code) || UNREAD_REFUSALS.contains(&code)
 }
 
 fn not_transcribed(code: String, detail: String) -> MediaError {
@@ -465,9 +465,21 @@ mod tests {
         for code in refusals.iter().map(String::as_str).chain(["assistant_media_outside", "assistant_invalid_arguments", "internal_error", "mcp_tool_failed", ""]) {
             assert!(!unread(code), "{code}");
         }
-        for code in ["transcription_not_configured", "transcription_provider_failed", EMPTY_TRANSCRIPT].into_iter().chain(UNREAD_REFUSALS) {
+        for code in [EMPTY_TRANSCRIPT].into_iter().chain(ERROR_CODES).chain(UNREAD_REFUSALS) {
             assert!(unread(code), "{code}");
         }
+        assert!(!unread("transcription_fallback"), "a reserva transcreveu");
+    }
+
+    #[test]
+    fn a_local_whisper_failure_leaves_the_audio_unread() {
+        let assistant = crate::assistant::Assistant::default();
+        assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
+        let missing = not_transcribed("whisper_executable_missing".into(), "sem o whisper-server".into());
+        assert_eq!(missing.code(), "whisper_executable_missing", "o modelo recebe o código da transcrição");
+        note_read(&assistant, "r", "/m/a.ogg", Err(&missing));
+        assert_eq!(assistant.writes("r").unwrap().read_failures,
+            [("whatsapp".to_owned(), "o áudio não foi transcrito (sem o whisper-server)".to_owned())]);
     }
 
     #[tokio::test]
