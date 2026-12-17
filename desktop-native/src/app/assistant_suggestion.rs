@@ -219,8 +219,14 @@ fn stack_undo(undo: Option<Undo>, owner: &str, dismissed: Dismissed, seq: u64) -
 /// O aviso depois de uma restauração de `card` que terminou: sai o erro dela, e o aviso que o mostrava passa ao de outra
 /// restauração que ainda falha, ou some. O aviso de outra origem fica.
 fn notice_after_restore(notice: Option<String>, errors: &mut HashMap<String, String>, card: &str) -> Option<String> {
+    forget_unshown_restore_errors(notice.as_deref(), errors);
     let Some(mine) = errors.remove(card) else { return notice };
     if notice.as_deref() == Some(mine.as_str()) { errors.values().next().cloned() } else { notice }
+}
+
+/// Os erros do Desfazer valem enquanto o aviso mostra um deles: o aviso zerado ou trocado por outro não os traz de volta.
+fn forget_unshown_restore_errors(notice: Option<&str>, errors: &mut HashMap<String, String>) {
+    if !notice.is_some_and(|notice| errors.values().any(|error| error == notice)) { errors.clear(); }
 }
 
 /// Tira do aviso o descarte que o servidor já desfez (ou que não é mais o atual); o aviso vazio sai.
@@ -1302,7 +1308,10 @@ impl Hangar {
             let session = match (create::opened(&api, created, &name, &cwd, None, !remote).await, key) {
                 (Ok(opened), _) => opened.session,
                 // Sem resposta e sem a sessão na releitura (ou sem releitura): pode ter nascido; o próximo Iniciar confere.
-                (Err(_), Some(key)) if unsure => return Ok(Begun::Unsure(Attempt { key, name, cwd })),
+                (Err(error), Some(key)) if unsure => {
+                    eprintln!("[assistente] criação da sessão {name} sem resposta clara: {error}");
+                    return Ok(Begun::Unsure(Attempt { key, name, cwd }));
+                }
                 (Err(error), _) => return Err(Failure::local(error)),
             };
             let created = Created { opened: opened_of(&launch, Some(&session)), session: started_session(launch.machine.as_deref(), own.as_deref(), &session.name) };
@@ -1596,6 +1605,7 @@ impl Hangar {
                     // O que falhou fica no aviso, com a janela reaberta para tentar de novo.
                     Err(error) => {
                         let text = Self::assistant_failure(&error);
+                        forget_unshown_restore_errors(this.assistant.notice.as_deref(), &mut this.assistant.suggest.restore_errors);
                         this.assistant.suggest.restore_errors.insert(card.to_owned(), text.clone());
                         this.assistant.notice = Some(text);
                         if let Some(undo) = this.assistant.suggest.undo.as_mut() {
@@ -1670,7 +1680,7 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
-        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, new_dismissal, notice_after_restore,
+        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         open_count_text, open_suggestions, opened_of, quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
         settle_start, stack_undo, start_body, started_session, suggested_folders};
     use std::collections::{HashMap, HashSet};
@@ -1932,6 +1942,12 @@ mod tests {
         assert_eq!(notice_after_restore(Some("caiu k2".into()), &mut errors, "k2"), None);
         let mut none = HashMap::new();
         assert_eq!(notice_after_restore(Some("outro".into()), &mut none, "k1").as_deref(), Some("outro"), "aviso de outra origem fica");
+        let mut closed = HashMap::from([("k1".to_owned(), "caiu k1".to_owned()), ("k2".to_owned(), "caiu k2".to_owned())]);
+        assert_eq!(notice_after_restore(None, &mut closed, "k1"), None, "o aviso fechado não volta");
+        assert!(closed.is_empty(), "{closed:?}");
+        let mut replaced = HashMap::from([("k1".to_owned(), "caiu k1".to_owned())]);
+        forget_unshown_restore_errors(Some("outro"), &mut replaced);
+        assert!(replaced.is_empty(), "o aviso trocado por outro leva o erro junto: {replaced:?}");
     }
 
     #[test]
