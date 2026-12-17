@@ -487,9 +487,12 @@ fn messages(store: &Store, query: &str) -> Result<Value, Error> {
     // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura.
     for card in messages.iter_mut().filter_map(|message| message.card.as_mut()) {
         if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
-            && integration == super::mcp::HANGAR
-            && let Some(text) = hangar_assistant::proposal_preview(tool, arguments) {
-            *preview = text;
+            && integration == super::mcp::HANGAR {
+            match hangar_assistant::proposal_preview(tool, arguments) {
+                Some(text) => *preview = text,
+                // Fica a prévia crua (os clientes a mostram como código); o registro diz qual ferramenta ficou sem frase.
+                None => tracing::info!(code = "assistant_hangar_preview_raw", tool = %tool, card = %card.id, "cartão do Hangar sem frase na prévia"),
+            }
         }
     }
     let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();

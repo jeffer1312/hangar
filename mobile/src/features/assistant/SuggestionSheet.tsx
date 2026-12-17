@@ -1,11 +1,11 @@
-import { useContext, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  folderLabel, launchEffortLevels, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason, type AssistantTaskSuggestion,
-  type Provider,
+  errorText, folderLabel, launchEffortLevels, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason,
+  type AssistantTaskSuggestion, type Provider, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -22,8 +22,8 @@ import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
 import { AssistantMark } from './AssistantMark';
 import { effortFor, folderChoices, machineChange, machineForServer } from './suggestion';
-import { accountsKey, checkTypedFolder, loadAccounts, loadModels, loadProjects, loadProviders, modelsKey, projectsKey, providersKey, typedFolderKey, useLoaded,
-  type Loaded } from './suggestionData';
+import { accountsKey, checkTypedFolder, loadAccounts, loadModels, loadProjects, loadProviders, modelsKey, projectsKey, providersKey, typedFolder, useLoaded,
+  type Loaded, type TypedFolder } from './suggestionData';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
 import {
   chooseNewSession, closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
@@ -190,6 +190,7 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
 
 function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
   const c = useSettingsColors();
+  const { theme } = useUnistyles();
   const choice = useChosen(card);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
@@ -201,18 +202,23 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   // As pastas de projeto da máquina, como na Nova sessão: o que não é sugerido nem recente. Sem busca, as primeiras.
   const projects = useLoaded(projectsKey(server), () => loadProjects(server!));
   const known = new Set([...suggested, ...others]);
-  const shownProjects = (projects.status === 'ok' ? projects.data : []).filter((p) => !known.has(p) && matches(q, p)).slice(0, q ? undefined : 30);
+  const shownProjects = (projects.status === 'ok' ? projects.data.folders : []).filter((p) => !known.has(p) && matches(q, p)).slice(0, q ? PROJECTS_SHOWN : 30);
   const row = (path: string) => matches(q, path) ? <Option key={path} label={folderLabel(path)} desc={path} selected={choice.cwd === path}
     icon={<Icon name="Folder" size={14} color={c.muted} />} onPress={() => choose(() => editLaunch(card, { cwd: path }))} /> : null;
-  // O caminho digitado vale como pasta: a sessão nasce nele, como na Nova sessão.
-  const typed = /^(~|\/|[A-Za-z]:[\\/])/.test(query.trim()) && ![...suggested, ...others, ...shownProjects].includes(query.trim()) ? query.trim() : null;
-  // O caminho digitado só vale quando a máquina o tem: a sessão nasce dentro de uma raiz liberada.
-  const found = useLoaded(typedFolderKey(server, typed), () => checkTypedFolder(server!, typed!));
+  const typedPath = typedFolder(query);
+  const typed = typedPath && ![...suggested, ...others, ...shownProjects].includes(typedPath) ? typedPath : null;
   const shownSuggested = suggested.filter((p) => matches(q, p));
   const shownRecent = others.filter((p) => matches(q, p));
+  // A leitura das raízes que falhou ou veio pela metade fica à vista, com o tentar de novo.
+  const projectsError = projects.status === 'error' ? projects.error : projects.status === 'ok' ? projects.data.error : null;
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_folder()} />
-    {typed ? <TypedFolderRow typed={typed} found={found} onPick={(path) => choose(() => editLaunch(card, { cwd: path }))} /> : null}
+    {typed ? <TypedFolderRow typed={typed} server={server} roots={projects.status === 'ok' ? projects.data.roots : projects.status === 'error' ? null : undefined}
+      onPick={(path) => choose(() => editLaunch(card, { cwd: path }))} /> : null}
+    {projectsError ? <View style={styles.state}>
+      <Text style={[styles.empty, { color: theme.tokens.status.error }]}>{m.assistant_suggest_load_failed({ error: projectsError })}</Text>
+      <Button label={m.assistant_retry()} onPress={projects.retry} />
+    </View> : null}
     {shownSuggested.length ? <><Section>{m.assistant_suggest_suggested()}</Section>{shownSuggested.map(row)}</> : null}
     {shownRecent.length ? <><Section>{m.assistant_suggest_recent_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
       {shownRecent.map(row)}</> : null}
@@ -223,18 +229,37 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   </>;
 }
 
-/** A linha do caminho digitado: escolhível quando a máquina o tem; senão diz por que não. */
-function TypedFolderRow({ typed, found, onPick }: { typed: string; found: Loaded<{ path: string; state: 'ok' | 'missing' | 'outside' }>; onPick: (path: string) => void }) {
+/** Teto das pastas de projeto que a busca mostra: a máquina pode ter centenas. */
+const PROJECTS_SHOWN = 50;
+/** A espera depois da última tecla antes de conferir o caminho digitado na máquina. */
+const TYPED_WAIT_MS = 300;
+
+/** A linha do caminho digitado: escolhível quando a máquina o tem; senão diz por que não. Confere 300 ms depois da última
+ * tecla, sem guardar cada prefixo. Sem a máquina ou sem as raízes dela (`roots` nulo: a leitura falhou) não há como conferir:
+ * vale como foi digitado. `roots` indefinido: ainda lendo. */
+function TypedFolderRow({ typed, server, roots, onPick }: { typed: string; server: Server | undefined; roots: string[] | null | undefined;
+  onPick: (path: string) => void }) {
   const c = useSettingsColors();
+  const [found, setFound] = useState<{ typed: string; result: TypedFolder } | null>(null);
+  const unchecked = !server || roots === null;
+  useEffect(() => {
+    if (unchecked || !roots) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void checkTypedFolder(server, typed, roots, abort.signal)
+        .catch((e: unknown) => ({ state: 'failed', error: errorText(e) }) as TypedFolder)
+        .then((result) => { if (!abort.signal.aborted) setFound({ typed, result }); });
+    }, TYPED_WAIT_MS);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [server, typed, roots, unchecked]);
   const icon = <Icon name="FolderPlus" size={14} color={c.muted} />;
-  if (found.status !== 'ok') {
-    return <Option label={found.status === 'error' ? m.assistant_suggest_load_failed({ error: found.error }) : m.assistant_suggest_checking_path({ path: typed })}
-      icon={icon} disabled onPress={() => {}} />;
-  }
-  const { path, state } = found.data;
-  if (state === 'ok') return <Option label={m.assistant_suggest_use_path({ path })} icon={icon} onPress={() => onPick(path)} />;
-  return <Option label={state === 'outside' ? m.assistant_suggest_path_outside({ path }) : m.assistant_suggest_path_missing({ path })} icon={icon} disabled
-    onPress={() => {}} />;
+  if (unchecked) return <Option label={m.assistant_suggest_use_path({ path: typed })} icon={icon} onPress={() => onPick(typed)} />;
+  const result = found?.typed === typed ? found.result : null;
+  if (!result) return <Option label={m.assistant_suggest_checking_path({ path: typed })} icon={icon} disabled onPress={() => {}} />;
+  if (result.state === 'use') return <Option label={m.assistant_suggest_use_path({ path: result.path })} icon={icon} onPress={() => onPick(result.path)} />;
+  const label = result.state === 'failed' ? m.assistant_suggest_load_failed({ error: result.error })
+    : result.state === 'outside' ? m.assistant_suggest_path_outside({ path: typed }) : m.assistant_suggest_path_missing({ path: typed });
+  return <Option label={label} icon={icon} disabled onPress={() => {}} />;
 }
 
 function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
@@ -264,7 +289,8 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_model()} />
     <ProviderTrack value={tab} onChange={pickTab} probe={probe.status === 'ok' ? probe.data : null} />
     <Section>{m.assistant_suggest_model()}</Section>
-    {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
+    {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })}
+      selected={sameAgent && (!choice.model || choice.model.toLowerCase() === 'default')}
       icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
     <Loading value={models}>{(data) => {
       // O "Default" do catálogo é o mesmo "padrão" acima: uma linha só.

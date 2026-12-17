@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   accountUsedPct, errorText, getCodexAccountsForServer, getProvidersForServer, getRootsForServer, listClaudeConfigsForServer, modelOptionsForServer, probeServerResponse,
-  cotaDaConta, scanDirForServer,
+  apiFetchForServer, cotaDaConta, pickFolderRoot, scanDirForServer,
   type CotaContaResumo, type ModelOption, type Server,
 } from '@hangar/core';
 
@@ -79,27 +79,58 @@ export type ProviderProbe = Record<string, { disponivel: boolean; motivo: string
 export const providersKey = (server: Server | undefined) => (server ? `providers\n${serverKey(server)}` : null);
 export const loadProviders = (server: Server): Promise<ProviderProbe> => getProvidersForServer(server);
 
-/** As pastas de projeto da máquina, como a Nova sessão lista: o que há dentro de cada raiz liberada. */
+/** As pastas de projeto da máquina, como a Nova sessão lista: o que há dentro de cada raiz liberada. A leitura das raízes que
+ * falha é erro (a tela mostra); a raiz que não leu fica de fora com o motivo em `error`. */
+export type Projects = { roots: string[]; folders: string[]; error: string | null };
 export const projectsKey = (server: Server | undefined) => (server ? `projects\n${serverKey(server)}` : null);
-export const loadProjects = async (server: Server): Promise<string[]> => {
-  const roots = await getRootsForServer(server);
-  const scans = await Promise.all(roots.map((root) => scanDirForServer(server, root.path).catch(() => ({ entries: [] }))));
-  return scans.flatMap((scan) => scan.entries.map((entry) => entry.path));
+export const loadProjects = async (server: Server): Promise<Projects> => {
+  const roots = (await getRootsForServer(server)).map((root) => root.path);
+  let error: string | null = null;
+  const folders: string[] = [];
+  const scans = await Promise.allSettled(roots.map((root) => scanDirForServer(server, root)));
+  scans.forEach((scan, i) => {
+    if (scan.status === 'rejected') { error ??= `${roots[i]}: ${errorText(scan.reason)}`; return; }
+    if (scan.value.error) error ??= `${roots[i]}: ${scan.value.error}`;
+    folders.push(...scan.value.entries.map((entry) => entry.path));
+  });
+  return { roots, folders, error };
 };
 
-/** O caminho digitado conferido na máquina: dentro de uma raiz liberada e existente (`ok`), ausente ou fora das raízes. O
- * `~` vira a pasta pessoal que as raízes deixam ver. */
-export type TypedFolder = { path: string; state: 'ok' | 'missing' | 'outside' };
-export const typedFolderKey = (server: Server | undefined, typed: string | null) => (server && typed ? `typed\n${typed}\n${serverKey(server)}` : null);
-export async function checkTypedFolder(server: Server, typed: string): Promise<TypedFolder> {
-  const roots = (await getRootsForServer(server)).map((r) => r.path.replace(/\/+$/, ''));
-  const home = roots.map((r) => /^\/(home|Users)\/[^/]+/.exec(r)?.[0]).find(Boolean);
-  const raw = typed.trim();
-  const path = (raw.startsWith('~') && home ? home + raw.slice(1) : raw).replace(/\/+$/, '') || '/';
-  const root = roots.filter((r) => path === r || path.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
-  if (!root) return { path, state: 'outside' };
-  const scan = await scanDirForServer(server, root, path === root ? undefined : path);
-  return { path, state: scan.error ? 'missing' : 'ok' };
+/** O que a pessoa digitou na busca da pasta, quando é caminho: absoluto (`/…`, `C:\\…`, `\\\\servidor\\…`) ou a pasta
+ * pessoal (`~`, `~/…`), que o servidor abre. O resto é busca. */
+export function typedFolder(query: string): string | null {
+  const q = query.trim();
+  return q === '~' || q.startsWith('~/') || q.startsWith('/') || q.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(q) ? q : null;
+}
+
+/** O caminho digitado conferido na máquina: `use` com a pasta como ela a resolveu (o `~` aberto), `missing`, `outside` das raízes
+ * liberadas, ou `failed` com o motivo. O absoluto vai à raiz que o contém; o `~` é tentado em cada raiz até uma aceitá-lo. */
+/** O caminho para comparar, como o `pickFolderRoot`: barras de Unix, sem a do fim, letra do disco em minúscula. */
+const folderKey = (path: string) => {
+  const unix = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^[A-Za-z]:/.test(unix) ? unix.toLowerCase() : unix;
+};
+
+export type TypedFolder = { state: 'use'; path: string } | { state: 'missing' | 'outside' } | { state: 'failed'; error: string };
+export async function checkTypedFolder(server: Server, typed: string, roots: string[], signal?: AbortSignal): Promise<TypedFolder> {
+  const home = typed.startsWith('~');
+  const root = pickFolderRoot(roots.map((path) => ({ path })), typed);
+  const candidates = home ? roots : root ? [root] : [];
+  for (const candidate of candidates) {
+    const qs = new URLSearchParams(folderKey(typed) === folderKey(candidate) ? { root: candidate } : { root: candidate, path: typed });
+    try {
+      const scan = await apiFetchForServer<{ error?: string | null; path?: string }>(server, `/api/fs/scan?${qs}`, { signal });
+      if (scan.error) return { state: 'failed', error: scan.error };
+      return { state: 'use', path: scan.path ?? typed };
+    } catch (e) {
+      const status = (e as { status?: number } | null)?.status;
+      if (status === 404) return { state: 'missing' };
+      // O `~` fora desta raiz (400 escapa, 403 não liberada): a próxima pode tê-lo.
+      if (home && (status === 400 || status === 403)) continue;
+      return { state: 'failed', error: errorText(e) };
+    }
+  }
+  return { state: 'outside' };
 }
 
 /** Os modelos do agente na conta da frase (Claude: o config dir; Codex: o id); sem conta, os da conta padrão da máquina. */

@@ -302,7 +302,7 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
       <Text selectable style={styles.cardBody}>{card.context}</Text>
       {card.cwd || card.provider ? <Text selectable style={styles.tag}>{[card.cwd, card.provider].filter(Boolean).join(' · ')}</Text> : null}
       {card.links.map((link) => <Text key={link} selectable style={[styles.tag, { color: c.accentText }]}>{link}</Text>)}
-    </> : card.integration === HANGAR ? <HangarProposal preview={card.preview} /> : <>
+    </> : card.integration === HANGAR && hangarPreviewParts(card.preview) ? <HangarProposal parts={hangarPreviewParts(card.preview)!} /> : <>
       <Text style={styles.tag}>{m.assistant_action_tag({ integration: card.integration, tool: card.tool })}</Text>
       {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
       <Text selectable style={styles.calls}>{card.preview}</Text>
@@ -319,13 +319,21 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
 /** O `integration` do cartão de ação que o Assistente propõe pelo Hangar. */
 const HANGAR = 'Hangar';
 
+/** A prévia em frase da ação do Hangar: o título sem um dois-pontos e o resto. `null` para a prévia crua (argumentos
+ * `chave: valor` de ferramenta sem frase), que segue como código. Mesma regra do desktop: a frase começa com maiúscula. */
+export function hangarPreviewParts(preview: string): [string, string] | null {
+  if (!/^\p{Lu}/u.test(preview)) return null;
+  const cut = preview.indexOf('\n\n');
+  if (cut < 0) return preview.includes('\n') ? null : [preview, ''];
+  const head = preview.slice(0, cut);
+  if (head.includes('\n')) return null;
+  return [head.endsWith(':') ? head.slice(0, -1) : head, preview.slice(cut + 2).trim()];
+}
+
 /** A ação do Hangar se lê como frase ("Recado para x:\n\ntexto", montada pelo servidor): o título em cima e o texto que vai
  * junto em citação, como no cartão de ação feita. Só a integração mostra os argumentos como código. */
-function HangarProposal({ preview }: { preview: string }) {
+function HangarProposal({ parts: [head, text] }: { parts: [string, string] }) {
   const c = useSettingsColors();
-  const cut = preview.indexOf('\n\n');
-  const head = (cut < 0 ? preview : preview.slice(0, cut)).replace(/:$/, '');
-  const text = cut < 0 ? '' : preview.slice(cut + 2).trim();
   return <>
     <Text selectable style={styles.cardTitle}>{head}</Text>
     {text ? <View style={[styles.proposalQuote, { borderLeftColor: c.borderStrong }]}><Text selectable style={styles.cardBody}>{text}</Text></View> : null}

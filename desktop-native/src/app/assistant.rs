@@ -1245,12 +1245,16 @@ impl Hangar {
 /// O `integration` do cartão de ação que o Assistente propõe pelo Hangar (`mcp::HANGAR` no servidor).
 const HANGAR_INTEGRATION: &str = "Hangar";
 
-/// A prévia em frase da ação do Hangar ("Recado para x:\n\ntexto"): o título sem os dois-pontos e o texto que vai junto.
-fn hangar_preview_parts(preview: &str) -> (String, Option<String>) {
-    match preview.split_once("\n\n") {
-        Some((head, text)) => (head.trim_end_matches(':').to_owned(), Some(text.to_owned()).filter(|t| !t.trim().is_empty())),
-        None => (preview.to_owned(), None),
-    }
+/// A prévia em frase da ação do Hangar ("Recado para x:\n\ntexto"): o título sem os dois-pontos e o resto. `None` para a
+/// prévia crua (argumentos `chave: valor`, de ferramenta sem frase), que segue como código. A frase começa com maiúscula; a
+/// prévia crua, com o nome do argumento.
+fn hangar_preview_parts(preview: &str) -> Option<(String, Option<String>)> {
+    if !preview.chars().next().is_some_and(char::is_uppercase) { return None; }
+    Some(match preview.split_once("\n\n") {
+        Some((head, text)) if !head.contains('\n') => (head.strip_suffix(':').unwrap_or(head).to_owned(), Some(text.to_owned()).filter(|t| !t.trim().is_empty())),
+        _ if preview.contains('\n') => return None,
+        _ => (preview.to_owned(), None),
+    })
 }
 
 /// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
@@ -1268,8 +1272,8 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
         }
         // A ação do Hangar se lê como frase: o título dela em cima e o texto que vai junto em citação, como no cartão de ação
         // feita. Só a integração mostra os argumentos como código.
-        CardBody::Action { integration, preview, .. } if integration == HANGAR_INTEGRATION => {
-            let (head, text) = hangar_preview_parts(preview);
+        CardBody::Action { integration, preview, .. } if integration == HANGAR_INTEGRATION && hangar_preview_parts(preview).is_some() => {
+            let (head, text) = hangar_preview_parts(preview).unwrap_or_default();
             (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(head))
                 .children(text.map(|text| div().pl(px(10.)).border_l_2().border_color(theme::border_strong()).text_sm()
@@ -1414,6 +1418,8 @@ impl Hangar {
                 { "id": "m5", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": { "id": "k5", "type": "action", "state": "open",
                     "integration": "Hangar", "tool": "send", "arguments": { "alvo": "redesign-configuracoes-hangar", "texto": "Acompanhe o CI do PR #1066 até ficar verde e me avise." },
                     "preview": "Recado para redesign-configuracoes-hangar:\n\nAcompanhe o CI do PR #1066 até ficar verde e me avise.", "config_fingerprint": "Hangar" } },
+                { "id": "m6", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": { "id": "k6", "type": "action", "state": "open",
+                    "integration": "Hangar", "tool": "ferramenta_nova", "arguments": { "alvo": "x" }, "preview": "alvo: x\nmodo: rápido", "config_fingerprint": "Hangar" } },
             ],
             "pendings": [{ "id": "p1", "key": "slack:D1", "kind": "waiting", "source": "slack", "who": "Ana", "title": "Ana pediu o vídeo",
                 "why": "DM no Slack", "quote": "consegue fazer o vídeo?", "link": null, "at": at, "state": "open", "session": null, "reply_card": null,
@@ -1590,7 +1596,9 @@ mod tests {
 
     #[test]
     fn a_hangar_proposal_splits_into_title_and_quote() {
-        assert_eq!(hangar_preview_parts("Recado para x:\n\nAcompanhe o CI"), ("Recado para x".to_owned(), Some("Acompanhe o CI".to_owned())));
-        assert_eq!(hangar_preview_parts("Fechar a sessão x"), ("Fechar a sessão x".to_owned(), None));
+        assert_eq!(hangar_preview_parts("Recado para x:\n\nAcompanhe o CI"), Some(("Recado para x".to_owned(), Some("Acompanhe o CI".to_owned()))));
+        assert_eq!(hangar_preview_parts("Fechar a sessão x"), Some(("Fechar a sessão x".to_owned(), None)));
+        assert_eq!(hangar_preview_parts("alvo: x\ntexto: oi"), None, "a prévia crua segue como código");
+        assert_eq!(hangar_preview_parts("Recado para x::\n\noi").map(|p| p.0), Some("Recado para x:".to_owned()), "só um dois-pontos sai");
     }
 }

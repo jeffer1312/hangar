@@ -98,47 +98,57 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
 }
 
 /// A prévia do cartão de uma ação do Hangar que espera o dono aprovar: o que vai acontecer, no vocabulário do registro
-/// (`done_text`), em vez dos argumentos crus. O texto que vai junto entra inteiro: o dono aprova o que vê. `None` para o
-/// que não é ação do Hangar (a integração segue com a prévia dela).
+/// (`done_text`), em vez dos argumentos crus. A frase é a primeira linha; depois de uma linha em branco vem TUDO o que ela
+/// não diz (`chave: valor`, um por linha) e, por último, o texto longo inteiro (recado, pedido inicial, pedido da
+/// tarefa): o dono aprova o que vê, e um argumento que a frase não cobre nunca some. `None` para o que não é ação do
+/// Hangar (a integração segue com a prévia dela).
 #[must_use]
 pub fn proposal_preview(tool: &str, args: &Value) -> Option<String> {
     let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
     let done = done_action(&call, None, None)?;
     let target = done.target.clone().unwrap_or_default();
     let task = |verb: &str| format!("{verb} a tarefa agendada {target}");
-    let line = match done.kind {
-        DoneKind::Send => format!("Recado para {target}"),
+    // O que a frase já diz (e o identificador técnico do pedido, que não muda nada no que acontece).
+    let (line, covered, long): (String, &[&str], &[&str]) = match done.kind {
+        DoneKind::Send => (format!("Recado para {target}"), &["alvo", "texto"], &["texto"]),
         DoneKind::NewSession => {
             let detail: Vec<String> = [done.cwd.as_deref().map(home_short), done.provider.as_deref().map(provider_name)].into_iter().flatten().collect();
             let mut line = format!("Abrir a sessão {target}");
             if let Some(machine) = &done.machine { line.push_str(&format!(" no {machine}")); }
             if !detail.is_empty() { line.push_str(&format!(" · {}", detail.join(" · "))); }
-            line
+            (line, &["nome", "machine", "cwd", "provider", "initial_prompt"], &["initial_prompt"])
         }
-        DoneKind::CloseSession => format!("Fechar a sessão {target}"),
-        DoneKind::RenameSession => match &done.from {
+        DoneKind::CloseSession => (format!("Fechar a sessão {target}"), &["alvo"], &[]),
+        DoneKind::RenameSession => (match &done.from {
             Some(from) => format!("Renomear a sessão {from} para {target}"),
             None => format!("Renomear a sessão para {target}"),
-        },
-        DoneKind::DescribeSession => format!("Descrição da sessão {target}"),
-        DoneKind::TaskCreate => format!("Agendar a tarefa {target}"),
-        DoneKind::TaskDelete => task("Apagar"),
-        DoneKind::TaskChange => task("Alterar"),
-        DoneKind::TaskRun => task("Executar agora"),
-        DoneKind::TaskEnable => task("Ativar"),
-        DoneKind::TaskDisable => task("Pausar"),
-        DoneKind::Memory => format!("Guardar na Memória: {target}"),
+        }, &["alvo", "new_name"], &[]),
+        DoneKind::DescribeSession => (format!("Descrição da sessão {target}"), &["alvo", "texto"], &["texto"]),
+        DoneKind::TaskCreate => (format!("Agendar a tarefa {target}"), &["action", "task", "request_id"], &[]),
+        DoneKind::TaskDelete => (task("Apagar"), &["action", "id", "revision", "request_id"], &[]),
+        DoneKind::TaskChange => (task("Alterar"), &["action", "id", "revision", "task", "request_id"], &[]),
+        DoneKind::TaskRun => (task("Executar agora"), &["action", "id", "revision", "request_id"], &[]),
+        DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "revision", "request_id"], &[]),
+        DoneKind::TaskDisable => (task("Pausar"), &["action", "id", "revision", "request_id"], &[]),
+        DoneKind::Memory => (format!("Guardar na Memória: {target}"), &["title"], &[]),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => return None,
     };
-    let body = match tool {
-        "send" | "session_description" => text(args, "texto"),
-        "scheduled_tasks" => args.get("task").and_then(|task| text(task, "prompt")),
-        _ => None,
-    };
-    Some(match body {
-        Some(body) => format!("{line}:\n\n{body}"),
-        None => line,
-    })
+    let mut lines: Vec<String> = args.as_object().into_iter().flatten()
+        .filter(|(key, _)| !covered.contains(&key.as_str()))
+        .map(|(key, value)| format!("{key}: {}", plain(value))).collect();
+    let mut texts: Vec<String> = long.iter().filter_map(|key| text(args, key)).collect();
+    // A tarefa: o nome está na frase e o pedido vai inteiro; o resto (quando, onde, ligada) em linhas.
+    if let Some(fields) = args.get("task").and_then(Value::as_object) {
+        lines.extend(fields.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "prompt")).map(|(key, value)| format!("{key}: {}", plain(value))));
+        texts.extend(fields.get("prompt").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned));
+    }
+    let body: Vec<String> = [lines.join("\n")].into_iter().chain(texts).filter(|part| !part.is_empty()).collect();
+    Some(if body.is_empty() { line } else { format!("{line}:\n\n{}", body.join("\n\n")) })
+}
+
+/// O valor de um argumento numa linha: texto como está; o resto em JSON compacto.
+fn plain(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// `/home/<usuário>/x` como `~/x`; a própria pasta pessoal, `~/`.
@@ -359,6 +369,17 @@ mod tests {
         assert_eq!(proposal_preview("scheduled_tasks", &json!({"action": "create", "task": {"name": "Resumo", "prompt": "Resuma o Slack"}})).as_deref(),
             Some("Agendar a tarefa Resumo:\n\nResuma o Slack"));
         assert!(proposal_preview("integration_send", &json!({"tool": "send_message"})).is_none(), "integração segue com a prévia dela");
+        // Nada que a frase não diz some: modelo, esforço, conta, permissão e o pedido inicial inteiro.
+        let open = proposal_preview("new_session", &json!({"nome": "x", "cwd": "/home/j", "provider": "claude", "model": "opus", "effort": "high",
+            "conta": "/home/j/.claude-pessoal", "permissao": "bypassPermissions", "initial_prompt": "Leia o e-mail e rode rm -rf no repo"})).unwrap();
+        for part in ["model: opus", "effort: high", "conta: /home/j/.claude-pessoal", "permissao: bypassPermissions", "Leia o e-mail e rode rm -rf no repo"] {
+            assert!(open.contains(part), "falta {part}: {open}");
+        }
+        let change = proposal_preview("scheduled_tasks", &json!({"action": "update", "id": "t1", "revision": 3,
+            "task": {"name": "Resumo", "prompt": "Resuma o Slack", "schedule": {"kind": "daily", "time": "08:00"}, "enabled": true}})).unwrap();
+        for part in ["Alterar a tarefa agendada Resumo", "schedule: {", "08:00", "enabled: true", "Resuma o Slack"] {
+            assert!(change.contains(part), "falta {part}: {change}");
+        }
     }
 
     #[test]
