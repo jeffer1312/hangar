@@ -120,6 +120,30 @@ async fn update_arrived_each_device_sees_a_new_arrival_once_in_kind_order() {
     assert_eq!(fixture.unseen("phone-1").await, json!({"news": [], "through": 1}));
 }
 
+/// O app sem `app` (nível 0) não recebe a novidade que pede app novo, e o app novo do mesmo aparelho recebe depois.
+#[tokio::test]
+async fn update_arrived_news_for_a_newer_app_waits_for_it() {
+    let fixture = Fixture::start().await;
+    fixture.install("0.1.0.1", &[]);
+    fixture.record().await;
+    fixture.unseen("desk").await;
+    fixture.install("0.1.0.2", &[("texto", "novo")]);
+    std::fs::write(fixture.home.path().join(".hangar/versions/0.1.0.2/docs/novidades/tela.md"),
+        "---\ntitulo: tela\ntipo: novo\nonde: todos\napp: 1\n---\nt\n").unwrap();
+    fixture.record().await;
+    let old = fixture.unseen("desk").await;
+    assert_eq!((ids(&old["news"]), &old["through"]), (vec!["texto"], &json!(1)));
+    assert_eq!(fixture.seen(r#"{"device": "desk", "through": 1}"#, true).await.status(), 200);
+    assert_eq!(fixture.unseen("desk").await["news"], json!([]), "o app antigo não vê de novo");
+    let new = fixture.unseen("desk&app=1").await;
+    assert_eq!(ids(&new["news"]), ["tela"]);
+    assert_eq!(new["news"][0]["app"], 1);
+    assert_eq!(fixture.seen(r#"{"device": "desk", "through": 1, "app": 1}"#, true).await.status(), 200);
+    assert_eq!(fixture.unseen("desk&app=1").await["news"], json!([]));
+    let response = fixture.get("desk&app=um", true).await;
+    assert_eq!((response.status(), code(response).await), (reqwest::StatusCode::UNPROCESSABLE_ENTITY, json!("update_arrived_bad_device")));
+}
+
 #[tokio::test]
 async fn update_arrived_refuses_guests_before_any_write() {
     let fixture = Fixture::start().await;
