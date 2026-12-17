@@ -26,7 +26,7 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ASSISTANT_GLOW } from './AssistantMark';
 import { AppLogo } from './AssistantApps';
-import { Button } from './AssistantPageParts';
+import { Button, Disclosure } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
 import { LaunchBlock, SuggestionCard, launchCard, type SuggestionHandlers } from './SuggestionCard';
@@ -65,15 +65,16 @@ const PENDING_SECTION: Record<AssistantPendingKind, () => string> = {
 const pendingStatus = (p: AssistantPending) => assistantPendingStatus(p, (at) => pendingWhen(at));
 
 // A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
-// deslocamento negativo começa abaixo do lugar e sobe.
-export const enterUp = (delay: number): EntryExitAnimationFunction => () => {
+// deslocamento negativo começa abaixo do lugar e sobe, e o positivo começa acima e desce.
+// Com reduzir movimento fica só o esmaecer.
+export const enterUp = (delay: number, { distance = -14, duration = 450, reduced = false } = {}): EntryExitAnimationFunction => () => {
   'worklet';
   const easing = Easing.bezier(0.2, 0.8, 0.2, 1);
   return {
-    initialValues: { opacity: 0, transform: [{ translateY: -14 }] },
+    initialValues: { opacity: 0, transform: [{ translateY: reduced ? 0 : distance }] },
     animations: {
-      opacity: withDelay(delay, withTiming(1, { duration: 450, easing })),
-      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: 500, easing })) }],
+      opacity: withDelay(delay, withTiming(1, { duration, easing })),
+      transform: [{ translateY: withDelay(delay, withTiming(0, { duration, easing })) }],
     },
   };
 };
@@ -512,33 +513,24 @@ function RoundCalls({ round }: { round?: RoundView }) {
   return <Text selectable style={styles.calls}>{text}</Text>;
 }
 
-const STEP_LOGO: Partial<Record<AssistantRoundStepApp, AssistantIntegrationLogo>> = { slack: 'slack', gmail: 'gmail', calendar: 'googlecalendar' };
 // O WhatsApp não tem logo no app; ele e o próprio Hangar vão de ícone.
-const STEP_ICON: Partial<Record<AssistantRoundStepApp, IconName>> = { whatsapp: 'MessageCircle', hangar: 'SquareTerminal' };
-
-// Cascata curta ao abrir. A lista é invertida: deslocamento positivo começa acima do lugar e desce.
-// Com reduzir movimento fica só o esmaecer.
-const stepEnter = (delay: number, reduced: boolean): EntryExitAnimationFunction => () => {
-  'worklet';
-  const easing = Easing.bezier(0.23, 1, 0.32, 1);
-  return {
-    initialValues: { opacity: 0, transform: [{ translateY: reduced ? 0 : 4 }] },
-    animations: {
-      opacity: withDelay(delay, withTiming(1, { duration: 280, easing })),
-      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: 280, easing })) }],
-    },
-  };
+const STEP_LOOK: Record<AssistantRoundStepApp, { logo: AssistantIntegrationLogo } | { icon: IconName; color: (theme: Theme) => string }> = {
+  slack: { logo: 'slack' }, gmail: { logo: 'gmail' }, calendar: { logo: 'googlecalendar' },
+  whatsapp: { icon: 'MessageCircle', color: (t) => t.tokens.status.success },
+  hangar: { icon: 'SquareTerminal', color: (t) => t.tokens.accent.base },
+  other: { icon: 'Wrench', color: (t) => t.tokens.text.secondary },
 };
+// Cascata curta ao abrir.
+const STEP_ENTER = { distance: 4, duration: 280 };
 
 /** "O que ele conferiu": os passos da rodada em palavras do dia a dia; as chamadas cruas ficam nos detalhes técnicos. */
 function RoundSteps({ round, steps }: { round: AssistantRound; steps: readonly AssistantRoundStep[] }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const [tech, setTech] = useState(false);
   const ok = theme.tokens.status.success;
-  return <Animated.View entering={stepEnter(0, reduced)} style={styles.stepsBox}>
+  return <Animated.View entering={enterUp(0, { ...STEP_ENTER, reduced })} style={styles.stepsBox}>
     <Text style={styles.stepsHead} accessibilityRole="header">{m.assistant_round_checked()}</Text>
-    {steps.map((s, i) => <Animated.View key={i} entering={stepEnter(Math.min(i + 1, 5) * 30, reduced)} style={styles.step}>
+    {steps.map((s, i) => <Animated.View key={i} entering={enterUp(Math.min(i + 1, 5) * 30, { ...STEP_ENTER, reduced })} style={styles.step}>
       <StepIcon app={s.app} />
       <View style={styles.stepTexts}>
         <Text style={styles.stepTitle}>{s.title}</Text>
@@ -549,20 +541,18 @@ function RoundSteps({ round, steps }: { round: AssistantRound; steps: readonly A
       <Icon name="Check" size={16} color={ok} />
       <Text style={[styles.stepResultText, { color: ok }]}>{m.assistant_round_quiet_result()}</Text>
     </View>
-    <Pressable onPress={() => setTech((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: tech }} style={styles.techRow}>
-      <Text style={styles.techText}>{m.assistant_round_technical()}</Text>
-      <Icon name={tech ? 'ChevronUp' : 'ChevronDown'} size={14} color={theme.tokens.text.muted} />
-    </Pressable>
-    {tech ? <Text selectable style={styles.calls}>{callsText(round)}</Text> : null}
+    <View style={styles.tech}>
+      <Disclosure title={m.assistant_round_technical()}><Text selectable style={styles.calls}>{callsText(round)}</Text></Disclosure>
+    </View>
   </Animated.View>;
 }
 
 function StepIcon({ app }: { app: AssistantRoundStepApp }) {
   const { theme } = useUnistyles();
-  const logo = STEP_LOGO[app];
-  if (logo) return <AppLogo logo={logo} size={30} />;
-  const color = app === 'whatsapp' ? theme.tokens.status.success : app === 'hangar' ? theme.tokens.accent.base : theme.tokens.text.secondary;
-  return <View style={styles.stepTile}><Icon name={STEP_ICON[app] ?? 'Wrench'} size={17} color={color} /></View>;
+  // App que o servidor ainda não conhece cai no ícone genérico.
+  const look = STEP_LOOK[app] ?? STEP_LOOK.other;
+  if ('logo' in look) return <AppLogo logo={look.logo} size={30} />;
+  return <View style={styles.stepTile}><Icon name={look.icon} size={17} color={look.color(theme)} /></View>;
 }
 
 /** "● ● ● lendo Slack, Gmail…" enquanto a rodada corre. */
@@ -630,9 +620,7 @@ const styles = StyleSheet.create((theme) => ({
   stepResult: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
     paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], marginTop: theme.base.space[1] },
   stepResultText: { flexShrink: 1, fontSize: theme.base.text.sm },
-  techRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1,
-    borderTopColor: theme.tokens.border.subtle, marginTop: theme.base.space[1], paddingHorizontal: theme.base.space[3] },
-  techText: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  tech: { paddingHorizontal: theme.base.space[3] },
   card: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.lg, padding: theme.base.space[3], gap: theme.base.space[1.5], backgroundColor: superficie(theme) },
   tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },

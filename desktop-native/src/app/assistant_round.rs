@@ -8,7 +8,7 @@ use hangar_api::assistant::{IntegrationLogo, Round, RoundCall, RoundStep, RoundS
 
 /// O desenho à esquerda do passo.
 #[derive(Debug, PartialEq)]
-pub(super) enum StepMark { Logo(IntegrationLogo), Theme(&'static str) }
+pub(super) enum StepMark { Logo(IntegrationLogo), Icon(IconName) }
 
 /// Slack, Gmail e Agenda têm o logo colorido no app; o resto vai com um ícone do tema.
 pub(super) fn step_mark(app: RoundStepApp) -> StepMark {
@@ -16,18 +16,19 @@ pub(super) fn step_mark(app: RoundStepApp) -> StepMark {
         RoundStepApp::Slack => StepMark::Logo(IntegrationLogo::Slack),
         RoundStepApp::Gmail => StepMark::Logo(IntegrationLogo::Gmail),
         RoundStepApp::Calendar => StepMark::Logo(IntegrationLogo::GoogleCalendar),
-        RoundStepApp::Whatsapp => StepMark::Theme("message"),
-        RoundStepApp::Hangar => StepMark::Theme("terminal"),
-        RoundStepApp::Other => StepMark::Theme("search"),
+        RoundStepApp::Whatsapp => StepMark::Icon(IconName::MessageCircle),
+        RoundStepApp::Hangar => StepMark::Icon(IconName::SquareTerminal),
+        RoundStepApp::Other => StepMark::Icon(IconName::Search),
     }
-}
-
-fn theme_icon(name: &str) -> IconName {
-    match name { "message" => IconName::MessageCircle, "terminal" => IconName::SquareTerminal, _ => IconName::Search }
 }
 
 pub(super) fn call_text(call: &RoundCall) -> String {
     format!("{}({})", call.tool, serde_json::to_string(&call.arguments).unwrap_or_default())
+}
+
+/// As chamadas cruas da rodada, ou o aviso de que ela não chamou nada.
+fn call_lines(round: &Round) -> Vec<String> {
+    if round.calls.is_empty() { vec![tr("assistant_round_no_calls")] } else { round.calls.iter().map(call_text).collect() }
 }
 
 /// O que a faixa mostra de uma rodada: uma frase de estado ou as chamadas cruas (sem passos), ou os passos.
@@ -43,8 +44,7 @@ pub(super) fn round_body<'a>(round: Option<&str>, remote: Option<&'a Remote<Opti
             Some(Err(error)) => vec![error.clone()],
             Some(Ok(None)) => vec![tr("assistant_round_gone")],
             Some(Ok(Some(round))) if !round.steps.is_empty() => return RoundBody::Steps(round),
-            Some(Ok(Some(round))) if round.calls.is_empty() => vec![tr("assistant_round_no_calls")],
-            Some(Ok(Some(round))) => round.calls.iter().map(call_text).collect(),
+            Some(Ok(Some(round))) => call_lines(round),
         },
     })
 }
@@ -59,7 +59,7 @@ fn step_row(step: &RoundStep) -> Div {
         .border_1().border_color(theme::border_strong())
         .child(match step_mark(step.app) {
             StepMark::Logo(logo) => img(logo_image(logo)).size(px(15.)).object_fit(ObjectFit::Contain).into_any_element(),
-            StepMark::Theme(name) => chrome::small_icon(theme_icon(name), 15., theme::muted()).into_any_element(),
+            StepMark::Icon(icon) => chrome::small_icon(icon, 15., theme::muted()).into_any_element(),
         });
     let detail = step.detail.as_deref().filter(|d| !d.trim().is_empty())
         .map(|d| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(d.to_owned()));
@@ -103,10 +103,7 @@ impl Hangar {
             })
             .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))
             .child(label);
-        let calls = open.then(|| {
-            let lines = if round.calls.is_empty() { vec![tr("assistant_round_no_calls")] } else { round.calls.iter().map(call_text).collect() };
-            div().flex().flex_col().gap(px(2.)).p(px(8.)).rounded(px(8.)).bg(theme::inset()).children(raw_lines(lines))
-        });
+        let calls = open.then(|| div().flex().flex_col().gap(px(2.)).p(px(8.)).rounded(px(8.)).bg(theme::inset()).children(raw_lines(call_lines(round))));
         div().flex().flex_col().pt(px(2.))
             .child(div().pl(px(4.)).pb(px(2.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(tr_shared("assistant_round_checked", &[])))
             .children(steps)
@@ -121,6 +118,7 @@ mod tests {
     use super::{RoundBody, StepMark, call_text, round_body, step_mark};
     use super::super::device::Remote;
     use crate::i18n::tr;
+    use gpui_kit::assets::IconName;
     use hangar_api::assistant::{IntegrationLogo, Round, RoundStepApp};
     use serde_json::json;
 
@@ -136,9 +134,9 @@ mod tests {
         assert_eq!(step_mark(RoundStepApp::Slack), StepMark::Logo(IntegrationLogo::Slack));
         assert_eq!(step_mark(RoundStepApp::Gmail), StepMark::Logo(IntegrationLogo::Gmail));
         assert_eq!(step_mark(RoundStepApp::Calendar), StepMark::Logo(IntegrationLogo::GoogleCalendar));
-        for app in [RoundStepApp::Whatsapp, RoundStepApp::Hangar, RoundStepApp::Other] {
-            assert!(matches!(step_mark(app), StepMark::Theme(_)), "{app:?}");
-        }
+        assert_eq!(step_mark(RoundStepApp::Whatsapp), StepMark::Icon(IconName::MessageCircle));
+        assert_eq!(step_mark(RoundStepApp::Hangar), StepMark::Icon(IconName::SquareTerminal));
+        assert_eq!(step_mark(RoundStepApp::Other), StepMark::Icon(IconName::Search));
     }
 
     #[test]
