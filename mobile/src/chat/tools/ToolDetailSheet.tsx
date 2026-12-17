@@ -16,7 +16,7 @@ import { toast } from '../../ui/Toast';
 import { useServers } from '../../stores/servers';
 import { ToolGlyph } from './ToolGlyph';
 import { Kicker } from './ToolSheetParts';
-import { RawBody, SheetBody, sheetModel } from './ToolSheetBodies';
+import { RawBody, SheetBody, sheetModel, type SheetNoteRef } from './ToolSheetBodies';
 
 export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 
@@ -94,10 +94,12 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
     }, [aberto, pendente, comando, sessionName, serverId, server]);
 
     // A Memória do app lê o servidor ativo: nota de outro servidor abriria a errada.
-    const openNote = useCallback(async ({ id, layer }: { id: string; layer: string }) => {
+    const openNote = useCallback(async ({ id, layer, project: own }: SheetNoteRef) => {
       if (!server || memoryServer?.id !== server.id) { toast.erro(m.mobile_tool_sheet_memory_other_server()); return; }
       let params: Record<string, string>;
       if (layer === 'pessoal' || layer === 'conhecimento') params = { place: layer, id: qualifiedMemoryId(id, layer), name: memoryPlaceName(layer) };
+      // O servidor disse o projeto da nota: abre esse, mesmo que a pasta da sessão seja de outro.
+      else if (own) params = { place: projectPlace(own.id), id, name: own.label };
       else {
         try {
           const project = memoryProjectFor((await memoryPlaces(server)).projects, cwd);
@@ -124,7 +126,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
           : null;
     const input = use && model ? {
       use, result, phase: fase, cwd, live: { text: saidaViva, error: erroVivo }, full, onFull: () => setFull(true),
-      onOpenNote: (note: { id: string; layer: string }) => void openNote(note),
+      onOpenNote: (note: SheetNoteRef) => void openNote(note),
     } : null;
     return (
       <Sheet ref={sheet} sizes={['medium', 'large']} scrollable onDismiss={() => setAberto(false)}>

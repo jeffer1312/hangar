@@ -26,6 +26,7 @@ describe('nomes das ferramentas', () => {
     expect(toolSheetKind('mcp__hangar__memory_search')).toBe('memory');
     expect(toolSheetKind('Bash')).toBe('command');
     expect(toolSheetKind('exec_command')).toBe('command');
+    for (const name of ['shell', 'local_shell', 'run_command', 'run_shell_command']) expect(toolSheetKind(name)).toBe('command');
     expect(toolSheetKind('REPL')).toBe('script');
     expect(toolSheetKind('apply_patch')).toBe('edit');
     expect(toolSheetKind('Read')).toBe('read');
@@ -46,6 +47,17 @@ describe('memória', () => {
   it('lê o resultado embrulhado em blocos de MCP', () => {
     const blocks = JSON.stringify([{ type: 'text', text: saved }]);
     expect(memoryToolView('hangar.memory_read', {}, blocks)).toMatchObject({ verb: 'read', note: { id: 'decisoes/cartao' } });
+  });
+
+  it('o estruturado vazio do CallToolResult não esconde a nota do texto', () => {
+    const call = JSON.stringify({ content: [{ type: 'text', text: saved }], structuredContent: {} });
+    expect(memoryToolView('mcp__hangar__memory_save', {}, call)).toMatchObject({ verb: 'save', note: { id: 'decisoes/cartao' } });
+  });
+
+  it('lê o projeto da nota quando o servidor manda; sem ele, nada', () => {
+    const withProject = JSON.stringify({ ...JSON.parse(saved), project: { id: 'p-1', label: 'hangar' } });
+    expect(memoryToolView('mcp__hangar__memory_read', {}, withProject)).toMatchObject({ project: { id: 'p-1', label: 'hangar' }, note: { layer: 'projeto' } });
+    expect(memoryToolView('mcp__hangar__memory_read', {}, saved)).toMatchObject({ project: null });
   });
 
   it('lê a busca e o esquecer', () => {
@@ -164,8 +176,18 @@ describe('JSON organizado', () => {
     const mixed = JSON.stringify([{ type: 'text', text: '{"a":' }, { type: 'image' }, { type: 'text', text: '1}' }]);
     expect(toolResultText(mixed)).toBe('{"a":1}');
     expect(parseToolJson(mixed)).toEqual({ a: 1 });
-    const structured = JSON.stringify({ content: [{ type: 'text', text: 'resumo' }], structuredContent: { b: 2 } });
-    expect(parseToolJson(structured)).toEqual({ b: 2 });
+    // Estruturado sem o que o app lê dele: vale o texto dos blocos.
+    const other = JSON.stringify({ content: [{ type: 'text', text: '{"a":2}' }], structuredContent: { b: 2 } });
+    expect(parseToolJson(other)).toEqual({ a: 2 });
+    expect(toolResultText(other)).toBe('{"a":2}');
+    const structured = JSON.stringify({ content: [{ type: 'text', text: 'resumo' }], structuredContent: { deleted: true, id: 'x' } });
+    expect(parseToolJson(structured)).toEqual({ deleted: true, id: 'x' });
     expect(toolResultText(structured)).toBe(structured);
+  });
+
+  it('lista de objetos com outro type é dado, não blocos de MCP', () => {
+    const list = JSON.stringify([{ type: 'decision', id: 'a' }, { type: 'note', id: 'b' }]);
+    expect(parseToolJson(list)).toEqual([{ type: 'decision', id: 'a' }, { type: 'note', id: 'b' }]);
+    expect(toolResultText(list)).toBe(list);
   });
 });

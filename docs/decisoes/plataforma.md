@@ -722,6 +722,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O que mudou sai da árvore (`html_diff.rs`), não do texto. Página do próprio Hangar (`/api/sessions/...`)
   nunca é a tela em edição. O `after` da tool repete contra o mesmo antes (par de id novo); o antes do dono
   (`POST .../visual/mark`, `source: "owner"`) sobrevive ao turno do agente. [Decisão](#comparação-em-html-11122026).
+- **Ação de memória abre como cartão de leitura, e o resultado diz o projeto.** No celular, a folha de
+  toda ferramenta mostra o resultado já lido (nota, saída, relatório, links, JSON organizado), com o cru
+  em "Bruto"; no desktop, as quatro ferramentas de memória abrem um cartão no lugar de "Entrada" e
+  "Resultado". O resultado de `memory_save` e `memory_read` de nota de projeto traz
+  `project: {id, label}`, o mesmo id de `/api/memory/places`: o cliente não adivinha o projeto pela
+  pasta da sessão (worktree e subpasta caem no projeto da raiz do git). Leitura do resultado uma vez,
+  na preparação, nunca no desenho. [Decisão](#cartão-de-leitura-das-ferramentas-17122026).
 
 ### Diagnóstico, telemetria, avisos e segredos
 
@@ -9309,3 +9316,13 @@ a conversa. O pedido agora diz. Na mesma conversa o dono pediu também o que a r
 dele) e as respostas nas conversas em que ele falou, automático, e acompanhar por inteiro os canais que ele marca com um
 toque. O `channel_history` segue fora da varredura (o Slack dá cerca de 1 chamada por minuto ao app fora do Marketplace):
 o canal acompanhado é lido pela busca `in:#canal`.
+
+## Cartão de leitura das ferramentas (17/12/2026)
+
+O dono pediu para ver o que o agente salvou na memória sem o JSON cru. Mocks recusados: cartão colorido
+dentro da conversa ("chama muita atenção") e folha com caixas e campos. Aprovado: a linha da conversa
+fica igual e só o detalhe muda, no estilo de leitura (rótulo pequeno, cartão na superfície do tema,
+título serifado, "Em uma frase", texto corrido). Cada ação de memória ganhou um ícone na família do
+glifo da Memória (guardou, atualizou, consultou, leu, esqueceu). A revisão achou que comparar a pasta
+da sessão com o `path` do projeto falha em toda worktree do Hangar (o servidor junta worktrees no
+projeto da raiz do git): por isso o resultado passou a trazer `project`.

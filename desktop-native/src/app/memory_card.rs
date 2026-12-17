@@ -63,9 +63,17 @@ pub(crate) struct RelatedNote {
     pub layer: Option<String>,
 }
 
+/// O projeto da nota da camada de projeto, no topo do resultado do `memory_save` e do `memory_read`; o `id` é o mesmo
+/// de `/api/memory/places`. Servidor antigo não manda.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct NoteProject {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MemoryView {
-    Note { note: MemoryNote, related: Vec<RelatedNote> },
+    Note { note: MemoryNote, related: Vec<RelatedNote>, project: Option<NoteProject> },
     Search { query: String, notes: Vec<MemoryNote> },
     Forgot { id: String },
 }
@@ -76,9 +84,14 @@ pub(crate) fn memory_view(action: MemoryAction, input: Option<&Map<String, Value
     match action {
         MemoryAction::Save | MemoryAction::Read => {
             #[derive(Deserialize)]
-            struct Out { note: MemoryNote, #[serde(default)] related: Vec<RelatedNote> }
-            let Out { note, related } = serde_json::from_value(value).ok()?;
-            (!note.id.trim().is_empty()).then_some(MemoryView::Note { note, related })
+            struct Out { note: MemoryNote, #[serde(default)] related: Vec<RelatedNote>, #[serde(default)] project: Option<Value> }
+            let Out { note, related, project } = serde_json::from_value(value).ok()?;
+            if note.id.trim().is_empty() { return None; }
+            // Projeto fora do formato não derruba o cartão: fica o rótulo pela pasta da sessão, como no servidor antigo.
+            let project = project.filter(|_| MemoryLayer::of(&note.id, note.layer.as_deref()) == MemoryLayer::Project)
+                .and_then(|p| serde_json::from_value::<NoteProject>(p).ok())
+                .filter(|p| !p.id.trim().is_empty());
+            Some(MemoryView::Note { note, related, project })
         }
         MemoryAction::Search => {
             #[derive(Deserialize)]
@@ -117,7 +130,8 @@ impl MemoryCard {
     /// O tamanho aproximado do texto guardado, para a conta do cache da sessão.
     pub(crate) fn bytes(&self) -> usize {
         let texts = match &self.view {
-            MemoryView::Note { note, related } => note.body.len() + note.title.len() + related.iter().map(|r| r.id.len() + r.title.len()).sum::<usize>(),
+            MemoryView::Note { note, related, project } => note.body.len() + note.title.len()
+                + related.iter().map(|r| r.id.len() + r.title.len()).sum::<usize>() + project.as_ref().map_or(0, |p| p.id.len() + p.label.len()),
             MemoryView::Search { query, notes } => query.len() + notes.iter().map(|n| n.body.len() + n.title.len() + n.id.len()).sum::<usize>(),
             MemoryView::Forgot { id } => id.len(),
         };
@@ -299,6 +313,11 @@ fn prose(id: String, body: String, cx: &App) -> Div {
         .child(gpui_kit::base::TextView::markdown(SharedString::from(id), body).selectable(true).scrollable(false).style(theme::conversation_markdown(cx)))
 }
 
+/// Na pele Terminal, o clique no controle não chega ao corpo, que recolheria a ferramenta.
+fn control(row: &str, id: &str, el: impl IntoElement) -> AnyElement {
+    super::terminal_look::tool_body_control(appearance::get().tool_look, &format!("{row}:{id}"), el)
+}
+
 fn link(id: String, label: String, color: Hsla) -> Stateful<Div> {
     div().id(SharedString::from(id)).flex_shrink_0().text_size(px(12.5)).text_color(color).cursor_pointer()
         .hover(|s| s.text_color(theme::text())).child(label)
@@ -370,35 +389,44 @@ impl Hangar {
     /// "Ver como cartão" em cima da vista crua de uma ferramenta de memória.
     pub(super) fn memory_card_link(&self, row: &str, call: &str, cx: &mut Context<Self>) -> Div {
         let key = raw_key(row, call);
-        div().flex().child(link(format!("memory-card-{call}"), tr("tool_memory_card"), theme::muted())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx))))
+        let card = link(format!("memory-card-{call}"), tr("tool_memory_card"), theme::muted())
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+        div().flex().child(control(row, &format!("memory-card-{call}"), card))
     }
 
-    fn memory_open(&self, id: String, label: String, layer: MemoryLayer, note: String, color: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// `project`: o id do projeto que o resultado trouxe; sem ele, a página acha o projeto pela pasta da sessão.
+    fn memory_open(&self, id: String, label: String, layer: MemoryLayer, note: String, project: Option<String>, color: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
         let cwd = self.selected.as_ref().and_then(|s| s.cwd.clone());
-        link(id, label, color)
-            .on_click(cx.listener(move |this, _, window, cx| this.memory_open_note(layer, note.clone(), cwd.clone(), window, cx)))
+        link(id, label, color).on_click(cx.listener(move |this, _, window, cx| {
+            this.memory_open_note(layer, note.clone(), project.clone(), cwd.clone(), window, cx);
+        }))
     }
 
     /// O cartão de leitura no lugar da entrada e do resultado crus.
     pub(super) fn render_memory_card(&mut self, tool: Tool, row: &str, card: Rc<MemoryCard>, cx: &mut Context<Self>) -> Div {
         let call = self.chat.events[tool.call].id.clone();
         let ts = tool.result.and_then(|i| self.chat.events[i].ts).or(self.chat.events[tool.call].ts);
-        let project = self.selected.as_ref().and_then(|s| s.cwd.as_deref()).map(crate::composer::basename).filter(|name| !name.is_empty());
+        let folder = self.selected.as_ref().and_then(|s| s.cwd.as_deref()).map(crate::composer::basename).filter(|name| !name.is_empty());
         let glyph = memory_glyph(card.action, matches!(&card.view, MemoryView::Note { note, .. } if note.revision > 1));
         let (frame_el, open) = match &card.view {
-            MemoryView::Note { note, related } => {
+            MemoryView::Note { note, related, project } => {
                 let layer = MemoryLayer::of(&note.id, note.layer.as_deref());
+                let project_id = project.as_ref().map(|p| p.id.clone());
                 let verb = match card.action {
                     MemoryAction::Read => "tool_memory_did_read",
                     _ if note.revision > 1 => "tool_memory_did_update",
                     _ => "tool_memory_did_save",
                 };
-                let meta = format!("{} · {}", place_line(layer, &note.id, project), did(verb, ts));
+                let label = project.as_ref().map(|p| p.label.as_str()).filter(|l| !l.trim().is_empty()).or(folder);
+                let meta = format!("{} · {}", place_line(layer, &note.id, label), did(verb, ts));
                 let related_el = (!related.is_empty()).then(|| {
-                    let links: Vec<Stateful<Div>> = related.iter().enumerate().map(|(n, r)| {
+                    let links: Vec<AnyElement> = related.iter().enumerate().map(|(n, r)| {
                         let layer = MemoryLayer::of(&r.id, r.layer.as_deref());
-                        self.memory_open(format!("memory-related-{call}-{n}"), r.title.clone(), layer, r.id.clone(), theme::body_text(), cx).underline()
+                        // As parecidas do projeto são do mesmo projeto da nota guardada.
+                        let project = project_id.clone().filter(|_| layer == MemoryLayer::Project);
+                        let id = format!("memory-related-{call}-{n}");
+                        let el = self.memory_open(id.clone(), r.title.clone(), layer, r.id.clone(), project, theme::body_text(), cx).underline();
+                        control(row, &id, el)
                     }).collect();
                     div().mt(px(4.)).pt(px(9.)).border_t_1().border_color(theme::border()).flex().flex_wrap().items_center()
                         .gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
@@ -410,8 +438,9 @@ impl Hangar {
                     .children(card.sentence.clone().map(sentence_box))
                     .when(!note.body.trim().is_empty(), |el| el.child(prose(format!("memory-card-body-{call}"), note.body.clone(), cx).mt(px(14.))))
                     .children(related_el);
-                let open = self.memory_open(format!("memory-open-{call}"), tr("tool_memory_open"), layer, note.id.clone(), theme::muted(), cx);
-                (frame_el, Some(open))
+                let id = format!("memory-open-{call}");
+                let open = self.memory_open(id.clone(), tr("tool_memory_open"), layer, note.id.clone(), project_id, theme::muted(), cx);
+                (frame_el, Some(control(row, &id, open)))
             }
             MemoryView::Search { query, notes } => {
                 let meta = format!("{} · {}", rows::counted("tool_memory_found", notes.len()), did("tool_memory_did_search", ts));
@@ -425,7 +454,7 @@ impl Hangar {
             }
             MemoryView::Forgot { id } => {
                 let layer = MemoryLayer::of(id, None);
-                let meta = format!("{} · {}", place_line(layer, id, project), did("tool_memory_did_forget", ts));
+                let meta = format!("{} · {}", place_line(layer, id, folder), did("tool_memory_did_forget", ts));
                 let frame_el = frame()
                     .child(top_line(glyph, tag(tr("tool_memory_forgot"), true), meta, true))
                     .child(title(id.clone()))
@@ -434,12 +463,14 @@ impl Hangar {
             }
         };
         let raw = raw_key(row, &call);
+        let (copy_id, raw_id) = (format!("memory-copy-{call}"), format!("memory-raw-{call}"));
+        let raw_link = link(raw_id.clone(), tr("tool_memory_raw"), theme::faint())
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw.clone(), cx)));
         let links = div().flex().items_center().gap(px(18.)).px(px(2.))
             .children(open)
-            .child(CopyLink { id: SharedString::from(format!("memory-copy-{call}")), card })
+            .child(control(row, &copy_id, CopyLink { id: SharedString::from(copy_id.clone()), card }))
             .child(div().flex_1())
-            .child(link(format!("memory-raw-{call}"), tr("tool_memory_raw"), theme::faint())
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw.clone(), cx))));
+            .child(control(row, &raw_id, raw_link));
         div().w_full().max_w(px(READING_WIDTH)).pt(px(4.)).pb(px(8.)).flex().flex_col().gap(px(9.)).child(frame_el).child(links)
     }
 
@@ -451,7 +482,8 @@ impl Hangar {
         let mut meta = vec![layer.short(), tr(kind_key(&note.kind))];
         if note.revision > 0 { meta.push(tr("tool_memory_version").replace("{n}", &note.revision.to_string())); }
         let has_body = !note.body.trim().is_empty();
-        let head = div().id(SharedString::from(format!("memory-item-{call}-{n}"))).py(px(10.)).flex().items_start().gap(px(10.)).cursor_pointer()
+        let head_id = format!("memory-item-{call}-{n}");
+        let head = div().id(SharedString::from(head_id.clone())).py(px(10.)).flex().items_start().gap(px(10.)).cursor_pointer()
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(note.title.clone()))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).child(meta.join(" · ")))
@@ -460,7 +492,8 @@ impl Hangar {
             .child(div().pt(px(3.)).child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = open.then(|| {
-            let link = self.memory_open(format!("memory-open-{call}-{n}"), tr("tool_memory_open"), layer, note.id.clone(), theme::muted(), cx);
+            let id = format!("memory-open-{call}-{n}");
+            let link = control(row, &id, self.memory_open(id.clone(), tr("tool_memory_open"), layer, note.id.clone(), None, theme::muted(), cx));
             Reveal {
                 id: SharedString::from(format!("memory-reveal-{call}-{n}")),
                 child: div().pb(px(12.)).flex().flex_col().gap(px(8.))
@@ -468,13 +501,13 @@ impl Hangar {
                     .child(div().flex().child(link)),
             }
         });
-        div().border_t_1().border_color(theme::border()).flex().flex_col().child(head).children(body)
+        div().border_t_1().border_color(theme::border()).flex().flex_col().child(control(row, &head_id, head)).children(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, Map, MemoryAction, MemoryCard, MemoryLayer, MemoryNote, MemoryView, SENTENCE_MAX, Value, memory_action, memory_view,
+    use super::{ChatEvent, Map, MemoryAction, MemoryCard, MemoryLayer, MemoryNote, MemoryView, NoteProject, SENTENCE_MAX, Value, memory_action, memory_view,
         memory_glyph, one_sentence, place_line, saved_revision, updated_note};
     use serde_json::json;
 
@@ -496,7 +529,8 @@ mod tests {
         let saved = concat!(r#"{"note": {"id": "decisions/cartao", "revision": 1, "title": "Cartão", "body": "Texto.", "kind": "decision","#,
             r#""evidence": null, "pinned": false, "validity": "current", "updated_at": "2026-12-17T00:00:00Z", "links": [], "backlinks": []},"#,
             r#""related": [{"id": "pessoal:x", "title": "X", "layer": "pessoal", "link": "../x.md"}]}"#);
-        let Some(MemoryView::Note { note, related }) = memory_view(MemoryAction::Save, None, saved) else { panic!("nota") };
+        let Some(MemoryView::Note { note, related, project }) = memory_view(MemoryAction::Save, None, saved) else { panic!("nota") };
+        assert_eq!(project, None, "servidor antigo não manda o projeto");
         assert_eq!((note.title.as_str(), note.kind.as_str(), related.len()), ("Cartão", "decision", 1));
         // MCP em blocos de texto e o CallToolResult inteiro do Codex.
         let blocks = json!([{"type": "text", "text": saved}]).to_string();
@@ -513,6 +547,38 @@ mod tests {
         let forget_input = input(json!({"id": "notes/velha", "expected_revision": 3}));
         assert_eq!(memory_view(MemoryAction::Forget, Some(&forget_input), r#"{"deleted": true}"#), Some(MemoryView::Forgot { id: "notes/velha".into() }));
         assert_eq!(memory_view(MemoryAction::Forget, None, r#"{"deleted": true, "id": "pessoal:x"}"#), Some(MemoryView::Forgot { id: "pessoal:x".into() }));
+    }
+
+    #[test]
+    fn memory_view_takes_the_project_of_a_project_note_from_the_result() {
+        let project = |text: &str| match memory_view(MemoryAction::Read, None, text) {
+            Some(MemoryView::Note { project, .. }) => project,
+            other => panic!("nota: {other:?}"),
+        };
+        let hangar = Some(NoteProject { id: "p1".into(), label: "hangar".into() });
+        assert_eq!(project(r#"{"note": {"id": "decisions/x", "title": "T"}, "project": {"id": "p1", "label": "hangar"}}"#), hangar);
+        assert_eq!(project(r#"{"note": {"id": "pessoal:x", "title": "T", "layer": "pessoal"}, "project": {"id": "p1", "label": "hangar"}}"#), None,
+            "nota pessoal não é de projeto");
+        // Projeto fora do formato: o cartão continua, com o rótulo de antes.
+        assert_eq!(project(r#"{"note": {"id": "decisions/x", "title": "T"}, "project": "hangar"}"#), None);
+        assert_eq!(project(r#"{"note": {"id": "decisions/x", "title": "T"}, "project": {"id": " ", "label": "x"}}"#), None);
+    }
+
+    #[test]
+    fn structured_content_wins_only_when_it_brings_what_the_card_reads() {
+        let text = r#"{"note": {"id": "do-texto", "title": "T"}}"#;
+        let call = |structured: Value| json!({"content": [{"type": "text", "text": text}], "structuredContent": structured}).to_string();
+        let id = |result: &str| match memory_view(MemoryAction::Save, None, result) {
+            Some(MemoryView::Note { note, .. }) => note.id,
+            other => panic!("nota: {other:?}"),
+        };
+        assert_eq!(id(&call(json!({"note": {"id": "estruturado", "title": "T"}}))), "estruturado");
+        assert_eq!(id(&call(json!({}))), "do-texto", "vazio: os blocos de texto");
+        assert_eq!(id(&call(json!({"result": "ok"}))), "do-texto", "outro formato: os blocos de texto");
+        let only_structured = json!({"content": [], "structuredContent": {"notes": []}}).to_string();
+        assert_eq!(memory_view(MemoryAction::Search, None, &only_structured), Some(MemoryView::Search { query: String::new(), notes: vec![] }));
+        let forgot = json!({"content": [{"type": "text", "text": "apagada"}], "structuredContent": {"deleted": true, "id": "pessoal:x"}}).to_string();
+        assert_eq!(memory_view(MemoryAction::Forget, None, &forgot), Some(MemoryView::Forgot { id: "pessoal:x".into() }));
     }
 
     #[test]

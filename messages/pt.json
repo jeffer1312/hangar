@@ -16410,6 +16410,7 @@
   "mobile_tool_sheet_formatted": "Formatado",
   "mobile_tool_sheet_input": "Entrada",
   "mobile_tool_sheet_show_all_lines": "Mostrar todas as {n} linhas",
+  "mobile_tool_sheet_hidden_lines_above": "{n} linhas anteriores ocultas · mostrar todas",
   "mobile_tool_sheet_full_output": "Saída inteira",
   "mobile_tool_sheet_show_code_1": "Ver código · 1 linha",
   "mobile_tool_sheet_show_code": "Ver código · {n} linhas",

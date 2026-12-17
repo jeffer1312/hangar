@@ -6,8 +6,12 @@ import type { ChatEvent } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [] }) }));
-vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => null }));
+const env = vi.hoisted(() => ({
+  servers: [] as { id: string }[], memoryServer: null as { id: string } | null, push: (..._a: unknown[]) => {}, bash: null as string | null,
+}));
+vi.mock('../../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: env.servers }) }));
+vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => env.memoryServer }));
+vi.mock('@hangar/core', async (original) => ({ ...(await original<object>()), getBashOutput: async () => env.bash }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children }: { ref: Ref<unknown>; children: ReactNode }) => {
   useImperativeHandle(ref, () => ({ present: async () => {}, dismiss: async () => {} }));
   return createElement('div', null, children);
@@ -15,7 +19,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children }: { ref: Ref<unknown
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn(), ok: vi.fn() } }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: (...a: unknown[]) => env.push(...a) }) }));
 vi.mock('../AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {}, list: {} }) }));
 vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('span', { 'data-md': '1' }, markdown),
@@ -25,13 +29,17 @@ import { ToolDetailSheet, type ToolDetailHandle } from './ToolDetailSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 let root: ReturnType<typeof createRoot> | null = null;
-afterEach(() => { if (root) act(() => root!.unmount()); root = null; });
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  root = null;
+  Object.assign(env, { servers: [], memoryServer: null, push: () => {}, bash: null });
+});
 
-async function open(use: ChatEvent, result: ChatEvent | null) {
+async function open(use: ChatEvent, result: ChatEvent | null, props: { sessionName?: string; serverId?: string } = {}) {
   const ref = createRef<ToolDetailHandle>();
   const container = document.createElement('div');
   root = createRoot(container);
-  await act(async () => root!.render(createElement(ToolDetailSheet, { ref, resultOf: () => result })));
+  await act(async () => root!.render(createElement(ToolDetailSheet, { ref, resultOf: () => result, ...props })));
   await act(async () => ref.current!.abrir(use));
   return container;
 }
@@ -115,4 +123,59 @@ it('JSON de outra ferramenta sai organizado em campo e valor e em linhas', async
   expect(spans).toContain('parada · Claude');
   expect(container.textContent).not.toContain('{"total"');
   expect(container.textContent).toContain(m.mobile_tool_sheet_kind_hangar().toLocaleUpperCase());
+});
+
+it('Bash sem código de saída na saída diz só que terminou, sem inventar o 0', async () => {
+  const use: ChatEvent = { id: 'ok', kind: 'tool_use', tool_name: 'Bash', tool_input: { command: 'true' } };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: 'pronto' });
+  const text = container.textContent ?? '';
+  expect(text).toContain(m.mobile_tool_sheet_done());
+  expect(text).not.toContain(m.mobile_tool_sheet_exit_ok({ n: 0 }));
+});
+
+it('comando em lista de argumentos aparece como linha de comando', async () => {
+  const use: ChatEvent = { id: 'sh', kind: 'tool_use', tool_name: 'shell', tool_input: { command: ['bash', '-lc', 'ls'] } };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: 'a.txt' });
+  expect(container.textContent).toContain('$ bash -lc ls');
+});
+
+it('saída ao vivo mostra as últimas linhas com o aviso das ocultas em cima', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.bash = Array.from({ length: 30 }, (_, i) => `linha ${i + 1}`).join('\n');
+  const use: ChatEvent = { id: 'live', kind: 'tool_use', tool_name: 'Bash', tool_input: { command: 'npm test' } };
+  const container = await open(use, null, { sessionName: 's', serverId: 'srv' });
+  await act(async () => { await Promise.resolve(); });
+  const text = container.textContent ?? '';
+  expect(text).toContain('linha 30');
+  expect(text).not.toContain('linha 10\n');
+  expect(text).not.toMatch(/linha 1(?!\d)/);
+  const notice = text.indexOf(m.mobile_tool_sheet_hidden_lines_above({ n: 10 }));
+  expect(notice).toBeGreaterThanOrEqual(0);
+  expect(notice).toBeLessThan(text.indexOf('linha 11'));
+});
+
+it('resultado em texto que não é JSON sai em mono, não em markdown', async () => {
+  const use: ChatEvent = { id: 'o', kind: 'tool_use', tool_name: 'mcp__outro__status', tool_input: {} };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: '# não é título\n* nem lista' });
+  expect(container.querySelector('[data-md]')).toBeNull();
+  expect(container.textContent).toContain('# não é título');
+});
+
+it('campo de texto com quebra de linha no JSON sai em mono', async () => {
+  const use: ChatEvent = { id: 'o', kind: 'tool_use', tool_name: 'mcp__outro__log', tool_input: {} };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: JSON.stringify({ log: '# a\n* b' }) });
+  expect(container.querySelector('[data-md]')).toBeNull();
+  expect(container.textContent).toContain('# a');
+});
+
+it('nota com o projeto no resultado mostra o nome dele e abre esse projeto na Memória', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.memoryServer = { id: 'srv' };
+  const pushes: unknown[] = [];
+  env.push = (arg) => { pushes.push(arg); };
+  const result = JSON.stringify({ ...JSON.parse(saved), project: { id: 'p-9', label: 'hangar' } });
+  const container = await open({ ...memoryUse, tool_name: 'mcp__hangar__memory_read' }, { id: 'r', kind: 'tool_result', result }, { serverId: 'srv' });
+  expect(container.textContent).toContain(m.native_tool_memory_layer_project({ projeto: 'hangar' }));
+  await act(async () => button(container, m.mobile_tool_sheet_open_memory())!.click());
+  expect(pushes).toEqual([{ pathname: '/config/memoria-note', params: { place: 'projeto:p-9', id: 'decisoes/cartao', name: 'hangar' } }]);
 });

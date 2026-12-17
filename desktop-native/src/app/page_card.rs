@@ -73,8 +73,9 @@ pub(super) fn result_value(result: &str) -> Option<Value> {
         Some(match value {
             Value::Array(blocks) => join(&blocks)?,
             Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
+                // O structuredContent só vence trazendo o que os cartões leem; vazio ou de outro formato, valem os blocos de texto.
                 match o.get("structuredContent") {
-                    Some(s) if s.get("hangar_page").is_some() => s.clone(),
+                    Some(s) if ["hangar_page", "note", "notes", "deleted"].iter().any(|k| s.get(k).is_some()) => s.clone(),
                     _ => join(o["content"].as_array()?)?,
                 }
             }

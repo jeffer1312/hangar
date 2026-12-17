@@ -151,24 +151,31 @@ export function Collapsible({ label, header, openable = true, style, bodyStyle, 
   );
 }
 
-/** Saída cortada nas primeiras `max` linhas; o resto atrás de "Mostrar todas as N linhas". */
-export function OutputBlock({ text, color, full, onFull, max = 20 }: { text: string; color?: string; full: boolean; onFull: () => void; max?: number }) {
+/** Saída cortada nas primeiras `max` linhas; o resto atrás de "Mostrar todas as N linhas". `tail` guarda as últimas,
+ *  com o aviso das ocultas em cima: a saída ao vivo é o fim do arquivo e o que importa é a linha mais nova. */
+export function OutputBlock({ text, color, full, onFull, max = 20, tail }: {
+  text: string; color?: string; full: boolean; onFull: () => void; max?: number; tail?: boolean;
+}) {
   const { theme } = useUnistyles();
   const lines = text.split('\n');
   const cut = !full && lines.length > max;
+  const more = cut ? (
+    <Pressable onPress={onFull} accessibilityRole="button" style={styles.more}>
+      <Text style={[styles.toggleText, { color: theme.tokens.accent.base }]}>
+        {tail ? m.mobile_tool_sheet_hidden_lines_above({ n: lines.length - max }) : m.mobile_tool_sheet_show_all_lines({ n: lines.length })}
+      </Text>
+    </Pressable>
+  ) : null;
   return (
     <View>
-      <Mono color={color}>{cut ? lines.slice(0, max).join('\n') : text}</Mono>
-      {cut ? (
-        <Pressable onPress={onFull} accessibilityRole="button" style={styles.more}>
-          <Text style={[styles.toggleText, { color: theme.tokens.accent.base }]}>{m.mobile_tool_sheet_show_all_lines({ n: lines.length })}</Text>
-        </Pressable>
-      ) : null}
+      {tail ? more : null}
+      <Mono color={color}>{cut ? (tail ? lines.slice(-max) : lines.slice(0, max)).join('\n') : text}</Mono>
+      {tail ? null : more}
     </View>
   );
 }
 
-/** JSON organizado: campo e valor lado a lado, texto longo em markdown, listas em linhas que abrem. */
+/** JSON organizado: campo e valor lado a lado, texto longo à parte, listas em linhas que abrem. */
 export function JsonView({ entries }: { entries: JsonEntry[] }) {
   return <View style={styles.json}>{entries.map((e, i) => <JsonRow key={`${e.key}-${i}`} entry={e} />)}</View>;
 }
@@ -184,7 +191,8 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
       </View>
     );
   }
-  if (entry.type === 'text') return <View style={styles.block}>{key}<Prose markdown={entry.text} /></View>;
+  // Valor com quebra de linha é texto da ferramenta (log, saída, código): em mono, sem virar markdown.
+  if (entry.type === 'text') return <View style={styles.block}>{key}{entry.text.includes('\n') ? <Mono>{entry.text}</Mono> : <Prose markdown={entry.text} />}</View>;
   if (entry.type === 'group') {
     return (
       <View style={styles.block}>

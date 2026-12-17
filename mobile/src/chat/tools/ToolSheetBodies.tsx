@@ -5,7 +5,7 @@ import {
   agentReport, basename, editCounts, exitCode, extractEditPaths, extractEdits, extractFilePath, firstSentence, formatElapsed, hangarToolName,
   jsonEntries, lastUsefulLine, memoryPlaceName, memoryToolView, nomeFerramenta, parseToolJson, pathParts, plainMarkdown, questionAnswers,
   summarizeToolInput, summarizeToolResult, toolResultText, toolSheetKind, webLinks, withoutExitLine, type ChatEvent, type MemoryNote,
-  type MemorySheetNote, type MemoryToolView, type QuestionAnswer, type ToolPhase, type WebLink,
+  type MemorySheetNote, type MemoryToolProject, type MemoryToolView, type QuestionAnswer, type ToolPhase, type WebLink,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { kindTag, noteWhen } from '../../features/privateMemory/notesModel';
@@ -26,8 +26,11 @@ export interface SheetInput {
   live: { text: string | null; error: string | null };
   full: boolean;
   onFull: () => void;
-  onOpenNote?: (note: { id: string; layer: string }) => void;
+  onOpenNote?: (note: SheetNoteRef) => void;
 }
+
+/** Nota que "Abrir na Memória" abre; `project` vem do resultado e abre o projeto direto, sem adivinhar pela pasta. */
+export interface SheetNoteRef { id: string; layer: string; project?: MemoryToolProject | null }
 
 /** Uma chamada já lida: o que a barra de baixo, o rótulo de cima e o corpo desenham. */
 interface SheetBase {
@@ -35,7 +38,7 @@ interface SheetBase {
   detail: string;
   copyText: string;
   /** Nota que "Abrir na Memória" abre. */
-  note: { id: string; layer: string } | null;
+  note: SheetNoteRef | null;
   /** Saída longa o bastante para "Saída inteira". */
   longOutput: boolean;
   /** Texto do resultado, sem o embrulho de MCP. */
@@ -106,12 +109,12 @@ export function sheetModel(use: ChatEvent, result: ChatEvent | null, phase: Tool
         previews: view.notes.map((n) => plainMarkdown(n.body.slice(0, PREVIEW_MAX))) };
     }
     return { ...memory, detail: view.verb === 'save' ? m.mobile_tool_sheet_saved() : m.mobile_tool_sheet_read_note(),
-      copyText: `# ${view.note.title}\n\n${view.note.body}`, note: { id: view.note.id, layer: view.note.layer } };
+      copyText: `# ${view.note.title}\n\n${view.note.body}`, note: { id: view.note.id, layer: view.note.layer, project: view.project } };
   }
   if (kind === 'command') {
     const output = withoutExitLine(text);
     // O estado já está na etiqueta do cartão: em cima fica só o tempo.
-    return { ...base, kind, output, exit: exitCode(text), detail: elapsed(use, result), copyText: output || str(input.command),
+    return { ...base, kind, output, exit: exitCode(text), detail: elapsed(use, result), copyText: output || commandOf(input),
       longOutput: output.split('\n').length > OUTPUT_MAX };
   }
   if (kind === 'edit') {
@@ -193,7 +196,7 @@ function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
   return (
     <>
       <Card>
-        <CardTop tag={tag.text} tone={tag.tone} meta={layerName(note.layer)} />
+        <CardTop tag={tag.text} tone={tag.tone} meta={view.project ? m.native_tool_memory_layer_project({ projeto: view.project.label }) : layerName(note.layer)} />
         <Title>{note.title}</Title>
         <Summary label={m.mobile_tool_sheet_in_one_sentence()} text={firstSentence(note.body)} />
         {note.body ? <Prose markdown={note.body} /> : null}
@@ -203,7 +206,7 @@ function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
         <View>
           <SectionLabel>{m.mobile_tool_sheet_linked()}</SectionLabel>
           {related.map((r) => (
-            <LinkRow key={r.id} title={r.title} subtitle={layerName(r.layer)} onPress={onOpenNote ? () => onOpenNote({ id: r.id, layer: r.layer }) : undefined} />
+            <LinkRow key={r.id} title={r.title} subtitle={layerName(r.layer)} onPress={onOpenNote ? () => onOpenNote({ id: r.id, layer: r.layer, project: r.layer === 'projeto' ? view.project : null }) : undefined} />
           ))}
         </View>
       ) : null}
@@ -220,14 +223,22 @@ function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
 function commandTag(phase: ToolPhase, code: number | null): { text: string; tone: TagTone } {
   if (phase === 'pending') return { text: m.mobile_tool_sheet_running(), tone: 'accent' };
   if (phase === 'error') return { text: code === null ? m.mobile_tool_sheet_failed() : m.mobile_tool_sheet_exit_failed({ n: code }), tone: 'error' };
-  return { text: m.mobile_tool_sheet_exit_ok({ n: code ?? 0 }), tone: 'ok' };
+  // Sem `Exit code N` na saída o código não é conhecido: não se inventa o 0.
+  return { text: code === null ? m.mobile_tool_sheet_done() : m.mobile_tool_sheet_exit_ok({ n: code }), tone: 'ok' };
+}
+
+/** O comando da chamada: texto, ou a lista de argumentos que alguns agentes gravam (`["bash", "-lc", "…"]`). */
+function commandOf(input: Record<string, unknown>): string {
+  const c = input.command;
+  if (Array.isArray(c) && c.every((x) => typeof x === 'string')) return c.join(' ');
+  return str(c) || str(input.cmd) || str(input.code);
 }
 
 function CommandBody(p: BodyProps<'command'>) {
   const { use, phase, live, full, onFull, model: { output, exit } } = p;
   const { theme } = useUnistyles();
   const input = use.tool_input ?? {};
-  const command = str(input.command) || str(input.cmd) || str(input.code);
+  const command = commandOf(input);
   const tag = commandTag(phase, exit);
   const title = str(input.description) || summarizeToolInput(use.tool_name, input);
   return (
@@ -239,7 +250,7 @@ function CommandBody(p: BodyProps<'command'>) {
       {phase === 'pending' && live.text ? (
         <View>
           <Caption>{`${m.tool_saida()} · ${m.tool_saida_ao_vivo()}`}</Caption>
-          <OutputBlock text={live.text} full={full} onFull={onFull} max={OUTPUT_MAX} />
+          <OutputBlock text={live.text} full={full} onFull={onFull} max={OUTPUT_MAX} tail />
         </View>
       ) : null}
       {phase === 'pending' && live.error ? <Caption>{`${m.tool_saida_ao_vivo()} · ${m.quiet_erro_carregar()}: ${live.error}`}</Caption> : null}
@@ -372,7 +383,8 @@ function OtherBody(p: BodyProps<'other'>) {
   let body: ReactNode;
   if (phase === 'error') body = text.trim() ? <Mono color={theme.tokens.status.error}>{text}</Mono> : <Outcome {...p} />;
   else if (entries) body = <JsonView entries={entries} />;
-  else body = text.trim() ? <Prose markdown={text} /> : <Outcome {...p} />;
+  // Texto que não é JSON é saída crua da ferramenta, não markdown: em mono, cortado como as outras saídas.
+  else body = text.trim() ? <OutputBlock text={text} full={p.full} onFull={p.onFull} /> : <Outcome {...p} />;
   return (
     <Card>
       <Title>{title}</Title>

@@ -114,6 +114,8 @@ pub(super) struct Explorer {
     pub(super) fresh: Option<(String, Instant)>,
     /// Limpar a caixa "Ensinar algo" no próximo desenho (a resposta chega sem janela).
     clear_teach: bool,
+    /// Limpar a busca no próximo desenho: a nota pedida pela conversa abre com a lista inteira do lugar.
+    clear_search: bool,
     pub(super) team: TeamView,
     /// A nota que a conversa pediu para abrir, esperando os lugares chegarem.
     wanted: Option<(Wanted, String)>,
@@ -121,9 +123,10 @@ pub(super) struct Explorer {
     keep_open: Option<String>,
 }
 
-/// O lugar da nota pedida pela conversa: o projeto sai da pasta da sessão.
+/// O lugar da nota pedida pela conversa: o projeto pelo id que o resultado da ferramenta trouxe; sem ele, pela pasta
+/// da sessão.
 #[derive(Clone, Debug, PartialEq)]
-enum Wanted { Place(PlaceKey), Project(Option<String>) }
+enum Wanted { Place(PlaceKey), Project { id: Option<String>, cwd: Option<String> } }
 
 impl Explorer {
     pub(super) fn clear_teach_later(&mut self) { self.clear_teach = true; }
@@ -158,6 +161,14 @@ impl Explorer {
         id
     }
 
+    /// A página da lista chegou: só depois de marcada como lida a nota pedida pela conversa pode entrar nela.
+    fn list_page(&mut self, page: PlaceList, more: bool) {
+        if more { self.list.notes.extend(page.notes); } else { self.list.notes = page.notes; }
+        (self.list.total, self.list.capped, self.list.next, self.list.loaded, self.list.error) = (page.total, page.total_capped, page.next_offset, true, None);
+        if page.paused.is_some() { self.list.paused = page.paused; }
+        self.keep_listed();
+    }
+
     /// A nota aberta pela conversa entra no topo quando a página do lugar não a trouxe: sem estar na lista, ela não abre.
     fn keep_listed(&mut self) {
         let Some(id) = self.keep_open.as_deref() else { return };
@@ -184,6 +195,16 @@ fn project_of(places: &Places, cwd: &str) -> Option<PlaceKey> {
         .map(|p| PlaceKey::Project(p.id.clone()))
 }
 
+/// O lugar da nota pedida, se a página o conhece; projeto que ela não conhece não abre nota de outro lugar.
+fn wanted_place(places: &Places, wanted: Wanted) -> Option<PlaceKey> {
+    let key = match wanted {
+        Wanted::Place(key) => Some(key),
+        Wanted::Project { id, cwd } => id.map(PlaceKey::Project).filter(|key| place_exists(places, key))
+            .or_else(|| cwd.and_then(|cwd| project_of(places, &cwd))),
+    };
+    key.filter(|key| place_exists(places, key))
+}
+
 /// O lugar padrão: o projeto mexido por último; sem projeto, Pessoal.
 fn default_place(places: &Places) -> PlaceKey {
     places.projects.first().map_or(PlaceKey::Personal, |p| PlaceKey::Project(p.id.clone()))
@@ -204,12 +225,14 @@ impl Hangar {
         self.settings_ui.memory_page.explorer.places_for = None;
     }
 
-    /// Abre a página na nota que a conversa mostrou; o projeto sai de `cwd`, a pasta da sessão.
-    pub(in crate::app) fn memory_open_note(&mut self, layer: MemoryLayer, id: String, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Abre a página na nota que a conversa mostrou; o projeto é `project` (o id do resultado) ou sai de `cwd`, a pasta
+    /// da sessão.
+    pub(in crate::app) fn memory_open_note(&mut self, layer: MemoryLayer, id: String, project: Option<String>, cwd: Option<String>,
+        window: &mut Window, cx: &mut Context<Self>) {
         let wanted = match layer {
             MemoryLayer::Personal => Wanted::Place(PlaceKey::Personal),
             MemoryLayer::Knowledge => Wanted::Place(PlaceKey::Knowledge),
-            MemoryLayer::Project => Wanted::Project(cwd),
+            MemoryLayer::Project => Wanted::Project { id: project, cwd },
         };
         self.settings_ui.memory_page.explorer.wanted = Some((wanted, id));
         self.open_settings(Page::Memory, window, cx);
@@ -269,6 +292,10 @@ impl Hangar {
             if std::mem::take(&mut ex.clear_teach) {
                 let teach = inputs.teach.clone();
                 teach.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            if std::mem::take(&mut ex.clear_search) {
+                let search = inputs.search.clone();
+                search.update(cx, |input, cx| input.set_value("", window, cx));
             }
             return;
         }
@@ -333,16 +360,15 @@ impl Hangar {
                 .and_then(|value| serde_json::from_value::<Places>(value).map_err(|_| tr("invalid_response")));
             let ex = &mut this.settings_ui.memory_page.explorer;
             if !ex.places.finish(seq, result) { return; }
+            // Lugares que falharam também gastam o pedido: senão a nota abriria num recarregar qualquer, mais tarde.
+            let wanted = ex.wanted.take();
             let Some(places) = ex.places.ok() else { cx.notify(); return };
-            if let Some((wanted, id)) = ex.wanted.take() {
-                let key = match wanted { Wanted::Place(key) => Some(key), Wanted::Project(cwd) => cwd.and_then(|cwd| project_of(places, &cwd)) };
-                // Projeto que a página não conhece: fica no lugar de antes, sem abrir nota de outro lugar.
-                if let Some(key) = key.filter(|key| place_exists(places, key)) {
-                    this.memory_start_place(key, cx);
-                    this.settings_ui.memory_page.explorer.keep_open = Some(id.clone());
-                    this.load_memory_note(id, cx);
-                    return;
-                }
+            if let Some((wanted, id)) = wanted && let Some(key) = wanted_place(places, wanted) {
+                this.memory_start_place(key, cx);
+                let ex = &mut this.settings_ui.memory_page.explorer;
+                (ex.keep_open, ex.clear_search) = (Some(id.clone()), true);
+                this.load_memory_note(id, cx);
+                return;
             }
             let ex = &mut this.settings_ui.memory_page.explorer;
             let Some(places) = ex.places.ok() else { cx.notify(); return };
@@ -427,10 +453,7 @@ impl Hangar {
             (ex.list.loading, ex.list.more) = (false, false);
             match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<PlaceList>(v).map_err(|_| tr("invalid_response"))) {
                 Ok(page) => {
-                    if more { ex.list.notes.extend(page.notes); } else { ex.list.notes = page.notes; }
-                    ex.keep_listed();
-                    (ex.list.total, ex.list.capped, ex.list.next, ex.list.loaded, ex.list.error) = (page.total, page.total_capped, page.next_offset, true, None);
-                    if page.paused.is_some() { ex.list.paused = page.paused; }
+                    ex.list_page(page, more);
                     if ex.selected.is_none() && let Some(first) = ex.list.notes.first().map(|n| n.note.id.clone()) {
                         this.load_memory_note(first, cx);
                     }
@@ -599,12 +622,15 @@ pub(super) fn teach_title(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Busy, Explorer, Note, PaneHeights, PlaceKey, Places, explorer_heights, project_of, teach_title};
+    use super::{Busy, Explorer, Note, PaneHeights, PlaceKey, PlaceList, PlaceRead, Places, Wanted, explorer_heights, project_of, teach_title,
+        wanted_place};
 
-    fn note(id: &str) -> Note {
-        serde_json::from_value(serde_json::json!({"id": id, "revision": 1, "title": "t", "body": "b", "kind": "note",
-            "validity": "current", "pinned": false, "updated_at": "2026-01-01T00:00:00Z"})).unwrap()
+    fn note_json(id: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "revision": 1, "title": "t", "body": "b", "kind": "note",
+            "validity": "current", "pinned": false, "updated_at": "2026-01-01T00:00:00Z"})
     }
+
+    fn note(id: &str) -> Note { serde_json::from_value(note_json(id)).unwrap() }
 
     #[test]
     fn a_note_taught_before_switching_places_stays_out_of_the_new_list() {
@@ -662,6 +688,37 @@ mod tests {
         assert_eq!(of("c:\\src\\app\\web"), Some(PlaceKey::Project("win".into())), "Windows sem distinguir maiúsculas");
         assert_eq!(of("/outra/solto"), Some(PlaceKey::Project("solto".into())), "sem caminho que bata, o nome da pasta");
         assert_eq!(of("D:\\x\\solto\\"), Some(PlaceKey::Project("solto".into())));
+    }
+
+    #[test]
+    fn the_note_opened_from_the_chat_enters_the_list_when_the_read_arrives_first() {
+        let mut ex = Explorer { keep_open: Some("n9".into()), ..Default::default() };
+        let read: PlaceRead = serde_json::from_value(serde_json::json!({"note": note_json("n9"), "file": "/x.md", "uses": {"reads": 0}})).unwrap();
+        let seq = ex.read.start();
+        ex.read.finish(seq, Ok(read));
+        // A leitura chegou com a lista ainda vazia: não entra agora.
+        ex.keep_listed();
+        assert!(ex.list.notes.is_empty());
+        let page: PlaceList = serde_json::from_value(serde_json::json!({"notes": [note_json("n1")], "total": 40})).unwrap();
+        ex.list_page(page, false);
+        let ids: Vec<&str> = ex.list.notes.iter().map(|n| n.note.id.as_str()).collect();
+        assert_eq!(ids, ["n9", "n1"], "a página sem a nota pedida a recebe no topo");
+        assert!(ex.list.loaded);
+    }
+
+    #[test]
+    fn the_wanted_project_comes_from_the_result_id_and_falls_back_to_the_session_folder() {
+        let places: Places = serde_json::from_value(serde_json::json!({"layers": [], "storage_dir": "", "projects": [
+            {"id": "p1", "label": "hangar", "path": "/home/j/hangar", "dir": "", "count": 1},
+            {"id": "p2", "label": "outro", "path": "/home/j/outro", "dir": "", "count": 1},
+        ]})).unwrap();
+        let project = |id: Option<&str>, cwd: Option<&str>| wanted_place(&places, Wanted::Project { id: id.map(Into::into), cwd: cwd.map(Into::into) });
+        assert_eq!(project(Some("p2"), Some("/home/j/hangar")), Some(PlaceKey::Project("p2".into())), "o id do resultado vence a pasta");
+        assert_eq!(project(Some("sumiu"), Some("/home/j/hangar")), Some(PlaceKey::Project("p1".into())), "id desconhecido: a pasta");
+        assert_eq!(project(None, Some("/home/j/hangar/crates")), Some(PlaceKey::Project("p1".into())), "servidor antigo: a pasta");
+        assert_eq!(project(None, Some("/tmp/x")), None);
+        assert_eq!(wanted_place(&places, Wanted::Place(PlaceKey::Personal)), Some(PlaceKey::Personal));
+        assert_eq!(wanted_place(&places, Wanted::Place(PlaceKey::Team)), None, "servidor sem empresa");
     }
 
     #[test]

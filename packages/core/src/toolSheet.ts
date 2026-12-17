@@ -24,7 +24,8 @@ export function memoryToolVerb(name: string | null | undefined): MemoryVerb | nu
   return (tool && MEMORY[tool]) || null;
 }
 
-const COMMAND = new Set(['bash', 'powershell', 'exec', 'exec_command', 'write_stdin']);
+// Mesma lista do `current_tool.rs` (hangar-transcript), mais o `write_stdin` do Codex.
+const COMMAND = new Set(['bash', 'shell', 'local_shell', 'powershell', 'exec', 'exec_command', 'run_command', 'run_shell_command', 'write_stdin']);
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch']);
 const AGENT: Record<string, true> = { Agent: true, Task: true };
 
@@ -44,15 +45,23 @@ export function toolSheetKind(name: string | null | undefined): ToolSheetKind {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-type Block = { type?: unknown; text?: unknown } | null;
-const blockText = (blocks: Block[]) => blocks.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
+type Block = { type: string; text?: unknown };
+const blockText = (blocks: Block[]) => blocks.map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
 
-/** Embrulho de MCP: a lista de blocos vira o texto deles; o CallToolResult, o estruturado quando há, senão o texto
- *  dos blocos. Outra forma, null. */
+// Tipos de bloco de conteúdo do MCP: lista de objetos com outro `type` é dado da ferramenta, não embrulho.
+const BLOCK_TYPES = new Set(['text', 'image', 'resource', 'resource_link', 'audio']);
+const isBlockList = (v: unknown): v is Block[] =>
+  Array.isArray(v) && v.every((b) => isRecord(b) && typeof b.type === 'string' && BLOCK_TYPES.has(b.type));
+// O estruturado só vence quando traz o que o app lê dele; senão o texto dos blocos, que é o que o agente viu.
+const STRUCTURED_KEYS = ['hangar_page', 'note', 'notes', 'deleted'];
+
+/** Embrulho de MCP: a lista de blocos vira o texto deles; o CallToolResult, o estruturado quando traz o que o app
+ *  lê, senão o texto dos blocos. Objeto que já tem `hangar_page` no topo e outra forma, null. */
 function unwrapMcp(data: unknown): { text: string } | { structured: object } | null {
-  if (Array.isArray(data)) return data.length && data.every((b) => b && typeof b === 'object' && 'type' in b) ? { text: blockText(data as Block[]) } : null;
-  if (!isRecord(data) || !Array.isArray(data.content)) return null;
-  return data.structuredContent && typeof data.structuredContent === 'object' ? { structured: data.structuredContent } : { text: blockText(data.content as Block[]) };
+  if (Array.isArray(data)) return data.length && isBlockList(data) ? { text: blockText(data) } : null;
+  if (!isRecord(data) || 'hangar_page' in data || !isBlockList(data.content)) return null;
+  const s = data.structuredContent;
+  return isRecord(s) && STRUCTURED_KEYS.some((k) => k in s) ? { structured: s } : { text: blockText(data.content) };
 }
 
 /** Texto do resultado de MCP: lista de blocos e CallToolResult viram o texto deles; o resto fica como veio. */
@@ -94,9 +103,12 @@ export interface MemorySheetNote {
   evidence: string;
 }
 export interface MemoryRelated { id: string; title: string; layer: string }
+/** Projeto da nota, como o servidor manda no `project` do resultado (o mesmo id de `/api/memory/places`). */
+export interface MemoryToolProject { id: string; label: string }
 
 export type MemoryToolView =
-  | { verb: 'save' | 'read'; note: MemorySheetNote; related: MemoryRelated[] }
+  /** `project` null: nota de outra camada ou servidor que ainda não manda o campo. */
+  | { verb: 'save' | 'read'; note: MemorySheetNote; related: MemoryRelated[]; project: MemoryToolProject | null }
   | { verb: 'search'; notes: MemorySheetNote[] }
   | { verb: 'forget'; id: string };
 
@@ -133,7 +145,9 @@ export function memoryToolView(name: string | null | undefined, input: Record<st
   if (!note || verb === 'search') return null;
   const related = (Array.isArray(data.related) ? data.related : []).flatMap((r): MemoryRelated[] =>
     (isRecord(r) && typeof r.id === 'string' && typeof r.title === 'string' ? [{ id: r.id, title: r.title, layer: str(r.layer) || layerOfId(r.id) }] : []));
-  return { verb: verb === 'save' ? 'save' : 'read', note, related };
+  const p = data.project;
+  const project = isRecord(p) && typeof p.id === 'string' && p.id && typeof p.label === 'string' ? { id: p.id, label: p.label } : null;
+  return { verb: verb === 'save' ? 'save' : 'read', note: project ? { ...note, layer: 'projeto' } : note, related, project };
 }
 
 /** `path` relativo a `dir` quando está dentro dela (`''` quando é a própria); fora, null. Compara pelo
