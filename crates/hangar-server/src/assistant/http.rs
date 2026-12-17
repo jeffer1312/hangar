@@ -331,11 +331,12 @@ fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
     brand_for(config.preset.as_deref(), url).and_then(|brand| IntegrationLogo::from_icon(&brand.icon))
 }
 
-/// A rodada com as linhas de "O que ele conferiu" (`Round::steps`), montadas agora: no fuso da máquina e com o logo de
-/// cada integração configurada, para a de id que não diz o serviço (`trabalho` com preset do Slack).
+/// A rodada com as linhas de "O que ele conferiu" (`Round::steps`), montadas agora: no fuso da máquina e com cada
+/// integração configurada e o logo do preset dela, para a de id que não diz o serviço (`trabalho` com preset do Slack)
+/// e a que parece outro (`slack-export` de outro preset).
 pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
-    let logos: HashMap<String, IntegrationLogo> = match st.integrations.registry.list() {
-        Ok(configs) => configs.iter().filter_map(|config| Some((config.id.clone(), logo_of(config)?))).collect(),
+    let logos: HashMap<String, Option<IntegrationLogo>> = match st.integrations.registry.list() {
+        Ok(configs) => configs.iter().map(|config| (config.id.clone(), logo_of(config))).collect(),
         Err(error) => {
             tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
             HashMap::new()

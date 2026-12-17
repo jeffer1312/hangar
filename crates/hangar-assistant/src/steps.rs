@@ -13,7 +13,10 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
 /// Leituras cuja falha vira linha: o dono vê a fonte que ficou sem conferir. O `integration_call` do Assistente só lê.
-const READS: [&str; 6] = ["integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search"];
+const READS: [&str; 9] = [
+    "integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search", "remote_read",
+    "remote_list", "remote_status",
+];
 
 /// O detalhe da linha de uma leitura que falhou.
 const UNREAD: &str = "não conseguiu ler";
@@ -46,10 +49,12 @@ struct Sessions {
     searched: bool,
 }
 
+/// Os arquivos abertos, cada um uma vez. O tipo é o da extensão pedida: `RoundCall` não guarda o do arquivo que abriu
+/// (um apelido `.jpg` da pasta que aponta para um áudio conta como foto).
 #[derive(Default)]
 struct Media {
-    audios: usize,
-    photos: usize,
+    audios: Vec<String>,
+    photos: Vec<String>,
 }
 
 /// A ordem em que cada linha apareceu pela primeira vez.
@@ -87,17 +92,18 @@ impl Seen {
 
 /// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). A chamada que falhou
 /// não conta como feita; a leitura que falhou (`READS`, ou a fonte que não entregou, `RoundCall::unread`) vira, depois
-/// das outras, a linha do mesmo app com o detalhe "não conseguiu ler"; o áudio ouvido depois apaga a falha da transcrição. Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o
-/// fuso da máquina, que decide o dia de cada data da Agenda; `logos` é o logo de cada integração configurada pelo preset
-/// dela, para o id que não começa pelo nome do preset (sem ele, vale `IntegrationLogo::from_integration_id`).
+/// das outras, a linha do mesmo app com o detalhe "não conseguiu ler", a menos que a mesma leitura dê certo depois
+/// (`same_read`). Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o
+/// fuso da máquina, que decide o dia de cada data da Agenda; `logos` tem cada integração configurada, com o logo do preset
+/// dela quando ele tem um; só o id fora dele cai em `IntegrationLogo::from_integration_id`.
 #[must_use]
-pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: &HashMap<String, IntegrationLogo>) -> Vec<RoundStep> {
+pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: &HashMap<String, Option<IntegrationLogo>>) -> Vec<RoundStep> {
     let (mut seen, mut unread) = (Seen::default(), Seen::default());
     let mut proposed_hangar = 0usize;
     for (i, call) in calls.iter().enumerate() {
         if !call.failed {
             read_call(&mut seen, call, &mut proposed_hangar, zone, logos);
-        } else if READS.contains(&call.tool.as_str()) || (call.unread && !heard(&calls[i + 1..])) {
+        } else if (READS.contains(&call.tool.as_str()) || call.unread) && !calls[i + 1..].iter().any(|later| !later.failed && same_read(call, later)) {
             read_call(&mut unread, call, &mut 0, zone, logos);
         }
     }
@@ -132,16 +138,21 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
     steps
 }
 
-fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zone: Tz, logos: &HashMap<String, IntegrationLogo>) {
+fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zone: Tz, logos: &HashMap<String, Option<IntegrationLogo>>) {
     let args = &call.arguments;
     match call.tool.as_str() {
         "integration_call" => integration(seen, args, zone, logos),
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" => seen.slot(Slot::Whatsapp),
         "assistant_media" => {
-            match text(args, "path").and_then(media_kind) {
-                Some(MediaKind::Audio) => seen.whatsapp.audios += 1,
-                Some(MediaKind::Image) => seen.whatsapp.photos += 1,
-                None => {}
+            if let Some(path) = text(args, "path") {
+                let opened = match media_kind(path) {
+                    Some(MediaKind::Audio) => Some(&mut seen.whatsapp.audios),
+                    Some(MediaKind::Image) => Some(&mut seen.whatsapp.photos),
+                    None => None,
+                };
+                if let Some(opened) = opened && !opened.iter().any(|p| p == path) {
+                    opened.push(path.to_owned());
+                }
             }
             seen.slot(Slot::Whatsapp);
         }
@@ -173,11 +184,28 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
     }
 }
 
-/// Um áudio ouvido entre as chamadas: a nova tentativa deu certo, como no `read_recovered` do servidor.
-fn heard(calls: &[RoundCall]) -> bool {
-    calls.iter().any(|call| {
-        call.tool == "assistant_media" && !call.failed && matches!(text(&call.arguments, "path").and_then(media_kind), Some(MediaKind::Audio))
-    })
+/// A mesma leitura: mesma tool, com o que ela leu igual (integração, tool e consulta; conversa; alvo; arquivo). Outra
+/// consulta ou outro arquivo que deu certo não lê o que faltou, como no `media_read` do servidor.
+fn same_read(a: &RoundCall, b: &RoundCall) -> bool {
+    a.tool == b.tool && read_key(a) == read_key(b)
+}
+
+fn read_key(call: &RoundCall) -> Vec<Option<&str>> {
+    let args = &call.arguments;
+    // Cortado pelo store, o trecho que ficou é o que se compara.
+    if let Value::String(cut) = args {
+        return vec![Some(cut.as_str())];
+    }
+    let inner = args.get("arguments").unwrap_or(&Value::Null);
+    match call.tool.as_str() {
+        "integration_call" => vec![text(args, "integration"), text(args, "tool"), text(inner, "query").or_else(|| text(inner, "q"))],
+        "whatsapp_read" => vec![text(args, "chat")],
+        "whatsapp_search" | "fleet_search" => vec![text(args, "query"), text(args, "chat")],
+        "session_read" => vec![text(args, "alvo")],
+        "remote_read" | "remote_list" | "remote_status" => vec![text(args, "machine"), text(args, "root"), text(args, "path")],
+        "assistant_media" => vec![text(args, "path")],
+        _ => Vec::new(),
+    }
 }
 
 /// Tool do Hangar que age (`HangarToolKind::Act`): na lista de chamadas ela não vira linha (a que agiu vem de
@@ -198,7 +226,7 @@ fn action_arg(args: &Value) -> Option<&str> {
     }
 }
 
-fn integration(seen: &mut Seen, args: &Value, zone: Tz, logos: &HashMap<String, IntegrationLogo>) {
+fn integration(seen: &mut Seen, args: &Value, zone: Tz, logos: &HashMap<String, Option<IntegrationLogo>>) {
     let Some(id) = text(args, "integration") else {
         seen.slot(Slot::Other(step(RoundStepApp::Other, "Consulta numa integração".into(), None)));
         return;
@@ -206,7 +234,7 @@ fn integration(seen: &mut Seen, args: &Value, zone: Tz, logos: &HashMap<String, 
     let tool = text(args, "tool").unwrap_or_default();
     let inner = args.get("arguments").unwrap_or(&Value::Null);
     let query = text(inner, "query").or_else(|| text(inner, "q")).unwrap_or_default();
-    let logo = logos.get(id).copied().or_else(|| IntegrationLogo::from_integration_id(id));
+    let logo = logos.get(id).copied().unwrap_or_else(|| IntegrationLogo::from_integration_id(id));
     if logo == Some(IntegrationLogo::Slack) && tool == "search_messages" {
         let slack = &mut seen.slack;
         slack.to_me |= query.contains("to:me");
@@ -286,11 +314,11 @@ fn line(seen: &Seen, slot: &Slot) -> RoundStep {
         Slot::Whatsapp => {
             let w = &seen.whatsapp;
             let mut parts = Vec::new();
-            if w.audios > 0 {
-                parts.push(format!("ouviu {}", plural(w.audios, "áudio", "áudios")));
+            if !w.audios.is_empty() {
+                parts.push(format!("ouviu {}", plural(w.audios.len(), "áudio", "áudios")));
             }
-            if w.photos > 0 {
-                parts.push(format!("viu {}", plural(w.photos, "foto", "fotos")));
+            if !w.photos.is_empty() {
+                parts.push(format!("viu {}", plural(w.photos.len(), "foto", "fotos")));
             }
             step(RoundStepApp::Whatsapp, "Conversas do WhatsApp".into(), joined(parts))
         }

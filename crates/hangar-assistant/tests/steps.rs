@@ -274,10 +274,85 @@ fn repeated_direct_actions_are_counted_not_dropped() {
 #[test]
 fn an_integration_id_off_the_preset_takes_the_logo_of_its_configured_preset() {
     let calls = vec![integration("trabalho", "search_messages", json!({"query": "to:me after:2026-12-15"}))];
-    let logos = HashMap::from([("trabalho".to_owned(), IntegrationLogo::Slack)]);
+    let logos = HashMap::from([("trabalho".to_owned(), Some(IntegrationLogo::Slack))]);
     assert_eq!(round_steps(&calls, &[], chrono_tz::America::Sao_Paulo, &logos), vec![
         line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12")),
     ]);
     // Sem o mapa, o id que não é do preset fica como integração qualquer.
     assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Other, "Search messages", Some("trabalho"))]);
+}
+
+#[test]
+fn another_audio_heard_does_not_clear_the_one_that_was_not() {
+    let unheard = RoundCall { unread: true, ..failed("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"})) };
+    let other = call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/b.ogg"}));
+    let calls = vec![call("whatsapp_read", json!({"chat": "Sandy"})), unheard, other];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
+fn a_read_that_failed_and_then_worked_is_not_unread() {
+    let slack = |query: &str| json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": query}});
+    let calls = vec![
+        failed("integration_call", slack("to:me after:2026-12-15")),
+        call("integration_call", slack("to:me after:2026-12-15")),
+        failed("whatsapp_read", json!({"chat": "Sandy"})),
+        call("whatsapp_read", json!({"chat": "Sandy", "limit": 20})),
+        failed("session_read", json!({"alvo": "hangar-voz"})),
+        call("session_read", json!({"alvo": "hangar-voz"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
+        line(RoundStepApp::Hangar, "Sessões abertas", Some("leu a conversa de hangar-voz")),
+    ]);
+    // Outra consulta, outra conversa ou a mesma que falhou de novo não leem o que faltou.
+    let other = vec![
+        failed("integration_call", slack("to:me after:2026-12-15")),
+        call("integration_call", slack("from:me after:2026-12-15")),
+        failed("whatsapp_read", json!({"chat": "Sandy"})),
+        call("whatsapp_read", json!({"chat": "Beto"})),
+        failed("whatsapp_read", json!({"chat": "Sandy"})),
+    ];
+    assert_eq!(steps(&other, &[]), vec![
+        line(RoundStepApp::Slack, "Mensagens que você mandou no Slack", Some("depois de 15/12")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("não conseguiu ler")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
+fn a_remote_read_that_failed_is_unread() {
+    let calls = vec![
+        call("remote_list", json!({"machine": "lab", "path": "~/a"})),
+        failed("remote_read", json!({"machine": "lab", "path": "~/a/x.md"})),
+        failed("remote_status", json!({"machine": "notebook"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Hangar, "Arquivos de outra máquina", Some("lab")),
+        line(RoundStepApp::Hangar, "Arquivos de outra máquina", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
+fn the_same_file_opened_twice_counts_once() {
+    let media = |name: &str| call("assistant_media", json!({"path": format!("/home/x/.hangar/whatsapp/media/{name}")}));
+    let calls = vec![media("a.ogg"), media("a.ogg"), media("b.ogg"), media("c.jpg"), media("c.jpg")];
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 2 áudios · viu 1 foto"))]);
+}
+
+#[test]
+fn a_configured_id_that_looks_like_another_service_keeps_its_own_preset() {
+    let calls = vec![integration("slack-export", "search_messages", json!({"query": "to:me"}))];
+    // `slack-export` de um preset sem logo: o nome não faz dele o Slack.
+    let logos = HashMap::from([("slack-export".to_owned(), None)]);
+    assert_eq!(round_steps(&calls, &[], chrono_tz::America::Sao_Paulo, &logos), vec![
+        line(RoundStepApp::Other, "Search messages", Some("slack-export")),
+    ]);
+    let gmail = HashMap::from([("slack-export".to_owned(), Some(IntegrationLogo::Gmail))]);
+    assert_eq!(round_steps(&calls, &[], chrono_tz::America::Sao_Paulo, &gmail), vec![line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", None)]);
 }
