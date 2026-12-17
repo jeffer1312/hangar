@@ -988,17 +988,24 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
   bloco de imagem reduzido como os anexos do dono (`local_policy::image_bytes`, recusada ao abrir acima de 5 MB), com a
   leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
-  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. A chamada
-  marca leitura de terceiros antes de abrir, como as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
+  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. Áudio só nas
+  extensões que a transcrição na nuvem aceita (`opus` e `oga` seguem com o nome `.ogg`, mesmo contêiner; AAC e AMR
+  soltos ficam fora, porque só o provedor local converte). A falha entra no fim da rodada como leitura do `whatsapp`
+  que não deu ("Não consegui ler …" no lugar do "Nada novo."). A chamada marca leitura de terceiros antes de abrir, como
+  as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
-  detail }`) sai de `calls` e `actions` ao ler a rodada do banco, sem ser gravado (`hangar_assistant::round_steps`), e
+  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
   a chamada cujo resultado voltou com erro (`RoundCall::failed`) não conta: uma linha por
   coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
   ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
   texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
   técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
   (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
-  e o app da integração, do mesmo id → logo da tela do Assistente (`IntegrationLogo::from_integration_id`).
+  e o app da integração, do logo do preset dela (`brand_for`, o mesmo da tela do Assistente) ou, sem integração
+  configurada com aquele id, do próprio id (`IntegrationLogo::from_integration_id`). As datas da Agenda caem no dia do
+  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; ação direta repetida é
+  contada ("Agendou 2 tarefas"), não some.
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
