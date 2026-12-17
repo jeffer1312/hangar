@@ -81,15 +81,16 @@ const fadeIn: EntryExitAnimationFunction = () => {
     animations: { opacity: withTiming(1, { duration: 180 }), transform: [{ scale: withTiming(1, { duration: 220, easing: EASE_OUT }) }] } };
 };
 
-/** O que abriu de fato, com a sugestão onde a resposta não disse. `machine` `null` é a máquina dona: só o campo ausente
- * (servidor antigo) volta à sugerida. */
+/** O que abriu de fato, com a sugestão onde a resposta não disse. Só o campo ausente (servidor antigo) volta à sugerida: o
+ * `null` é o que abriu (`machine` a dona, `model` e `effort` o padrão). */
 function openedLaunch(card: AssistantTaskSuggestion, o: AssistantOpened | null | undefined = card.opened): AssistantLaunch {
   const base = launchFromCard(card);
   if (!o) return base;
-  return { machine: openedMachine(o, base.machine), cwd: o.cwd ?? base.cwd, provider: o.provider ?? base.provider, model: o.model ?? base.model,
-    effort: o.effort ?? base.effort, account: o.account ?? base.account };
+  return { machine: said(o.machine, base.machine), cwd: said(o.cwd, base.cwd), provider: said(o.provider, base.provider),
+    model: said(o.model, base.model), effort: said(o.effort, base.effort), account: said(o.account, base.account) };
 }
-const openedMachine = (o: AssistantOpened, fallback: string | null) => (o.machine !== undefined ? o.machine : fallback);
+const said = (value: string | null | undefined, fallback: string | null) => (value !== undefined ? value : fallback);
+const openedMachine = (o: AssistantOpened, fallback: string | null) => said(o.machine, fallback);
 
 // `task_card` → pendência, montado uma vez por conjunto de pendências do servidor (que troca inteiro a cada mudança).
 const byTaskCard = new WeakMap<Readonly<Record<string, AssistantPending>>, Map<string, AssistantPending>>();

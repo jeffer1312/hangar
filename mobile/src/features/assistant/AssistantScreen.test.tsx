@@ -324,6 +324,18 @@ it('descarte sem resposta que não gravou devolve o cartão relido', async () =>
   expect(button(m.assistant_suggest_undo())).toBeUndefined();
 });
 
+it('o cartão iniciado mostra o padrão que abriu, não o modelo sugerido', async () => {
+  const opened = { machine: null, cwd: '/p/hangar', provider: 'claude', model: null, effort: null, account: '/h/.claude-x', account_auto: true };
+  messages = [{ ...base[3], card: { ...task, model: 'opus', effort: 'max', state: 'started', session: 'hangar', opened } }];
+  await mount(); await opened_();
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  const prefix = m.assistant_suggest_token_agent({ value: '@@' }).split('@@')[0];
+  const agent = [...host.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label') ?? '').find((l) => l.startsWith(prefix));
+  expect(agent).toBeDefined();
+  expect(agent).not.toContain('opus');
+  expect(agent!.split(', ')).toHaveLength(2);
+});
+
 it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve todos', async () => {
   const other = { ...task, id: 'k3', title: 'Medir os hooks' };
   messages = [{ ...base[3], card: task }, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];
