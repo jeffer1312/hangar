@@ -149,7 +149,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 68] = [
+pub const TIPS: [Tip; 69] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -217,6 +217,7 @@ pub const TIPS: [Tip; 68] = [
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
 ];
 
