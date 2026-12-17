@@ -18,15 +18,12 @@ import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Page = { route: string; page: SettingsPageId; title: () => string; rows: Array<() => string> };
+type Page = { route: string; page: SettingsPageId; anchor?: string; title: () => string; rows: Array<() => string> };
 
 const UPDATES = '/config/atualizacoes';
 const MANUAL = '/config/manual';
 const STATUS = '/config/status';
 const WHATSAPP = '/config/whatsapp';
-const LIMIT_SWITCH = '/config/limit-switch';
-const COMPANY = '/config/company';
-const WEBHOOKS = '/config/webhooks';
 
 const headings = {
   preferences: m.native_settings_group_preferences,
@@ -63,7 +60,7 @@ const DEVICE: Page[] = [
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
   { route: '/config/scheduled-tasks', page: 'scheduled', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
-  { route: '/config/memoria', page: 'memory', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
+  { route: '/config/memoria', page: 'memory', anchor: 'settings-private-memory', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
   { route: '/config/usage-log', page: 'diary', title: m.native_settings_page_diary, rows: [] },
   { route: '/config/maquinas', page: 'servers', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
@@ -72,20 +69,20 @@ const SERVER: Page[] = [
   { route: '/config/sync', page: 'sync', title: m.native_settings_page_sync, rows: [] },
   { route: '/config/convidados', page: 'guests', title: m.convidados_titulo,
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
-  { route: COMPANY, page: 'company', title: m.native_settings_page_company,
+  { route: '/config/company', page: 'company', anchor: 'settings-company', title: m.native_settings_page_company,
     rows: [m.company_create_section, m.company_join_section, m.company_invites_section] },
-  { route: WEBHOOKS, page: 'webhooks', title: m.native_settings_page_webhooks,
+  { route: '/config/webhooks', page: 'webhooks', anchor: 'settings-webhooks', title: m.native_settings_page_webhooks,
     rows: [m.webhooks_new, m.webhooks_section_machine, m.webhooks_section_session] },
   { route: '/config/shared-config', page: 'shared_config', title: m.shared_config_title, rows: [] },
   { route: '/config/contas', page: 'accounts', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
-  { route: LIMIT_SWITCH, page: 'limit_switch', title: m.settings_limit_switch,
+  { route: '/config/limit-switch', page: 'limit_switch', anchor: 'settings-limit-switch', title: m.settings_limit_switch,
     rows: [m.limit_switch_enabled, m.limit_switch_cross_harness, m.limit_switch_order_title, m.limit_switch_accounts_title] },
   { route: '/config/plugins', page: 'plugins', title: m.plugins_title,
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', page: 'integrations', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
-  { route: '/config/api-keys', page: 'api_keys', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
+  { route: '/config/api-keys', page: 'api_keys', anchor: 'settings-api-keys', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
   { route: '/config/cofre', page: 'vault', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
   { route: WHATSAPP, page: 'whatsapp', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
@@ -170,12 +167,7 @@ export default function ConfigIndex() {
       dot={p.route === STATUS ? statusDot : undefined}
       badge={p.route === UPDATES ? newBadge : p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined}
       onPress={() => open(p)} />;
-    const anchor = p.route === LIMIT_SWITCH ? 'settings-limit-switch'
-      : p.route === '/config/memoria' ? 'settings-private-memory'
-      : p.route === '/config/api-keys' ? 'settings-api-keys'
-      : p.route === COMPANY ? 'settings-company'
-      : p.route === WEBHOOKS ? 'settings-webhooks' : null;
-    return anchor ? <TourAnchor key={p.route} id={focused ? anchor : null}>{item}</TourAnchor> : item;
+    return p.anchor ? <TourAnchor key={p.route} id={focused ? p.anchor : null}>{item}</TourAnchor> : item;
   }
 
   return (
