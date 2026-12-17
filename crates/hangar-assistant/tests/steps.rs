@@ -119,6 +119,20 @@ fn unknown_tools_get_a_human_name_and_cut_arguments_do_not_break() {
 }
 
 #[test]
+fn a_cut_agenda_call_is_only_a_proposal_when_its_action_shows_it() {
+    let long = "x".repeat(2100);
+    // Como o store corta: o começo do JSON compacto, na ordem em que o modelo mandou as chaves.
+    let cut = |arguments: Value| call("scheduled_tasks", Value::String(arguments.to_string()[..2048].to_owned()));
+    let calls = vec![
+        cut(json!({"action": "list", "request_id": long})),
+        cut(json!({"prompt": long, "action": "create"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Hangar, "Tarefas agendadas", None)]);
+    let create = vec![cut(json!({"action": "create", "prompt": long}))];
+    assert_eq!(steps(&create, &[]), vec![line(RoundStepApp::Hangar, "Propôs 1 ação", None)]);
+}
+
+#[test]
 fn the_step_json_is_the_contract_the_apps_read() {
     let step = line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None);
     assert_eq!(serde_json::to_value(&step).unwrap(), json!({"app": "whatsapp", "title": "Conversas do WhatsApp", "detail": null}));

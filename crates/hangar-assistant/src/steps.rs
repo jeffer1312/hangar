@@ -159,7 +159,7 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
             seen.sessions.searched = true;
             seen.slot(Slot::Sessions);
         }
-        "scheduled_tasks" if text(args, "action") == Some("list") => seen.slot(Slot::Scheduled),
+        "scheduled_tasks" if !acts("scheduled_tasks", args) => seen.slot(Slot::Scheduled),
         "machines" => seen.slot(Slot::Machines),
         "remote_read" | "remote_list" | "remote_status" => {
             if let Some(machine) = text(args, "machine") && !seen.remote.iter().any(|m| m == machine) {
@@ -176,7 +176,19 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
 /// Tool do Hangar que age (`HangarToolKind::Act`): na lista de chamadas ela não vira linha (a que agiu vem de
 /// `actions`, a outra virou cartão).
 fn acts(tool: &str, args: &Value) -> bool {
-    hangar_tool_kind(tool, text(args, "action")) == Some(HangarToolKind::Act)
+    // Cortada sem a `action` à vista, a agenda pode ter só listado: a linha não inventa uma proposta.
+    if tool == "scheduled_tasks" && args.is_string() && action_arg(args).is_none() {
+        return false;
+    }
+    hangar_tool_kind(tool, action_arg(args)) == Some(HangarToolKind::Act)
+}
+
+/// O argumento `action`; do argumento que o store cortou (texto JSON compacto), o que aparece no trecho que ficou.
+fn action_arg(args: &Value) -> Option<&str> {
+    match args {
+        Value::String(cut) => cut.split_once(r#""action":""#)?.1.split_once('"').map(|(action, _)| action),
+        _ => text(args, "action"),
+    }
 }
 
 fn integration(seen: &mut Seen, args: &Value, zone: Tz, logos: &HashMap<String, IntegrationLogo>) {
@@ -315,7 +327,7 @@ fn action_title(action: &RoundCall, n: usize) -> Option<String> {
         "close_session" => named("Fechou a sessão", "alvo"),
         "session_rename" => named("Renomeou a sessão para", "new_name"),
         "session_description" => times("Atualizou a descrição de uma sessão".to_owned()),
-        "scheduled_tasks" => match (text(args, "action"), n) {
+        "scheduled_tasks" => match (action_arg(args), n) {
             (Some("create"), 1) => "Agendou uma tarefa".to_owned(),
             (Some("create"), n) => format!("Agendou {n} tarefas"),
             (Some("delete"), 1) => "Apagou uma tarefa agendada".to_owned(),
