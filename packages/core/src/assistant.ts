@@ -60,6 +60,8 @@ export interface AssistantDoneAction {
   failed?: string;
   /** Deu, com um porém (a sessão abriu sem a ligação pedida). */
   note?: string;
+  /** Saiu sem resposta (pode ter acontecido): o motivo. Nem feita nem falha. */
+  uncertain?: string;
 }
 export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
 export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';

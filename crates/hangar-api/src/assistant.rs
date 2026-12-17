@@ -82,6 +82,9 @@ pub struct DoneAction {
     /// Deu, com um porém (a sessão abriu sem a ligação pedida): o aviso, como o servidor escreveu.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Saiu sem resposta (o envio pode ter acontecido): o motivo. Nem feita nem falha: confira antes de repetir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
 }
 
 /// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.

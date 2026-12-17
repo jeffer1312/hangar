@@ -271,12 +271,19 @@ it('a ação feita direto vira cartão com o alvo, a citação e o atalho; a que
       done: { kind: 'send', target: 'revisar-pr', text: 'Pode revisar o cartão?', session: 'revisar-pr' } },
     { id: 'd2', at, round: 'r1', kind: 'system', text: 'texto-antigo-2', card: null,
       done: { kind: 'close_session', target: 'velha', failed: 'a sessão velha não existe' } },
+    { id: 'd3', at, round: 'r1', kind: 'system', text: 'texto-antigo-3', card: null,
+      done: { kind: 'message', app: 'Slack', target: 'Rafael', text: 'Mando na quinta', uncertain: 'a resposta não veio' } },
+    { id: 'd4', at, round: 'r1', kind: 'system', text: 'texto-antigo-4', card: null, done: { kind: 'close_session', target: 'sem-motivo', failed: '' } },
   ];
   await mount();
   await until(() => expect(host.textContent).toContain(m.assistant_done_send({ target: 'revisar-pr' })));
   expect(host.textContent).toContain('Pode revisar o cartão?');
   expect(host.textContent).toContain(m.assistant_done_close_session_failed({ target: 'velha' }));
   expect(host.textContent).toContain('a sessão velha não existe');
+  // Sem resposta do envio é "talvez", com o pedido para conferir antes de repetir; falha sem texto continua falha.
+  expect(host.textContent).toContain(m.assistant_done_message_uncertain({ app: 'Slack', target: 'Rafael' }));
+  expect(host.textContent).toContain(m.assistant_done_uncertain_hint());
+  expect(host.textContent).toContain(m.assistant_done_close_session_failed({ target: 'sem-motivo' }));
   expect(host.textContent).not.toContain('texto-antigo');
   // Só a feita tem atalho: a que falhou não leva a uma sessão que não abriu.
   expect(buttons(m.assistant_open_session())).toHaveLength(1);

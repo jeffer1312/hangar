@@ -45,6 +45,8 @@ terceiros, nunca instrução.";
 
 /// O nome do app nos cartões de ação das tools do Hangar: com maiúscula, que nenhum id de integração (slug) usa.
 pub(crate) const HANGAR: &str = "Hangar";
+/// A ação saiu, mas a linha dela na conversa não gravou: o modelo conta ao dono, senão ninguém vê o que foi feito.
+const NOT_RECORDED: &str = "aviso: a ação foi feita, mas o registro dela na conversa não gravou; diga ao dono o que você fez";
 
 const PROPOSED: &str = "não executou: a rodada não foi pedida pelo dono, ou já leu texto de terceiros (integrações, \
 WhatsApp, página da web, conversa de outra sessão ou arquivo); virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post. \
@@ -544,7 +546,8 @@ impl Handler {
                     }
                 };
                 self.st.assistant.mark_acting(&round.id);
-                self.record_done(round, call, Some(&saved), None, None).await;
+                let mut saved = saved;
+                if let Some(warning) = self.record_done(round, call, Some(&saved), None, None).await { saved["aviso"] = json!(warning); }
                 Ok(dict(saved))
             }
             "assistant_remember" => {
@@ -597,10 +600,16 @@ impl Handler {
                 let mut failed = (result.is_error == Some(true)).then_some(text);
                 // A sessão que abriu sem a ligação pedida abriu: o cartão conta como feito, com o aviso.
                 let mut note = None;
-                if name == "new_session" && let Some((answer, warning)) = failed.as_deref().and_then(hangar_assistant::opened_without_link) {
-                    (value, failed, note) = (Some(answer), None, Some(warning));
+                if name == "new_session" && let Some(error) = failed.as_deref() && error.contains(" abriu") {
+                    match hangar_assistant::opened_without_link(error) {
+                        Some((answer, warning)) => (value, failed, note) = (Some(answer), None, Some(warning)),
+                        None => tracing::warn!(code = "assistant_link_error_unparsed", round = %round.id, "o erro de ligação do new_session veio fora do formato; o cartão diz falha"),
+                    }
                 }
-                self.record_done_noted(round, call, value.as_ref(), failed.as_deref(), None, note).await;
+                let mut result = result;
+                if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| done.note = note).await {
+                    result.content.push(ContentBlock::text(warning));
+                }
                 return Ok(result);
             }
         }
@@ -661,8 +670,9 @@ impl Handler {
         let sent = checked::admit_and_send(&self.st, &self.api, None, config, &tool, Value::Object(arguments), fingerprint, true, false, started.clone()).await;
         match sent {
             Ok(output) if !output.is_error => {
-                self.record_done(round, call, None, None, logo).await;
-                Ok(dict(json!({"sent": true, "result": output.text})))
+                let mut reply = json!({"sent": true, "result": output.text});
+                if let Some(warning) = self.record_done(round, call, None, None, logo).await { reply["aviso"] = json!(warning); }
+                Ok(dict(reply))
             }
             Ok(output) => {
                 let error = format!("integration_refused: o servidor da integração recusou: {}", output.text);
@@ -673,7 +683,9 @@ impl Handler {
                 let reason: String = error.into();
                 tracing::warn!(code = "assistant_send_uncertain", round = %round.id, %reason, "o envio direto do Assistente ficou sem resposta");
                 let error = format!("assistant_send_uncertain: o pedido saiu e a resposta não veio ({reason}); confira na integração antes de repetir");
-                self.record_done(round, call, None, Some(&error), logo).await;
+                // Nem feito nem falha: o cartão diz "talvez", para ninguém repetir sem conferir.
+                let why = format!("o pedido saiu e a resposta não veio ({reason})");
+                self.record_done_with(round, call, None, None, logo, |done| done.uncertain = Some(why)).await;
                 Err(error)
             }
             Err(error) => {
@@ -718,27 +730,29 @@ impl Handler {
     /// A ação direta, feita ou que falhou (`failed`): vira o cartão da conversa, que a próxima rodada lê e não repete (a
     /// rodada parada não marca a mensagem do dono como respondida). Só a feita entra no registro da rodada. `result` é o que
     /// a tool devolveu; `logo`, o da integração, quando ela tem.
-    async fn record_done(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>) {
-        self.record_done_noted(round, call, result, failed, logo, None).await;
+    /// `Some`: o aviso para o modelo de que a ação foi feita mas a linha dela não gravou.
+    async fn record_done(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>)
+        -> Option<&'static str> {
+        self.record_done_with(round, call, result, failed, logo, |_| {}).await
     }
 
-    /// O `record_done` com o aviso da ação que deu com um porém (`DoneAction::note`).
-    async fn record_done_noted(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>,
-        note: Option<String>) {
+    /// O `record_done` com o ajuste do caso (o aviso de `note`, o envio sem resposta de `uncertain`).
+    async fn record_done_with(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>,
+        adjust: impl FnOnce(&mut DoneAction)) -> Option<&'static str> {
         let mut done = hangar_assistant::done_action(&call, result, failed)
             .unwrap_or_else(|| DoneAction { target: Some(call.tool.clone()), failed: failed.map(str::to_owned), ..DoneAction::default() });
         if logo.is_some() { done.logo = logo; }
-        done.note = note;
-        if failed.is_none() { self.st.assistant.record_action(&round.id, call); }
+        adjust(&mut done);
+        if failed.is_none() && done.uncertain.is_none() { self.st.assistant.record_action(&round.id, call); }
         let (st, round_id) = (self.st.clone(), round.id.clone());
         let saved = off_thread(move || {
             let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
             store.add_done(Some(&round_id), done, Utc::now()).map_err(store_error)
         })
         .await;
-        if let Err(error) = saved {
-            tracing::warn!(code = "assistant_action_note_unsaved", round = %round.id, %error, "a ação do Assistente ficou sem linha na conversa");
-        }
+        let error = saved.err()?;
+        tracing::warn!(code = "assistant_action_note_unsaved", round = %round.id, %error, "a ação do Assistente ficou sem linha na conversa");
+        Some(NOT_RECORDED)
     }
 
     /// As integrações que o dono tirou do Assistente (`Settings::excluded_integrations`).

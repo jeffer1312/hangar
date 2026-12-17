@@ -160,7 +160,7 @@ fn provider_name(provider: &str) -> String {
 #[must_use]
 pub fn done_text(done: &DoneAction) -> String {
     let target = done.target.as_deref().unwrap_or("?");
-    let app = done.app.as_deref().unwrap_or("integração");
+    let app = done.app.as_deref().map_or_else(|| "numa integração".to_owned(), |app| format!("no {app}"));
     let (ok, fail) = match done.kind {
         DoneKind::Send => (format!("Recado enviado para {target}"), format!("Não consegui mandar o recado para {target}")),
         DoneKind::NewSession => (format!("Sessão aberta: {target}"), format!("Não consegui abrir a sessão {target}")),
@@ -175,14 +175,19 @@ pub fn done_text(done: &DoneAction) -> String {
         DoneKind::TaskDisable => (format!("Tarefa agendada pausada: {target}"), format!("Não consegui pausar a tarefa {target}")),
         DoneKind::Memory => (format!("Guardado na Memória: {target}"), format!("Não consegui guardar na Memória: {target}")),
         DoneKind::Message => match done.target.as_deref() {
-            Some(to) => (format!("Mensagem enviada no {app} para {to}"), format!("Não consegui mandar a mensagem no {app} para {to}")),
-            None => (format!("Mensagem enviada no {app}"), format!("Não consegui mandar a mensagem no {app}")),
+            Some(to) => (format!("Mensagem enviada {app} para {to}"), format!("Não consegui mandar a mensagem {app} para {to}")),
+            None => (format!("Mensagem enviada {app}"), format!("Não consegui mandar a mensagem {app}")),
         },
-        DoneKind::Integration | DoneKind::Other => (format!("Feito no {app}: {target}"), format!("Não consegui fazer no {app}: {target}")),
+        DoneKind::Integration | DoneKind::Other => match done.target.as_deref() {
+            Some(what) => (format!("Feito {app}: {what}"), format!("Não consegui fazer {app}: {what}")),
+            None => (format!("Feito {app}"), format!("Não consegui fazer {app}")),
+        },
     };
-    let mut out = match &done.failed {
-        Some(why) => format!("{fail}: {why}"),
-        None => ok,
+    let mut out = match (&done.failed, &done.uncertain) {
+        (Some(why), _) => format!("{fail}: {why}"),
+        // A rodada seguinte lê esta linha: o envio sem resposta não se repete às cegas.
+        (None, Some(why)) => format!("Talvez feito, sem confirmação ({ok}): {why}. Pode ter saído: confira na integração antes de repetir; não repita sem conferir"),
+        (None, None) => ok,
     };
     if let Some(note) = &done.note {
         out.push_str(&format!(" ({note})"));
@@ -196,12 +201,14 @@ pub fn done_text(done: &DoneAction) -> String {
 /// O motivo como o dono lê: sem o código técnico que a tool põe na frente (`assistant_invalid: ...`).
 fn reason(raw: &str) -> String {
     let raw = raw.trim();
+    if raw.is_empty() { return "sem detalhe do erro".to_owned(); }
     // Só código de verdade (`palavra_palavra`): "timeout: ..." ou "slack: ..." já são parte do motivo.
     let body = match raw.split_once(": ") {
         Some((code, rest)) if code.contains('_') && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') => rest,
         _ => raw,
     };
-    cut(body.trim().to_owned())
+    let body = body.trim();
+    cut(if body.is_empty() { "sem detalhe do erro".to_owned() } else { body.to_owned() })
 }
 
 fn cut(text: String) -> String {
@@ -228,10 +235,13 @@ fn is_message(tool: &str) -> bool {
 /// resposta e o aviso, para o cartão contar como feito.
 #[must_use]
 pub fn opened_without_link(error: &str) -> Option<(Value, String)> {
-    let (warning, answer) = error.rsplit_once(" — ")?;
-    let answer: Value = serde_json::from_str(answer.trim()).ok()?;
-    answer.get("name")?.as_str()?;
-    warning.contains(" abriu").then(|| (answer, cut(warning.trim().to_owned())))
+    // A resposta da criação é o objeto JSON que fecha o erro (`… — {…}`): o primeiro `{` depois do separador que leva a
+    // um objeto inteiro com `name`, não a frase em volta.
+    error.match_indices(" — {").find_map(|(at, sep)| {
+        let answer: Value = serde_json::from_str(error[at + sep.len() - 1..].trim()).ok()?;
+        answer.get("name")?.as_str()?;
+        Some((answer, cut(error[..at].trim().to_owned())))
+    })
 }
 
 /// Para quem foi, quando os argumentos dizem de um jeito que a pessoa lê. O id do Slack (`C0123ABCD`, `D…`) não diz.
@@ -335,6 +345,8 @@ mod tests {
         assert_eq!(answer["target"], "note::x");
         assert!(warning.starts_with("sessão 'x' abriu SEM a ligação"), "{warning}");
         assert!(opened_without_link("new_session: a pasta não existe").is_none());
+        let dashed = "sessão 'x' abriu SEM a ligação: link_refused: a filha — que caiu — recusou — {\"name\":\"x\",\"target\":\"x\"}";
+        assert_eq!(opened_without_link(dashed).map(|(a, _)| a["target"].clone()), Some(json!("x")), "travessão no motivo não confunde");
     }
 
     #[test]
@@ -358,5 +370,13 @@ mod tests {
         assert_eq!(done_text(&ok), "Recado enviado para y — \"oi\"");
         let timeout = done_action(&call("close_session", json!({"alvo": "x"})), None, Some("timeout: a máquina não respondeu")).unwrap();
         assert_eq!(timeout.failed.as_deref(), Some("timeout: a máquina não respondeu"), "sem \"_\" não é código");
+        let empty = done_action(&call("close_session", json!({"alvo": "x"})), None, Some("  ")).unwrap();
+        assert_eq!(empty.failed.as_deref(), Some("sem detalhe do erro"), "falha sem texto continua falha");
+        let unsure = DoneAction { kind: DoneKind::Message, app: Some("Slack".into()), target: Some("Rafael".into()), uncertain: Some("a resposta não veio".into()),
+            ..DoneAction::default() };
+        let line = done_text(&unsure);
+        assert!(line.starts_with("Talvez feito") && line.contains("não repita sem conferir"), "{line}");
+        let no_app = DoneAction { kind: DoneKind::Integration, ..DoneAction::default() };
+        assert_eq!(done_text(&no_app), "Feito numa integração", "sem alvo, sem dois-pontos solto");
     }
 }
