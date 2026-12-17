@@ -377,10 +377,10 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
 
 /// O envelope de leitura da bancada gravado no sidecar. Ilegível é erro: o spec sem ele regravaria o sidecar, e a
 /// sessão subiria sem o envelope pedido.
-pub(crate) fn isolation_of(meta: &Value) -> io::Result<Option<hangar_bench_isolation::Request>> {
+pub(crate) fn isolation_of(meta: &Value) -> io::Result<Option<Box<hangar_bench_isolation::Request>>> {
     match meta.get("bench_isolation") {
         None | Some(Value::Null) => Ok(None),
-        Some(raw) => serde_json::from_value(raw.clone()).map(Some)
+        Some(raw) => serde_json::from_value(raw.clone()).map(|isolation| Some(Box::new(isolation)))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("bench_isolation ilegível no sidecar: {error}"))),
     }
 }

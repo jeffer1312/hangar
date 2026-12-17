@@ -419,7 +419,7 @@ pub const WARN_CODES: &[&str] = &[
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
     "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
-    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "boot", "boot_version",
+    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "bench_isolation", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
     "codex_transfer", "codex_tui", "command_capture", "commands", "computer_control", "computer_control_install",
