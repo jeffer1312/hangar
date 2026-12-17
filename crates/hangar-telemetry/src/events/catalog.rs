@@ -411,7 +411,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
     "assistant_machine_failed", "assistant_media_refused", "assistant_media_transcription_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved",
-    "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain",
+    "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
 ];

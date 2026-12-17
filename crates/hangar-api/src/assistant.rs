@@ -407,6 +407,8 @@ pub struct Settings {
     pub instructions: String,
     /// Ids das integrações conectadas que o Assistente não usa (Configurações › Assistente › "Ele usa").
     pub excluded_integrations: Vec<String>,
+    /// Canais do Slack que a rodada lê por inteiro desde a última, além do que chega ao dono (Configurações › Assistente).
+    pub watched_channels: Vec<WatchedChannel>,
     /// Acompanha quem espera o dono (`PendingKind::Waiting`).
     pub watch_waiting: bool,
     /// Acompanha o que o dono prometeu (`PendingKind::Promised`).
@@ -430,6 +432,30 @@ pub const IGNORED_ITEM_MAX: usize = 80;
 
 /// Teto do texto de `Settings::instructions`.
 pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// Um canal do Slack que o Assistente acompanha: o id é o que a busca usa; o nome é o que a tela e o pedido mostram.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedChannel {
+    pub id: String,
+    pub name: String,
+}
+
+/// Teto de `Settings::watched_channels`: cada canal é uma busca a mais numa rodada que tem 10 min.
+pub const WATCHED_MAX: usize = 10;
+
+/// A API do servidor em que a configuração ganhou `watched_channels` e a rota `GET /api/assistant/slack/channels`.
+pub const WATCHED_API: u32 = 54;
+
+/// Um canal da lista de `GET /api/assistant/slack/channels`, para marcar ou desmarcar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackChannel {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub num_members: Option<u64>,
+}
 
 /// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
 /// a que não existe no servidor vem `not_connected`.
@@ -629,6 +655,7 @@ impl Default for Settings {
             notes: Vec::new(),
             instructions: String::new(),
             excluded_integrations: Vec::new(),
+            watched_channels: Vec::new(),
             watch_waiting: true,
             watch_promised: true,
             watch_hangar: true,

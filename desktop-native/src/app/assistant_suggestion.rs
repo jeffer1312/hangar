@@ -723,9 +723,10 @@ impl Hangar {
                     .border_2().border_color(theme::ask_card_bg())));
             popup::anchor(div().flex_shrink_0(), anchor).child(button).into_any_element()
         };
-        let row = |label: String, value: AnyElement| div().w_full().min_h(px(32.)).flex().items_center().justify_between().gap(px(12.))
-            .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(label))
-            .child(value).into_any_element();
+        // O valor fica logo depois do nome, numa coluna fixa: no cartão largo, encostado na direita ele ficava longe do nome.
+        let row = |label: String, value: AnyElement| div().w_full().min_h(px(32.)).flex().items_center().gap(px(12.))
+            .child(div().w(px(72.)).flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(label))
+            .child(div().min_w_0().flex().child(value)).into_any_element();
         let shared = |key: &str| tr_shared(key, &[]);
         let mut parts: Vec<AnyElement> = Vec::new();
         let initial = self.suggestion_initial(card, machines);
@@ -751,7 +752,8 @@ impl Hangar {
             let agent = token(Token::Agent, provider_mark(&provider), self.suggestion_agent_text(key.as_deref(), &launch), None, changed.contains(&Token::Agent), cx);
             parts.push(row(shared("assistant_suggest_row_agent"), agent));
             let account = self.suggestion_account_text(key.as_deref(), &provider, launch.account.as_deref());
-            let sub = auto.then(|| format!("· {}", shared("assistant_suggest_auto")));
+            // Sem conta gravada o próprio valor já diz "automática": o complemento só nomeia a que a automática escolheu.
+            let sub = (auto && launch.account.is_some()).then(|| format!("· {}", shared("assistant_suggest_auto")));
             let mark = if launch.account.is_none() && open { Mark::Icon(IconName::Sparkles, theme::accent_text()) } else { Mark::Icon(IconName::UserRound, theme::muted()) };
             parts.push(row(shared("assistant_suggest_row_account"), token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx)));
         }

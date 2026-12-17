@@ -355,3 +355,60 @@ it('servidor sem o que ele acompanha não mostra a seção; a gravação que fal
   await until(() => expect(checked(m.assistant_watch_hangar())).toBe('true'));
   await until(() => expect(host.textContent).toContain(m.assistant_page_save_failed({ error: 'boom' })));
 });
+
+const slackChannels = (complete = true) => json({ integration: 'slack', complete, channels: [
+  { id: 'C1', name: 'geral', is_private: false, num_members: 40 }, { id: 'C2', name: 'n3', is_private: true, num_members: 6 }] });
+
+it('dois toques seguidos com a primeira gravação recusada: só o primeiro volta, o segundo fica e grava', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watched_channels: [] };
+  routes['GET casa.test/api/assistant/slack/channels'] = () => slackChannels();
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let puts = 0;
+  routes['PUT casa.test/api/assistant/settings'] = async (init) => {
+    puts += 1;
+    if (puts === 1) { await held; return json({ detail: { code: 'boom', msg: 'recusado' } }, 500); }
+    states['casa.test'].settings = { ...states['casa.test'].settings, ...JSON.parse(String(init?.body)) };
+    return json(states['casa.test'].settings);
+  };
+  await mount(); await opened();
+  const n3 = m.assistant_channels_label({ name: 'n3' });
+  const geral = m.assistant_channels_label({ name: 'geral' });
+  await until(() => expect(find(n3)).toBeTruthy());
+  await act(async () => find(geral)!.click());
+  await act(async () => find(n3)!.click());
+  expect([checked(geral), checked(n3)]).toEqual(['true', 'true']);
+  await act(async () => release());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(2));
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')[1]).toEqual({ watched_channels: [{ id: 'C2', name: 'n3' }] });
+  await until(() => expect([checked(geral), checked(n3)]).toEqual(['false', 'true']));
+  expect(host.textContent).toContain(m.assistant_page_save_failed({ error: '' }).trim());
+});
+
+it('o canal marcado que a lista não trouxe continua à vista, e a lista cortada avisa', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watched_channels: [{ id: 'C9', name: 'antigo' }] };
+  routes['GET casa.test/api/assistant/slack/channels'] = () => slackChannels(false);
+  await mount(); await opened();
+  await until(() => expect(find(m.assistant_channels_label({ name: 'antigo' }))).toBeTruthy());
+  expect(checked(m.assistant_channels_label({ name: 'antigo' }))).toBe('true');
+  expect(host.textContent).toContain(m.assistant_channels_not_listed());
+  expect(host.textContent).toContain(m.assistant_channels_partial());
+});
+
+it('sem Slack ligado o cartão pede para conectar, 404 sem o código é erro com Tentar de novo, e servidor antigo nem mostra o cartão', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watched_channels: [] };
+  routes['GET casa.test/api/assistant/slack/channels'] = () => json({ detail: { code: 'assistant_slack_missing', msg: 'x' } }, 404);
+  await mount(); await opened();
+  await until(() => expect(host.textContent).toContain(m.assistant_channels_missing()));
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  routes['GET casa.test/api/assistant/slack/channels'] = () => json({ detail: 'Not Found' }, 404);
+  await mount(); await opened();
+  await until(() => expect(find(m.assistant_retry())).toBeTruthy());
+  expect(host.textContent).not.toContain(m.assistant_channels_missing());
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  states['casa.test'].settings = baseSettings();
+  await mount(); await opened();
+  expect(host.textContent).not.toContain(m.assistant_channels_title());
+});

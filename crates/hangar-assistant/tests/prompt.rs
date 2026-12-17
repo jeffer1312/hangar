@@ -1,7 +1,7 @@
 //! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:`, a data de agora e o resumo da manhã.
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{Message, MessageKind, Pending, PendingKind, PendingState, RoundTrigger, Settings};
+use hangar_api::assistant::{Message, MessageKind, Pending, PendingKind, PendingState, RoundTrigger, Settings, WatchedChannel};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 
 fn now() -> chrono::DateTime<Tz> {
@@ -302,4 +302,38 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert_eq!(listed.matches("\"returned\":\"voltou do adiamento\"").count(), 1, "só a que venceu depois da rodada anterior: {text}");
     assert!(text.contains("change=reopened ou quando ela vem com"), "{text}");
+}
+
+#[test]
+fn group_talk_is_searched_by_the_full_name_and_the_watched_channels() {
+    let text = render(None, Some("Jefferson Felizardo"), false);
+    assert!(text.contains("\"Jefferson Felizardo\" after:<data> -from:me"), "o nome completo, sem @: {text}");
+    assert!(!render(None, Some("Jefferson"), false).contains("-from:me (quem fala dele"), "nome de uma palavra só casaria com qualquer um");
+    let settings = Settings { watched_channels: vec![WatchedChannel { id: "C123".into(), name: "n3".into() }], ..Settings::default() };
+    let watched = prompt(&Context {
+        trigger: RoundTrigger::Schedule, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[],
+    });
+    assert!(watched.contains("#n3") && watched.contains("in:#<nome> after:<data>"), "{watched}");
+    assert!(!context(None).contains("acompanhar por inteiro"), "sem canal marcado, nada a mais");
+}
+
+#[test]
+fn an_owner_promise_does_not_close_the_conversation() {
+    let text = context(None);
+    assert!(text.contains("\"vou arrumar\"") && text.contains("Resposta do dono que promete não fecha a conversa"), "{text}");
+}
+
+#[test]
+fn a_watched_channel_the_owner_also_ignores_is_left_out() {
+    let settings = Settings {
+        watched_channels: vec![WatchedChannel { id: "C1".into(), name: "n3".into() }, WatchedChannel { id: "C2".into(), name: "alertas".into() }],
+        ignored: vec!["#alertas".into()],
+        ..Settings::default()
+    };
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Schedule, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[],
+    });
+    assert!(text.contains("#n3 (id C1)") && !text.contains("#alertas (id C2)"), "{text}");
 }

@@ -1132,6 +1132,17 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
         return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
     }
+    let mut channels = BTreeSet::new();
+    settings.watched_channels.retain(|channel| channels.insert(channel.id.clone()));
+    if settings.watched_channels.len() > hangar_api::assistant::WATCHED_MAX {
+        return Err(Error::invalid(format!("Dá para acompanhar até {} canais do Slack.", hangar_api::assistant::WATCHED_MAX)));
+    }
+    let channel_id = |id: &str| (2..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    // O nome entra no pedido da rodada e qualquer membro do canal o troca: só o que um nome de canal do Slack tem.
+    let channel_name = |name: &str| short(name, 80) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if let Some(channel) = settings.watched_channels.iter().find(|channel| !channel_id(&channel.id) || !channel_name(&channel.name)) {
+        return Err(Error::invalid(format!("Canal do Slack inválido: '{}' ({}).", channel.name, channel.id)));
+    }
     if !PENDING_AFTER_HOURS.contains(&settings.pending_after_hours) {
         return Err(Error::invalid(format!("Avisar depois de: escolha entre {PENDING_AFTER_HOURS:?} horas.")));
     }

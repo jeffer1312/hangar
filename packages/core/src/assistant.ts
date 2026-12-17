@@ -113,7 +113,14 @@ export interface AssistantSettings {
   watch_waiting?: boolean; watch_promised?: boolean; watch_hangar?: boolean; pending_after_hours?: number;
   /** Canais, pessoas ou e-mails que ele não lê, como o dono escreveu (até `IGNORED_MAX`, cada um até `IGNORED_ITEM_MAX`). */
   ignored?: string[];
+  /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
+  watched_channels?: AssistantWatchedChannel[];
 }
+export interface AssistantWatchedChannel { id: string; name: string }
+/** Um canal de `GET /api/assistant/slack/channels`, para marcar ou desmarcar. */
+export interface AssistantSlackChannel { id: string; name: string; is_private?: boolean; num_members?: number | null }
+/** O servidor recusa mais canais acompanhados que isso (`hangar_api::assistant::WATCHED_MAX`). */
+export const WATCHED_MAX = 10;
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
  * campo ausente fica como está gravado. */
 export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;
@@ -254,6 +261,9 @@ export function assistantSettingsBody(stored: AssistantSettings, patch: Assistan
   return { enabled, times, weekdays, model, ...(budget_usd === undefined ? {} : { budget_usd }), ...patch };
 }
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
+/** Sem Slack ligado ao Assistente: 404 `assistant_slack_missing`; leitura que falha: 503 `assistant_slack_unreadable`. */
+export const getAssistantSlackChannels = (server: Server) =>
+  apiFetchForServer<{ integration: string; channels: AssistantSlackChannel[]; complete: boolean }>(server, `${root}/slack/channels`);
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Desligado: 409 `assistant_disabled`. */

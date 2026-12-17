@@ -86,6 +86,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     match (method.as_str(), parts.as_slice()) {
         ("GET", []) => status(st).await,
         ("GET", ["messages"]) => with_store(st, move |store| messages(store, &query)).await,
+        ("GET", ["slack", "channels"]) => slack_channels(routes).await,
         ("POST", ["messages"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -354,6 +355,61 @@ pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
     };
     round.steps = hangar_assistant::round_steps(&round.calls, &round.actions, super::round::local_zone(), &logos);
     round
+}
+
+/// Páginas de `conversations.list` lidas para a lista dos canais (cada uma traz até 100).
+const SLACK_CHANNEL_PAGES: usize = 10;
+
+/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: sem
+/// arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
+async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
+    let st = &*routes.st;
+    let excluded = {
+        let st = routes.st.clone();
+        with_store(&st, |store| store.settings()).await?.excluded_integrations
+    };
+    let configs = st.integrations.registry.list().map_err(|error| Error::new(503, "assistant_unavailable", checked::map_registry_error(error)))?;
+    let slack: Vec<IntegrationConfig> = configs.into_iter().filter(|config| config.enabled && logo_of(config) == Some(IntegrationLogo::Slack)).collect();
+    let Some(config) = slack.iter().find(|config| !excluded.contains(&config.id)).cloned() else {
+        return Err(if slack.is_empty() {
+            Error::new(404, "assistant_slack_missing", "Nenhum Slack ligado nesta máquina.")
+        } else {
+            Error::new(409, "assistant_slack_excluded", "O Slack está fora do Assistente: ligue-o em \"Ele usa\".")
+        });
+    };
+    let mut channels: Vec<hangar_api::assistant::SlackChannel> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..SLACK_CHANNEL_PAGES {
+        let args = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
+        let result = checked::execute_checked_call(st, &routes.api, &st.current_server_id(), &axum::http::HeaderMap::new(),
+            crate::mcp::identity::Origin::Assistant.as_str(), crate::mcp::identity::Origin::Assistant, None, config.clone(), "list_channels", args, None, None, false, Arc::new(AtomicBool::new(false))).await
+            .map_err(|reason| Error::new(503, "assistant_slack_unreadable", reason))?;
+        let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+        if result.is_error == Some(true) {
+            return Err(Error::new(503, "assistant_slack_unreadable", text));
+        }
+        let page = result.structured_content.or_else(|| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+        // Resposta fora do formato não é "nenhum canal": o dono veria a lista vazia sem saber que a leitura falhou.
+        let Some(listed) = page["channels"].as_array() else {
+            return Err(Error::new(503, "assistant_slack_unreadable", format!("o Slack respondeu fora do formato: {}", text.chars().take(200).collect::<String>())));
+        };
+        let mut unreadable = 0usize;
+        for channel in listed.iter().filter(|channel| channel["is_archived"] != true) {
+            match serde_json::from_value(channel.clone()) {
+                Ok(channel) => channels.push(channel),
+                Err(_) => unreadable += 1,
+            }
+        }
+        if unreadable > 0 {
+            tracing::warn!(code = "assistant_slack_channel_unreadable", count = unreadable, "canais do Slack sem id ou nome ficaram fora da lista");
+        }
+        cursor = page["next_cursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    channels.sort_by_key(|channel| channel.name.to_lowercase());
+    Ok(json!({"integration": config.id, "channels": channels, "complete": cursor.is_none()}))
 }
 
 async fn integrations(st: &AppState) -> Vec<Integration> {

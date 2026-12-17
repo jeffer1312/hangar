@@ -9,7 +9,7 @@ use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
-    PENDING_AFTER_HOURS, RoundStatus, RoundTrigger};
+    PENDING_AFTER_HOURS, RoundStatus, RoundTrigger, SlackChannel, WATCHED_API, WATCHED_MAX, WatchedChannel};
 use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
@@ -47,6 +47,9 @@ const ICON_SHIELD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const ICON_CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>"#;
 const ICON_STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>"#;
 const ICON_ACTIVITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>"#;
+const ICON_HASH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>"#;
+/// Acima disso o cartão dos canais ganha o filtro por nome.
+const CHANNEL_FILTER_FROM: usize = 12;
 const ICON_EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"#;
 
 #[derive(Clone)]
@@ -58,14 +61,15 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Quota, Watch, Ignore }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Quota, Watch, Ignore, Channels }
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
 enum MoveFailure { Kept(Failure), LeftOff(Failure), Unsure(Failure) }
 
 /// Uma gravação de campo na fila da máquina.
-struct Write { field: Field, patch: Value, after: After }
+/// `undo`: o canal do toque e se ele marcava; a gravação recusada desfaz só ele na lista de agora.
+struct Write { field: Field, patch: Value, after: After, undo: Option<(WatchedChannel, bool)> }
 
 /// O que um campo de texto já cheio faz com a configuração relida.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +121,10 @@ pub(super) struct PageUi {
     quota_shown: String,
     /// O campo do "Ignorar".
     ignore_input: Option<Entity<InputState>>,
+    /// Os canais do Slack da máquina do Assistente; `None` dentro do `Ok` = sem Slack ligado a ele.
+    channels: Remote<Channels>,
+    channels_for: Option<String>,
+    channel_filter: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -419,6 +427,8 @@ impl Hangar {
         page.hold.clear();
         page.errors.clear();
         page.gone.clear();
+        // A lista de canais relê ao abrir: o Slack pode ter sido conectado na tela de integrações.
+        page.channels_for = None;
         page.overview_for = None;
         self.discover_assistant(cx);
     }
@@ -466,12 +476,56 @@ impl Hangar {
         });
     }
 
+    fn load_assistant_channels(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        let page = &mut self.assistant.page;
+        // Outra máquina: a lista da anterior sai antes, senão os interruptores dela gravariam na nova.
+        if page.channels_for.as_deref() != Some(key.as_str()) { page.channels.reset(); }
+        page.channels_for = Some(key.clone());
+        let seq = page.channels.start();
+        run_no_window(&self.runtime, async move { api.server_read(&["assistant", "slack", "channels"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, _| {
+            if this.assistant.page.channels_for.as_deref() != Some(key.as_str()) { return; }
+            // A ordem fica a da chegada: marcados primeiro; o toque não reordena sob o dedo.
+            let watched = this.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready())
+                .map(|s| s.settings.watched_channels.clone()).unwrap_or_default();
+            let code = |error: &Failure| error.code.clone().unwrap_or_default();
+            let value = match result {
+                Ok(value) => serde_json::from_value::<Vec<SlackChannel>>(value["channels"].clone())
+                    .map(|channels| Channels::List { channels: arrival_order(channels, &watched), complete: value["complete"] != false })
+                    .map_err(|_| tr("invalid_response")),
+                Err(error) if error.status == Some(404) && code(&error) == "assistant_slack_missing" => Ok(Channels::Missing),
+                Err(error) if error.status == Some(409) && code(&error) == "assistant_slack_excluded" => Ok(Channels::Excluded),
+                Err(error) => Err(Self::assistant_failure(&error)),
+            };
+            this.assistant.page.channels.finish(seq, value);
+        });
+    }
+
+    /// Marca ou desmarca um canal do Slack; acima do teto, só o aviso. O corpo sai da lista no momento de gravar.
+    fn set_channel(&mut self, channel: WatchedChannel, follow: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.page_machine_key() else { return };
+        let Some(list) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.watched_channels.clone()) else { return };
+        self.assistant.page.touch(Field::Channels);
+        match with_channel(&list, channel.clone(), follow) {
+            Some(next) => self.queue_assistant(key, Write { field: Field::Channels, patch: json!({ "watched_channels": next }),
+                after: After::Toast(tr("assistant_page_saved")), undo: Some((channel, follow)) }, cx),
+            None => { self.assistant.page.fail(Field::Channels, tr("assistant_channels_full").replace("{n}", &WATCHED_MAX.to_string())); cx.notify(); }
+        }
+    }
+
     /// Grava só o que mudou na máquina `key`, na fila dela; a tela já mostra a mudança, e a resposta é o que fica.
     fn patch_assistant(&mut self, key: String, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
         let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
         if let Probe::Ready(status) = &mut machine.status && let Some(next) = apply_patch(&status.settings, &patch) { status.settings = next; }
+        self.queue_assistant(key, Write { field, patch, after, undo: None }, cx);
+    }
+
+    fn queue_assistant(&mut self, key: String, write: Write, cx: &mut Context<Self>) {
+        let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
+        if write.field == Field::Channels && let Probe::Ready(status) = &mut machine.status
+            && let Some(next) = apply_patch(&status.settings, &write.patch) { status.settings = next; }
         let queue = self.assistant.page.writes.entry(key.clone()).or_default();
-        queue.push_back(Write { field, patch, after });
+        queue.push_back(write);
         let idle = queue.len() == 1;
         cx.notify();
         if idle { self.send_next_write(key, cx); }
@@ -479,6 +533,10 @@ impl Hangar {
 
     /// Manda a primeira gravação da fila de `key`; com a fila vazia, relê a máquina se alguma foi recusada.
     fn send_next_write(&mut self, key: String, cx: &mut Context<Self>) {
+        // Os canais gravam a lista de agora: um toque anterior recusado não volta no corpo do seguinte.
+        let current = self.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).map(|s| s.settings.watched_channels.clone());
+        if let Some(write) = self.assistant.page.writes.get_mut(&key).and_then(VecDeque::front_mut)
+            && write.field == Field::Channels && let Some(current) = current { write.patch = json!({ "watched_channels": current }); }
         let Some(patch) = self.assistant.page.writes.get(&key).and_then(VecDeque::front).map(|write| write.patch.clone()) else {
             self.assistant.page.writes.remove(&key);
             if self.assistant.page.reread.remove(&key) { self.discover_assistant(cx); }
@@ -494,7 +552,7 @@ impl Hangar {
 
     /// A resposta da primeira gravação da fila de `key`: aplica e manda a seguinte.
     fn finish_write(&mut self, key: String, result: Result<Value, String>, cx: &mut Context<Self>) {
-        let Some(Write { field, after, .. }) = self.assistant.page.writes.get_mut(&key).and_then(VecDeque::pop_front) else { return };
+        let Some(Write { field, after, undo, .. }) = self.assistant.page.writes.get_mut(&key).and_then(VecDeque::pop_front) else { return };
         match result {
             Ok(value) => {
                 if let Ok(saved) = serde_json::from_value::<Settings>(value)
@@ -521,6 +579,10 @@ impl Hangar {
                 if let After::Instructions(_) = after { page.save = Save::Failed; }
                 // A tela mostrou a mudança antes da resposta: relida quando a fila acabar, volta ao que está gravado.
                 page.reread.insert(key.clone());
+                if let Some((channel, follow)) = undo
+                    && let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == key) {
+                    status.settings.watched_channels = undo_channel(&status.settings.watched_channels, channel, follow);
+                }
             }
         }
         cx.notify();
@@ -689,8 +751,11 @@ impl Hangar {
             subscriptions.push(cx.subscribe_in(&ignore, window, |this: &mut Self, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) {
                 this.add_ignored(window, cx);
             }));
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("assistant_channels_filter")));
+            subscriptions.push(cx.subscribe_in(&filter, window, |_: &mut Self, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { cx.notify(); }));
             let page = &mut self.assistant.page;
             (page.instructions, page.quota, page.new_time, page.ignore_input, page._subscriptions) = (Some(input), Some(quota), Some(time), Some(ignore), subscriptions);
+            page.channel_filter = Some(filter);
         }
         let Some((key, settings)) = self.page_machine().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
         // Outra máquina enche de novo; a mesma relida atualiza o campo que a pessoa não está mexendo.
@@ -920,6 +985,10 @@ impl Hangar {
             && self.assistant.page.overview_for.as_ref() != Some(&key) {
             self.load_assistant_overview(key, cx);
         }
+        if let Some(key) = self.page_machine().filter(|m| m.status.ready().is_some() && m.api_level.is_some_and(|l| l >= WATCHED_API)).map(|m| m.key.clone())
+            && self.assistant.page.channels_for.as_ref() != Some(&key) {
+            self.load_assistant_channels(key, cx);
+        }
         let running = self.assistant_running();
         // Só a rodada que a dona mostrou rodando termina; o pedido do "Rodar agora" voltar não diz nada da rodada.
         let round = self.assistant_round_running();
@@ -964,9 +1033,11 @@ impl Hangar {
         let stats = self.render_page_stats(wide, window, cx);
         let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
+        let watches_channels = self.page_machine().and_then(|m| m.api_level).is_some_and(|l| l >= WATCHED_API);
         let first = column()
             .child(self.render_page_instructions(status, window, cx))
-            .child(self.render_page_watch(status, window, cx));
+            .child(self.render_page_watch(status, window, cx))
+            .children(watches_channels.then(|| self.render_page_channels(status, window, cx)));
         let second = column()
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
@@ -1332,6 +1403,63 @@ impl Hangar {
             div().flex().flex_col().children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row))))
     }
 
+    /// Os canais do Slack que ele lê por inteiro: os marcados primeiro, um interruptor por canal.
+    fn render_page_channels(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let watched = &status.settings.watched_channels;
+        let page = &self.assistant.page;
+        let muted = |text: String| div().py(px(10.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text);
+        let weak = cx.entity().downgrade();
+        let row = |id: &str, name: &str, private: bool, note: Option<String>, window: &mut Window, cx: &mut Context<Self>| {
+            let on = watched.iter().any(|w| w.id == id);
+            let weak = weak.clone();
+            let picked = WatchedChannel { id: id.to_owned(), name: name.to_owned() };
+            let switch = toggle(SharedString::from(format!("assistant-page-channel-{id}")), on, false,
+                tr("assistant_channels_label").replace("{name}", name), window, cx,
+                move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.set_channel(picked.clone(), next, cx)); });
+            div().flex().items_center().gap(px(12.)).py(px(10.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().flex().items_center().gap(px(5.)).min_w_0()
+                        .when(private, |el| el.child(chrome::small_icon(IconName::Lock, 12., theme::muted())))
+                        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(format!("#{name}"))))
+                    .children(note.map(|note| div().text_size(px(12.)).text_color(theme::faint()).child(note))))
+                .child(switch)
+                .into_any_element()
+        };
+        let body = match &page.channels.value {
+            None => muted(tr("assistant_channels_loading")).into_any_element(),
+            Some(Ok(Channels::Missing)) => div().flex().items_center().gap(px(12.)).py(px(6.))
+                .child(div().flex_1().min_w_0().child(muted(tr("assistant_channels_missing"))))
+                .child(press("assistant-page-channels-connect", Look::Plain).rounded_full().px(px(14.)).py(px(6.)).child(tr("assistant_app_connect"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_assistant_integrations(window, cx))))
+                .into_any_element(),
+            Some(Ok(Channels::Excluded)) => muted(tr("assistant_channels_excluded")).into_any_element(),
+            Some(Err(error)) => div().flex().items_center().gap(px(12.)).py(px(6.))
+                .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error.clone()))
+                .child(press("assistant-page-channels-retry", Look::Plain).px(px(12.)).py(px(4.)).child(tr("retry"))
+                    .on_click(cx.listener(|this, _, _, cx| if let Some(key) = this.assistant.page.channels_for.clone() { this.load_assistant_channels(key, cx); })))
+                .into_any_element(),
+            Some(Ok(Channels::List { channels, complete })) => {
+                let filter = page.channel_filter.clone().filter(|_| channels.len() > CHANNEL_FILTER_FROM);
+                let query = filter.as_ref().map(|input| input.read(cx).value().to_string()).unwrap_or_default();
+                // Marcado que a lista não trouxe (arquivado, saiu dele, além da última página) ainda ocupa vaga: fica à vista.
+                let mut rows: Vec<AnyElement> = not_listed(channels, watched).into_iter()
+                    .map(|w| row(&w.id, &w.name, false, Some(tr("assistant_channels_not_listed")), window, cx)).collect();
+                for channel in channels_shown(channels, &query) {
+                    let members = channel.num_members.filter(|n| *n > 0).map(|n| tr("assistant_channels_members").replace("{n}", &n.to_string()));
+                    rows.push(row(&channel.id, &channel.name, channel.is_private, members, window, cx));
+                }
+                let empty = rows.is_empty();
+                div().flex().flex_col()
+                    .when(!*complete, |el| el.child(div().pb(px(8.)).text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal().child(tr("assistant_channels_partial"))))
+                    .children(filter.map(|input| div().pb(px(8.)).child(Input::new(&input).small().aria_label(tr("assistant_channels_filter")))))
+                    .children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row)))
+                    .when(empty, |el| el.child(muted(tr("assistant_channels_empty"))))
+                    .into_any_element()
+            }
+        };
+        card(ICON_HASH, tr("assistant_channels_title"), Some(tr("assistant_channels_sub")), None, div().flex().flex_col().child(body))
+    }
+
     fn render_page_when(&mut self, status: &Status, cx: &mut Context<Self>) -> Div {
         let settings = &status.settings;
         let page = &self.assistant.page;
@@ -1466,6 +1594,43 @@ fn permission(glyph: &'static str, title: String, sub: String) -> Div {
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(sub)))
 }
 
+/// A lista de canais do Slack da máquina do Assistente, ou por que ela não veio.
+enum Channels { List { channels: Vec<SlackChannel>, complete: bool }, Missing, Excluded }
+
+/// A ordem da chegada da lista: os marcados primeiro, cada grupo por nome.
+fn arrival_order(mut channels: Vec<SlackChannel>, watched: &[WatchedChannel]) -> Vec<SlackChannel> {
+    channels.sort_by_key(|c| !watched.iter().any(|w| w.id == c.id));
+    channels
+}
+
+/// Os canais que têm `query` no nome ("#" e caixa não contam), na ordem em que estão.
+fn channels_shown<'a>(channels: &'a [SlackChannel], query: &str) -> Vec<&'a SlackChannel> {
+    let query = query.trim().trim_start_matches('#').to_lowercase();
+    channels.iter().filter(|c| query.is_empty() || c.name.to_lowercase().contains(&query)).collect()
+}
+
+/// Os acompanhados que a lista do Slack não trouxe.
+fn not_listed<'a>(channels: &[SlackChannel], watched: &'a [WatchedChannel]) -> Vec<&'a WatchedChannel> {
+    watched.iter().filter(|w| !channels.iter().any(|c| c.id == w.id)).collect()
+}
+
+/// A lista de agora sem o efeito de um toque recusado: só aquele canal volta, os toques seguintes ficam.
+fn undo_channel(list: &[WatchedChannel], channel: WatchedChannel, follow: bool) -> Vec<WatchedChannel> {
+    let mut list: Vec<WatchedChannel> = list.iter().filter(|w| w.id != channel.id).cloned().collect();
+    if !follow { list.push(channel); }
+    list
+}
+
+/// A lista dos acompanhados depois de marcar ou desmarcar `channel`; `None` quando marcar passaria do teto.
+fn with_channel(list: &[WatchedChannel], channel: WatchedChannel, follow: bool) -> Option<Vec<WatchedChannel>> {
+    let mut next: Vec<WatchedChannel> = list.iter().filter(|w| w.id != channel.id).cloned().collect();
+    if follow {
+        if next.len() >= WATCHED_MAX { return None; }
+        next.push(channel);
+    }
+    Some(next)
+}
+
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
@@ -1475,7 +1640,8 @@ fn capitalize(text: &str) -> String {
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
         activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
-        settings_body, tr, with_ignored, with_pending};
+        settings_body, tr, with_ignored, with_pending, arrival_order, channels_shown, not_listed, undo_channel, with_channel};
+    use hangar_api::assistant::{SlackChannel, WATCHED_MAX, WatchedChannel};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1614,7 +1780,7 @@ mod tests {
     #[test]
     fn a_reply_keeps_the_writes_still_waiting() {
         let saved = Settings { model: "opus".into(), quota_ceiling_pct: 70, ..Settings::default() };
-        let pending = VecDeque::from([Write { field: Field::Model, patch: json!({ "model": "haiku" }), after: After::Toast(String::new()) }]);
+        let pending = VecDeque::from([Write { field: Field::Model, patch: json!({ "model": "haiku" }), after: After::Toast(String::new()), undo: None }]);
         let shown = with_pending(saved, &pending);
         assert_eq!(shown.model, "haiku", "a resposta do orçamento não volta o modelo que ainda vai gravar");
         assert_eq!(shown.quota_ceiling_pct, 70);
@@ -1633,5 +1799,34 @@ mod tests {
         assert!(matches!(restored(Ok(json!({})), failure(false)), MoveFailure::Kept(_)));
         assert!(matches!(restored(Err(failure(false)), failure(false)), MoveFailure::LeftOff(_)));
         assert!(matches!(restored(Err(failure(true)), failure(false)), MoveFailure::Unsure(_)));
+    }
+
+    fn channel(id: &str, name: &str) -> SlackChannel { SlackChannel { id: id.into(), name: name.into(), is_private: false, num_members: None } }
+    fn watched(id: &str, name: &str) -> WatchedChannel { WatchedChannel { id: id.into(), name: name.into() } }
+
+    #[test]
+    fn the_channel_list_puts_the_followed_first_once_and_filters_by_name() {
+        let channels = arrival_order(vec![channel("C1", "geral"), channel("C2", "n3"), channel("C3", "n3-alertas")], &[watched("C2", "n3")]);
+        let names = |shown: Vec<&SlackChannel>| shown.into_iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(channels_shown(&channels, "")), ["n3", "geral", "n3-alertas"]);
+        assert_eq!(names(channels_shown(&channels, "#N3")), ["n3", "n3-alertas"], "o # e a caixa não contam");
+        let gone = [watched("C9", "arquivado"), watched("C2", "n3")];
+        assert_eq!(not_listed(&channels, &gone), [&watched("C9", "arquivado")], "o marcado que a lista não trouxe continua à vista");
+    }
+
+    #[test]
+    fn a_refused_tap_undoes_only_its_channel() {
+        let now = [watched("C1", "geral"), watched("C2", "n3")];
+        assert_eq!(undo_channel(&now, watched("C1", "geral"), true), [watched("C2", "n3")], "o toque seguinte (C2) fica marcado");
+        assert_eq!(undo_channel(&[watched("C2", "n3")], watched("C1", "geral"), false), [watched("C2", "n3"), watched("C1", "geral")]);
+    }
+
+    #[test]
+    fn following_a_channel_stops_at_the_ceiling_and_unfollowing_always_works() {
+        let full: Vec<WatchedChannel> = (0..WATCHED_MAX).map(|n| watched(&format!("C{n}"), &format!("c{n}"))).collect();
+        assert_eq!(with_channel(&full, watched("CX", "novo"), true), None, "acima do teto não grava");
+        assert_eq!(with_channel(&full, watched("C0", "c0"), false).map(|l| l.len()), Some(WATCHED_MAX - 1));
+        assert_eq!(with_channel(&[], watched("C2", "n3"), true), Some(vec![watched("C2", "n3")]));
+        assert_eq!(with_channel(&[watched("C2", "n3")], watched("C2", "n3"), true), Some(vec![watched("C2", "n3")]), "marcar de novo não repete");
     }
 }
