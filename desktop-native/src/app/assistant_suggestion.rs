@@ -238,6 +238,28 @@ fn new_dismissal() -> String {
     }
 }
 
+/// A chave do catálogo de modelos na lista da máquina, por agente e conta: cada conta tem o dela. Sem conta, a automática,
+/// que o servidor lê na padrão.
+fn models_key(provider: &str, account: Option<&str>) -> String {
+    match account { Some(account) if matches!(provider, "claude" | "codex") => format!("{provider}\u{1f}{account}"), _ => provider.to_owned() }
+}
+
+/// A consulta do catálogo de modelos: a conta vai no campo que o servidor lê de cada agente.
+fn model_query(provider: &str, account: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut query = vec![("provider", provider.to_owned())];
+    match (provider, account) {
+        ("claude", Some(account)) => query.push(("config_dir", account.to_owned())),
+        ("codex", Some(account)) => query.push(("codex_account", account.to_owned())),
+        _ => {}
+    }
+    query
+}
+
+/// A conta da frase no agente `provider`: a escolhida só vale no agente dela.
+fn account_for<'a>(launch: &'a Launch, provider: &str) -> Option<&'a str> {
+    if launch.provider.as_deref().unwrap_or("claude") == provider { launch.account.as_deref() } else { None }
+}
+
 /// O `start` leva `opened` só ao servidor que se sabe novo.
 fn sends_opened(api_level: Option<u32>) -> bool { api_level.is_some_and(|level| level >= OPENED_API) }
 
@@ -432,6 +454,13 @@ impl Hangar {
 
     fn suggestion_initial(&self, card: &Card, machines: &Machines) -> Launch { launch_from(&card.body, machines.own_id.as_deref()) }
 
+    /// A conta da frase do cartão do menu aberto, no agente `provider`.
+    fn suggestion_menu_account(&self, provider: &str) -> Option<String> {
+        let menu = self.assistant.suggest.menu.as_ref()?;
+        let card = self.assistant_card(&menu.card)?;
+        account_for(&self.suggestion_launch(card, &self.suggestion_machines()), provider).map(str::to_owned)
+    }
+
     /// A frase de agora: a do dono, ou a sugestão.
     fn suggestion_launch(&self, card: &Card, machines: &Machines) -> Launch {
         self.assistant.suggest.choices.get(&card.id).cloned().unwrap_or_else(|| self.suggestion_initial(card, machines))
@@ -460,21 +489,21 @@ impl Hangar {
         found.unwrap_or_else(|| basename(account).trim_start_matches(".claude-").trim_start_matches(".codex-").to_owned())
     }
 
-    fn suggestion_model_text(&self, key: Option<&str>, provider: &str, model: &str) -> String {
-        key.and_then(|key| self.assistant.suggest.lists.get(key)).and_then(|l| l.models.get(provider)).and_then(Remote::ok)
+    fn suggestion_model_text(&self, key: Option<&str>, provider: &str, account: Option<&str>, model: &str) -> String {
+        key.and_then(|key| self.assistant.suggest.lists.get(key)).and_then(|l| l.models.get(&models_key(provider, account))).and_then(Remote::ok)
             .and_then(|list| list.iter().find(|m| m.value() == model || m.id == model)).map_or_else(|| model.to_owned(), ModelOption::label)
     }
 
     /// Os esforços que o catálogo da máquina dá ao modelo; `None` sem catálogo lido ou sem o modelo nele.
-    fn suggestion_model_efforts(&self, key: Option<&str>, provider: &str, model: &str) -> Option<Vec<String>> {
-        key.and_then(|key| self.assistant.suggest.lists.get(key)).and_then(|l| l.models.get(provider)).and_then(Remote::ok)
+    fn suggestion_model_efforts(&self, key: Option<&str>, provider: &str, account: Option<&str>, model: &str) -> Option<Vec<String>> {
+        key.and_then(|key| self.assistant.suggest.lists.get(key)).and_then(|l| l.models.get(&models_key(provider, account))).and_then(Remote::ok)
             .and_then(|list| list.iter().find(|m| m.value() == model || m.id == model)).map(|m| m.efforts.clone())
     }
 
     fn suggestion_agent_text(&self, key: Option<&str>, launch: &Launch) -> String {
         let provider = launch.provider.as_deref().unwrap_or("claude");
         let mut parts = vec![create::provider_name(provider).to_owned()];
-        if let Some(model) = &launch.model { parts.push(self.suggestion_model_text(key, provider, model)); }
+        if let Some(model) = &launch.model { parts.push(self.suggestion_model_text(key, provider, launch.account.as_deref(), model)); }
         if let Some(effort) = &launch.effort { parts.push(effort_label(effort)); }
         parts.join(" · ")
     }
@@ -829,18 +858,22 @@ impl Hangar {
         if token == Token::Agent { self.load_suggestion_models(key, provider, cx); }
     }
 
+    /// O catálogo de modelos do agente na conta que a frase do menu aberto escolheu: o servidor lê o de cada conta.
     fn load_suggestion_models(&mut self, key: &str, provider: &str, cx: &mut Context<Self>) {
         let Some(api) = self.suggestion_api(key) else { return };
-        let remote = self.assistant.suggest.lists.entry(key.to_owned()).or_default().models.entry(provider.to_owned()).or_default();
+        let account = self.suggestion_menu_account(provider);
+        let entry = models_key(provider, account.as_deref());
+        let remote = self.assistant.suggest.lists.entry(key.to_owned()).or_default().models.entry(entry.clone()).or_default();
         if !fresh(remote) { return; }
         let seq = remote.start();
-        let (key, provider) = (key.to_owned(), provider.to_owned());
-        let query = provider.clone();
+        let key = key.to_owned();
+        let query = model_query(provider, account.as_deref());
         run_no_window(&self.runtime, async move {
-            api.server_read(&["model-options"], &[("provider", query.as_str())], TIMEOUT * 2).await
+            let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            api.server_read(&["model-options"], &query, TIMEOUT * 2).await
         }, cx, move |this: &mut Self, result, cx| {
             let parsed = result.map_err(|e| Self::fetch_failure(&e)).and_then(|v| catalog_models(&v));
-            this.assistant.suggest.lists.entry(key).or_default().models.entry(provider).or_default().finish(seq, parsed);
+            this.assistant.suggest.lists.entry(key).or_default().models.entry(entry).or_default().finish(seq, parsed);
             this.refresh_suggestion_menu(cx);
         });
     }
@@ -894,7 +927,7 @@ impl Hangar {
             }
             Token::Agent => {
                 let tab = menu.tab.as_str();
-                let models = lists.and_then(|l| l.models.get(tab)).and_then(Remote::ok);
+                let models = lists.and_then(|l| l.models.get(&models_key(tab, account_for(&launch, tab)))).and_then(Remote::ok);
                 let current = launch.provider.as_deref().unwrap_or("claude") == tab;
                 // O padrão tira a escolha de modelo sem mexer na conta.
                 let mut default = Item::new(Pick::Model(None), tr_shared("assistant_suggest_model_default", &[]), provider_mark(tab));
@@ -995,6 +1028,7 @@ impl Hangar {
     pub(in crate::app) fn render_suggestion_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.assistant.suggest.menu.as_ref()?;
         let (token, focus, highlight, tab) = (menu.token, menu.focus.clone(), menu.highlight, menu.tab.clone());
+        let models_entry = models_key(&tab, self.suggestion_menu_account(&tab).as_deref());
         let typed = menu.query.as_ref().map(|q| q.read(cx).value().trim().to_owned()).unwrap_or_default();
         let lists = menu.key.as_deref().and_then(|k| self.assistant.suggest.lists.get(k));
         let mut column = div().w(px(MENU_WIDTH)).p(px(popup::INSET + 2.)).flex().flex_col();
@@ -1026,7 +1060,7 @@ impl Hangar {
             });
             column = column.child(div().flex().p(px(3.)).mx(px(2.)).mb(px(6.)).rounded(px(10.)).bg(theme::inset()).border_1().border_color(theme::border())
                 .children(segments));
-            let models = lists.and_then(|l| l.models.get(&tab));
+            let models = lists.and_then(|l| l.models.get(&models_entry));
             if let Some(error) = lists.and_then(|l| failed(&l.providers)).or_else(|| models.and_then(failed)) {
                 column = column.child(self.render_suggestion_failure(error, cx));
             } else if models.is_none_or(|r| r.loading || r.value.is_none()) {
@@ -1160,7 +1194,7 @@ impl Hangar {
             Pick::Model(model) => {
                 if launch.provider.as_deref().unwrap_or("claude") != tab { launch.account = None; }
                 // O esforço segue só se o modelo novo o oferece; senão volta ao padrão.
-                let efforts = model.as_deref().and_then(|model| self.suggestion_model_efforts(menu_key.as_deref(), &tab, model));
+                let efforts = model.as_deref().and_then(|model| self.suggestion_model_efforts(menu_key.as_deref(), &tab, account_for(&launch, &tab), model));
                 launch.effort = effort_for(&tab, launch.effort.take(), efforts.as_deref());
                 (launch.provider, launch.model) = (Some(tab), model);
             }
@@ -1600,7 +1634,7 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
-        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, new_dismissal, open_count_text, open_suggestions, opened_of,
+        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, new_dismissal, open_count_text, open_suggestions, opened_of,
         quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place, settle_start, stack_undo, start_body, started_session,
         suggested_folders};
     use std::collections::HashSet;
@@ -1842,6 +1876,16 @@ mod tests {
         assert!(suggested_folders(Some("/p"), false, None).is_empty(), "noutra máquina a pasta sugerida não aparece");
         assert_eq!(suggested_folders(Some("/p"), false, Some("/q")), ["/q"], "só a escolhida, que ela conhece");
         assert_eq!(suggested_folders(Some("/p"), true, Some("/q")), ["/q", "/p"]);
+    }
+
+    #[test]
+    fn assistant_suggestion_model_catalog_is_read_per_account() {
+        assert_eq!(models_key("codex", None), "codex", "a automática tem a entrada dela");
+        assert_ne!(models_key("codex", Some("work")), models_key("codex", None));
+        assert_eq!(models_key("pi", Some("x")), "pi", "agente sem conta não separa");
+        assert_eq!(model_query("codex", Some("work")), [("provider", "codex".to_owned()), ("codex_account", "work".to_owned())]);
+        assert_eq!(model_query("claude", Some("/h/.claude-b")), [("provider", "claude".to_owned()), ("config_dir", "/h/.claude-b".to_owned())]);
+        assert_eq!(model_query("claude", None), [("provider", "claude".to_owned())]);
     }
 
     #[test]
