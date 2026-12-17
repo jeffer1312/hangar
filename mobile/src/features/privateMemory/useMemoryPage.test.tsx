@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Server } from '@hangar/core';
 
 const h = vi.hoisted(() => ({ settings: vi.fn(), places: vi.fn(), stats: vi.fn(), activity: vi.fn() }));
@@ -23,6 +23,26 @@ import { useMemoryPage } from './useMemoryPage';
 
 const server: Server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' };
 let page!: ReturnType<typeof useMemoryPage>;
+let activeRoot: Root | null = null;
+
+function mount(element: ReturnType<typeof createElement>) {
+  const container = document.createElement('div');
+  activeRoot = createRoot(container);
+  activeRoot.render(element);
+  return container;
+}
+
+beforeEach(() => {
+  h.settings.mockReset();
+  h.places.mockReset();
+  h.stats.mockReset();
+  h.activity.mockReset();
+});
+
+afterEach(() => {
+  activeRoot?.unmount();
+  activeRoot = null;
+});
 
 function Probe() {
   page = useMemoryPage(server);
@@ -34,22 +54,18 @@ it('ajuste que falha não deixa os blocos de dados carregando para sempre, e o "
   h.places.mockResolvedValue({ projects: [] });
   h.stats.mockResolvedValue({});
   h.activity.mockResolvedValue({ items: [] });
-  const container = document.createElement('div');
-  const root = createRoot(container);
   // As leituras encadeiam promessas: espera o texto da tela mudar, não um tempo.
-  root.render(createElement(Probe));
+  const container = mount(createElement(Probe));
   await vi.waitFor(() => expect(container.textContent).toBe('error error error error'));
 
   h.settings.mockResolvedValueOnce({ enabled: true });
   page.reloadData();
   await vi.waitFor(() => expect(container.textContent).toBe('ok ok ok ok'));
   expect(h.settings).toHaveBeenCalledTimes(2);
-  root.unmount();
 });
 
 it('gravação confirmada entra e solta o "ocupado" mesmo com uma releitura no meio', async () => {
   // O campo `generation` marca de qual resposta veio o ajuste mostrado.
-  h.settings.mockReset();
   h.settings.mockResolvedValueOnce({ enabled: true, generation: 1 });
   let confirm!: (config: unknown) => void;
   h.settings.mockReturnValueOnce(new Promise((resolve) => { confirm = resolve; }));
@@ -57,13 +73,11 @@ it('gravação confirmada entra e solta o "ocupado" mesmo com uma releitura no m
   h.places.mockResolvedValue({ projects: [] });
   h.stats.mockResolvedValue({});
   h.activity.mockResolvedValue({ items: [] });
-  const container = document.createElement('div');
-  const root = createRoot(container);
   function WriteProbe() {
     page = useMemoryPage(server);
     return createElement('span', null, `${page.busy ? 'busy' : 'idle'} ${page.config.kind === 'ok' ? page.config.data.generation : page.config.kind}`);
   }
-  root.render(createElement(WriteProbe));
+  const container = mount(createElement(WriteProbe));
   await vi.waitFor(() => expect(container.textContent).toBe('idle 1'));
 
   const saved = page.change({ enabled: true, semantic: true });
@@ -74,24 +88,19 @@ it('gravação confirmada entra e solta o "ocupado" mesmo com uma releitura no m
   confirm({ enabled: true, generation: 3 });
   expect(await saved).toBe(true);
   await vi.waitFor(() => expect(container.textContent).toBe('idle 3'));
-  root.unmount();
 });
 
 it('trocar a busca entre palavras e sentido relê o estado dos lugares sem sair da tela', async () => {
-  h.settings.mockReset();
-  h.places.mockReset();
   h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: true });
   h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'suspended', indexed: 0, total: 10 } });
   h.stats.mockResolvedValue({});
   h.activity.mockResolvedValue({ items: [] });
-  const container = document.createElement('div');
-  const root = createRoot(container);
   function SemanticProbe() {
     page = useMemoryPage(server);
     const state = page.places.kind === 'ok' ? page.places.data.semantic?.state ?? 'none' : page.places.kind;
     return createElement('span', null, state);
   }
-  root.render(createElement(SemanticProbe));
+  const container = mount(createElement(SemanticProbe));
   await vi.waitFor(() => expect(container.textContent).toBe('suspended'));
 
   h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: false });
@@ -103,5 +112,4 @@ it('trocar a busca entre palavras e sentido relê o estado dos lugares sem sair 
   h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'indexing', indexed: 2, total: 10 } });
   expect(await page.change({ enabled: true, semantic: true })).toBe(true);
   await vi.waitFor(() => expect(container.textContent).toBe('indexing'));
-  root.unmount();
 });
