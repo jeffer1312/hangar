@@ -74,6 +74,14 @@ fn io_code(error: &std::io::Error) -> &'static str {
     }
 }
 
+/// O macOS recusa o `setsockopt` com as duas pontas fechadas; aí a leitura só devolve o que já chegou e não bloqueia.
+fn set_read_timeout(stream: &TcpStream, wait: Duration) -> std::io::Result<()> {
+    match stream.set_read_timeout(Some(wait)) {
+        Err(e) if cfg!(target_vendor = "apple") && e.kind() == ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 fn left(deadline: Instant) -> Result<Duration, Failure> {
     let wait = deadline.saturating_duration_since(Instant::now());
     if wait.is_zero() { Err(fail("psmux_direct_timeout")) } else { Ok(wait) }
@@ -101,7 +109,7 @@ fn session(dir: &Path, base: &str, query: &str, deadline: Instant) -> Result<(St
     let mut reply = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        stream.set_read_timeout(Some(left(deadline)?)).map_err(|e| fail(io_code(&e)))?;
+        set_read_timeout(&stream, left(deadline)?).map_err(|e| fail(io_code(&e)))?;
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => reply.extend_from_slice(&chunk[..n]),
@@ -229,7 +237,7 @@ pub fn command(dir: &Path, base: &str, args: &[String], deadline: Instant) -> Re
     let mut reply = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        stream.set_read_timeout(Some(left(deadline).map_err(|f| after(f.code))?)).map_err(|e| after(io_code(&e)))?;
+        set_read_timeout(&stream, left(deadline).map_err(|f| after(f.code))?).map_err(|e| after(io_code(&e)))?;
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => reply.extend_from_slice(&chunk[..n]),
