@@ -246,6 +246,46 @@ async fn assistant_round_moves_from_claude_without_login_to_codex() {
     assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false, file: None }]);
 }
 
+/// O Codex nem sobe (conta que sumiu); o Claude roda.
+struct CodexMissing;
+
+impl Executor for CodexMissing {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            if attempt.engine.provider == EngineProvider::Codex {
+                return Err(Failure::Start("a conta Codex trabalho não existe nesta máquina".into()));
+            }
+            (attempt.on_line)(SUCCESS);
+            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(two_accounts()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_engine_that_does_not_start_moves_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.engines = vec![
+        EngineSlot { provider: EngineProvider::Codex, account: Some("trabalho".into()), model: String::new() },
+        EngineSlot { provider: EngineProvider::Claude, account: None, model: "sonnet".into() },
+    ];
+    store.save_settings(settings, now()).unwrap();
+
+    let (round, _) = round(&state, &CodexMissing).await;
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(round.account.as_deref(), Some("padrão"), "rodou na Claude depois do Codex que não subiu");
+}
+
 /// Pede a parada como o desligar faria e só sai quando ela chega à tentativa.
 struct Stopping(Arc<AppState>);
 

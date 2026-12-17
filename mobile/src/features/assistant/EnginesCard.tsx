@@ -51,8 +51,8 @@ const rowIn: EntryExitAnimationFunction = () => {
 };
 
 /** O miolo de "Onde ele pensa": automático (com o modelo do Claude) ou a lista em ordem das contas. */
-export function EnginesSection({ server, engines, save, claudeModel }: {
-  server: Server; engines: AssistantEngineSlot[]; save: (next: AssistantEngineSlot[]) => void; claudeModel: ReactNode;
+export function EnginesSection({ server, engines, save, claudeModel, claudeModelId }: {
+  server: Server; engines: AssistantEngineSlot[]; save: (next: AssistantEngineSlot[]) => void; claudeModel: ReactNode; claudeModelId: string;
 }) {
   const p = usePalette();
   const anchor = useTourAnchor('settings-assistant-engines');
@@ -65,7 +65,8 @@ export function EnginesSection({ server, engines, save, claudeModel }: {
   const mode = (toAuto: boolean) => {
     if (toAuto === auto) return;
     haptic.selection();
-    save(toAuto ? [] : [{ provider: 'claude', account: null, model: '' }]);
+    // A lista nasce com o que a ordem automática já fazia primeiro: a Claude padrão, no modelo escolhido.
+    save(toAuto ? [] : [{ provider: 'claude', account: null, model: claudeModelId }]);
   };
   return (
     <View ref={anchor.ref} collapsable={false} onLayout={anchor.onLayout}>

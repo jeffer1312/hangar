@@ -1106,7 +1106,7 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   return (
     <PageCard icon="Star" title={engines ? m.assistant_engines_title() : m.assistant_page_model_title()}
       subtitle={engines ? m.assistant_engines_sub() : undefined}>
-      {engines ? <EnginesSection server={server} engines={engines} save={saveEngines} claudeModel={seg} /> : seg}
+      {engines ? <EnginesSection server={server} engines={engines} save={saveEngines} claudeModel={seg} claudeModelId={settings.model} /> : seg}
       {current && (!engines || engines.length === 0) ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
       {/* Servidor antigo ignora o campo: gravar mostraria "Salvo" sem efeito. */}
       {settings.quota_ceiling_pct === undefined ? null : <View style={styles.row}>

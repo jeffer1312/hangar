@@ -13509,6 +13509,7 @@
   "dream_error_dream_rejected": "O resultado não passou na conferência; a memória ficou como estava",
   "dream_error_dream_no_credit": "A chave ficou sem crédito",
   "dream_error_dream_account_limited": "A conta bateu o limite de uso",
+  "dream_error_dream_not_logged_in": "Nenhuma conta com login para sonhar",
   "dream_error_generic": "Falhou: {detail}",
   "dream_invalid_hour": "Use o formato hh:mm",
   "dream_invalid_cap": "Use um valor maior que zero",

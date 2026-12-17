@@ -13509,6 +13509,7 @@
   "dream_error_dream_rejected": "The result failed the check; the memory was left as it was",
   "dream_error_dream_no_credit": "The key ran out of credit",
   "dream_error_dream_account_limited": "The account hit its usage limit",
+  "dream_error_dream_not_logged_in": "No account signed in to dream",
   "dream_error_generic": "Failed: {detail}",
   "dream_invalid_hour": "Use the hh:mm format",
   "dream_invalid_cap": "Use a value above zero",

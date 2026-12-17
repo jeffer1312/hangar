@@ -149,14 +149,14 @@ impl Cli {
                 Some(id) => account.id == id,
             })
             .ok_or_else(|| start(format!("a conta Codex {} não existe nesta máquina", wanted.unwrap_or("padrão"))))?;
-        let context = crate::dictation::context::account("codex", &account.home, &st.accounts.env).map_err(|code| start(code.to_owned()))?;
-        // A conta em login ou troca (trava exclusiva) não roda agora; a rodada segue para o próximo motor.
-        let _guard = crate::dictation::harness::account_guard(st, &context).map_err(|code| start(code.to_owned()))?;
+        let context = crate::dictation::context::account("codex", &account.home, &st.accounts.env).map_err(|code| start(codex_reason(code)))?;
+        // A conta em login ou troca (trava exclusiva) não roda agora.
+        let _guard = crate::dictation::harness::account_guard(st, &context).map_err(|code| start(codex_reason(code)))?;
         let mut command = st.accounts.codex_command().ok_or_else(|| start("codex CLI não encontrado".to_owned()))?;
         let images = image_files(attempt.mcp.dir, attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
         command.args(engine::codex::args(attempt.engine.model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
         let mut environment = context.env.clone();
-        crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(code.to_owned()))?;
+        crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
         command.arg("-");
         environment.insert(engine::codex::TOKEN_ENV.to_owned(), attempt.mcp.token.to_owned());
         command.current_dir(attempt.mcp.dir).env_clear().envs(environment);
@@ -306,6 +306,8 @@ enum Outcome {
     OverCeiling(u32),
     /// Nenhum motor da lista pôde rodar, cada um com o motivo.
     NoEngine(Vec<String>),
+    /// O motor nem subiu (conta que sumiu, em login, sem o programa): a rodada segue para o próximo.
+    Unavailable(String),
     Failed(String),
     Stopped,
 }
@@ -363,6 +365,7 @@ pub async fn run_round(
             "As contas que o Assistente usa estão acima de {pct}% de uso, o teto dele. Ele tenta de novo no próximo horário.")))),
         Outcome::NotLoggedIn(accounts) => (RoundStatus::Failed, Some((MessageKind::System, format!(
             "Nenhuma conta com login ({}). Entre numa delas em Configurações › Contas.", accounts.join(", "))))),
+        Outcome::Unavailable(reason) => (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}")))),
         Outcome::NoEngine(skipped) => (RoundStatus::Failed, Some((MessageKind::System, format!(
             "Nenhum motor do Assistente pode rodar aqui: {}.", skipped.join(", "))))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
@@ -556,6 +559,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     };
     let mut tried: Vec<Engine> = Vec::new();
     let mut logged_out = Vec::new();
+    let mut unavailable = Vec::new();
     let mut limited = false;
     loop {
         tried.push(current.clone());
@@ -576,7 +580,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
                 calls.extend(found);
                 for (id, error) in answered {
-                    if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
+                    // A última com o id: o `codex exec` recomeça a contagem (`item_0`, `item_1`) a cada tentativa.
+                    if let Some((_, call)) = calls.iter_mut().rfind(|(call_id, _)| *call_id == id) {
                         call.failed = error.is_some();
                         call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unread);
                     }
@@ -594,17 +599,25 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 logged_out.push(current.label());
                 false
             }
+            Outcome::Unavailable(reason) => {
+                unavailable.push(format!("{} ({reason})", current.label()));
+                false
+            }
             outcome => return outcome,
         };
         limited |= hit_limit;
-        // Conta no limite pesa mais que a sem login: a rodada volta no próximo horário.
-        let exhausted = |logged_out: Vec<String>| if limited { Outcome::Limited } else { Outcome::NotLoggedIn(logged_out) };
+        // Conta no limite pesa mais que as outras: a rodada volta no próximo horário. Só "sem login" tem o aviso próprio.
+        let exhausted = |logged_out: Vec<String>, unavailable: Vec<String>| match (limited, unavailable.is_empty()) {
+            (true, _) => Outcome::Limited,
+            (false, true) => Outcome::NotLoggedIn(logged_out),
+            (false, false) => Outcome::NoEngine(logged_out.into_iter().map(|label| format!("{label} (sem login)")).chain(unavailable).collect()),
+        };
         if stop.has_changed().unwrap_or(false) {
             return Outcome::Stopped;
         }
         // O que já foi gravado pelo MCP sairia repetido na outra conta.
         if st.assistant.writes(&round.id).is_some_and(|w| w.messages > 0) {
-            return exhausted(logged_out);
+            return exhausted(logged_out, unavailable);
         }
         // Só o limite pede reler: a leitura em cache pode ser velha. Conta sem login não muda a cota das outras.
         if hit_limit {
@@ -616,8 +629,18 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 }
             };
         }
-        let Some(next) = candidates.iter().find(|engine| !tried.contains(engine)).cloned() else { return exhausted(logged_out) };
+        let Some(next) = candidates.iter().find(|engine| !tried.contains(engine)).cloned() else { return exhausted(logged_out, unavailable) };
         current = next;
+    }
+}
+
+/// O código do ditado que a abertura da conta Codex devolve, dito para a conversa.
+fn codex_reason(code: &str) -> String {
+    match code {
+        "dictation_account_busy" => "a conta está em login ou troca de conta".into(),
+        "dictation_target_missing" => "a pasta da conta não existe".into(),
+        "dictation_harness_unsupported" => "a configuração da conta não é suportada".into(),
+        other => other.to_owned(),
     }
 }
 
@@ -637,7 +660,7 @@ fn nothing_runs(skipped: &[Skipped], ceiling: u32) -> Outcome {
 
 fn classify(provider: EngineProvider, result: Result<Output, Failure>) -> Outcome {
     match result {
-        Err(Failure::Start(reason)) => Outcome::Failed(reason),
+        Err(Failure::Start(reason)) => Outcome::Unavailable(reason),
         Err(Failure::Timeout) => Outcome::Failed(format!("passou de {} min e foi interrompida.", ROUND_TIMEOUT.as_secs() / 60)),
         Err(Failure::Stopped) => Outcome::Stopped,
         Ok(out) => match engine::classify(provider, &out) {

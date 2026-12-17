@@ -68,21 +68,25 @@ pub(super) fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
     vec![(id.to_owned(), failed.then(|| super::error_code(message)))]
 }
 
-/// `turn.completed` sem `turn.failed` nem `error` e saída 0 é feito; o resto se lê pela mensagem da falha e pelo
+/// `turn.completed` sem `turn.failed` e saída 0 é feito, mesmo com um `error` no caminho (reconexão); o resto se lê pela mensagem da falha e pelo
 /// stderr (onde o `codex` sem login escreve "Not logged in").
 pub(super) fn classify(out: &Output) -> Classified {
     let mut completed = false;
+    let mut turn_failed = false;
     let mut failure: Option<String> = None;
     for line in out.stdout.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
         match value["type"].as_str() {
             Some("turn.completed") => completed = true,
-            Some("turn.failed") => failure = value["error"]["message"].as_str().map(str::to_owned).or(failure),
+            Some("turn.failed") => {
+                turn_failed = true;
+                failure = value["error"]["message"].as_str().map(str::to_owned).or(failure);
+            }
             Some("error") => failure = value["message"].as_str().map(str::to_owned).or(failure),
             _ => {}
         }
     }
-    if completed && failure.is_none() && out.code == 0 {
+    if completed && !turn_failed && out.code == 0 {
         return Classified::Done;
     }
     let text = format!("{}\n{}", failure.as_deref().unwrap_or_default(), out.stderr);
@@ -134,6 +138,8 @@ mod tests {
         let broken = r#"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#;
         assert_eq!(classify(&out(1, &[broken], "")), Classified::Failed("stream disconnected before completion".into()));
         assert_eq!(classify(&out(2, &[], "WARNING: x\nerro de verdade\n")), Classified::Failed("erro de verdade".into()));
+        let reconnect = r#"{"type":"error","message":"Reconnecting... 1/5"}"#;
+        assert_eq!(classify(&out(0, &[reconnect, DONE], "")), Classified::Done, "o turno terminou: a reconexão não é falha");
     }
 
     #[test]
