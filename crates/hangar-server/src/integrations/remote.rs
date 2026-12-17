@@ -463,7 +463,7 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
             }
             let status = if machine.online { item["status"].clone() } else { json!("offline") };
             out.push(json!({
-                "id": format!("{id}@{}", machine.name),
+                "id": format!("{id}@{}", agent_alias(&machine.name)),
                 "name": item["name"],
                 "status": status,
                 "policy": item["policy"],
@@ -474,6 +474,22 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
         }
     }
     out
+}
+
+/// O apelido como entra no id do agente: o hook descarta id fora de `[A-Za-z0-9._@-]`, e `@` separa a máquina.
+fn agent_alias(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect()
+}
+
+/// A chave do `peers.json` de `machine`, vinda de um id do agente: o apelido como está, ou o que tem esse
+/// `agent_alias`. Nenhum casa: segue como veio, e a recusa da frota diz o motivo.
+// ponytail: dois apelidos que dão o mesmo alias ficam com o primeiro; renomear um deles resolve.
+pub(crate) async fn peer_key(st: &AppState, machine: &str) -> String {
+    let others = super::sync::others(st).await;
+    if others.iter().any(|m| m.id == machine) {
+        return machine.to_owned();
+    }
+    others.into_iter().map(|m| m.id).find(|key| agent_alias(key) == machine).unwrap_or_else(|| machine.to_owned())
 }
 
 /// `gmail@notebook` → `("gmail", "notebook")`. Id de integração não tem `@`.
@@ -491,5 +507,11 @@ mod tests {
         assert_eq!(split_remote("gmail"), None);
         assert_eq!(split_remote("@notebook"), None);
         assert_eq!(split_remote("gmail@"), None);
+    }
+
+    #[test]
+    fn agent_alias_keeps_the_hook_charset() {
+        assert_eq!(agent_alias("note-1.casa_2"), "note-1.casa_2");
+        assert_eq!(agent_alias("Note Ção@x"), "Note---o-x");
     }
 }

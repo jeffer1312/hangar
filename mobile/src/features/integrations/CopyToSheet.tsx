@@ -40,7 +40,7 @@ export function CopyToSheet({ server, integration, machines, onClose, onCopied }
   const [results, setResults] = useState<IntegrationCopyResult[] | null>(null);
   const [error, setError] = useState('');
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const localOnly = integrationIsLocalOnly(integration);
   const names = new Map(machines.map((machine) => [machine.server_id, machine.name]));
 

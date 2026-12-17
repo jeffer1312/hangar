@@ -43,8 +43,9 @@ async fn who_am_i(scene: &TestScene) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn integrations_index_lists_both_machines_and_follows_changes() {
     tokio::time::timeout(LIMIT, async {
+        let mut rounds = agent_index::subscribe();
         let pair = pair().await;
-        let items = index(&pair.caller);
+        let items = index_until(&pair.caller, &mut rounds, |items| entry(items, "gmail@notebook").is_some()).await;
         assert_eq!(
             entry(&items, "gmail@notebook"),
             Some(&json!({"id": "gmail@notebook", "name": "Integração gmail", "where": "notebook", "state": "ready", "writes": "ask"})),
@@ -52,7 +53,6 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
         );
 
         // A integração daqui entra quando muda pela API; a política `allow_all` é escrita livre.
-        let mut rounds = agent_index::subscribe();
         pair.caller.register_http("linear", &pair.mock.url());
         let resp = client()
             .patch(format!("http://{}/api/integrations/linear", pair.caller.addr))
@@ -84,7 +84,9 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
+        rounds.borrow_and_update();
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
+        rounds.changed().await.unwrap();
         assert!(entry(&index(&pair.caller), "projeto@notebook").is_none(), "{:?}", index(&pair.caller));
         let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
         let listed = structured(&mcp.call("integrations_list", json!({})).await);
@@ -94,7 +96,7 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
         // Dona fora do ar: segue na lista, marcada.
         write_peers(&pair.peers, &[("notebook", closed_port().await)]);
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
-        assert_eq!(entry(&index(&pair.caller), "gmail@notebook").map(|e| &e["state"]), Some(&json!("offline")));
+        index_until(&pair.caller, &mut rounds, |items| entry(items, "gmail@notebook").is_some_and(|e| e["state"] == "offline")).await;
     })
     .await
     .expect("prazo do teste");
@@ -104,8 +106,9 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
 async fn integrations_index_empty_without_integrations() {
     tokio::time::timeout(LIMIT, async {
         let scene = SceneBuilder::new().build().await;
+        let mut rounds = agent_index::subscribe();
         scene.state.fleet.refresh(&scene.state).await;
-        assert!(index(&scene).is_empty());
+        index_until(&scene, &mut rounds, <[Value]>::is_empty).await;
         let me = who_am_i(&scene).await;
         assert!(me.get("integrations").is_none(), "{me}");
     })

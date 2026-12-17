@@ -157,7 +157,7 @@ impl Fleet {
     }
 
     async fn refresh_inner(&self, st: &Arc<AppState>, force: bool) -> FleetSnapshot {
-        let _guard = self.refresh_lock.lock().await;
+        let guard = self.refresh_lock.lock().await;
         let previous = self.cached(&st.hangar_dir).await;
         if !force
             && let Some(snap) = previous.as_ref()
@@ -167,11 +167,14 @@ impl Fleet {
         }
         let snap = collect_snapshot(st, previous.as_ref()).await;
         *self.cache.write().unwrap_or_else(|e| e.into_inner()) = CacheState::Loaded(snap.clone());
-        // Com o retrato novo no cache: quem está fora do ar e o que cada máquina repassa.
-        crate::integrations::agent_index::write(st).await;
         let dir = st.hangar_dir.clone();
         let to_save = snap.clone();
         let _ = tokio::task::spawn_blocking(move || save_snapshot(&dir, &to_save)).await;
+        drop(guard);
+        // Com o retrato novo no cache (quem está fora do ar e o que cada máquina repassa), fora da trava: a próxima
+        // volta não espera o índice dos agentes.
+        let st = st.clone();
+        tokio::spawn(async move { crate::integrations::agent_index::write(&st).await });
         snap
     }
 

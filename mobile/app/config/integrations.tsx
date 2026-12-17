@@ -116,6 +116,7 @@ export default function IntegrationsScreen() {
   const [remote, setRemote] = useState<RemoteMachine[] | null>(null);
   const [remoteError, setRemoteError] = useState('');
   const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
+  const remoteLock = useRef(false);
   const remoteGeneration = useRef(0);
   const [copyTarget, setCopyTarget] = useState<{ serverKey: string; id: string } | null>(null);
 
@@ -386,7 +387,8 @@ export default function IntegrationsScreen() {
   const useRemote = async (machine: RemoteMachine, item: RemoteIntegration, use: boolean) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || remoteBusy) return;
+    if (!current || !key || remoteLock.current) return;
+    remoteLock.current = true;
     const hiddenKey = remoteKey(machine, item);
     setRemoteBusy(hiddenKey);
     try {
@@ -399,6 +401,7 @@ export default function IntegrationsScreen() {
     } catch (e) {
       if (sameServerScope(key)) toast.erro(m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) }));
     } finally {
+      remoteLock.current = false;
       if (sameServerScope(key)) setRemoteBusy(null);
     }
   };
@@ -406,7 +409,8 @@ export default function IntegrationsScreen() {
   const copyHere = async (machine: RemoteMachine, item: RemoteIntegration) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || remoteBusy) return;
+    if (!current || !key || remoteLock.current) return;
+    remoteLock.current = true;
     setRemoteBusy(`copy:${remoteKey(machine, item)}`);
     try {
       const results = await copyIntegrationHere(current, machine.server_id, item.id);
@@ -418,6 +422,7 @@ export default function IntegrationsScreen() {
     } catch (e) {
       if (sameServerScope(key)) toast.erro(integrationErrorText(e));
     } finally {
+      remoteLock.current = false;
       if (sameServerScope(key)) setRemoteBusy(null);
     }
   };

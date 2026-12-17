@@ -160,8 +160,9 @@ pub(super) fn path_matches_project(raw_session_path: &str, project_entry: &str) 
     if hangar_projects::slug(session_trimmed) == project_trimmed {
         return true;
     }
-    // Só o nome da pasta (o projeto da cópia vinda de outra máquina, `sync::import`): casa a pasta de mesmo nome.
-    if !project_trimmed.contains(['/', '\\']) && folders(session_trimmed).any(|folder| folder == project_trimmed) {
+    // Só o nome da pasta (o projeto da cópia vinda de outra máquina, `sync::import`): casa a pasta da sessão, nunca
+    // um ancestral dela, que abriria a integração a todo repositório dentro de uma pasta de mesmo nome.
+    if !project_trimmed.contains(['/', '\\']) && last_folder(session_trimmed) == Some(project_trimmed) {
         return true;
     }
     let norm_session = normalize_path(Path::new(session_trimmed));
@@ -186,17 +187,25 @@ pub(super) fn paths_match_projects(session_paths: &[String], projects: &[String]
         .any(|path| projects.iter().any(|project| path_matches_project(path, project)))
 }
 
-/// Pastas de um caminho de qualquer sistema (`/` ou `\`).
-fn folders(path: &str) -> impl Iterator<Item = &str> {
-    path.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".")
+/// A última pasta de um caminho de qualquer sistema (`/` ou `\`), com `..` resolvido.
+fn last_folder(path: &str) -> Option<&str> {
+    let mut stack = Vec::new();
+    for part in path.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".") {
+        if part == ".." {
+            stack.pop();
+        } else {
+            stack.push(part);
+        }
+    }
+    stack.pop()
 }
 
 /// Caminhos de uma máquina contra projetos de outra: a casa muda (`/home/a/hangar` e `C:\code\hangar`), então o
-/// projeto gravado como caminho casa também pelo nome da pasta dele.
+/// projeto gravado como caminho casa também pela última pasta dos dois lados.
 pub(crate) fn peer_paths_match_projects(paths: &[String], projects: &[String]) -> bool {
     paths_match_projects(paths, projects)
-        || projects.iter().filter_map(|project| folders(project.trim()).last()).any(|name| {
-            paths.iter().any(|path| folders(path.trim()).any(|folder| folder == name))
+        || projects.iter().filter_map(|project| last_folder(project.trim())).any(|name| {
+            paths.iter().any(|path| last_folder(path.trim()) == Some(name))
         })
 }
 
@@ -619,6 +628,7 @@ pub(super) async fn integration_tools(
     }
 
     if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let machine = &remote::peer_key(st, machine).await;
         remote::ensure_usable_here(st, id, machine).await?;
         let me = st.current_server_id();
         if me.trim().is_empty() {
@@ -679,6 +689,7 @@ pub(super) async fn integration_call(
     }
 
     if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let machine = &remote::peer_key(st, machine).await;
         remote::ensure_usable_here(st, id, machine).await?;
         let call = RemoteCall { headers, caller_name: &caller_name, origin, target_session, id, machine };
         return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, args.confirmed, external_started)).await;
@@ -1840,6 +1851,18 @@ mod tests {
         assert!(!path_matches_project(&format!("{root}2"), &slug));
         assert!(!path_matches_project(&format!("{root}2{sep}sub"), &slug));
         assert!(!path_matches_project(root, &hangar_projects::slug(top)));
+    }
+
+    #[test]
+    fn folder_name_project_matches_only_the_session_folder() {
+        assert!(path_matches_project("/work/acme/api", "api"));
+        assert!(path_matches_project(r"C:\work\api\", "api"));
+        assert!(!path_matches_project("/work/api/src", "api"), "ancestral não casa");
+        assert!(!path_matches_project("/work/outra/api/sub", "api"));
+        let paths = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(peer_paths_match_projects(&paths(&[r"C:\code\api"]), &paths(&["/home/a/api"])));
+        assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["/home/a/api"])));
+        assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["api"])));
     }
 
     #[test]

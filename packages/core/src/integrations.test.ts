@@ -876,6 +876,9 @@ describe('integrações entre máquinas', () => {
     expect(local({ kind: 'remote_http', url: 'http://127.0.0.2:9/mcp', header_names: [] })).toBe(true);
     expect(local({ kind: 'remote_http', url: 'http://[::1]:9/mcp', header_names: [] })).toBe(true);
     expect(local({ kind: 'remote_http', url: 'http://0.0.0.0/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://localhost./mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:127.0.0.1]/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:192.168.0.1]/mcp', header_names: [] })).toBe(false);
     expect(local({ kind: 'remote_http', url: 'https://mcp.notion.com/mcp', header_names: [] })).toBe(false);
     expect(local({ kind: 'builtin', service: 'slack' })).toBe(false);
   });

@@ -852,7 +852,7 @@ export function cancelIntegrationApproval(s: Server, requestId: string): Promise
 export async function listRemoteIntegrations(s: Server): Promise<RemoteMachine[]> {
   try {
     const res = await integrationsFetchForServer<unknown>(s, '/api/integrations/remote', undefined, READ_MS);
-    return Array.isArray(res) ? (res as RemoteMachine[]) : [];
+    return Array.isArray(res) ? (res as RemoteMachine[]).filter((mc) => Array.isArray(mc?.integrations)) : [];
   } catch (e) {
     if (isMissingRoute(e)) return [];
     throw e;
@@ -916,12 +916,14 @@ export function integrationIsLocalOnly(view: Pick<IntegrationView, 'transport'>)
   if (view.transport.kind !== 'remote_http') return false;
   let host: string;
   try {
-    host = new URL(view.transport.url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    host = new URL(view.transport.url).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   } catch {
     return false;
   }
-  return host === 'localhost' || host.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(host)
-    || host === '0.0.0.0' || host === '::1' || host === '::';
+  // IPv4 dentro de IPv6 (`::ffff:127.0.0.1`, que a URL escreve `::ffff:7f00:1`) é o mesmo loopback.
+  return host === 'localhost' || host.endsWith('.localhost') || /^(::ffff:)?127\.\d+\.\d+\.\d+$/.test(host)
+    || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)
+    || host === '0.0.0.0' || host === '::1' || host === '::' || host === '::ffff:0:0' || host === '::ffff:0.0.0.0';
 }
 
 /** O Slack troca o token a cada renovação: as cópias dependem do reenvio. */

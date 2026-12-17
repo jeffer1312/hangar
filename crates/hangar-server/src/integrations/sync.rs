@@ -29,6 +29,8 @@ use crate::groups::peers::{MAX_BODY, PeerError, json_body};
 use crate::routes::AppState;
 
 const MAX_TARGETS: usize = 64;
+/// O teto de cada `server_id` em `login_members` (`hangar_integrations::model`).
+const MAX_MEMBER_BYTES: usize = 128;
 /// Teto para perguntar às outras cópias pelo token mais novo: a renovação recusada espera por isso.
 const FETCH_NEWER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -176,10 +178,10 @@ fn points_here(url: &str) -> bool {
     let Some(host) = reqwest::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)) else {
         return false;
     };
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let bare = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
     bare == "localhost"
         || bare.ends_with(".localhost")
-        || bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+        || bare.parse::<IpAddr>().map(|ip| ip.to_canonical()).is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// As outras máquinas do último retrato da frota, por `server_id`.
@@ -456,7 +458,7 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
     // com a pasta de mesmo nome. O caminho inteiro não casaria sessão nenhuma, e tirar o filtro abriria a integração.
     for project in &mut config.projects {
         if project.contains(['/', '\\'])
-            && let Some(name) = project.split(['/', '\\']).filter(|part| !part.trim().is_empty()).last()
+            && let Some(name) = project.split(['/', '\\']).filter(|part| !part.trim().is_empty()).next_back()
         {
             *project = name.trim().to_owned();
         }
@@ -523,7 +525,9 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
         && let Err(err) = st.integrations.secrets.set(&id, body.secrets).await
     {
         // Sem o segredo a cópia nunca conecta: desfaz a configuração.
-        let _ = st.integrations.registry.delete(&id);
+        if let Err(error) = st.integrations.registry.delete(&id) {
+            tracing::warn!(code = "integrations_import_undo_failed", integration = %id, %error, "a cópia sem segredo ficou gravada");
+        }
         return secret_store_error(err);
     }
     st.integrations.clear_error(&id);
@@ -577,7 +581,12 @@ fn member(st: &AppState, id: &str, group: &str) -> Result<IntegrationConfig, Res
 /// `PUT /api/integrations/{id}/token-sync` → `{"accepted": bool}`: só geração mais nova (ou sobre token expirado) e da
 /// mesma configuração substitui.
 pub(crate) async fn token_sync(st: &AppState, id: &str, body: TokenSyncIn) -> Response {
-    if body.oauth.generation.is_none() || body.oauth.access_token.trim().is_empty() {
+    // O mesmo teto do `login_members` gravado: a lista entra na configuração daqui.
+    if body.oauth.generation.is_none()
+        || body.oauth.access_token.trim().is_empty()
+        || body.members.len() > MAX_TARGETS
+        || body.members.iter().any(|m| m.trim().is_empty() || m.len() > MAX_MEMBER_BYTES || m.contains('\0'))
+    {
         return invalid_body();
     }
     let _guard = st.integrations.lock_integration(id).await;
@@ -678,8 +687,11 @@ async fn spread(st: &AppState, id: &str) {
 }
 
 /// Na volta da frota: entrega o que espera cada máquina que está ligada agora.
+/// Com outra volta entregando, esta pula: a fila fica no disco e a próxima volta da frota a relê.
 pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachine>) {
-    let _busy = st.integrations.sync.busy.lock().await;
+    let Ok(_busy) = st.integrations.sync.busy.try_lock() else {
+        return;
+    };
     let queue = read_pending(&st.hangar_dir).unwrap_or_default();
     let online: BTreeMap<&str, &str> = machines
         .iter()
@@ -923,7 +935,7 @@ mod tests {
 
     #[test]
     fn loopback_addresses_only_exist_on_this_machine() {
-        for url in ["http://localhost:3000/mcp", "http://127.0.0.1/mcp", "http://[::1]:8080/mcp", "http://app.localhost/mcp", "http://0.0.0.0:9/mcp"] {
+        for url in ["http://localhost:3000/mcp", "http://127.0.0.1/mcp", "http://[::1]:8080/mcp", "http://app.localhost/mcp", "http://0.0.0.0:9/mcp", "http://localhost./mcp", "http://[::ffff:127.0.0.1]/mcp"] {
             assert!(points_here(url), "{url}");
         }
         for url in ["https://mcp.example.com/mcp", "http://192.168.0.10/mcp", "não é url"] {

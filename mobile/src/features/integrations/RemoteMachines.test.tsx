@@ -193,10 +193,10 @@ it('detalhe: repasse por máquina, cópia existente sem chave e cópia na fila',
   expect(sheet.textContent).toContain(m.integrations_share_offline_on());
   expect(sheet.textContent).toContain(m.integrations_copies_queued({ machine: 'delphi-02' }));
 
-  mocks.updateIntegration.mockResolvedValueOnce(gmail({ share: { mode: 'only', machines: ['srv-nb', 'srv-old'] } }));
+  mocks.updateIntegration.mockResolvedValueOnce(gmail({ share: { mode: 'only', machines: ['srv-old'] } }));
   await act(async () => { control('switch', m.integrations_share_toggle({ machine: 'delphi-02' }))!.click(); });
   expect(mocks.updateIntegration).toHaveBeenCalledWith(
-    expect.objectContaining({ baseUrl: srv.baseUrl }), 'gmail', { share: { mode: 'only', machines: ['srv-nb', 'srv-old'] } },
+    expect.objectContaining({ baseUrl: srv.baseUrl }), 'gmail', { share: { mode: 'only', machines: ['srv-old'] } },
   );
 });
 

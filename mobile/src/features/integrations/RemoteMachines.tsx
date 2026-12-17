@@ -108,7 +108,7 @@ function RemoteMachineCard({ machine, busyKey, onUse, onCopyHere }: {
                 <Text style={[styles.itemName, { color: p.ink }]} numberOfLines={1}>{item.name}</Text>
                 {item.account_label ? <Text style={[styles.meta, { color: p.sub }]} numberOfLines={1}>{item.account_label}</Text> : null}
               </View>
-              <Toggle value={!item.hidden_here} label={`${m.integrations_remote_use_here()} ${item.name}`} disabled={busyKey === key}
+              <Toggle value={!item.hidden_here} label={`${m.integrations_remote_use_here()} ${item.name}`} disabled={busyKey !== null}
                 onChange={(use) => onUse(machine, item, use)} />
             </View>
             <View style={[styles.buttons, styles.between]}>
@@ -148,7 +148,8 @@ export function OtherMachinesCard({ view, machines, error, busy, onRetry, onShar
   onCopyTo: () => void;
 }) {
   const p = usePalette();
-  const known = (machines ?? []).map((machine) => machine.server_id);
+  // Máquina com cópia não usa repasse; contá-la impediria o "todas" de voltar.
+  const known = (machines ?? []).map((machine) => machine.server_id).filter((id) => !hasLoginCopy(view, id));
   const names = new Map((machines ?? []).map((machine) => [machine.server_id, machine.name]));
   const records = (view.copies ?? []).flatMap((record) => {
     const text = copyRecordText(record, names.get(record.server_id) ?? record.server_id, view.id);
