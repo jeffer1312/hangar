@@ -5,6 +5,13 @@
 /// loopback nova (um detector de servidor local manda `HEAD /`): o falso não conta o que não é rota.
 pub fn app_route(path: &str) -> bool { path.starts_with("/api/") || path.starts_with("/internal/") }
 
+/// Para o `pre_exec` do servidor aberto por teste: num aborto o `Drop` que o mata não roda, e ele
+/// seguia vivo segurando as portas do servidor da máquina.
+#[cfg(target_os = "linux")]
+pub fn die_with_tests() -> std::io::Result<()> {
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 /// O `hangar-cano` do mesmo target e perfil do servidor, fixado sem mexer no ambiente do processo.
 pub fn use_cano_bin() {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_hangar-server"))
