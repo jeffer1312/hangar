@@ -29,3 +29,34 @@ pub fn hangar_tool_kind(name: &str, action: Option<&str>) -> Option<HangarToolKi
     let kind = HANGAR_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
     Some(if name == "scheduled_tasks" && action == Some("list") { HangarToolKind::Read } else { kind })
 }
+
+/// Trecho mais curto que isso casaria com quase qualquer mensagem do dono.
+const OWNER_QUOTE_MIN: usize = 8;
+
+/// As palavras que a ordem do dono precisa ter para cada ação: o trecho citado tem de falar da ação, não basta ser
+/// uma frase qualquer dele ("bom dia" não manda salvar nada). A integração usa o nome dela (`integration_words`).
+#[must_use]
+pub fn order_words(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "assistant_memory_save" => &["memória", "memoria", "lembr", "guard", "salv", "anot", "grav"],
+        "send" => &["manda", "mande", "envia", "envie", "avisa", "avise", "respond", "fala", "fale", "diz", "diga", "pergunt", "pede", "peça", "peca"],
+        "new_session" => &["sessão", "sessao", "abre", "abra", "abrir", "cria", "crie", "inicia", "começa", "comeca"],
+        "close_session" => &["fecha", "feche", "encerr"],
+        "session_rename" => &["nome", "renome"],
+        "session_description" => &["descri"],
+        "scheduled_tasks" => &["agend", "lembr", "tarefa", "todo dia", "toda semana", "amanhã", "amanha"],
+        _ => &[],
+    }
+}
+
+/// A ordem que o modelo cita (`owner_request`) está, palavra por palavra, numa mensagem que o dono escreveu e a rodada
+/// responde, e fala da ação (`words`): só aí o que age sai direto depois de ler texto de terceiros. Caixa e espaços não
+/// contam.
+#[must_use]
+pub fn owner_asked(quote: &str, owner_texts: &[String], words: &[&str]) -> bool {
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let quote = plain(quote);
+    quote.chars().count() >= OWNER_QUOTE_MIN
+        && words.iter().any(|word| quote.contains(&word.to_lowercase()))
+        && owner_texts.iter().any(|text| plain(text).contains(&quote))
+}

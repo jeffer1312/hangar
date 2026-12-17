@@ -12,7 +12,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import {
   assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, IGNORED_ITEM_MAX,
   IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings,
-  readsApp, runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
+  runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
 } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
@@ -30,7 +30,7 @@ import {
 } from './AssistantPageParts';
 import { errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
 import {
-  WEEK_ORDER, activityLine, activityTime, daysText, machineIcon, moveAssistant, nextRunPhrase, readWhat, turnOffAssistant, turnOnAssistant,
+  WEEK_ORDER, activityLine, activityTime, daysText, machineIcon, moveAssistant, nextRunPhrase, turnOffAssistant, turnOnAssistant,
   unreachableMachines, weekStat, weekdayName,
 } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -253,6 +253,7 @@ export function AssistantPage() {
   // Rodar agora: gira até o evento ao vivo da máquina dizer que a rodada acabou. Antes do primeiro evento vale o estado lido.
   const [runBusy, setRunBusy] = useState(false);
   const liveRunning = useAssistantLive((s) => (placeId ? s.byServer[placeId]?.running : undefined));
+  const liveReading = useAssistantLive((s) => (placeId ? s.byServer[placeId]?.reading ?? null : null));
   const roundRunning = liveRunning ?? !!place?.status.running;
   const running = runBusy || roundRunning;
   const run = async () => {
@@ -308,12 +309,12 @@ export function AssistantPage() {
     <Pagina onScroll={onScroll}>
       <View onLayout={measure('head')}>
         <Reveal>
-          <Head place={at} settings={settings} on={on} busy={masterBusy} running={running} animate={active && visible.head}
+          <Head place={at} reading={liveReading} on={on} busy={masterBusy} running={running} animate={active && visible.head}
             error={errors.master ?? ''} onToggle={(v) => void toggleMaster(v)} onRun={() => void run()} onOpen={openChat} />
         </Reveal>
       </View>
       <Reveal delay={60}>
-        <Dim on={on}><Stats overview={overview} budget={settings.budget_usd} ready={ready} /></Dim>
+        <Dim on={on}><Stats overview={overview} ready={ready} /></Dim>
       </Reveal>
       <View onLayout={measure('column')}>
         <Reveal delay={120}>
@@ -357,15 +358,11 @@ function Dim({ on, children }: { on: boolean; children: ReactNode }) {
   return <View style={{ opacity: on ? 1 : 0.45 }} pointerEvents={on ? 'auto' : 'none'}>{children}</View>;
 }
 
-function Head({ place, settings, on, busy, running, animate, error, onToggle, onRun, onOpen }: {
-  place: AssistantPlace; settings: AssistantSettings; on: boolean; busy: boolean; running: boolean; animate: boolean; error: string;
+function Head({ place, reading, on, busy, running, animate, error, onToggle, onRun, onOpen }: {
+  place: AssistantPlace; reading: string | null; on: boolean; busy: boolean; running: boolean; animate: boolean; error: string;
   onToggle: (v: boolean) => void; onRun: () => void; onOpen: () => void;
 }) {
   const p = usePalette();
-  const sessions = useSessions((s) => s.rows.length);
-  const excluded = settings.excluded_integrations ?? [];
-  const reading = place.status.integrations.filter((i) => readsApp(i) && !excluded.includes(i.id)).map((i) => i.name);
-  const what = readWhat(reading, sessions);
   const live = on ? p.ok : p.ter;
   return (
     <View style={[styles.head, { borderColor: p.line }]}>
@@ -399,7 +396,7 @@ function Head({ place, settings, on, busy, running, animate, error, onToggle, on
             <Text style={[styles.metaText, { color: p.sub }]}>·</Text>
             <Text style={[styles.metaText, { color: p.sub }]}>{m.assistant_page_where({ machine: place.server.label })}</Text>
             <Text style={[styles.metaText, { color: p.sub }]}>·</Text>
-            {running ? <Shimmer style={styles.metaText} text={what ? m.assistant_page_reading({ what }) : m.assistant_reading_generic()} />
+            {running ? <Shimmer style={styles.metaText} text={reading ? m.assistant_page_reading({ what: reading }) : m.assistant_reading_generic()} />
               : <Text style={[styles.metaText, { color: p.sub }]}>{on ? nextRunPhrase(place.status.next_run_at) : m.assistant_page_kept()}</Text>}
           </View>
         </View>
@@ -414,7 +411,7 @@ function Head({ place, settings, on, busy, running, animate, error, onToggle, on
   );
 }
 
-function Stats({ overview, budget, ready }: { overview: Overview; budget: number; ready: boolean }) {
+function Stats({ overview, ready }: { overview: Overview; ready: boolean }) {
   const days = overview.kind === 'ok' ? overview.data.days : [];
   const rounds = weekStat(days, 'rounds', 'with_news');
   const cards = weekStat(days, 'cards', 'cards_accepted');
@@ -430,7 +427,7 @@ function Stats({ overview, budget, ready }: { overview: Overview; budget: number
       <Stat label={m.assistant_page_stat_sessions()} value={sessions.value} format={count} bars={sessions.bars} ready={ready}
         sub={m.assistant_page_stat_sessions_sub()} />
       <Stat label={m.assistant_page_stat_cost()} value={cost.value} format={(n) => m.assistant_page_money({ value: formatBudget(n) })} bars={cost.bars}
-        ready={ready} sub={m.assistant_page_stat_cost_sub({ value: formatBudget(budget) })} />
+        ready={ready} sub={m.assistant_page_stat_cost_estimate()} />
     </View>
   );
 }
@@ -902,11 +899,13 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
   owner: string; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
 }) {
   const p = usePalette();
-  const [draft, setDraft] = useState({ owner, text: formatBudget(settings.budget_usd) });
+  // Servidor antigo não manda o teto: vale o padrão dele.
+  const ceiling = settings.quota_ceiling_pct ?? 90;
+  const [draft, setDraft] = useState({ owner, text: String(ceiling) });
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
-  if (draft.owner !== owner) setDraft({ owner, text: formatBudget(settings.budget_usd) });
-  const budget = draft.owner === owner ? draft.text : formatBudget(settings.budget_usd);
-  const setBudget = (text: string) => setDraft({ owner, text });
+  if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
+  const quota = draft.owner === owner ? draft.text : String(ceiling);
+  const setQuota = (text: string) => setDraft({ owner, text });
   const current = MODELS.find((x) => x.id === settings.model);
   const choose = (id: string) => {
     if (id === settings.model) return;
@@ -914,16 +913,16 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
     setSettings((s) => (s ? { ...s, model: id } : s));
     void persist({ model: id }, 'model', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, model: before } : s)) });
   };
-  const commitBudget = () => {
-    const value = Number(budget.replace(',', '.'));
-    if (!Number.isFinite(value) || value <= 0) { haptic.error(); setError('model', m.assistant_settings_budget_invalid()); return; }
-    if (value === settings.budget_usd) return;
-    const before = settings.budget_usd;
-    setSettings((s) => (s ? { ...s, budget_usd: value } : s));
-    void persist({ budget_usd: value }, 'model', { ok: m.assistant_page_saved(), revert: () => {
-      setSettings((s) => (s ? { ...s, budget_usd: before } : s));
+  const commitQuota = () => {
+    const value = Number(quota.trim().replace('%', ''));
+    if (!Number.isInteger(value) || value < 50 || value > 100) { haptic.error(); setError('model', m.assistant_settings_quota_invalid()); return; }
+    if (value === ceiling) return;
+    const before = ceiling;
+    setSettings((s) => (s ? { ...s, quota_ceiling_pct: value } : s));
+    void persist({ quota_ceiling_pct: value }, 'model', { ok: m.assistant_page_saved(), revert: () => {
+      setSettings((s) => (s ? { ...s, quota_ceiling_pct: before } : s));
       // A gravação falhou: o campo volta ao teto salvo, se a dona ainda é a mesma.
-      setDraft((d) => (d.owner === owner ? { owner, text: formatBudget(before) } : d));
+      setDraft((d) => (d.owner === owner ? { owner, text: String(before) } : d));
     } });
   };
   return (
@@ -940,17 +939,19 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
         })}
       </View>
       {current ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
-      <View style={styles.row}>
+      {/* Servidor antigo ignora o campo: gravar mostraria "Salvo" sem efeito. */}
+      {settings.quota_ceiling_pct === undefined ? null : <View style={styles.row}>
         <View style={styles.appTexts}>
-          <Text style={[styles.rowTitle, { color: p.ink }]}>{m.assistant_page_budget()}</Text>
-          <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_page_budget_sub()}</Text>
+          <Text style={[styles.rowTitle, { color: p.ink }]}>{m.assistant_page_quota()}</Text>
+          <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_page_quota_sub()}</Text>
         </View>
         <View style={[styles.money, { borderColor: p.line2, backgroundColor: p.canvas }]}>
-          <Text style={[styles.moneyUnit, { color: p.ter, borderRightColor: p.line }]}>US$</Text>
-          <TextInput value={budget} onChangeText={(v) => { setError('model', ''); setBudget(v); }} onEndEditing={commitBudget}
-            keyboardType="decimal-pad" returnKeyType="done" accessibilityLabel={m.assistant_page_budget_label()} style={[styles.moneyInput, { color: p.ink }]} />
+          <TextInput value={quota} onChangeText={(v) => { setError('model', ''); setQuota(v); }} onEndEditing={commitQuota}
+            keyboardType="number-pad" returnKeyType="done" accessibilityLabel={m.assistant_page_quota_label()} style={[styles.moneyInput, { color: p.ink }]} />
+          <Text style={[styles.moneyUnit, { color: p.ter, borderRightWidth: 0, borderLeftWidth: 1, borderLeftColor: p.line }]}>%</Text>
         </View>
-      </View>
+      </View>}
+      <Text style={[styles.hint, { color: p.ter }]}>{m.assistant_page_account_note()}</Text>
       <ErrorText text={error} />
     </PageCard>
   );

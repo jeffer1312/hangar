@@ -151,16 +151,20 @@ function Token({ icon, value, sub, edited, onPress, readOnly, label, live }: {
     <View style={styles.tokenIcon}>{icon}</View>
     <SwapText text={value} sub={sub} style={styles.tokenText} subStyle={styles.tokenSub} />
     {live ? <LiveDot pulse /> : null}
-    {readOnly ? null : <Icon name="ChevronDown" size={12} color={c.faint} />}
+    {readOnly ? null : <Icon name="ChevronRight" size={14} color={c.faint} />}
     {edited ? <Animated.View entering={reduced ? undefined : popIn} style={[styles.edited, { backgroundColor: c.accent, borderColor: theme.tokens.bg.base }]} /> : null}
   </View>;
   if (readOnly) return <View accessible accessibilityLabel={label}>{body}</View>;
   return <Tap onPress={() => { haptic.selection(); onPress(); }} label={label} hitSlop={6}>{body}</Tap>;
 }
 
-const Word = ({ children }: { children: string }) => <Text style={styles.word}>{children}</Text>;
+/** Uma linha da escolha: o rótulo à esquerda e o valor tocável à direita. */
+const Row = ({ label, children }: { label: string; children: ReactNode }) => <View style={styles.row}>
+  <Text style={styles.rowLabel} numberOfLines={1}>{label}</Text>
+  <View style={styles.rowValue}>{children}</View>
+</View>;
 
-/** A frase "Abrir no … em … com … na conta …" (ou "Mandar para …") com os botões; serve ao cartão solto e ao da pendência. */
+/** A escolha em lista (máquina, pasta, agente, conta; ou a sessão de "Mandar para") com os botões; serve ao cartão solto e ao da pendência. */
 export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
@@ -203,25 +207,28 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const sendTo = (isOpen ? target ?? card.send_to : card.session ?? target ?? card.send_to) ?? '';
   const retargeted = isOpen && !!target && target !== card.send_to;
 
-  const sentence = sends ? <>
-    <Word>{sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}</Word>
+  const rows = sends ? <Row label={sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}>
     <Token icon={<Icon name="SquareTerminal" size={13} color={c.muted} />} value={sendTo.split('::').at(-1) ?? sendTo}
       sub={sendTo.includes('::') ? ` · ${sendTo.split('::')[0]}` : undefined} edited={retargeted}
       readOnly={readOnly} onPress={() => open('target')} label={m.assistant_suggest_token_target({ value: sendTo })} />
-  </> : <>
-    <Word>{started ? m.assistant_suggest_opened_in() : m.assistant_suggest_open_in()}</Word>
-    <Token icon={<Icon name="Monitor" size={13} color={c.muted} />} value={machineName} edited={is('machine')} readOnly={readOnly}
-      onPress={() => open('machine')} label={m.assistant_suggest_token_machine({ value: machineName })} />
-    <Word>{m.assistant_suggest_in()}</Word>
-    <Token icon={<Icon name="Folder" size={13} color={c.muted} />} value={view.cwd ? folderLabel(view.cwd) : m.assistant_suggest_no_folder()}
-      edited={is('cwd')} readOnly={readOnly} onPress={() => open('cwd')} label={m.assistant_suggest_token_folder({ value: view.cwd ?? m.assistant_suggest_no_folder() })} />
-    <Word>{m.assistant_suggest_with()}</Word>
-    <Token icon={<ProviderGlyph provider={provider} size={13} inline />} value={`${providerName(provider as never)} · ${modelName}`}
-      sub={view.effort ? ` · ${effortLabel(view.effort).toLowerCase()}` : undefined} edited={is('agent')} readOnly={readOnly}
-      onPress={() => open('agent')} label={m.assistant_suggest_token_agent({ value: [providerName(provider as never), modelName, view.effort ? effortLabel(view.effort) : ''].filter(Boolean).join(', ') })} />
-    <Word>{m.assistant_suggest_account()}</Word>
-    <Token icon={<Icon name="User" size={13} color={c.muted} />} value={accountValue} sub={accountSub} edited={is('account')} readOnly={readOnly}
-      onPress={() => open('account')} label={m.assistant_suggest_token_account({ value: accountValue })} />
+  </Row> : <>
+    <Row label={m.assistant_suggest_row_machine()}>
+      <Token icon={<Icon name="Monitor" size={13} color={c.muted} />} value={machineName} edited={is('machine')} readOnly={readOnly}
+        onPress={() => open('machine')} label={m.assistant_suggest_token_machine({ value: machineName })} />
+    </Row>
+    <Row label={m.assistant_suggest_row_folder()}>
+      <Token icon={<Icon name="Folder" size={13} color={c.muted} />} value={view.cwd ? folderLabel(view.cwd) : m.assistant_suggest_no_folder()}
+        edited={is('cwd')} readOnly={readOnly} onPress={() => open('cwd')} label={m.assistant_suggest_token_folder({ value: view.cwd ?? m.assistant_suggest_no_folder() })} />
+    </Row>
+    <Row label={m.assistant_suggest_row_agent()}>
+      <Token icon={<ProviderGlyph provider={provider} size={13} inline />} value={`${providerName(provider as never)} · ${modelName}`}
+        sub={view.effort ? ` · ${effortLabel(view.effort).toLowerCase()}` : undefined} edited={is('agent')} readOnly={readOnly}
+        onPress={() => open('agent')} label={m.assistant_suggest_token_agent({ value: [providerName(provider as never), modelName, view.effort ? effortLabel(view.effort) : ''].filter(Boolean).join(', ') })} />
+    </Row>
+    <Row label={m.assistant_suggest_row_account()}>
+      <Token icon={<Icon name="User" size={13} color={c.muted} />} value={accountValue} sub={accountSub} edited={is('account')} readOnly={readOnly}
+        onPress={() => open('account')} label={m.assistant_suggest_token_account({ value: accountValue })} />
+    </Row>
   </>;
 
   const bornOn = serverId ?? handlers.ownerServerId;
@@ -247,7 +254,7 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   return <View style={styles.launchWrap}>
     <View style={[styles.launch, { backgroundColor: tint ? withAlpha(theme.tokens.status.success, 0.06) : withAlpha(theme.tokens.text.primary, 0.035),
       borderColor: tint ? withAlpha(theme.tokens.status.success, 0.2) : c.border }]}>
-      <View style={styles.sentence}>{sentence}</View>
+      <View style={styles.rows}>{rows}</View>
       {action ? <View style={styles.actions}>{action}</View> : null}
     </View>
     {failure ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{failure}</Text> : null}
@@ -403,18 +410,20 @@ const styles = StyleSheet.create((theme) => ({
   quoteText: { fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
   launchWrap: { gap: theme.base.space[1.5], marginTop: theme.base.space[1] },
   launch: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[2], gap: theme.base.space[2] },
-  sentence: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[1.5], rowGap: theme.base.space[1.5] },
-  word: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  rows: { gap: theme.base.space[1] },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3], minHeight: 36 },
+  rowLabel: { flexShrink: 0, fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  rowValue: { flexShrink: 1, minWidth: 0, alignItems: 'flex-end' },
   token: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 32, maxWidth: '100%', borderWidth: 1,
     borderRadius: theme.base.radius.sm, paddingLeft: theme.base.space[1.5], paddingRight: theme.base.space[2] },
   tokenIcon: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
   tokenText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
   tokenSub: { color: theme.tokens.text.secondary },
   edited: { position: 'absolute', top: -3, right: -3, width: 9, height: 9, borderRadius: theme.base.radius.full, borderWidth: 2 },
-  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.base.space[2] },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   reset: { minHeight: 32, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   resetText: { fontSize: theme.base.text.xs },
-  primary: { minHeight: 36, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
+  primary: { flexGrow: 1, minHeight: 40, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
   primaryRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   primaryText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   softText: { fontWeight: theme.base.weight.medium },

@@ -264,7 +264,7 @@ async fn assistant_routes_stay_off_outside_the_beta() {
     let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
     assert_eq!(body["settings"]["beta"], json!(false), "o Beta começa desligado");
 
-    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5});
+    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet"});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(on.clone())).await;
     assert_eq!((status, &saved["enabled"], &saved["beta"]), (200, &json!(true), &json!(false)), "{saved}");
     for path in ["/api/assistant/messages", "/api/assistant/run"] {
@@ -324,7 +324,7 @@ async fn assistant_routes_follow_the_client_contract() {
     }
 
     assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
-    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
+    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet",
         "notes": [{"id": "n1", "text": "nota inventada pelo corpo", "at": "2026-12-15T10:00:00Z"}]});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
     assert_eq!(status, 200, "{saved}");
@@ -517,7 +517,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
     let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
     scene.state.integrations.tools_cache.set("gmail", vec![read]);
     assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
-    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [0, 1, 2, 3, 4, 5, 6], "model": "sonnet", "budget_usd": 0.5});
+    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [0, 1, 2, 3, 4, 5, 6], "model": "sonnet"});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
     assert_eq!(status, 200, "{saved}");
     let enabled_at = DateTime::parse_from_rfc3339(saved["enabled_at"].as_str().unwrap()).unwrap();
@@ -554,7 +554,7 @@ async fn assistant_messages_mark_the_morning_summary() {
 
 /// Liga o Assistente no Beta, como o dono faria pelas telas.
 async fn turn_on(scene: &Scene) {
-    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5});
+    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet"});
     assert_eq!(scene.call(Method::PUT, "/api/assistant/settings", Some(on)).await.0, 200);
     assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
 }

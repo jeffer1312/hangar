@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use hangar_api::assistant::{IntegrationLogo, RoundCall, RoundStep, RoundStepApp};
 use hangar_api::assistant::{RoundStatus, RoundTrigger};
-use hangar_assistant::{Store, round_steps};
+use hangar_assistant::{Store, reading_source, round_steps};
 use serde_json::{Value, json};
 
 /// Numa máquina em São Paulo, sem integração configurada com id fora do preset.
@@ -399,4 +399,36 @@ fn a_configured_id_that_looks_like_another_service_keeps_its_own_preset() {
     ]);
     let gmail = HashMap::from([("slack-export".to_owned(), Some(IntegrationLogo::Gmail))]);
     assert_eq!(round_steps(&calls, &[], chrono_tz::America::Sao_Paulo, &gmail), vec![line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", None)]);
+}
+
+#[test]
+fn the_running_round_names_what_it_reads_now() {
+    let names = HashMap::from([("trabalho".to_owned(), "Slack da empresa".to_owned())]);
+    let source = |c: RoundCall| reading_source(&c, &names);
+    assert_eq!(source(integration("trabalho", "search_messages", json!({}))).as_deref(), Some("Slack da empresa"));
+    assert_eq!(source(integration("sem-cadastro", "list", json!({}))).as_deref(), Some("sem-cadastro"));
+    assert_eq!(source(call("assistant_media", json!({"path": "a.ogg"}))).as_deref(), Some("WhatsApp"));
+    assert_eq!(source(call("session_read", json!({"alvo": "x"}))).as_deref(), Some("suas sessões"));
+    assert_eq!(source(call("scheduled_tasks", json!({"action": "list"}))).as_deref(), Some("suas tarefas agendadas"));
+    for quiet in [call("integrations_list", json!({})), call("assistant_remember", json!({})), call("scheduled_tasks", json!({"action": "create"}))] {
+        assert_eq!(source(quiet), None);
+    }
+}
+
+#[test]
+fn the_memory_and_a_web_page_read_like_the_owner_would_say_it() {
+    let calls = vec![
+        call("assistant_memory_search", json!({"query": "emojis"})),
+        call("assistant_memory_read", json!({"id": "pessoal:decisions/sem-emojis"})),
+        call("assistant_web_read", json!({"url": "https://www.x.com/claudedevs/status/1?s=46"})),
+        failed("assistant_web_read", json!({"url": "https://exemplo.com.br/pagina"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Hangar, "Memória do Hangar", None),
+        line(RoundStepApp::Other, "Página x.com", None),
+        line(RoundStepApp::Other, "Página exemplo.com.br", Some("não conseguiu ler")),
+    ]);
+    let names = HashMap::new();
+    assert_eq!(reading_source(&calls[0], &names).as_deref(), Some("sua memória"));
+    assert_eq!(reading_source(&calls[2], &names).as_deref(), Some("x.com"));
 }

@@ -70,6 +70,35 @@ fn two_accounts() -> Vec<Value> {
     ]
 }
 
+/// Uma conta com a janela de 5 h no `five` e a semana folgada.
+fn account(active: bool, id: &str, five: u32) -> Value {
+    json!({"provedor": "claude", "ativa": active, "estado": "lida", "id": id, "janelas": [{"rotulo": "5h", "pct": five}, {"rotulo": "7d", "pct": 40}]})
+}
+
+#[tokio::test]
+async fn assistant_round_skips_the_account_above_the_usage_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(vec![account(true, "claude:padrao", 95), account(false, &format!("claude:{OTHER_ACCOUNT}"), 20)], vec![(vec![SUCCESS], 0, "")]);
+
+    let (round, _) = round(&state, &fake).await;
+    assert_eq!(fake.accounts(), [Some(OTHER_ACCOUNT.to_owned())]);
+    assert_eq!(round.status, RoundStatus::Done);
+}
+
+#[tokio::test]
+async fn assistant_round_with_every_account_above_the_ceiling_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(vec![account(true, "claude:padrao", 92), account(false, &format!("claude:{OTHER_ACCOUNT}"), 91)], Vec::new());
+
+    let (round, last) = round(&state, &fake).await;
+    assert!(fake.accounts().is_empty(), "nenhuma tentativa");
+    assert_eq!(round.status, RoundStatus::Limited);
+    assert_eq!(last.kind, MessageKind::System);
+    assert!(last.text.contains("90%"), "{}", last.text);
+}
+
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap()
 }

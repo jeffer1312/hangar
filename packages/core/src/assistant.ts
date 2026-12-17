@@ -100,7 +100,11 @@ export interface AssistantSettings {
   /** Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro. */
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
-  times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
+  times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
+  quota_ceiling_pct?: number;
+  /** Teto em dólar do servidor anterior ao teto de uso: só volta no `PUT` da máquina que substitui tudo. */
+  budget_usd?: number;
   /** O que o dono escreveu para ele seguir em toda rodada (até `MAX_INSTRUCTIONS`); servidor antigo não manda. */
   instructions?: string;
   /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
@@ -141,8 +145,11 @@ export interface AssistantStatus {
   integrations: AssistantIntegration[];
 }
 /** Evento `assistant` do SSE da lista. */
-/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. */
-export interface AssistantListEvent { messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number }
+/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. `reading`: o que a rodada
+ * em curso lê agora, texto pronto do servidor ("Slack", "suas sessões"). */
+export interface AssistantListEvent {
+  messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
+}
 
 const root = '/api/assistant';
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
@@ -244,7 +251,7 @@ const assistantSettingsReplace = (stored: Pick<AssistantSettings, 'instructions'
 export function assistantSettingsBody(stored: AssistantSettings, patch: AssistantSettingsInput): AssistantSettingsInput {
   if (!assistantSettingsReplace(stored)) return patch;
   const { enabled, times, weekdays, model, budget_usd } = stored;
-  return { enabled, times, weekdays, model, budget_usd, ...patch };
+  return { enabled, times, weekdays, model, ...(budget_usd === undefined ? {} : { budget_usd }), ...patch };
 }
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));

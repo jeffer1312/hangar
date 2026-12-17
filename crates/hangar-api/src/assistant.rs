@@ -394,8 +394,9 @@ pub struct Settings {
     /// Domingo = 0, como nas tarefas agendadas.
     pub weekdays: Vec<u32>,
     pub model: String,
-    /// Teto de gasto de cada rodada.
-    pub budget_usd: f64,
+    /// Uso da conta Claude (janela de 5 h ou semana, a mais cheia) a partir do qual a rodada não roda nela; de
+    /// `QUOTA_CEILING_MIN` a 100.
+    pub quota_ceiling_pct: u32,
     /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
     pub notes: Vec<Note>,
     /// O que o dono escreveu para o Assistente seguir, depois das regras do Hangar, em toda rodada.
@@ -413,6 +414,9 @@ pub struct Settings {
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
     pub ignored: Vec<String>,
 }
+
+/// O menor `Settings::quota_ceiling_pct` aceito.
+pub const QUOTA_CEILING_MIN: u32 = 50;
 
 /// Teto de `Settings::ignored` e do tamanho de cada item.
 pub const IGNORED_MAX: usize = 50;
@@ -568,7 +572,7 @@ pub struct Activity {
 }
 
 /// O evento `assistant` do SSE da lista; só o dono recebe.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListEvent {
     /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
     pub messages_changed: bool,
@@ -581,6 +585,10 @@ pub struct ListEvent {
     /// Sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra (a contagem sozinha não vê troca de estado).
     #[serde(default)]
     pub pendings_rev: u64,
+    /// O que a rodada em curso lê agora, texto pronto (pt-BR): o nome da integração ou "suas sessões". Sem ele a tela
+    /// diz o genérico.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
 }
 
 /// O argumento de texto que o Editar do cartão de ação troca: o primeiro entre `text`, `body` e `message` que seja texto.
@@ -610,7 +618,7 @@ impl Default for Settings {
                 .to_vec(),
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
-            budget_usd: 0.5,
+            quota_ceiling_pct: 90,
             notes: Vec::new(),
             instructions: String::new(),
             excluded_integrations: Vec::new(),
