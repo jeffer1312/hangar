@@ -8,7 +8,7 @@ import {
   errorText, getBashOutput, memoryPlaceName, memoryPlaces, memoryProjectFor, projectPlace, qualifiedMemoryId, toolPhase, type ChatEvent,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { useMemoryServer } from '../../features/privateMemory/useMemoryPage';
+import { memoryServerNow, useMemoryServer } from '../../features/privateMemory/useMemoryPage';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
 import { usePressScale } from '../../ui/pressScale';
@@ -44,8 +44,15 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
     const [erroVivo, setErroVivo] = useState<string | null>(null);
     const [raw, setRaw] = useState(false);
     const [full, setFull] = useState(false);
+    // Identidade da abertura de nota: fechar a folha à mão, abrir outra chamada ou desmontar invalida a
+    // que ainda espera o servidor, para ela não navegar depois. `closing` marca o fechamento que a
+    // própria abertura pediu, que não a invalida.
+    const op = useRef(0);
+    const closing = useRef<number | null>(null);
+    useEffect(() => () => { op.current += 1; }, []);
     useImperativeHandle(ref, () => ({
       abrir: (ev) => {
+        op.current += 1;
         setUse(ev);
         setSaidaViva(null);
         setErroVivo(null);
@@ -93,11 +100,21 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
       return () => { vivo = false; clearTimeout(timer); };
     }, [aberto, pendente, comando, sessionName, serverId, server]);
 
-    // A Memória do app lê o servidor ativo: nota de outro servidor abriria a errada. Sem servidor
-    // nenhum, o botão já vem desligado.
+    // A Memória do app lê o servidor ativo: nota de outro servidor abriria a errada. Ele é conferido de
+    // novo depois das esperas, e a rota da nota leva o servidor para ela não ler outro ao montar. Sem
+    // servidor nenhum, o botão já vem desligado.
     const openNote = useCallback(async ({ id, layer, project: own }: SheetNoteRef) => {
       if (!server) return;
       if (memoryServer?.id !== server.id) { toast.erro(m.mobile_tool_sheet_memory_other_server()); return; }
+      const mine = ++op.current;
+      const go = async (route: Parameters<typeof router.push>[0]) => {
+        if (mine !== op.current) return;
+        if (memoryServerNow()?.id !== server.id) { toast.erro(m.mobile_tool_sheet_memory_other_server()); return; }
+        closing.current = mine;
+        await sheet.current?.dismiss().catch(() => {});
+        closing.current = null;
+        if (mine === op.current) router.push(route);
+      };
       let params: Record<string, string>;
       if (layer === 'pessoal' || layer === 'conhecimento') params = { place: layer, id: qualifiedMemoryId(id, layer), name: memoryPlaceName(layer) };
       else if (own) {
@@ -114,24 +131,25 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
         try {
           const project = memoryProjectFor((await memoryPlaces(server)).projects, cwd);
           if (!project) {
+            if (mine !== op.current) return;
             toast.aviso(m.mobile_tool_sheet_project_not_found());
-            await sheet.current?.dismiss().catch(() => {});
-            router.push('/config/memoria' as never);
+            await go('/config/memoria' as never);
             return;
           }
           params = { place: projectPlace(project.id), id, name: project.label, dir: project.dir };
         } catch (e) {
-          toast.erro(errorText(e));
+          if (mine === op.current) toast.erro(errorText(e));
           return;
         }
       }
-      await sheet.current?.dismiss().catch(() => {});
-      router.push({ pathname: '/config/memoria-note', params } as never);
+      await go({ pathname: '/config/memoria-note', params: { ...params, server: server.id } } as never);
     }, [server, memoryServer, cwd, router]);
 
     const copy = () => {
       if (!use || !model) return;
-      const text = raw ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result ?? ''].filter(Boolean).join('\n\n') : model.copyText;
+      // Comando que ainda roda: copia a saída ao vivo que a folha mostra, não só o comando.
+      const live = fase === 'pending' ? saidaViva : null;
+      const text = raw ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result ?? live ?? ''].filter(Boolean).join('\n\n') : live || model.copyText;
       // O toast.ok já dá o toque leve de sucesso no iOS.
       Clipboard.setStringAsync(text).then(() => toast.ok(m.mobile_tool_sheet_copied()), (e: unknown) => {
         console.warn('ToolDetailSheet: copy failed', e);
@@ -147,7 +165,10 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
       onOpenNote: server ? (note: SheetNoteRef) => void openNote(note) : undefined,
     } : null;
     return (
-      <Sheet ref={sheet} sizes={['medium', 'large']} scrollable onDismiss={() => setAberto(false)}>
+      <Sheet ref={sheet} sizes={['medium', 'large']} scrollable onDismiss={() => {
+        setAberto(false);
+        if (closing.current !== op.current) op.current += 1;
+      }}>
         {use && model && input ? (
           <View style={styles.body}>
             <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>

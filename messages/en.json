@@ -16447,6 +16447,7 @@
   "native_tool_memory_card": "See as card",
   "native_tool_memory_note_missing": "Note not found",
   "native_tool_memory_note_elsewhere": "The note isn't in any place on this machine",
+  "native_tool_memory_note_other_machine": "The note is on another machine: open that machine's Memory",
   "native_tool_memory_layer_project": "{projeto} project memory",
   "native_tool_memory_layer_project_bare": "Project memory",
   "native_tool_memory_layer_personal": "Personal memory",

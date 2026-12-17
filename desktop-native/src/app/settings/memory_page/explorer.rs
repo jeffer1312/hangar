@@ -162,8 +162,14 @@ impl Explorer {
     }
 
     /// A página da lista chegou: só depois de marcada como lida a nota pedida pela conversa pode entrar nela.
+    /// A nota posta antes no topo (pedida pela conversa ou ensinada) não se repete quando a página dela chega.
     fn list_page(&mut self, page: PlaceList, more: bool) {
-        if more { self.list.notes.extend(page.notes); } else { self.list.notes = page.notes; }
+        if more {
+            let listed: std::collections::HashSet<String> = self.list.notes.iter().map(|n| n.note.id.clone()).collect();
+            self.list.notes.extend(page.notes.into_iter().filter(|n| !listed.contains(&n.note.id)));
+        } else {
+            self.list.notes = page.notes;
+        }
         (self.list.total, self.list.capped, self.list.next, self.list.loaded, self.list.error) = (page.total, page.total_capped, page.next_offset, true, None);
         if page.paused.is_some() { self.list.paused = page.paused; }
         self.keep_listed();
@@ -725,6 +731,21 @@ mod tests {
         let ids: Vec<&str> = ex.list.notes.iter().map(|n| n.note.id.as_str()).collect();
         assert_eq!(ids, ["n9", "n1"], "a página sem a nota pedida a recebe no topo");
         assert!(ex.list.loaded);
+    }
+
+    #[test]
+    fn the_note_kept_on_top_is_not_repeated_when_its_page_arrives() {
+        let mut ex = Explorer { keep_open: Some("n35".into()), ..Default::default() };
+        let read: PlaceRead = serde_json::from_value(serde_json::json!({"note": note_json("n35"), "file": "/x.md", "uses": {"reads": 0}})).unwrap();
+        let seq = ex.read.start();
+        ex.read.finish(seq, Ok(read));
+        let first: PlaceList = serde_json::from_value(serde_json::json!({"notes": [note_json("n1"), note_json("n2")], "total": 4, "next_offset": 2})).unwrap();
+        ex.list_page(first, false);
+        let second: PlaceList = serde_json::from_value(serde_json::json!({"notes": [note_json("n35"), note_json("n4")], "total": 4})).unwrap();
+        ex.list_page(second, true);
+        let ids: Vec<&str> = ex.list.notes.iter().map(|n| n.note.id.as_str()).collect();
+        assert_eq!(ids, ["n35", "n1", "n2", "n4"], "a nota do topo não ganha uma segunda linha");
+        assert_eq!(ex.list.next, None, "o deslocamento é o do servidor");
     }
 
     #[test]

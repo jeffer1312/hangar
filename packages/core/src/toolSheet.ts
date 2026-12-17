@@ -154,8 +154,9 @@ export function memoryToolView(name: string | null | undefined, input: Record<st
  *  `folderPathKey`: no Windows sem caixa e com as duas barras. */
 export function insideDir(path: string, dir: string): string | null {
   const base = folderPathKey(dir);
-  if (!base) return null;
   const key = folderPathKey(path);
+  // A raiz Unix vira '' no folderPathKey: tudo que começa por '/' está dentro dela.
+  if (!base) return /^\/+$/.test(dir) && path.startsWith('/') ? key.replace(/^\/+/, '') : null;
   if (key === base) return '';
   return key.startsWith(base + '/') ? path.slice(base.length + 1) : null;
 }

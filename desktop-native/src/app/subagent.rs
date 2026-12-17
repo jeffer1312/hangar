@@ -482,18 +482,21 @@ impl SubConversation {
             Row::Group { id, label, summary, status, tone, tools } => {
                 let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
                 if conversation::has_visible_thinking(&self.events, &calls) {
-                    let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false, |_| false);
+                    let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
+                        |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
                     let open = super::capsule_look::capsule_is_open(self.expanded.contains(&id));
                     let headline = super::capsule_look::capsule_headline(&cap_summary, false);
                     let meta = super::capsule_look::capsule_meta_items(&cap_summary);
                     let skip_first = cap_summary.thoughts == 0 && !meta.is_empty();
                     let shown_meta: Vec<String> = meta.into_iter().skip(usize::from(skip_first)).collect();
+                    let memory_item = super::capsule_look::capsule_memory_item(&cap_summary);
+                    let a11y_label = memory_item.iter().fold(headline.clone(), |label, item| format!("{label} · {item}"));
                     let toggle = id.clone();
                     let header = Button::new(SharedString::from(format!("sub-capsule-{id}")))
                         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                             .hover(theme::hover()).active(theme::hover()))
                         .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
-                        .accessibility_label(headline.clone())
+                        .accessibility_label(a11y_label)
                         .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
                             .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).flex_wrap()
                                 .child(super::chrome::brain_badge(24., 15., None))
@@ -502,6 +505,9 @@ impl SubConversation {
                                     div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
                                         .child(div().opacity(0.45).child("·")).child(item)
                                 }))
+                                .when_some(memory_item, |el, item| el.child(div().flex().items_center().gap(px(7.)).text_size(px(12.))
+                                    .child(div().text_color(theme::muted()).opacity(0.45).child("·"))
+                                    .child(div().text_color(theme::accent_text()).child(item))))
                                 .when(cap_summary.failed > 0, |el| {
                                     el.child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
                                         .text_size(px(11.5)).text_color(theme::danger()).child(super::rows::failed_count(cap_summary.failed)))

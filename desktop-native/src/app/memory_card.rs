@@ -318,9 +318,16 @@ fn control(row: &str, id: &str, el: impl IntoElement) -> AnyElement {
     super::terminal_look::tool_body_control(appearance::get().tool_look, &format!("{row}:{id}"), el)
 }
 
+/// Ação do cartão: no Tab e no Enter/Espaço como botão; o foco pelo teclado ganha o sublinhado.
 fn link(id: String, label: String, color: Hsla) -> Stateful<Div> {
     div().id(SharedString::from(id)).flex_shrink_0().text_size(px(12.5)).text_color(color).cursor_pointer()
-        .hover(|s| s.text_color(theme::text())).child(label)
+        .focusable().tab_stop(true).role(Role::Button).aria_label(label.clone())
+        .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()).underline()).child(label)
+}
+
+/// A nota é da máquina da conversa; a página Memória lê a máquina ativa. Sem saber uma das duas, não há o que barrar.
+fn note_on_memory_machine(note: Option<&str>, memory: Option<&str>) -> bool {
+    match (note, memory) { (Some(note), Some(memory)) => note == memory, _ => true }
 }
 
 /// A entrada do item aberto da busca, a mesma da página Memória: o desenho da conversa não recebe a janela.
@@ -397,7 +404,13 @@ impl Hangar {
     /// `project`: o id do projeto que o resultado trouxe; sem ele, a página acha o projeto pela pasta da sessão.
     fn memory_open(&self, id: String, label: String, layer: MemoryLayer, note: String, project: Option<String>, color: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
         let cwd = self.selected.as_ref().and_then(|s| s.cwd.clone());
+        let machine = self.session_server();
         link(id, label, color).on_click(cx.listener(move |this, _, window, cx| {
+            // Abrir na máquina ativa mostraria uma homônima dela ou "não encontrada" no lugar da nota da conversa.
+            if !note_on_memory_machine(machine.as_deref(), this.server.as_deref()) {
+                window.push_notification(Notification::warning(tr("tool_memory_note_other_machine")), cx);
+                return;
+            }
             this.memory_open_note(layer, note.clone(), project.clone(), cwd.clone(), window, cx);
         }))
     }
@@ -484,6 +497,8 @@ impl Hangar {
         let has_body = !note.body.trim().is_empty();
         let head_id = format!("memory-item-{call}-{n}");
         let head = div().id(SharedString::from(head_id.clone())).py(px(10.)).flex().items_start().gap(px(10.)).cursor_pointer()
+            .focusable().tab_stop(true).role(Role::Button).aria_expanded(open).aria_label(note.title.clone())
+            .focus_visible(|s| s.bg(theme::hover()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(note.title.clone()))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).child(meta.join(" · ")))
@@ -508,7 +523,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{ChatEvent, Map, MemoryAction, MemoryCard, MemoryLayer, MemoryNote, MemoryView, NoteProject, SENTENCE_MAX, Value, memory_action, memory_view,
-        memory_glyph, one_sentence, place_line, saved_revision, updated_note};
+        memory_glyph, note_on_memory_machine, one_sentence, place_line, saved_revision, updated_note};
     use serde_json::json;
 
     fn input(value: Value) -> Map<String, Value> { value.as_object().cloned().unwrap() }
@@ -606,6 +621,14 @@ mod tests {
         let read = ChatEvent { tool_name: Some("mcp__hangar__memory_read".into()), ..call };
         assert_eq!(saved_revision(&read, Some(&ok)), None);
         assert!(!updated_note(&read, Some(&revised)), "só o memory_save atualiza");
+    }
+
+    #[test]
+    fn a_note_from_another_machine_does_not_open_in_the_active_memory() {
+        assert!(note_on_memory_machine(Some("http://a:8765/"), Some("http://a:8765/")));
+        assert!(!note_on_memory_machine(Some("http://b:8765/"), Some("http://a:8765/")), "conversa de B com A ativa");
+        assert!(note_on_memory_machine(None, Some("http://a:8765/")));
+        assert!(note_on_memory_machine(Some("http://b:8765/"), None));
     }
 
     #[test]

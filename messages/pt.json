@@ -16447,6 +16447,7 @@
   "native_tool_memory_card": "Ver como cartão",
   "native_tool_memory_note_missing": "Nota não encontrada",
   "native_tool_memory_note_elsewhere": "A nota não está nos lugares desta máquina",
+  "native_tool_memory_note_other_machine": "A nota está em outra máquina: abra a Memória dela",
   "native_tool_memory_layer_project": "Memória do projeto {projeto}",
   "native_tool_memory_layer_project_bare": "Memória do projeto",
   "native_tool_memory_layer_personal": "Memória pessoal",

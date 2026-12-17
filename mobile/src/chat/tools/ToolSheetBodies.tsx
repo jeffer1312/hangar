@@ -315,7 +315,7 @@ function EditBody({ use, phase, cwd, model: { text } }: BodyProps<'edit'>) {
 function ReadBody(p: BodyProps<'read'>) {
   const { use, phase, cwd, full, onFull, model: { text } } = p;
   const { theme } = useUnistyles();
-  const file = extractFilePath(use.tool_input);
+  const file = extractFilePath(use.tool_input) || str(use.tool_input?.['notebook_path']);
   return (
     <Card>
       <Title>{basename(file)}</Title>

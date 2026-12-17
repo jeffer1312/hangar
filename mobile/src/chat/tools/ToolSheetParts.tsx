@@ -221,7 +221,8 @@ function JsonItem({ item }: { item: JsonListItem }) {
   const { theme } = useUnistyles();
   const header = (
     <View style={styles.itemText}>
-      <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={2}>{item.title}</Text>
+      {/* Só corta o que abre: o resto não tem outro lugar para ser lido inteiro. */}
+      <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={item.openable ? 2 : undefined}>{item.title}</Text>
       {item.subtitle ? <Text style={[styles.caption, { color: theme.tokens.text.muted }]} numberOfLines={1}>{item.subtitle}</Text> : null}
     </View>
   );

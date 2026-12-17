@@ -89,7 +89,12 @@ describe('memória', () => {
     expect(insideDir('C:\\Repo\\src\\x.ts', 'c:/repo')).toBe('src\\x.ts');
     expect(insideDir('/repo', '/repo/')).toBe('');
     expect(insideDir('/repository', '/repo')).toBeNull();
-    expect(insideDir('/x', '/')).toBeNull();
+    expect(insideDir('/x', '/')).toBe('x');
+    expect(insideDir('/', '/')).toBe('');
+    expect(insideDir('x', '/')).toBeNull();
+    expect(insideDir('/x', '')).toBeNull();
+    expect(memoryProjectFor([{ id: 'raiz', path: '/' }], '/')?.id).toBe('raiz');
+    expect(memoryProjectFor([{ id: 'raiz', path: '/' }, { id: 'a', path: '/repo' }], '/repo/x')?.id).toBe('a');
   });
 
   it('conta só o memory_save sem erro cujo resultado virou nota', () => {

@@ -9,13 +9,15 @@ import type { ChatEvent } from '@hangar/core';
 const env = vi.hoisted(() => ({
   servers: [] as { id: string }[], memoryServer: null as { id: string } | null, push: (..._a: unknown[]) => {}, bash: null as string | null,
   projects: [] as { id: string; label: string; path?: string; dir: string }[],
+  places: null as null | (() => Promise<unknown>), dismiss: null as null | (() => void),
 }));
 vi.mock('../../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: env.servers }) }));
-vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => env.memoryServer }));
+vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => env.memoryServer, memoryServerNow: () => env.memoryServer }));
 vi.mock('@hangar/core', async (original) => ({ ...(await original<object>()), getBashOutput: async () => env.bash,
-  memoryPlaces: async () => ({ projects: env.projects }) }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children }: { ref: Ref<unknown>; children: ReactNode }) => {
-  useImperativeHandle(ref, () => ({ present: async () => {}, dismiss: async () => {} }));
+  memoryPlaces: async () => (env.places ? env.places() : { projects: env.projects }) }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children, onDismiss }: { ref: Ref<unknown>; children: ReactNode; onDismiss?: () => void }) => {
+  env.dismiss = onDismiss ?? null;
+  useImperativeHandle(ref, () => ({ present: async () => {}, dismiss: async () => { onDismiss?.(); } }));
   return createElement('div', null, children);
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -36,7 +38,7 @@ let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => {
   if (root) act(() => root!.unmount());
   root = null;
-  Object.assign(env, { servers: [], memoryServer: null, push: () => {}, bash: null, projects: [] });
+  Object.assign(env, { servers: [], memoryServer: null, push: () => {}, bash: null, projects: [], places: null, dismiss: null });
   vi.clearAllMocks();
 });
 
@@ -234,5 +236,54 @@ it('nota com o projeto no resultado mostra o nome dele e abre esse projeto na Me
   const container = await open({ ...memoryUse, tool_name: 'mcp__hangar__memory_read' }, { id: 'r', kind: 'tool_result', result }, { serverId: 'srv' });
   expect(container.textContent).toContain(m.native_tool_memory_layer_project({ projeto: 'hangar' }));
   await act(async () => button(container, m.mobile_tool_sheet_open_memory())!.click());
-  expect(pushes).toEqual([{ pathname: '/config/memoria-note', params: { place: 'projeto:p-9', id: 'decisoes/cartao', name: 'hangar', dir: '/mem/p-9' } }]);
+  expect(pushes).toEqual([{ pathname: '/config/memoria-note', params: { place: 'projeto:p-9', id: 'decisoes/cartao', name: 'hangar', dir: '/mem/p-9', server: 'srv' } }]);
+});
+
+/** Nota de projeto cujo `memoryPlaces` fica esperando até `release`. */
+async function openWaiting() {
+  env.servers = [{ id: 'srv' }];
+  env.memoryServer = { id: 'srv' };
+  const pushes: unknown[] = [];
+  env.push = (arg) => { pushes.push(arg); };
+  let release: () => void = () => {};
+  env.places = () => new Promise((resolve) => { release = () => resolve({ projects: [{ id: 'p-9', label: 'hangar', dir: '/mem/p-9' }] }); });
+  const result = JSON.stringify({ ...JSON.parse(saved), project: { id: 'p-9', label: 'hangar' } });
+  const container = await open({ ...memoryUse, tool_name: 'mcp__hangar__memory_read' }, { id: 'r', kind: 'tool_result', result }, { serverId: 'srv' });
+  await act(async () => button(container, m.mobile_tool_sheet_open_memory())!.click());
+  return { pushes, release: () => act(async () => release()) };
+}
+
+it('servidor ativo trocado durante a abertura não abre a nota em outro servidor', async () => {
+  const { pushes, release } = await openWaiting();
+  env.memoryServer = { id: 'outro' };
+  await release();
+  expect(pushes).toEqual([]);
+  expect(toast.erro).toHaveBeenCalledWith(m.mobile_tool_sheet_memory_other_server());
+});
+
+it('folha fechada à mão durante a abertura não navega depois', async () => {
+  const { pushes, release } = await openWaiting();
+  act(() => env.dismiss!());
+  await release();
+  expect(pushes).toEqual([]);
+  expect(toast.erro).not.toHaveBeenCalled();
+});
+
+it('Copiar de comando que ainda roda leva a saída ao vivo, nos dois modos', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.bash = 'compilando...';
+  const use: ChatEvent = { id: 'live', kind: 'tool_use', tool_name: 'Bash', tool_input: { command: 'npm test' } };
+  const container = await open(use, null, { sessionName: 's', serverId: 'srv' });
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => button(container, m.mobile_tool_sheet_copy())!.click());
+  expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('compilando...');
+  await act(async () => button(container, m.mobile_tool_sheet_raw())!.click());
+  await act(async () => button(container, m.mobile_tool_sheet_copy())!.click());
+  expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(`${JSON.stringify({ command: 'npm test' }, null, 2)}\n\ncompilando...`);
+});
+
+it('NotebookRead mostra o arquivo do notebook_path', async () => {
+  const use: ChatEvent = { id: 'nb', kind: 'tool_use', tool_name: 'NotebookRead', tool_input: { notebook_path: '/repo/a.ipynb' } };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: 'célula' }, { cwd: '/repo' });
+  expect(container.textContent).toContain('a.ipynb');
 });
