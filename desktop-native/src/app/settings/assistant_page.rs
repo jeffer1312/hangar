@@ -341,10 +341,17 @@ fn removable_chip(id: SharedString, content: impl IntoElement, label: String, re
             .on_click(remove))
 }
 
+/// A bolinha de escolha dos cartões de opção.
+pub(crate) fn radio_dot(on: bool) -> Div {
+    div().size(px(15.)).flex_shrink_0().rounded_full().border(px(1.5)).border_color(if on { theme::accent() } else { theme::border_strong() })
+        .flex().items_center().justify_center()
+        .when(on, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())))
+}
+
 fn hint(text: String) -> Div { div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
-/// Uma etiqueta de máquina; a de destaque ("roda aqui") entra com escala 0,9 virando opacidade.
-fn tag(text: String, accent: bool) -> Div {
+/// Uma etiqueta (máquina, tipo de ferramenta); a de destaque leva a cor dela.
+pub(crate) fn tag(text: String, accent: bool) -> Div {
     div().text_size(px(11.)).px(px(7.)).py(px(1.)).rounded_full().bg(s3()).border_1()
         .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
         .text_color(if accent { theme::accent_text() } else { theme::muted() }).child(text)
@@ -1138,9 +1145,7 @@ impl Hangar {
             let runs_here = on && m.key == owner_key;
             let tag_in = since_change(SharedString::from(format!("assistant-page-tag-{}", m.key)), runs_here as u64, motion::ASSISTANT_CHIP, window, cx);
             let color = if checked { theme::accent_text() } else { theme::muted() };
-            let radio = div().ml_auto().size(px(15.)).rounded_full().border(px(1.5)).border_color(if checked { theme::accent() } else { theme::border_strong() })
-                .flex().items_center().justify_center()
-                .when(checked, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())));
+            let radio = radio_dot(checked).ml_auto();
             let key = m.key.clone();
             press(SharedString::from(format!("assistant-page-machine-{}", m.key)), Look::Plain)
                 .role(Role::RadioButton).selected(checked).disabled(ready.is_none())

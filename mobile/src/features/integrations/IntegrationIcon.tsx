@@ -6,6 +6,16 @@ import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import { brandLogoXml } from './brandLogos';
 
+type Theme = ReturnType<typeof useUnistyles>['theme'];
+
+/** Cor de cada estado: verde conectada, aviso no login, erro no erro e apagada (`faint`) desligada. */
+export function integrationStatusColor(status: IntegrationStatus, theme: Theme, faint: string): string {
+  if (status === 'ready') return theme.tokens.status.success;
+  if (status === 'error') return theme.tokens.status.error;
+  if (status === 'disabled') return faint;
+  return theme.tokens.status.warning;
+}
+
 /** Ícone da integração: logo do serviço sobre a cor da marca; sem marca, a inicial do nome, ou o terminal se for local.
  * Com `status`, a bolinha no canto repete o estado que a linha também diz em texto. */
 export function IntegrationIcon({ brand, name, local, status }: {
@@ -17,10 +27,7 @@ export function IntegrationIcon({ brand, name, local, status }: {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const xml = brand ? brandLogoXml(brand.icon) : null;
-  const dot = status === 'ready' ? theme.tokens.status.success
-    : status === 'auth_required' || status === 'auth_expired' ? theme.tokens.status.warning
-      : status === 'error' ? theme.tokens.status.error
-        : status === 'disabled' ? c.faint : null;
+  const dot = status ? integrationStatusColor(status, theme, c.faint) : null;
   const initial = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '').toUpperCase();
   return (
     <View style={styles.wrap} accessible={false} importantForAccessibility="no-hide-descendants">
