@@ -107,6 +107,7 @@ pub(crate) async fn generate<D: Driver>(
     forbidden: &[String],
     work: &Path,
 ) -> Result<(), String> {
+    let literals = test_literals(&case.dir.join("hidden"), &case.hidden)?;
     let copy = copy::prepare(clone, case, &work.join("agent")).await.map_err(|error| error.to_string())?;
     fill_side(case, &copy.dir.join(SIDE))?;
     let name = session_name(case);
@@ -123,7 +124,6 @@ pub(crate) async fn generate<D: Driver>(
         return Err(format!("a sessão não terminou normalmente: {}", end.label()));
     }
     let reply = driver::last_reply(&history.map_err(|error| format!("conversa da sessão: {error}"))?);
-    let literals = test_literals(&case.dir.join("hidden"), &case.hidden);
     let section = accept(&reply, forbidden, &literals)?;
     let file = case.dir.join("interface.md");
     std::fs::write(&file, section).map_err(|error| format!("{}: {error}", file.display()))?;
@@ -184,11 +184,12 @@ fn looks_like_code(signature: &str) -> bool {
 /// Texto entre aspas nos testes escondidos que a assinatura não pode trazer. Ficam de fora o curto (menos de 3
 /// caracteres), caminho sem espaço (import, rota), lista de nomes de parâmetro, tipo ou palavra de declaração e palavra
 /// que os testes também usam fora das aspas, como o nome importado.
-fn test_literals(hidden: &Path, files: &[PathBuf]) -> BTreeSet<String> {
+fn test_literals(hidden: &Path, files: &[PathBuf]) -> Result<BTreeSet<String>, String> {
     let mut literals = BTreeSet::new();
     let mut names = BTreeSet::new();
     for file in files {
-        let Ok(bytes) = std::fs::read(hidden.join(file)) else { continue };
+        let path = hidden.join(file);
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         for captures in QUOTED.captures_iter(&text) {
             if let Some(found) = (1..=3).find_map(|group| captures.get(group)) {
@@ -202,7 +203,7 @@ fn test_literals(hidden: &Path, files: &[PathBuf]) -> BTreeSet<String> {
         let code_word = DECLARATION_WORDS.contains(&literal.as_str()) || CODE_WORDS.contains(&literal.as_str());
         literal.chars().count() >= 3 && !(literal.contains('/') && !spaced) && !NAME_LIST.is_match(literal) && !names.contains(literal) && !code_word
     });
-    literals
+    Ok(literals)
 }
 
 /// O primeiro literal que aparece na assinatura: com espaço, em qualquer lugar; sem espaço, como palavra inteira.
@@ -268,7 +269,7 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
     #[test]
     fn a_literal_from_the_hidden_tests_is_refused() {
         let (dir, files) = hidden(&[("test/calc.test.js", TEST_JS)]);
-        let literals = test_literals(dir.path(), &files);
+        let literals = test_literals(dir.path(), &files).unwrap();
         let clean = "## Interface esperada\n\nsrc/calc.js: export function desconto(preco: number, cupom: string): number\nsrc/calc.js: export class CupomInvalido extends Error\n";
         assert!(accept(clean, &[], &literals).is_ok(), "{literals:?}");
         for (leak, literal) in [
@@ -284,7 +285,7 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
     fn imports_parameter_lists_and_names_used_in_code_are_not_literals() {
         let python = "import pytest\nfrom calc import desconto\n@pytest.mark.parametrize(\"preco, cupom\", [(1, 'FRETE5')])\ndef test_x(preco, cupom):\n    mocker.patch('calc.desconto')\n    assert getattr(calc, 'desconto')\n";
         let (dir, files) = hidden(&[("tests/test_calc.py", python)]);
-        let literals = test_literals(dir.path(), &files);
+        let literals = test_literals(dir.path(), &files).unwrap();
         assert_eq!(literals, BTreeSet::from(["FRETE5".to_owned(), "calc.desconto".to_owned()]));
         assert!(accept("## Interface esperada\n\ncalc.py: def desconto(preco, cupom)\n", &[], &literals).is_ok());
     }
@@ -293,7 +294,7 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
     fn types_keywords_and_the_file_path_quoted_in_the_tests_do_not_refuse() {
         let js = "import { desconto } from '../src/calc.js';\nexpect(typeof desconto).toBe('function');\nfetch(url, { method: 'POST' });\nconst file = join(root, 'src', 'calc.js');\n";
         let (dir, files) = hidden(&[("test/calc.test.js", js)]);
-        let literals = test_literals(dir.path(), &files);
+        let literals = test_literals(dir.path(), &files).unwrap();
         let reply = "## Interface esperada\n\nsrc/calc.js: export function desconto(preco: number): number\napi/rotas.js: POST /pedidos\n";
         assert!(accept(reply, &[], &literals).is_ok(), "{literals:?}");
     }

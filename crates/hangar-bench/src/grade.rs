@@ -287,8 +287,12 @@ pub const START: &str = "partida";
 /// existia e conta como já passando, não como novo. Volta essa partida e os avisos para a revisão.
 pub async fn start_with_tests_before_task(case: &Case, start: &Results, solution: &Results, work: &Path) -> (Results, Vec<String>) {
     let mut scored = start.clone();
+    let lost: Vec<&String> = start.keys().filter(|id| !solution.contains_key(*id)).collect();
+    let lost_warning = |detail: &str| {
+        (!lost.is_empty()).then(|| format!("a partida tem {} id(s) que a solução não tem (erro de coleta?){detail}: {}", lost.len(), sample(&lost)))
+    };
     if solution.keys().all(|id| start.contains_key(id)) {
-        return (scored, Vec::new());
+        return (scored, lost_warning("").into_iter().collect());
     }
     let before = match run_before_task(case, &paths_under(work, START).copy, &paths_under(work, "antes")).await {
         Ok(before) => before,
@@ -300,12 +304,10 @@ pub async fn start_with_tests_before_task(case: &Case, start: &Results, solution
             return (scored, vec![warning]);
         }
     };
-    let existing: Vec<&String> = before.iter().flatten().filter(|(id, passed)| **passed && !start.contains_key(*id)).map(|(id, _)| id).collect();
+    let existing: Vec<&String> =
+        before.iter().flatten().filter(|(id, passed)| **passed && !start.contains_key(*id) && solution.contains_key(*id)).map(|(id, _)| id).collect();
     if existing.is_empty() {
-        let lost: Vec<&String> = start.keys().filter(|id| !solution.contains_key(*id)).collect();
-        let warning = (!lost.is_empty()).then(|| {
-            format!("a partida tem {} id(s) que a solução não tem (erro de coleta?) e nenhum teste de antes da tarefa passou; testes antigos do arquivo podem ter virado novos: {}", lost.len(), sample(&lost))
-        });
+        let warning = lost_warning(" e nenhum teste de antes da tarefa passou; testes antigos do arquivo podem ter virado novos");
         return (scored, warning.into_iter().collect());
     }
     // Sem nenhum novo de fato, a tarefa mudou o que esses testes conferem: tirá-los deixaria o caso sem nota.
@@ -342,6 +344,9 @@ async fn run_before_task(case: &Case, start_copy: &Path, paths: &GradePaths) -> 
             copy::git(start_copy, ["checkout", "HEAD", "--", path.as_str()]).await?;
         } else {
             let target = start_copy.join(file);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|source| copy::io_error(parent, source))?;
+            }
             std::fs::write(&target, "").map_err(|source| copy::io_error(&target, source))?;
         }
     }

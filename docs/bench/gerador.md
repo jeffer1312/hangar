@@ -32,7 +32,7 @@ hangar-server bench gen discard <rascunho> [--reason <texto>]
    fora desse formato, prosa no lugar da assinatura ou texto entre aspas dos testes escondidos, e a mensagem diz a
    linha ou o texto; rode de novo ou escreva à mão. Do texto dos testes ficam de fora o curto (menos de 3
    caracteres), caminho sem espaço (import, rota), lista de nomes de parâmetro e palavra que os testes também usam
-   fora das aspas; nome que os testes só citam entre aspas (`spyOn`, `getattr`) também recusa. Sem `--yes`, mostra a
+   fora das aspas; nome ou campo que os testes só citam entre aspas (`spyOn`, `getattr`, chave de JSON) também recusa. Sem `--yes`, mostra a
    estimativa mínima de custo (tudo lido uma vez mais uma resposta típica, pela tabela de custos) e a média real das
    interfaces anteriores. O custo real fica no `draft.toml`.
 4. **list** mostra os rascunhos, os avisos e o custo da interface. Revise `prompt.md`, `interface.md` e os avisos.
