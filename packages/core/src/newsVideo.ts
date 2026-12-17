@@ -9,7 +9,13 @@ export function isHostedMedia(url: string): boolean {
   return path.length > 0 && [...path].every((c) => c > ' ' && c <= '~' && !'@\\"\'<>'.includes(c));
 }
 
-/** O vídeo da novidade só com os três arquivos no site; fora dele o cartão fica sem vídeo, como no desktop. */
+/** `m:ss` ou `h:mm:ss`, como a pílula mostra; a mesma regra do servidor. */
+const CLOCK = /^\d{1,2}(:\d{2}){1,2}$/;
+
+/** O vídeo da novidade só inteiro: os três arquivos no site e a duração. O JSON chega sem validação, e fora disso o
+ *  cartão fica sem vídeo, como no desktop. */
 export function newsVideo(video: UpdateNewsVideo | undefined): UpdateNewsVideo | undefined {
-  return video && [video.url, video.preview, video.poster].every(isHostedMedia) ? video : undefined;
+  if (!video) return undefined;
+  const hosted = [video.url, video.preview, video.poster].every((url) => typeof url === 'string' && isHostedMedia(url));
+  return hosted && typeof video.duration === 'string' && CLOCK.test(video.duration) ? video : undefined;
 }

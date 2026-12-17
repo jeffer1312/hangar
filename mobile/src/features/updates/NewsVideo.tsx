@@ -5,7 +5,8 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { useReducedMotion } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { MEMORY_VIDEO_URL, type UpdateNewsVideo } from '@hangar/core';
+import { create } from 'zustand';
+import { MEMORY_VIDEO_URL, MEMORY_VIDEO_YOUTUBE, type UpdateNewsVideo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { LightboxModal } from '../attachments/LightboxModal';
@@ -17,21 +18,30 @@ export const PLAY = 'M8 5.5v13l11-6.5z';
 export const ON_PHOTO = '#ffffff';
 export const SHADE = '#000000';
 
-export interface PlayableVideo { url: string; title: string; duration: string }
+export interface PlayableVideo { url: string; title: string; duration: string; youtube?: string }
+
+/** Um visor aberto por qualquer cartão: as prévias dos outros também param. */
+const useViewerOpen = create<{ open: boolean }>(() => ({ open: false }));
 
 /** Abre um vídeo do site no visor de tela cheia, com som e sem Salvar/Compartilhar. O da Memória leva o título dele e
  *  marca o "Como funciona" visto: o cartão grande vira o botão depois que o aperto termina, como no mock. */
-export function useVideoOpener(): { open: (video: PlayableVideo) => void; playing: boolean; modal: ReactNode } {
+export function useVideoOpener(): { open: (video: PlayableVideo) => void; modal: ReactNode } {
   const markSeen = useMemoryVideoSeen((s) => s.markSeen);
   const [video, setVideo] = useState<PlayableVideo | null>(null);
   const open = useCallback((next: PlayableVideo) => {
     const memory = next.url === MEMORY_VIDEO_URL;
-    setVideo(memory ? { ...next, title: m.memory_video_title() } : next);
+    setVideo(memory ? { ...next, title: m.memory_video_title(), youtube: MEMORY_VIDEO_YOUTUBE } : next);
     if (memory) setTimeout(markSeen, 300);
   }, [markSeen]);
+  useEffect(() => {
+    if (!video) return;
+    useViewerOpen.setState({ open: true });
+    return () => useViewerOpen.setState({ open: false });
+  }, [video]);
   const media = video ? { uri: video.url, filename: video.title, kind: 'video' as const, hideActions: true,
-    details: m.update_news_video_details({ length: video.duration }) } : null;
-  return { open, playing: video !== null, modal: <LightboxModal media={media} onClose={() => setVideo(null)} /> };
+    details: m.update_news_video_details({ length: video.duration }),
+    link: video.youtube ? { label: m.native_video_open_youtube(), url: video.youtube } : undefined } : null;
+  return { open, modal: <LightboxModal media={media} onClose={() => setVideo(null)} /> };
 }
 
 /** A lista que rola avisa cada passo; a prévia mede se continua à vista. Sem quem avise, ela se dá por visível. */
@@ -68,7 +78,8 @@ export function NewsVideo({ video, title }: { video: UpdateNewsVideo; title: str
     p.audioMixingMode = 'mixWithOthers';
   });
   const voice = useVoiceAudioState((s) => s.voiceActive);
-  const run = !still && visible && !opener.playing && !voice;
+  const viewer = useViewerOpen((s) => s.open);
+  const run = !still && visible && !viewer && !voice;
   useEffect(() => { if (run) player.play(); else player.pause(); }, [player, run]);
   const length = video.duration;
   return (

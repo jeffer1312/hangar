@@ -19,4 +19,14 @@ describe('newsVideo', () => {
     expect(newsVideo({ ...video, poster: 'https://evil.com/c.jpg' })).toBeUndefined();
     expect(newsVideo(undefined)).toBeUndefined();
   });
+
+  it('sem um dos quatro campos, ou com duração fora do formato, o cartão fica sem vídeo', () => {
+    const { preview: _, ...noPreview } = video;
+    expect(newsVideo(noPreview as typeof video)).toBeUndefined();
+    const { duration: __, ...noDuration } = video;
+    expect(newsVideo(noDuration as typeof video)).toBeUndefined();
+    for (const duration of ['83', '1:2', '1:234', 'a:bc', '123:45']) expect(newsVideo({ ...video, duration }), duration).toBeUndefined();
+    const long = { ...video, duration: '1:02:03' };
+    expect(newsVideo(long)).toBe(long);
+  });
 });

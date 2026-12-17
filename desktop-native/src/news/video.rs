@@ -44,10 +44,8 @@ pub(crate) fn slot(id: &str, title: &str, video: &NewsVideo, runtime: Option<&to
         let url = video.preview.clone();
         window.use_keyed_state(SharedString::from(format!("news-video-preview-{id}")), cx, move |_, cx| VideoPlayer::preview(url, cx))
     });
-    if let Some(player) = &player {
-        let run = visible.get() && !tutorials::playing();
-        player.update(cx, |player, _| player.set_running(run));
-    }
+    let run = visible.get() && !tutorials::playing();
+    if let Some(player) = &player { player.update(cx, |player, _| player.set_running(run)); }
     let group = SharedString::from(format!("news-video-{id}"));
     let length = video.duration.as_str();
     let label = tr_shared("update_news_video_watch_label", &[("title", title), ("length", length)]);
@@ -73,7 +71,8 @@ pub(crate) fn slot(id: &str, title: &str, video: &NewsVideo, runtime: Option<&to
         // Sem escala na GPUI: apertado, o quadro recua 0,75% de cada lado, o 0,985 do desenho.
         .group_active(group.clone(), move |s| s.top(inset).bottom(inset).left(inset).right(inset))
         .children(poster.map(|image| img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
-        .children(player.map(|player| div().absolute().inset_0().child(player)))
+        // Parada, a prévia guarda o último quadro: no lugar dele fica a capa.
+        .children(player.filter(|_| run).map(|player| div().absolute().inset_0().child(player)))
         .child(div().absolute().inset_0().opacity(0.9).group_hover(group.clone(), |s| s.opacity(1.))
             .bg(linear_gradient(180., linear_color_stop(black.opacity(0.), 0.55), linear_color_stop(black.opacity(0.55), 1.))))
         .child(div().absolute().inset_0().rounded(px(8.)).border_1().border_color(white().opacity(0.1)))

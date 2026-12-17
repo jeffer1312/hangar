@@ -188,10 +188,14 @@ pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) 
     let format = crate::composer::image_format(url).unwrap_or(ImageFormat::Jpeg);
     let address = url.to_owned();
     let task = runtime.spawn(async move {
+        // Sem seguir redirecionamento: só o endereço conferido no site do Hangar é baixado.
         let client = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15))
-            .build().map_err(|e| e.to_string())?;
+            .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
         let reply = client.get(&address).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
-        reply.bytes().await.map(|bytes| bytes.to_vec()).map_err(|e| e.to_string())
+        let bytes = reply.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        // Página de erro ou arquivo quebrado com 200 viraria capa preta para sempre: só imagem que decodifica entra.
+        image::load_from_memory(&bytes).map_err(|e| format!("não é imagem: {e}"))?;
+        Ok::<_, String>(bytes)
     });
     let key = url.to_owned();
     cx.spawn(async move |cx| {
