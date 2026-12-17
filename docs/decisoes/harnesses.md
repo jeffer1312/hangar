@@ -7183,3 +7183,12 @@ sessão.
 - **Revisão:** o `agy` de fora do Hangar segue no chaveiro e a statusline dele gravava a cota de outra conta na
   padrão, então só o `agy` com o `SSH_CONNECTION` do Hangar grava; a cota do login antigo sumia só no logout pelo
   Hangar, então o `/usage` sem login também a apaga.
+
+## Bancada fora da memória do Hangar (17/12/2026)
+
+A memória privada do Hangar passou a recusar toda sessão da bancada, também a `bench_env: "user"`. Antes só a
+`clean` e a `user_no_memory` eram recusadas, e só pelas tools: o resumo da sessão e o resumo de abertura passavam.
+A bancada roda cada competidor numa cópia nova do repositório (`<trabalho>/<rodada>/<caso>/agent`), que a memória
+reconhece como projeto novo. Em 16/12/2026 isso deixou 92 projetos chamados "agent" na memória do dono, 62 vazios e 30
+com resumos e notas das rodadas, todos na lista do Sonho. A memória de conversas do próprio harness (Claude, Codex) segue
+como antes: ligada no `user`, desligada no `clean` e no `user_no_memory`.
