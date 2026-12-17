@@ -219,6 +219,8 @@ pub(super) struct DreamPage {
     pub(in crate::app::settings) targets: Vec<Target>,
     pub(in crate::app::settings) config: Option<Config>,
     pub(in crate::app::settings) status: Option<Status>,
+    /// Endereço da máquina de onde veio o `status`: até chegar o da máquina que sonha, vale o da ativa.
+    status_from: String,
     pub(in crate::app::settings) loading: bool,
     load_seq: u64,
     pub(in crate::app::settings) error: Option<String>,
@@ -353,6 +355,7 @@ impl DreamPage {
             targets,
             config: None,
             status: None,
+            status_from: String::new(),
             loading: false,
             load_seq: 0,
             error: None,
@@ -401,6 +404,7 @@ impl DreamPage {
                         }
                         this.config = Some(config);
                         this.status = Some(status);
+                        this.status_from = this.api.identity();
                         this.show_config(window, cx);
                         this.load_status(window, cx);
                         this.watch(window, cx);
@@ -550,10 +554,11 @@ impl DreamPage {
     /// A máquina escolhida para sonhar já foi localizada (ou é a própria máquina ativa).
     pub(in crate::app::settings) fn dreamer_resolved(&self) -> bool {
         let Some(config) = &self.config else { return false };
-        if config.machine.is_empty() || config.machine == config.this_machine {
-            return true;
-        }
-        self.targets.iter().any(|t| t.api.is_some() && t.config.as_ref().is_some_and(|c| c.this_machine == config.machine))
+        let located = config.machine.is_empty()
+            || config.machine == config.this_machine
+            || self.targets.iter().any(|t| t.api.is_some() && t.config.as_ref().is_some_and(|c| c.this_machine == config.machine));
+        // Sem o status da máquina que sonha, a tela mostra o da ativa: gravar a partir dele decidiria pelo acervo errado.
+        located && self.status_from == self.dreamer_api().identity()
     }
 
     /// A máquina que sonha guarda o estado: projetos, rodadas, Sonhar agora e Desfazer vão para ela.
@@ -574,17 +579,18 @@ impl DreamPage {
             return;
         }
         let seq = self.load_seq;
+        let origin = api.identity();
         run(
             &self.runtime,
             async move { Ok(parse::<Status>(api.server_read(&["dream", "status"], &[], 20).await)) },
             window,
             cx,
             move |this, result: Result<_, Failure>, _, cx| {
-                if seq != this.load_seq {
+                if seq != this.load_seq || origin != this.dreamer_api().identity() {
                     return;
                 }
                 match result {
-                    Ok(Ok(status)) => this.status = Some(status),
+                    Ok(Ok(status)) => (this.status, this.status_from) = (Some(status), origin),
                     Ok(Err(error)) | Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
                 }
                 cx.notify();
