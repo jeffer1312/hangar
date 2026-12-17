@@ -14,8 +14,9 @@ import {
   getAssistantSlackChannels, IGNORED_ITEM_MAX, IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings, WATCHED_MAX,
   type AssistantSlackChannel,
   runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
-  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
+  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server, type AssistantEngineSlot,
 } from '@hangar/core';
+import { EnginesSection } from './EnginesCard';
 import { Pagina } from '../config/Pagina';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -342,7 +343,7 @@ export function AssistantPage() {
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
                 setError={setError} refreshStatus={refreshStatus} />
-              <ModelCard owner={at.server.id} settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
+              <ModelCard owner={at.server.id} server={at.server} settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
               <ActivityCard overview={overview} place={at} onAll={openChat} />
             </View>
           </Dim>
@@ -1051,8 +1052,9 @@ function WhenCard({ place, settings, persist, setSettings, error, setError, refr
   );
 }
 
-function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
-  owner: string; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
+function ModelCard({ owner, server, settings, persist, setSettings, error, setError }: {
+  owner: string; server: Server; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string;
+  setError: (scope: Scope, text: string) => void;
 }) {
   const p = usePalette();
   // Servidor antigo não manda o teto: vale o padrão dele.
@@ -1081,8 +1083,12 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
       setDraft((d) => (d.owner === owner ? { owner, text: String(before) } : d));
     } });
   };
-  return (
-    <PageCard icon="Star" title={m.assistant_page_model_title()}>
+  const saveEngines = (next: AssistantEngineSlot[]) => {
+    const before = settings.engines ?? [];
+    setSettings((s) => (s ? { ...s, engines: next } : s));
+    void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, engines: before } : s)) });
+  };
+  const seg = (
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>
         {MODELS.map((x) => {
           const on = x.id === settings.model;
@@ -1094,7 +1100,14 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
           </View>;
         })}
       </View>
-      {current ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
+  );
+  // Servidor sem a lista de motores não manda o campo: fica o cartão de modelo de antes.
+  const engines = settings.engines;
+  return (
+    <PageCard icon="Star" title={engines ? m.assistant_engines_title() : m.assistant_page_model_title()}
+      subtitle={engines ? m.assistant_engines_sub() : undefined}>
+      {engines ? <EnginesSection server={server} engines={engines} save={saveEngines} claudeModel={seg} /> : seg}
+      {current && (!engines || engines.length === 0) ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
       {/* Servidor antigo ignora o campo: gravar mostraria "Salvo" sem efeito. */}
       {settings.quota_ceiling_pct === undefined ? null : <View style={styles.row}>
         <View style={styles.appTexts}>
@@ -1107,7 +1120,7 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
           <Text style={[styles.moneyUnit, { color: p.ter, borderRightWidth: 0, borderLeftWidth: 1, borderLeftColor: p.line }]}>%</Text>
         </View>
       </View>}
-      <Text style={[styles.hint, { color: p.ter }]}>{m.assistant_page_account_note()}</Text>
+      <Text style={[styles.hint, { color: p.ter }]}>{engines ? m.assistant_engines_note() : m.assistant_page_account_note()}</Text>
       <ErrorText text={error} />
     </PageCard>
   );
