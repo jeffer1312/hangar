@@ -1,8 +1,15 @@
 //! As linhas de "O que ele conferiu" montadas das chamadas da rodada.
-use hangar_api::assistant::{RoundCall, RoundStep, RoundStepApp};
+use std::collections::HashMap;
+
+use hangar_api::assistant::{IntegrationLogo, RoundCall, RoundStep, RoundStepApp};
 use hangar_api::assistant::{RoundStatus, RoundTrigger};
 use hangar_assistant::{Store, round_steps};
 use serde_json::{Value, json};
+
+/// Numa máquina em São Paulo, sem integração configurada com id fora do preset.
+fn steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep> {
+    round_steps(calls, actions, chrono_tz::America::Sao_Paulo, &HashMap::new())
+}
 
 fn call(tool: &str, arguments: Value) -> RoundCall {
     RoundCall { tool: tool.into(), arguments, failed: false }
@@ -33,11 +40,11 @@ fn a_quiet_round_reads_like_the_owner_would_say_it() {
             json!({"query": "in:inbox category:primary after:2026/12/15 -from:notifications@github.com"})),
         call("hangar_help", json!({"topic": "app"})),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![
+    assert_eq!(steps(&calls, &[]), vec![
         line(RoundStepApp::Hangar, "Sessões abertas", Some("em todas as máquinas")),
         line(RoundStepApp::Hangar, "Máquinas", None),
         line(RoundStepApp::Hangar, "Tarefas agendadas", None),
-        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("desde 15/12 · e as que você mandou")),
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12 · e as que você mandou")),
         line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("principal, desde 15/12 · sem avisos automáticos")),
     ]);
 }
@@ -48,10 +55,11 @@ fn only_what_the_owner_sent_and_the_calendar_period() {
         integration("slack-app", "search_messages", json!({"query": "from:me after:2026-12-14"})),
         integration("google-calendar-app", "list_events",
             json!({"timeMin": "2026-12-16T00:00:00-03:00", "timeMax": "2026-12-17T23:59:00-03:00"})),
-        integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16T00:00:00Z"})),
+        // 03:00 UTC é meia-noite em São Paulo: ainda dia 16.
+        integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16T03:00:00Z"})),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![
-        line(RoundStepApp::Slack, "Mensagens que você mandou no Slack", Some("desde 14/12")),
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Slack, "Mensagens que você mandou no Slack", Some("depois de 14/12")),
         line(RoundStepApp::Calendar, "Agenda", Some("de 16/12 a 17/12")),
     ]);
 }
@@ -65,7 +73,7 @@ fn whatsapp_counts_what_it_heard_and_saw() {
         call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/b.OPUS"})),
         call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/c.jpg"})),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![
+    assert_eq!(steps(&calls, &[]), vec![
         line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 2 áudios · viu 1 foto")),
     ]);
 }
@@ -84,7 +92,7 @@ fn writes_become_results_and_direct_actions_say_what_happened() {
         call("send", json!({"alvo": "x", "texto": "y"})),
     ];
     let actions = vec![call("new_session", json!({"nome": "revisar"}))];
-    assert_eq!(round_steps(&calls, &actions), vec![
+    assert_eq!(steps(&calls, &actions), vec![
         line(RoundStepApp::Hangar, "Sessões abertas", Some("leu a conversa de hangar-voz")),
         line(RoundStepApp::Hangar, "Abriu a sessão revisar", None),
         line(RoundStepApp::Hangar, "Anotou 2 pendências", None),
@@ -102,7 +110,7 @@ fn unknown_tools_get_a_human_name_and_cut_arguments_do_not_break() {
         call("some_new_tool", Value::String("cortado".into())),
         call("sessions", Value::String("cortado".into())),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![
+    assert_eq!(steps(&calls, &[]), vec![
         line(RoundStepApp::Other, "List issues", Some("linear")),
         line(RoundStepApp::Other, "Consulta numa integração", None),
         line(RoundStepApp::Other, "Some new tool", None),
@@ -129,7 +137,7 @@ fn a_call_that_failed_is_not_told_as_done() {
         failed("assistant_propose_action", json!({"integration": "slack-app"})),
         failed("machines", json!({})),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None)]);
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None)]);
 }
 
 #[test]
@@ -140,7 +148,7 @@ fn the_integration_app_comes_from_its_preset_id() {
         // Um id que só contém o nome do serviço não é o preset dele.
         integration("meu-slack", "search_messages", json!({"query": "to:me"})),
     ];
-    assert_eq!(round_steps(&calls, &[]), vec![
+    assert_eq!(steps(&calls, &[]), vec![
         line(RoundStepApp::Slack, "Mensagens no Slack para você", None),
         line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("abriu 1 conversa")),
         line(RoundStepApp::Other, "Search messages", Some("meu-slack")),
@@ -148,21 +156,63 @@ fn the_integration_app_comes_from_its_preset_id() {
 }
 
 #[test]
-fn steps_are_built_when_the_round_is_read_not_stored() {
+fn the_store_keeps_only_the_calls_and_never_builds_steps() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("assistant.sqlite3");
     let store = Store::open(&path).unwrap();
     let start = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z").unwrap().to_utc();
     let round = store.start_round(RoundTrigger::Schedule, None, start).unwrap();
     let done = store.finish_round(&round.id, RoundStatus::Done, None, vec![call("machines", json!({}))], start).unwrap();
-    let machines = vec![line(RoundStepApp::Hangar, "Máquinas", None)];
-    assert_eq!(done.steps, machines);
-    assert_eq!(store.round(&round.id).unwrap().steps, machines);
-    assert_eq!(store.last_round().unwrap().unwrap().steps, machines);
-    assert_eq!(store.rounds_since(start).unwrap()[0].steps, machines);
+    // Quem serve a rodada monta as linhas com o fuso e as integrações de agora; a leitura em lote (visão geral) não paga.
+    assert!(done.steps.is_empty());
+    assert!(store.rounds_since(start).unwrap()[0].steps.is_empty());
+    assert_eq!(steps(&done.calls, &done.actions), vec![line(RoundStepApp::Hangar, "Máquinas", None)]);
     let connection = rusqlite::Connection::open(&path).unwrap();
     let stored: Option<String> = connection
         .query_row("SELECT json_extract(body, '$.steps') FROM rounds WHERE id = ?1", [&round.id], |row| row.get(0))
         .unwrap();
     assert_eq!(stored, None, "o banco guarda só as chamadas: a regra de hoje vale para a rodada antiga");
+}
+
+#[test]
+fn calendar_days_are_the_machine_zone_days() {
+    let calls = vec![
+        // 01:30 UTC do dia 16 ainda é dia 15 em São Paulo; 23:00 de lá no dia 17 já é dia 18 em UTC.
+        integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16T01:30:00Z", "timeMax": "2026-12-18T02:00:00Z"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Calendar, "Agenda", Some("de 15/12 a 17/12"))]);
+    let utc = round_steps(&calls, &[], chrono_tz::UTC, &HashMap::new());
+    assert_eq!(utc, vec![line(RoundStepApp::Calendar, "Agenda", Some("de 16/12 a 18/12"))]);
+    let day_only = vec![integration("google-calendar-app", "list_events", json!({"timeMin": "2026-12-16", "timeMax": "2026-12-16"}))];
+    assert_eq!(steps(&day_only, &[]), vec![line(RoundStepApp::Calendar, "Agenda", Some("dia 16/12"))]);
+}
+
+#[test]
+fn repeated_direct_actions_are_counted_not_dropped() {
+    let actions = vec![
+        call("scheduled_tasks", json!({"action": "create", "name": "a"})),
+        call("send", json!({"alvo": "x", "texto": "1"})),
+        call("scheduled_tasks", json!({"action": "create", "name": "b"})),
+        call("send", json!({"alvo": "x", "texto": "2"})),
+        call("send", json!({"alvo": "y", "texto": "3"})),
+        call("new_session", json!({"nome": "revisar"})),
+        call("new_session", json!({"nome": "revisar"})),
+    ];
+    assert_eq!(steps(&[], &actions), vec![
+        line(RoundStepApp::Hangar, "Agendou 2 tarefas", None),
+        line(RoundStepApp::Hangar, "Mandou 2 recados para x", None),
+        line(RoundStepApp::Hangar, "Mandou recado para y", None),
+        line(RoundStepApp::Hangar, "Abriu a sessão revisar (2 vezes)", None),
+    ]);
+}
+
+#[test]
+fn an_integration_id_off_the_preset_takes_the_logo_of_its_configured_preset() {
+    let calls = vec![integration("trabalho", "search_messages", json!({"query": "to:me after:2026-12-15"}))];
+    let logos = HashMap::from([("trabalho".to_owned(), IntegrationLogo::Slack)]);
+    assert_eq!(round_steps(&calls, &[], chrono_tz::America::Sao_Paulo, &logos), vec![
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12")),
+    ]);
+    // Sem o mapa, o id que não é do preset fica como integração qualquer.
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Other, "Search messages", Some("trabalho"))]);
 }

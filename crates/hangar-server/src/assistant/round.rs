@@ -235,6 +235,7 @@ pub async fn run_round(
     })
     .await;
     st.assistant.mark_changed();
+    let finished = finished.map(|round| super::http::with_steps(st, round));
     // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
     if !stopped && let Some((id, text)) = &writes.notify {
         match crate::push::send::Sender::from_state(st.clone()) {

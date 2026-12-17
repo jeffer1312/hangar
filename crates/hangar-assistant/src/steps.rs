@@ -1,5 +1,8 @@
 //! As linhas de "O que ele conferiu" (`Round::steps`): o que a rodada leu e fez, em frases do dia a dia, no
 //! lugar das chamadas cruas. Título e detalhe são texto pronto (pt-BR): o app só desenha.
+use std::collections::HashMap;
+
+use chrono_tz::Tz;
 use hangar_api::assistant::{IntegrationLogo, RoundCall, RoundStep, RoundStepApp};
 use serde_json::Value;
 
@@ -77,19 +80,30 @@ impl Seen {
 }
 
 /// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). A chamada que falhou
-/// não conta. Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe.
+/// não conta. Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o fuso da
+/// máquina, que decide o dia de cada data da Agenda; `logos` é o logo de cada integração configurada pelo preset dela,
+/// para o id que não começa pelo nome do preset (sem ele, vale `IntegrationLogo::from_integration_id`).
 #[must_use]
-pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep> {
+pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: &HashMap<String, IntegrationLogo>) -> Vec<RoundStep> {
     let calls: Vec<&RoundCall> = calls.iter().filter(|call| !call.failed).collect();
     let mut seen = Seen::default();
     let mut proposed_hangar = 0usize;
     for call in &calls {
-        read_call(&mut seen, call, &mut proposed_hangar);
+        read_call(&mut seen, call, &mut proposed_hangar, zone, logos);
     }
     let mut steps: Vec<RoundStep> = seen.order.iter().map(|slot| line(&seen, slot)).collect();
     // A tool do Hangar que não agiu direto virou cartão para o dono aprovar.
     proposed_hangar = proposed_hangar.saturating_sub(actions.iter().filter(|a| acts(&a.tool, &a.arguments)).count());
-    steps.extend(actions.iter().filter_map(action_step));
+    // A ação repetida conta ("Agendou 2 tarefas"): as linhas não somem por serem iguais.
+    let mut done: Vec<(&RoundCall, String, usize)> = Vec::new();
+    for action in actions {
+        let Some(key) = action_title(action, 1) else { continue };
+        match done.iter_mut().find(|(_, seen_key, _)| *seen_key == key) {
+            Some((_, _, n)) => *n += 1,
+            None => done.push((action, key, 1)),
+        }
+    }
+    steps.extend(done.iter().filter_map(|(action, _, n)| action_title(action, *n)).map(|title| step(RoundStepApp::Hangar, title, None)));
     let count = |tool: &str| calls.iter().filter(|call| call.tool == tool).count();
     let results = [
         (count("assistant_pending_track"), "Anotou", "pendência", "pendências"),
@@ -103,19 +117,13 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep>
             steps.push(step(RoundStepApp::Hangar, format!("{verb} {}", plural(n, one, many)), None));
         }
     }
-    let mut unique: Vec<RoundStep> = Vec::with_capacity(steps.len());
-    for s in steps {
-        if !unique.contains(&s) {
-            unique.push(s);
-        }
-    }
-    unique
+    steps
 }
 
-fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize) {
+fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zone: Tz, logos: &HashMap<String, IntegrationLogo>) {
     let args = &call.arguments;
     match call.tool.as_str() {
-        "integration_call" => integration(seen, args),
+        "integration_call" => integration(seen, args, zone, logos),
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" => seen.slot(Slot::Whatsapp),
         "assistant_media" => {
             match text(args, "path").and_then(media_kind) {
@@ -159,7 +167,7 @@ fn acts(tool: &str, args: &Value) -> bool {
     hangar_tool_kind(tool, text(args, "action")) == Some(HangarToolKind::Act)
 }
 
-fn integration(seen: &mut Seen, args: &Value) {
+fn integration(seen: &mut Seen, args: &Value, zone: Tz, logos: &HashMap<String, IntegrationLogo>) {
     let Some(id) = text(args, "integration") else {
         seen.slot(Slot::Other(step(RoundStepApp::Other, "Consulta numa integração".into(), None)));
         return;
@@ -167,7 +175,7 @@ fn integration(seen: &mut Seen, args: &Value) {
     let tool = text(args, "tool").unwrap_or_default();
     let inner = args.get("arguments").unwrap_or(&Value::Null);
     let query = text(inner, "query").or_else(|| text(inner, "q")).unwrap_or_default();
-    let logo = IntegrationLogo::from_integration_id(id);
+    let logo = logos.get(id).copied().or_else(|| IntegrationLogo::from_integration_id(id));
     if logo == Some(IntegrationLogo::Slack) && tool == "search_messages" {
         let slack = &mut seen.slack;
         slack.to_me |= query.contains("to:me");
@@ -185,7 +193,7 @@ fn integration(seen: &mut Seen, args: &Value) {
         }
         seen.slot(Slot::Gmail);
     } else if logo == Some(IntegrationLogo::GoogleCalendar) {
-        let pick = |keys: [&str; 4]| keys.iter().find_map(|key| text(inner, key)).and_then(day);
+        let pick = |keys: [&str; 4]| keys.iter().find_map(|key| text(inner, key)).and_then(|raw| local_day(raw, zone));
         let calendar = &mut seen.calendar;
         calendar.from = earliest(calendar.from.take(), pick(["timeMin", "time_min", "startTime", "start_time"]));
         calendar.to = latest(calendar.to.take(), pick(["timeMax", "time_max", "endTime", "end_time"]));
@@ -208,7 +216,8 @@ fn line(seen: &Seen, slot: &Slot) -> RoundStep {
             } else {
                 "Mensagens no Slack"
             };
-            let mut parts: Vec<String> = s.after.iter().map(|d| format!("desde {}", short(d))).collect();
+            // O `after:` do Slack não inclui o próprio dia (o do Gmail inclui).
+            let mut parts: Vec<String> = s.after.iter().map(|d| format!("depois de {}", short(d))).collect();
             if s.to_me && s.from_me {
                 parts.push("e as que você mandou".into());
             }
@@ -274,27 +283,34 @@ fn line(seen: &Seen, slot: &Slot) -> RoundStep {
     }
 }
 
-/// O que a tool do Hangar fez direto, como resultado da rodada.
-fn action_step(action: &RoundCall) -> Option<RoundStep> {
+/// O que a tool do Hangar fez direto `n` vezes, como resultado da rodada.
+fn action_title(action: &RoundCall, n: usize) -> Option<String> {
     let args = &action.arguments;
-    let named = |base: &str, key: &str| match text(args, key) {
+    let times = |title: String| if n == 1 { title } else { format!("{title} ({n} vezes)") };
+    let named = |base: &str, key: &str| times(match text(args, key) {
         Some(name) => format!("{base} {name}"),
         None => base.to_owned(),
-    };
-    let title = match action.tool.as_str() {
+    });
+    Some(match action.tool.as_str() {
         "new_session" => named("Abriu a sessão", "nome"),
-        "send" => text(args, "alvo").map_or_else(|| "Mandou recado a uma sessão".to_owned(), |to| format!("Mandou recado para {to}")),
+        "send" => match (text(args, "alvo"), n) {
+            (Some(to), 1) => format!("Mandou recado para {to}"),
+            (Some(to), n) => format!("Mandou {n} recados para {to}"),
+            (None, 1) => "Mandou recado a uma sessão".to_owned(),
+            (None, n) => format!("Mandou {n} recados a sessões"),
+        },
         "close_session" => named("Fechou a sessão", "alvo"),
         "session_rename" => named("Renomeou a sessão para", "new_name"),
-        "session_description" => "Atualizou a descrição de uma sessão".to_owned(),
-        "scheduled_tasks" => match text(args, "action") {
-            Some("create") => "Agendou uma tarefa".to_owned(),
-            Some("delete") => "Apagou uma tarefa agendada".to_owned(),
+        "session_description" => times("Atualizou a descrição de uma sessão".to_owned()),
+        "scheduled_tasks" => match (text(args, "action"), n) {
+            (Some("create"), 1) => "Agendou uma tarefa".to_owned(),
+            (Some("create"), n) => format!("Agendou {n} tarefas"),
+            (Some("delete"), 1) => "Apagou uma tarefa agendada".to_owned(),
+            (Some("delete"), n) => format!("Apagou {n} tarefas agendadas"),
             _ => "Mudou as tarefas agendadas".to_owned(),
         },
         _ => return None,
-    };
-    Some(step(RoundStepApp::Hangar, title, None))
+    })
 }
 
 fn step(app: RoundStepApp, title: String, detail: Option<String>) -> RoundStep {
@@ -324,6 +340,14 @@ fn humanize(name: &str) -> String {
 /// A data do `after:` da busca (Slack `2026-12-15`, Gmail `2026/12/15`), como `AAAA-MM-DD`.
 fn after(query: &str) -> Option<String> {
     query.split_whitespace().find_map(|token| token.strip_prefix("after:")).and_then(day)
+}
+
+/// O dia de uma data da Agenda no fuso da máquina: com hora (RFC 3339), convertida; só o dia, como veio.
+fn local_day(raw: &str, zone: Tz) -> Option<String> {
+    match crate::parse_stamp(raw) {
+        Some(at) => Some(at.with_timezone(&zone).format("%Y-%m-%d").to_string()),
+        None => day(raw),
+    }
 }
 
 /// `AAAA-MM-DD` do começo de uma data (com hora ou não, `-` ou `/`); ilegível é `None`.

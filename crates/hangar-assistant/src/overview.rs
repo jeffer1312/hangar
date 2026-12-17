@@ -66,9 +66,9 @@ pub fn overview(rounds: &[Round], messages: &[Message], now: DateTime<Tz>) -> Ov
         .take(ACTIVITY_MAX)
         .map(|round| {
             let w = wrote.remove(round.id.as_str()).unwrap_or_default();
-            let integrations_read: BTreeSet<String> = round
-                .calls
-                .iter()
+            // A chamada que falhou não leu nada.
+            let read = || round.calls.iter().filter(|call| !call.failed);
+            let integrations_read: BTreeSet<String> = read()
                 .filter_map(|call| match call.tool.as_str() {
                     "integration_call" | "integration_tools" => call.arguments["integration"].as_str().map(str::to_owned),
                     tool if tool.starts_with("whatsapp_") => Some("whatsapp".to_owned()),
@@ -85,7 +85,7 @@ pub fn overview(rounds: &[Round], messages: &[Message], now: DateTime<Tz>) -> Ov
                 cards: w.cards,
                 actions: round.actions.clone(),
                 integrations_read: integrations_read.into_iter().collect(),
-                sessions_read: u32::try_from(round.calls.iter().filter(|call| call.tool == "session_read").count()).unwrap_or(u32::MAX),
+                sessions_read: u32::try_from(read().filter(|call| call.tool == "session_read").count()).unwrap_or(u32::MAX),
             }
         })
         .collect();
@@ -117,11 +117,14 @@ mod tests {
         let zone = chrono_tz::America::Sao_Paulo;
         let now = zone.with_ymd_and_hms(2026, 12, 16, 14, 0, 0).unwrap();
         let call = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: false };
+        // A chamada que falhou não conta como lida.
+        let failed = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: true };
         let rounds = vec![
             round("old", "2026-12-01T12:00:00Z", RoundStatus::Done, Vec::new(), Vec::new(), 5.0),
             // 01:30 UTC do dia 16 ainda é dia 15 em São Paulo.
-            round("r1", "2026-12-16T01:30:00Z", RoundStatus::Done, vec![call("integration_call", json!({"integration": "slack"}))], Vec::new(), 0.1),
-            round("r2", "2026-12-16T15:00:00Z", RoundStatus::Done, vec![call("session_read", json!({}))],
+            round("r1", "2026-12-16T01:30:00Z", RoundStatus::Done, vec![call("integration_call", json!({"integration": "slack"})),
+                failed("integration_call", json!({"integration": "gmail"})), failed("whatsapp_read", json!({}))], Vec::new(), 0.1),
+            round("r2", "2026-12-16T15:00:00Z", RoundStatus::Done, vec![call("session_read", json!({})), failed("session_read", json!({}))],
                 vec![call("new_session", json!({"nome": "revisar"}))], 0.2),
             round("r3", "2026-12-16T16:00:00Z", RoundStatus::Running, Vec::new(), Vec::new(), 0.0),
         ];

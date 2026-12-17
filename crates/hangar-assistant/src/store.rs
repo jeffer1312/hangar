@@ -625,7 +625,7 @@ impl Store {
         let connection = self.lock()?;
         let mut statement = connection.prepare("SELECT body FROM rounds WHERE started >= ?1 ORDER BY seq")?;
         let rows = statement.query_map([since.timestamp()], |row| row.get::<_, String>(0))?;
-        rows.map(|body| parse_round(&body?)).collect()
+        rows.map(|body| parse(&body?)).collect()
     }
 
     /// As mensagens gravadas desde `since`, da mais velha para a mais nova, até `OVERVIEW_MESSAGES_MAX`.
@@ -735,8 +735,7 @@ impl Store {
             "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
             [],
         )?
-        .pop()
-        .map(with_steps))
+        .pop())
     }
 
     /// O último resumo da manhã gravado, para saber se o de hoje já saiu.
@@ -766,8 +765,7 @@ impl Store {
             "SELECT body FROM rounds WHERE json_extract(body, '$.trigger') IN ('schedule', 'catchup') ORDER BY seq DESC LIMIT 1",
             [],
         )?
-        .pop()
-        .map(with_steps))
+        .pop())
     }
 
     /// Depois de o servidor parar no meio (`open` chama na primeira abertura): a ação aprovada vira
@@ -1229,20 +1227,11 @@ fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
         })
         .optional()?
         .ok_or_else(|| Error::missing("A rodada"))?;
-    parse_round(&body)
+    parse(&body)
 }
 
-/// A rodada gravada com as linhas de "O que ele conferiu" montadas agora: a regra nova vale também para a antiga.
-fn parse_round(body: &str) -> Result<Round, Error> {
-    parse(body).map(with_steps)
-}
-
-fn with_steps(mut round: Round) -> Round {
-    round.steps = crate::round_steps(&round.calls, &round.actions);
-    round
-}
-
-/// O corpo gravado da rodada, sem `steps`: elas se montam na leitura (`parse_round`).
+/// O corpo gravado da rodada, sem `steps`: quem serve a rodada as monta (`round_steps`), com o fuso e as integrações
+/// de agora.
 fn round_body(round: &Round) -> Result<String, Error> {
     let mut body = serde_json::to_value(round)?;
     if let Some(fields) = body.as_object_mut() {
