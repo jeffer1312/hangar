@@ -17,6 +17,7 @@ import { Toggle, usePalette } from '../assistant/AssistantPageParts';
 import { InfoNotice } from '../config/InfoNotice';
 import { withAlpha } from '../config/colors';
 import { Notice } from '../machines/parts';
+import { TourAnchor } from '../tour/TourAnchor';
 import { IntegrationIcon } from './IntegrationIcon';
 import { ActionButton, Card, Divider, Dot, SectionHead } from './IntegrationPageParts';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -40,15 +41,16 @@ function Pill({ text, tone }: { text: string; tone: RemotePillTone }) {
 
 /**
  * "Em outras máquinas": um cartão por máquina com o que ela repassa a esta. Sem outra máquina, a seção some; a
- * falha de leitura fica aqui e não derruba a página.
+ * falha de leitura fica aqui e não derruba a página. `tour` falso: a mesma seção na animação da novidade, sem a dica.
  */
-export function RemoteSection({ machines, error, busyKey, onRetry, onUse, onCopyHere }: {
+export function RemoteSection({ machines, error, busyKey, onRetry, onUse, onCopyHere, tour = true }: {
   machines: RemoteMachine[] | null;
   error: string;
   busyKey: string | null;
   onRetry: () => void;
   onUse: (machine: RemoteMachine, item: RemoteIntegration, use: boolean) => void;
   onCopyHere: (machine: RemoteMachine, item: RemoteIntegration) => void;
+  tour?: boolean;
 }) {
   if (machines && machines.length === 0) return null;
   return (
@@ -62,9 +64,11 @@ export function RemoteSection({ machines, error, busyKey, onRetry, onUse, onCopy
           </View>
         </Card>
       ) : !machines ? <InfoNotice text={m.integrations_remote_loading()} /> : null}
-      {machines?.map((machine) => (
-        <RemoteMachineCard key={machine.server_id} machine={machine} busyKey={busyKey} onUse={onUse} onCopyHere={onCopyHere} />
-      ))}
+      {machines?.map((machine, i) => {
+        const card = <RemoteMachineCard key={machine.server_id} machine={machine} busyKey={busyKey} onUse={onUse} onCopyHere={onCopyHere} />;
+        // A dica aponta a primeira máquina: a seção só existe com outra máquina listada.
+        return i === 0 && tour ? <TourAnchor key={machine.server_id} id="settings-integrations-remote">{card}</TourAnchor> : card;
+      })}
     </>
   );
 }

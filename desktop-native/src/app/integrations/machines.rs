@@ -6,7 +6,7 @@ use gpui_kit::component::checkbox::Checkbox;
 
 /// Uma integração que outra máquina repassa a esta (C7).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub(super) struct RemoteIntegration {
+pub(crate) struct RemoteIntegration {
     pub id: String,
     pub name: String,
     pub status: IntegrationStatus,
@@ -20,7 +20,7 @@ pub(super) struct RemoteIntegration {
 
 /// Outra máquina do dono, com o que ela repassa; desligada, vem do que o servidor guardou da última vez.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub(super) struct RemoteMachine {
+pub(crate) struct RemoteMachine {
     pub server_id: String,
     pub name: String,
     #[serde(default)]
@@ -72,7 +72,7 @@ pub(in crate::app) struct CopyRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::app) enum CopyStatus {
+pub(crate) enum CopyStatus {
     Copied,
     Queued,
     OldVersion,
@@ -147,6 +147,16 @@ fn offline_text(last_seen: Option<&str>) -> String {
     }
 }
 
+/// O retorno do "Copiar para esta máquina" de `id`, na linha da integração remota.
+pub(crate) fn copy_here_feedback(status: CopyStatus, id: &str, message: Option<&str>) -> Feedback {
+    let here = tr_shared("integrations_this_machine", &[]);
+    let (text, ok) = copy_result_text(status, &here, id, message);
+    // A frase começa pelo "esta máquina" do resultado.
+    let mut chars = text.chars();
+    let text = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or(text);
+    if ok { Feedback::Info(text) } else { Feedback::Error(text) }
+}
+
 /// A cópia leva a configuração, e processo local ou `localhost` não existe na outra máquina.
 pub(super) fn local_only(item: &IntegrationItem) -> bool {
     match &item.transport {
@@ -187,6 +197,153 @@ fn feedback_line(id: SharedString, feedback: &Feedback) -> Stateful<Div> {
         Feedback::Info(text) | Feedback::Pending(text) => (text.clone(), theme::muted()),
     };
     div().id(id).role(Role::Status).text_size(px(12.)).text_color(color).whitespace_normal().child(text)
+}
+
+/// "Em outras máquinas": o cabeçalho da seção sobre o `body` (as caixas das máquinas, o "lendo" ou o erro).
+pub(crate) fn remote_section_view(body: impl IntoElement) -> Stateful<Div> {
+    let head = section_head(
+        IconName::Monitor,
+        tr_shared("integrations_remote_heading", &[]),
+        Some(tr_shared("integrations_remote_hint", &[])),
+        None,
+        px(0.),
+    );
+    div().id("integrations-remote").flex().flex_col().gap_2().child(head).child(body)
+}
+
+/// A caixa de uma máquina: o estado e a contagem, o aviso de servidor antigo e as `rows` das integrações que ela repassa.
+pub(crate) fn remote_machine_view(machine: &RemoteMachine, rows: Vec<AnyElement>) -> Stateful<Div> {
+    let mut status = if machine.online { tr_shared("integrations_remote_online", &[]) } else { offline_text(machine.last_seen.as_deref()) };
+    if machine.outdated {
+        status = format!("{status} · {}", tr_shared("integrations_remote_outdated", &[]));
+    }
+    let count = machine.integrations.len();
+    let count = if count == 1 {
+        tr_shared("integrations_remote_count_one", &[])
+    } else {
+        tr_shared("integrations_remote_count_other", &[("n", &count.to_string())])
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(16.))
+        .py(px(12.))
+        .text_size(px(13.))
+        .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(if machine.online { theme::success() } else { theme::faint() }))
+        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(machine.name.clone()))
+        .child(div().min_w_0().truncate().text_color(if machine.online { theme::muted() } else { theme::faint() }).child(status))
+        .child(div().flex_1())
+        .when(!(machine.outdated && machine.integrations.is_empty()), |el| el.child(pill(count, false)));
+    let outdated = machine.outdated.then(|| {
+        div()
+            .px(px(16.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(theme::settings_card_border())
+            .text_size(px(12.5))
+            .text_color(theme::warning_text())
+            .whitespace_normal()
+            .child(tr_shared("integrations_remote_outdated_hint", &[("machine", &machine.name)]))
+    });
+    let rows: Vec<AnyElement> = if machine.integrations.is_empty() && !machine.outdated {
+        vec![
+            div()
+                .px(px(16.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(theme::settings_card_border())
+                .child(muted(tr_shared("integrations_remote_none_shared", &[])).text_size(px(12.5)))
+                .into_any_element(),
+        ]
+    } else {
+        rows
+    };
+    settings_box()
+        .id(SharedString::from(format!("integrations-remote-{}", machine.server_id)))
+        .child(head)
+        .children(outdated)
+        .children(rows)
+}
+
+/// O "Usar daqui" de uma integração remota, sem o clique.
+pub(crate) fn remote_use_switch(machine: &RemoteMachine, item: &RemoteIntegration, busy: bool) -> Switch {
+    let use_label = format!("{} · {}", tr_shared("integrations_remote_use_here", &[]), item.name);
+    Switch::new(SharedString::from(format!("integrations-remote-use-{}@{}", item.id, machine.server_id)))
+        .checked(!item.hidden_here)
+        .disabled(busy)
+        .tooltip(tr_shared("integrations_remote_use_here", &[]))
+        .accessibility_label(use_label)
+}
+
+/// O "Copiar para esta máquina" de uma integração remota, sem o clique; `busy` = cópia em andamento.
+pub(crate) fn remote_copy_button(machine: &RemoteMachine, item: &RemoteIntegration, busy: bool) -> Button {
+    let can_copy = machine.online && !machine.outdated;
+    Button::new(SharedString::from(format!("integrations-remote-copy-{}@{}", item.id, machine.server_id)))
+        .ghost()
+        .small()
+        .loading(busy)
+        .disabled(busy || !can_copy)
+        .label(tr_shared(if busy { "integrations_remote_copying" } else { "integrations_remote_copy_here" }, &[]))
+        .when(!can_copy, |button| {
+            button.tooltip(tr_shared(
+                if machine.outdated { "integrations_err_owner_outdated" } else { "integrations_remote_copy_here_offline" },
+                &[],
+            ))
+        })
+}
+
+/// A linha de uma integração que `machine` repassa: estado, `toggle` (Usar daqui), `copy` e o retorno da última ação.
+pub(crate) fn remote_row_view(
+    machine: &RemoteMachine,
+    item: &RemoteIntegration,
+    toggle: impl IntoElement,
+    copy: impl IntoElement,
+    feedback: Option<&Feedback>,
+) -> Stateful<Div> {
+    let key = format!("{}@{}", item.id, machine.server_id);
+    let (text, ok) = if !machine.online {
+        (tr_shared("integrations_remote_offline_pill", &[]), false)
+    } else if item.hidden_here {
+        (tr_shared("integrations_remote_hidden", &[]), false)
+    } else {
+        match item.status {
+            IntegrationStatus::Ready => (tr_shared("integrations_remote_available", &[]), true),
+            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired => {
+                (tr_shared("integrations_remote_needs_login", &[("machine", &machine.name)]), false)
+            }
+            IntegrationStatus::Disabled => (tr_shared("integrations_remote_disabled", &[("machine", &machine.name)]), false),
+            IntegrationStatus::Error => (tr_shared("integrations_remote_error", &[("machine", &machine.name)]), false),
+        }
+    };
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(integration_icon(item.brand.as_ref(), &item.name, false, 30.).when(!machine.online, |el| el.opacity(0.6)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(item.name.clone()))
+                .children(item.account_label.clone().map(|account| div().text_size(px(12.)).text_color(theme::muted()).truncate().child(account))),
+        )
+        .child(pill(text, ok))
+        .child(toggle)
+        .child(copy);
+    div()
+        .id(SharedString::from(format!("integrations-remote-row-{key}")))
+        .px(px(16.))
+        .py(px(10.))
+        .border_t_1()
+        .border_color(theme::settings_card_border())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(line)
+        .children(feedback.map(|fb| feedback_line(SharedString::from(format!("integrations-remote-feedback-{key}")), fb).pl(px(42.))))
 }
 
 impl IntegrationsPage {
@@ -282,18 +439,13 @@ impl IntegrationsPage {
             cx,
             move |this: &mut Self, result, window, cx| {
                 this.remote_busy.remove(&key);
-                let here = tr_shared("integrations_this_machine", &[]);
                 let feedback = match result.map(|v| serde_json::from_value::<CopyResult>(v)) {
                     Ok(Ok(done)) => {
-                        let (text, ok) = copy_result_text(done.status, &here, &id, done.message.as_deref());
-                        // A frase começa pelo "esta máquina" do resultado.
-                        let mut chars = text.chars();
-                        let text = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or(text);
                         if done.status == CopyStatus::Copied {
                             this.reload_items(true, window, cx);
                             this.load_remote(false, window, cx);
                         }
-                        if ok { Feedback::Info(text) } else { Feedback::Error(text) }
+                        copy_here_feedback(done.status, &id, done.message.as_deref())
                     }
                     Ok(Err(_)) => Feedback::Error(tr("invalid_response")),
                     Err(error) => Feedback::Error(integrations_failure(&error)),
@@ -347,142 +499,31 @@ impl IntegrationsPage {
                 .child(muted(tr_shared("integrations_remote_loading", &[])))
                 .into_any_element(),
         };
-        let head = section_head(
-            IconName::Monitor,
-            tr_shared("integrations_remote_heading", &[]),
-            Some(tr_shared("integrations_remote_hint", &[])),
-            None,
-            px(0.),
-        );
-        Some(div().id("integrations-remote").flex().flex_col().gap_2().child(head).child(body).into_any_element())
+        let section = remote_section_view(body);
+        // A dica só aparece com outra máquina listada.
+        Some(if matches!(self.remote, Some(Ok(_))) {
+            popup::anchor(section, crate::tour::anchors::INTEGRATIONS_REMOTE).into_any_element()
+        } else {
+            section.into_any_element()
+        })
     }
 
     fn render_remote_machine(&self, machine: &RemoteMachine, cx: &mut Context<Self>) -> AnyElement {
-        let mut status = if machine.online { tr_shared("integrations_remote_online", &[]) } else { offline_text(machine.last_seen.as_deref()) };
-        if machine.outdated {
-            status = format!("{status} · {}", tr_shared("integrations_remote_outdated", &[]));
-        }
-        let count = machine.integrations.len();
-        let count = if count == 1 {
-            tr_shared("integrations_remote_count_one", &[])
-        } else {
-            tr_shared("integrations_remote_count_other", &[("n", &count.to_string())])
-        };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(12.))
-            .text_size(px(13.))
-            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(if machine.online { theme::success() } else { theme::faint() }))
-            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(machine.name.clone()))
-            .child(div().min_w_0().truncate().text_color(if machine.online { theme::muted() } else { theme::faint() }).child(status))
-            .child(div().flex_1())
-            .when(!(machine.outdated && machine.integrations.is_empty()), |el| el.child(pill(count, false)));
-        let outdated = machine.outdated.then(|| {
-            div()
-                .px(px(16.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(theme::settings_card_border())
-                .text_size(px(12.5))
-                .text_color(theme::warning_text())
-                .whitespace_normal()
-                .child(tr_shared("integrations_remote_outdated_hint", &[("machine", &machine.name)]))
-        });
-        let rows: Vec<AnyElement> = if machine.integrations.is_empty() && !machine.outdated {
-            vec![
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(theme::settings_card_border())
-                    .child(muted(tr_shared("integrations_remote_none_shared", &[])).text_size(px(12.5)))
-                    .into_any_element(),
-            ]
-        } else {
-            machine.integrations.iter().map(|item| self.render_remote_row(machine, item, cx)).collect()
-        };
-        settings_box()
-            .id(SharedString::from(format!("integrations-remote-{}", machine.server_id)))
-            .child(head)
-            .children(outdated)
-            .children(rows)
-            .into_any_element()
+        let rows = machine.integrations.iter().map(|item| self.render_remote_row(machine, item, cx)).collect();
+        remote_machine_view(machine, rows).into_any_element()
     }
 
     fn render_remote_row(&self, machine: &RemoteMachine, item: &RemoteIntegration, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("{}@{}", item.id, machine.server_id);
         let busy = self.remote_busy.contains(&key);
-        let (text, ok) = if !machine.online {
-            (tr_shared("integrations_remote_offline_pill", &[]), false)
-        } else if item.hidden_here {
-            (tr_shared("integrations_remote_hidden", &[]), false)
-        } else {
-            match item.status {
-                IntegrationStatus::Ready => (tr_shared("integrations_remote_available", &[]), true),
-                IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired => {
-                    (tr_shared("integrations_remote_needs_login", &[("machine", &machine.name)]), false)
-                }
-                IntegrationStatus::Disabled => (tr_shared("integrations_remote_disabled", &[("machine", &machine.name)]), false),
-                IntegrationStatus::Error => (tr_shared("integrations_remote_error", &[("machine", &machine.name)]), false),
-            }
-        };
-        let use_label = format!("{} · {}", tr_shared("integrations_remote_use_here", &[]), item.name);
         let (toggle_server, toggle_id) = (machine.server_id.clone(), item.id.clone());
-        let toggle = Switch::new(SharedString::from(format!("integrations-remote-use-{key}")))
-            .checked(!item.hidden_here)
-            .disabled(busy)
-            .tooltip(tr_shared("integrations_remote_use_here", &[]))
-            .accessibility_label(use_label)
-            .on_click(cx.listener(move |this, on: &bool, window, cx| {
-                this.set_use_here(toggle_server.clone(), toggle_id.clone(), *on, window, cx)
-            }));
-        let can_copy = machine.online && !machine.outdated;
+        let toggle = remote_use_switch(machine, item, busy).on_click(cx.listener(move |this, on: &bool, window, cx| {
+            this.set_use_here(toggle_server.clone(), toggle_id.clone(), *on, window, cx)
+        }));
         let (copy_server, copy_id) = (machine.server_id.clone(), item.id.clone());
-        let copy = Button::new(SharedString::from(format!("integrations-remote-copy-{key}")))
-            .ghost()
-            .small()
-            .loading(busy)
-            .disabled(busy || !can_copy)
-            .label(tr_shared(if busy { "integrations_remote_copying" } else { "integrations_remote_copy_here" }, &[]))
-            .when(!can_copy, |button| button.tooltip(tr_shared(
-                if machine.outdated { "integrations_err_owner_outdated" } else { "integrations_remote_copy_here_offline" },
-                &[],
-            )))
+        let copy = remote_copy_button(machine, item, busy)
             .on_click(cx.listener(move |this, _, window, cx| this.copy_here(copy_server.clone(), copy_id.clone(), window, cx)));
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(integration_icon(item.brand.as_ref(), &item.name, false, 30.).when(!machine.online, |el| el.opacity(0.6)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(item.name.clone()))
-                    .children(item.account_label.clone().map(|account| {
-                        div().text_size(px(12.)).text_color(theme::muted()).truncate().child(account)
-                    })),
-            )
-            .child(pill(text, ok))
-            .child(toggle)
-            .child(copy);
-        div()
-            .id(SharedString::from(format!("integrations-remote-row-{key}")))
-            .px(px(16.))
-            .py(px(10.))
-            .border_t_1()
-            .border_color(theme::settings_card_border())
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(line)
-            .children(self.remote_feedback.get(&key).map(|fb| feedback_line(SharedString::from(format!("integrations-remote-feedback-{key}")), fb).pl(px(42.))))
-            .into_any_element()
+        remote_row_view(machine, item, toggle, copy, self.remote_feedback.get(&key)).into_any_element()
     }
 
     /// Bloco "Outras máquinas" do detalhe: o repasse para cada máquina do dono, as cópias e o "Copiar para…".

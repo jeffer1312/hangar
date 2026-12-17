@@ -16,7 +16,11 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use machines::{CopyRecord, RemoteMachine, Share};
+use machines::{CopyRecord, Share};
+pub(crate) use machines::{
+    CopyStatus, RemoteIntegration, RemoteMachine, copy_here_feedback, remote_copy_button, remote_machine_view, remote_row_view,
+    remote_section_view, remote_use_switch,
+};
 
 /// Quanto o card da integração recém-criada fica aceso, apagando aos poucos.
 const FRESH_GLOW: Duration = Duration::from_millis(2600);
@@ -178,7 +182,7 @@ pub(super) enum PermissionPolicy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum IntegrationStatus {
+pub(crate) enum IntegrationStatus {
     Ready,
     AuthRequired,
     AuthExpired,
@@ -500,7 +504,7 @@ enum FormMode {
 
 /// Retorno da última ação numa integração (Testar, Autenticar, Ativa…), mostrado no card dela.
 #[derive(Clone)]
-enum Feedback {
+pub(crate) enum Feedback {
     Info(String),
     /// Andamento do login (abrindo, conclua no navegador): some sozinho quando a integração deixa de pedir login.
     Pending(String),
