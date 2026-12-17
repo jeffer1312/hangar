@@ -67,14 +67,14 @@ const pendingStatus = (p: AssistantPending) => assistantPendingStatus(p, (at) =>
 // A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
 // deslocamento negativo começa abaixo do lugar e sobe, e o positivo começa acima e desce.
 // Com reduzir movimento fica só o esmaecer.
-export const enterUp = (delay: number, { distance = -14, duration = 450, reduced = false } = {}): EntryExitAnimationFunction => () => {
+export const enterUp = (delay: number, { distance = -14, duration = 450, slide = 500, curve = [0.2, 0.8, 0.2, 1] as readonly [number, number, number, number], reduced = false } = {}): EntryExitAnimationFunction => () => {
   'worklet';
-  const easing = Easing.bezier(0.2, 0.8, 0.2, 1);
+  const easing = Easing.bezier(curve[0], curve[1], curve[2], curve[3]);
   return {
     initialValues: { opacity: 0, transform: [{ translateY: reduced ? 0 : distance }] },
     animations: {
       opacity: withDelay(delay, withTiming(1, { duration, easing })),
-      transform: [{ translateY: withDelay(delay, withTiming(0, { duration, easing })) }],
+      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: slide, easing })) }],
     },
   };
 };
@@ -521,7 +521,7 @@ const STEP_LOOK: Record<AssistantRoundStepApp, { logo: AssistantIntegrationLogo 
   other: { icon: 'Wrench', color: (t) => t.tokens.text.secondary },
 };
 // Cascata curta ao abrir.
-const STEP_ENTER = { distance: 4, duration: 280 };
+const STEP_ENTER = { distance: 4, duration: 280, slide: 280, curve: [0.23, 1, 0.32, 1] as readonly [number, number, number, number] };
 
 /** "O que ele conferiu": os passos da rodada em palavras do dia a dia; as chamadas cruas ficam nos detalhes técnicos. */
 function RoundSteps({ round, steps }: { round: AssistantRound; steps: readonly AssistantRoundStep[] }) {
