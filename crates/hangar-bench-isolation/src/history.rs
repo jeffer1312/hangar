@@ -35,7 +35,12 @@ pub fn history(home: &Path, claude_configs: &[PathBuf], codex_homes: &[PathBuf],
     let (mut claude, mut codex, mut agy) = (claude_configs.to_vec(), codex_homes.to_vec(), Vec::new());
     for entry in entries(home)? {
         let (name, dir) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
-        if !dir.is_dir() {
+        let is_dir = match std::fs::metadata(&dir) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", dir.display()))),
+        };
+        if !is_dir {
             continue;
         }
         if name.starts_with(".claude") {

@@ -44,12 +44,13 @@ impl Request {
                 return Err(format!("bench_isolation.{field}: caminho relativo {}", path.display()));
             }
         }
-        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        let home = real(home);
-        match self.hide.iter().find(|path| home.starts_with(real(path))) {
-            Some(path) => Err(format!("bench_isolation.hide: {} cobre a pasta do usuário", path.display())),
-            None => Ok(()),
+        let home = real(home).map_err(|error| format!("pasta do usuário: {error}"))?;
+        for path in &self.hide {
+            if home.starts_with(real(path).map_err(|error| format!("bench_isolation.hide: {error}"))?) {
+                return Err(format!("bench_isolation.hide: {} cobre a pasta do usuário", path.display()));
+            }
         }
+        Ok(())
     }
 }
 
@@ -143,10 +144,8 @@ impl Envelope {
         let history = self.hide_history.iter().filter(|path| blank_over || !history::claude_rereads(path));
         let mut out = Vec::new();
         for path in self.request.hide.iter().chain(history) {
-            match std::fs::canonicalize(path) {
-                Ok(real) => out.push(real),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", path.display()))),
+            if path.try_exists()? {
+                out.push(real(path)?);
             }
         }
         out.sort();
@@ -162,12 +161,8 @@ impl Envelope {
 
     /// O que volta, real (o `--bind` cai no mesmo caminho que o que some cobriu), na ordem: a cópia, as pastas da
     /// execução e as da conversa dela.
-    fn visible(&self) -> Vec<PathBuf> {
-        [&self.request.copy, &self.request.scratch, &self.request.history]
-            .into_iter()
-            .chain(&self.keep)
-            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
-            .collect()
+    fn visible(&self) -> io::Result<Vec<PathBuf>> {
+        [&self.request.copy, &self.request.scratch, &self.request.history].into_iter().chain(&self.keep).map(|path| real(path)).collect()
     }
 }
 
@@ -185,6 +180,15 @@ pub fn wrap(mechanism: Mechanism, envelope: &Envelope, program: &[String]) -> io
     match mechanism {
         Mechanism::Bwrap => bwrap::argv(envelope, &hidden, program),
         Mechanism::SandboxExec => seatbelt::argv(envelope, &hidden, program),
+    }
+}
+
+/// O caminho sem atalho; o que ainda não existe fica como veio, e outro erro (permissão, laço de atalho) sobe.
+fn real(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(real) => Ok(real),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_owned()),
+        Err(error) => Err(io::Error::new(error.kind(), format!("{}: {error}", path.display()))),
     }
 }
 

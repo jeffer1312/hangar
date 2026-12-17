@@ -35,7 +35,7 @@ pub(crate) fn argv(envelope: &Envelope, hidden: &[PathBuf], program: &[String]) 
             push(&["--bind".into(), text(&blank), text(path)]);
         }
     }
-    for path in envelope.visible() {
+    for path in envelope.visible()? {
         push(&["--bind".into(), text(&path), text(&path)]);
     }
     for (key, value) in &envelope.env {

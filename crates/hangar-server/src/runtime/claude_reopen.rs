@@ -805,8 +805,8 @@ impl RuntimeRegistry {
                 let path = super::codex_sidecar::path(&super::codex_sidecar::dir(&env.home), name);
                 if let Ok(Ok(Some(meta))) = tokio::task::spawn_blocking(move || super::codex_sidecar::read(&path)).await {
                     let meta_val = Value::Object(meta);
-                    let spec = transfer::codex_spec_from_meta(name, &open.key, &meta_val);
-                    return Some(Ok(spec));
+                    return Some(transfer::codex_spec_from_meta(name, &open.key, &meta_val)
+                        .map_err(|error| refused("session_spec_read", &format!("o registro da sessão não foi lido: {error}"))));
                 }
             }
             if provider == "kimi"
