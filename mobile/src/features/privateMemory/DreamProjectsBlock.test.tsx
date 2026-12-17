@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DreamConfig, DreamProject, Server } from '@hangar/core';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
-const api = vi.hoisted(() => ({ one: vi.fn(), many: vi.fn(), config: vi.fn(), push: vi.fn() }));
+const api = vi.hoisted(() => ({ one: vi.fn(), many: vi.fn(), config: vi.fn(), push: vi.fn(), refused: vi.fn() }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(), putDreamProject: api.one, putDreamProjects: api.many, putDreamConfig: api.config,
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: api.push }) }));
+vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: api.refused } }));
 
 import { DreamProjectsBlock } from './DreamProjectsBlock';
 
@@ -69,6 +70,42 @@ describe('bloco Projetos que sonham', () => {
     expect(byLabel(c, 'b')[0].getAttribute('aria-checked')).toBe('false');
     expect(all.getAttribute('aria-checked')).toBe('mixed');
     expect(c.textContent).not.toContain('sonha na próxima noite');
+  });
+
+  it('toque recusado por outra ação em curso volta e vibra, sem apagar a mudança que ainda está no ar', async () => {
+    let save!: (v: unknown) => void;
+    api.one.mockReturnValue(new Promise((ok) => { save = ok; }));
+    const d = fakeDream([project('a', false)]);
+    const c = await show(d);
+    await press(byLabel(c, 'a')[0]);
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
+
+    d.act.mockImplementationOnce(async () => false);
+    const modes = () => [...byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')].map((b) => b.getAttribute('aria-checked'));
+    await press(byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')[1] as HTMLElement);
+    expect(api.refused).toHaveBeenCalledTimes(1);
+    expect(modes()).toEqual(['true', 'false']);
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => { save({ ok: true }); });
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('resposta de um envio velho não apaga a mudança mais nova do mesmo projeto', async () => {
+    const saves: Array<(v: unknown) => void> = [];
+    api.one.mockImplementation(() => new Promise((ok) => { saves.push(ok); }));
+    const c = await show(fakeDream([project('a', false)]));
+    const modes = () => [...byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')].map((b) => b.getAttribute('aria-checked'));
+    await press(byLabel(c, 'a')[0]);
+    await press(byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')[1] as HTMLElement);
+    expect(modes()).toEqual(['false', 'true']);
+
+    await act(async () => { saves[0]({ ok: true }); });
+    expect(modes()).toEqual(['false', 'true']);
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
+    await act(async () => { saves[1]({ ok: true }); });
+    expect(modes()).toEqual(['true', 'false']);
+    expect(api.refused).not.toHaveBeenCalled();
   });
 
   it('filtro e busca valem para o "Todos"; busca sem resultado diz que não achou', async () => {

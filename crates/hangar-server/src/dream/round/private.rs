@@ -84,7 +84,7 @@ fn layers_first(list: &mut [(String, String)]) {
 }
 
 /// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos.
-fn unsaved(config: &Config, pid: &str) -> ProjectState {
+pub(in crate::dream) fn unsaved(config: &Config, pid: &str) -> ProjectState {
     if layer_of(pid).is_some() {
         ProjectState::default()
     } else {
@@ -119,31 +119,14 @@ fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> boo
                     .any(|id| layer_of(id).is_none() && !state.projects.contains_key(id)))
 }
 
-/// IDs que o acervo lista hoje, camadas incluídas.
-pub(in crate::dream) fn listed_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
-    projects(dir, generation).map(|list| ids_of(&list))
-}
-
-/// Como [listed_ids], com os pausados: o congelamento dos projetos novos não pode pular quem volta da pausa.
+/// IDs que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
+/// pular quem volta da pausa.
 pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
     listing(dir, generation, true).map(|list| ids_of(&list))
 }
 
 fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
     list.iter().map(|(id, ..)| id.clone()).collect()
-}
-
-/// Entrada nova com o que a tela mostra para `pid` hoje: mudar só o modo não liga nem desliga.
-pub(in crate::dream) fn current(
-    state: &State,
-    config: &Config,
-    pid: &str,
-    listed: &[String],
-) -> ProjectState {
-    ProjectState {
-        enabled: dreaming(state, config, pid, listed),
-        ..unsaved(config, pid)
-    }
 }
 
 /// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:

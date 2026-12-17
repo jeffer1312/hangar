@@ -1563,8 +1563,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
   fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
-  `launch_bench_clean_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
-  MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
+  `launch_bench_clean_pool`). Em toda sessão da bancada, `user` inclusive, a memória do Hangar recusa a sessão
+  (`memory_*` do MCP e `hangar-send --memory` saem `memory_disabled`) e o lançador não liga os hooks dela: sem
+  `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
+  só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
 
 ## Volta ao Claude retoma a conversa original (15/12/2026)
@@ -7190,5 +7192,8 @@ A memória privada do Hangar passou a recusar toda sessão da bancada, também a
 `clean` e a `user_no_memory` eram recusadas, e só pelas tools: o resumo da sessão e o resumo de abertura passavam.
 A bancada roda cada competidor numa cópia nova do repositório (`<trabalho>/<rodada>/<caso>/agent`), que a memória
 reconhece como projeto novo. Em 16/12/2026 isso deixou 92 projetos chamados "agent" na memória do dono, 62 vazios e 30
-com resumos e notas das rodadas, todos na lista do Sonho. A memória de conversas do próprio harness (Claude, Codex) segue
-como antes: ligada no `user`, desligada no `clean` e no `user_no_memory`.
+com resumos e notas das rodadas, todos na lista do Sonho. O lançador também deixou de ligar os hooks da memória do
+Hangar em toda sessão da bancada (`HANGAR_MEMORY_BETA` no Claude, hooks de lembrança no `thread/start` do Codex): no
+`user` eles seguiam ligados e cada hook ou tool só colhia `memory_disabled`. A memória de conversas do próprio harness
+(Claude, Codex) segue como antes: no `user`, a escolha do usuário; desligada no `clean` e no `user_no_memory`. O
+app-server compartilhado do Codex não muda: o `user` segue nele.

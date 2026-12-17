@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeIn, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { useRouter } from 'expo-router';
@@ -33,6 +33,10 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   // Mudança otimista até a releitura do servidor; falhou, some e a lista volta ao valor real.
   const [changes, setChanges] = useState<Record<string, DreamProjectsPatch>>({});
   const [newDraft, setNewDraft] = useState<NewProjects | null>(null);
+  // Qual envio é dono de cada mudança otimista: a resposta de um envio velho não apaga a de um mais novo.
+  const seq = useRef(0);
+  const owner = useRef<Record<string, number>>({});
+  const newOwner = useRef(0);
   const { status, config, dreamer, busy } = d;
   const projects = useMemo(() => withDreamChanges(status?.projects ?? [], changes), [status, changes]);
   const shared = useMemo(() => sharedDreamNames(projects), [projects]);
@@ -44,17 +48,40 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
 
   const change = (ids: string[], next: DreamProjectsPatch, done?: string) => {
     if (!dreamer || busy || !ids.length) return;
+    const token = ++seq.current;
+    const before = ids.map((id) => [id, changes[id], owner.current[id]] as const);
+    for (const id of ids) owner.current[id] = token;
     setChanges((c) => { const out = { ...c }; for (const id of ids) out[id] = { ...out[id], ...next }; return out; });
-    const save = () => (ids.length === 1 ? putDreamProject(dreamer, ids[0], next) : putDreamProjects(dreamer, ids, next));
+    let sent = false;
+    const save = () => { sent = true; return ids.length === 1 ? putDreamProject(dreamer, ids[0], next) : putDreamProjects(dreamer, ids, next); };
     void d.act(save, done).then(() => {
-      // `act` responde depois de reler: a lista já traz o valor gravado, ou o antigo quando falhou.
-      setChanges((c) => { const out = { ...c }; for (const id of ids) delete out[id]; return out; });
+      // Recusada por outra ação em curso: nada foi gravado, volta o que estava antes deste toque.
+      if (!sent) haptic.error();
+      // Enviada, `act` responde depois de reler: a lista já traz o que o servidor gravou, inclusive um lote parcial.
+      const mine = before.filter(([id]) => owner.current[id] === token);
+      const keep = (prev: DreamProjectsPatch | undefined, prevOwner: number | undefined) => !sent && !!prev && prevOwner !== undefined;
+      for (const [id, prev, prevOwner] of mine) {
+        if (keep(prev, prevOwner)) owner.current[id] = prevOwner!; else delete owner.current[id];
+      }
+      setChanges((c) => {
+        const out = { ...c };
+        for (const [id, prev, prevOwner] of mine) { if (keep(prev, prevOwner)) out[id] = prev!; else delete out[id]; }
+        return out;
+      });
     });
   };
   const changeNew = (next: NewProjects) => {
     if (!dreamer || busy) return;
+    const token = ++seq.current;
+    const before = [newDraft, newOwner.current] as const;
+    newOwner.current = token;
     setNewDraft((draft) => ({ ...draft, ...next }));
-    void d.act(() => putDreamConfig(dreamer, next)).then(() => setNewDraft(null));
+    let sent = false;
+    void d.act(() => { sent = true; return putDreamConfig(dreamer, next); }).then(() => {
+      if (!sent) haptic.error();
+      if (newOwner.current !== token) return;
+      if (sent || !before[0]) { setNewDraft(null); newOwner.current = 0; } else { setNewDraft(before[0]); newOwner.current = before[1]; }
+    });
   };
 
   const filtered = filter !== 'all' || !!query.trim();

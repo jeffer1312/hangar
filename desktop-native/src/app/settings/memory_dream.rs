@@ -797,8 +797,8 @@ impl DreamPage {
         cx.notify();
     }
 
-    /// Liga, desliga ou troca quem paga de vários projetos numa ida. A tela muda antes da resposta e volta como estava se
-    /// o servidor recusar; o aviso de erro diz o motivo.
+    /// Liga, desliga ou troca quem paga de vários projetos numa ida. A tela muda antes da resposta e, se o servidor
+    /// recusar, volta como estava e relê; o aviso de erro diz o motivo.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::app::settings) fn update_projects(
         &mut self,
@@ -832,6 +832,8 @@ impl DreamPage {
                     }
                     this.failed = Some(busy);
                     window.push_notification(Notification::error(failure_text(&error)), cx);
+                    // Um lote pode ter sido gravado antes da falha: relê para mostrar o que o servidor guardou.
+                    this.load(window, cx);
                 }
             }
         });

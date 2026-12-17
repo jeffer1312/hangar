@@ -1424,6 +1424,54 @@ async fn dream_private_bulk_route_changes_many_projects_in_one_write() {
 }
 
 #[tokio::test]
+async fn dream_private_project_routes_refuse_ids_outside_the_collection_and_keep_layers_following() {
+    use hangar_memory::layer::{self, Layer};
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (a, _) = private_project(&app, "app");
+    layer::open(&app.hangar_dir.join("memory"), Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "regra".into(),
+            body: "corpo".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    let personal = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
+    let knowledge = format!("{PREFIX}{}", Layer::Knowledge.id().unwrap());
+
+    // Formato certo, fora do acervo: nada é gravado.
+    let ghost = format!("{PREFIX}{}", "f".repeat(64));
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a, ghost], "enabled": true})).await;
+    assert_eq!((code, body["detail"]["code"].clone()), (422, json!("erro_corpo_invalido")), "{body}");
+    let (code, body) = call(&app, "PUT", &format!("/api/dream/project?id={ghost}"), json!({"enabled": true})).await;
+    assert_eq!((code, body["detail"]["code"].clone()), (422, json!("erro_corpo_invalido")), "{body}");
+    assert!(!load_state(&app).unwrap().projects.contains_key(&a));
+
+    // Só o modo não grava a camada desligada: ela continua seguindo os projetos.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a, personal, knowledge], "mode": "account"})).await;
+    assert_eq!(code, 200, "{body}");
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&personal].enabled && saved.projects[&knowledge].enabled);
+    assert!(!saved.projects[&a].enabled);
+    assert_eq!(call(&app, "PUT", "/api/dream/projects", json!({"ids": [a], "enabled": true})).await.0, 200);
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    let row = status["projects"].as_array().unwrap().iter().find(|p| p["id"] == personal.as_str()).cloned().unwrap();
+    assert_eq!(row["enabled"], true, "{status}");
+
+    // Configuração ilegível: a tela segue pelo padrão, a gravação continua recusada.
+    std::fs::write(Paths::of(&app).config(), "{").unwrap();
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(status["private_memory"], true);
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"hour": "03:00"})).await;
+    assert_eq!(body["detail"]["code"], "dream_config_unreadable", "{code} {body}");
+}
+
+#[tokio::test]
 async fn dream_private_new_projects_choice_freezes_the_listed_ones_and_rules_the_rest() {
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
@@ -1496,6 +1544,6 @@ fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() 
     assert!(dreaming(&state, &on, &project, &listed));
     assert!(dreaming(&state, &on, &layer, &listed));
     // A camada sem escolha não herda o pagamento dos projetos novos.
-    assert_eq!(current(&state, &on, &layer, &listed).mode, hangar_dream::state::Mode::Key);
-    assert_eq!(current(&state, &on, &project, &listed).mode, hangar_dream::state::Mode::Account);
+    assert_eq!(unsaved(&on, &layer).mode, hangar_dream::state::Mode::Key);
+    assert_eq!(unsaved(&on, &project).mode, hangar_dream::state::Mode::Account);
 }

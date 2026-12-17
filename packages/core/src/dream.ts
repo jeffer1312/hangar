@@ -82,16 +82,35 @@ export const getDreamRun = (server: Server, runId: string) => apiFetchForServer<
 export const undoDreamRun = (server: Server, runId: string, project?: string) => apiFetchForServer<{ results: DreamUndoResult[] }>(server,
   `/api/dream/runs/${encodeURIComponent(runId)}/undo${project ? `?project=${encodeURIComponent(project)}` : ''}`, { method: 'POST' });
 export const putDreamProject = (server: Server, id: string, patch: DreamProjectPatch) => apiFetchForServer<{ ok: true }>(server, `/api/dream/project?id=${encodeURIComponent(id)}`, json('PUT', patch));
-/** Mesma mudança em vários projetos numa gravação só; `changed` = quantos mudaram de fato. Servidor
- *  antigo, sem a rota em lote: um pedido por projeto, em sequência, e `changed` conta todos. */
+// Teto de ids por pedido que o servidor aceita na rota em lote.
+const DREAM_PROJECTS_BATCH = 1000;
+// `applied` no erro = quantos o servidor já tinha gravado antes dele.
+const withApplied = (e: unknown, applied: number) => Object.assign(e instanceof Error ? e : new Error(String(e)), { applied });
+/** Mesma mudança em vários projetos, em lotes de até 1000; `changed` = quantos mudaram de fato. Servidor antigo, sem a
+ *  rota em lote: um pedido por projeto, em sequência, e `changed` conta os gravados. Falha no meio lança o erro
+ *  com `applied`, porque parte já pode estar gravada. */
 export async function putDreamProjects(server: Server, ids: string[], patch: DreamProjectsPatch): Promise<{ ok: true; changed: number }> {
-  try {
-    return await apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects', json('PUT', { ids, ...patch }));
-  } catch (e) {
-    if (!isMissingRoute(e)) throw e;
+  let changed = 0;
+  for (let at = 0; at < ids.length; at += DREAM_PROJECTS_BATCH) {
+    try {
+      const reply = await apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects',
+        json('PUT', { ids: ids.slice(at, at + DREAM_PROJECTS_BATCH), ...patch }));
+      changed += reply.changed;
+    } catch (e) {
+      // Só o primeiro lote revela servidor sem a rota; depois dele a rota existe.
+      if (at > 0 || !isMissingRoute(e)) throw withApplied(e, changed);
+      return putOneByOne(server, ids, patch);
+    }
   }
-  for (const id of ids) await putDreamProject(server, id, patch);
-  return { ok: true, changed: ids.length };
+  return { ok: true, changed };
+}
+async function putOneByOne(server: Server, ids: string[], patch: DreamProjectsPatch): Promise<{ ok: true; changed: number }> {
+  let changed = 0;
+  for (const id of ids) {
+    try { await putDreamProject(server, id, patch); } catch (e) { throw withApplied(e, changed); }
+    changed += 1;
+  }
+  return { ok: true, changed };
 }
 export const dismissDreamSuggestion = (server: Server, index: number) => apiFetchForServer<{ ok: true }>(server, '/api/dream/suggestions/dismiss', json('POST', { index }));
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });

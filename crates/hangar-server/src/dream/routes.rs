@@ -342,11 +342,11 @@ async fn status(st: &Arc<AppState>) -> Response {
     let cap = config.as_ref().ok().and_then(|c| c.month_cap_usd);
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if memory.enabled {
-        // Sem a configuração não se sabe como ficam os projetos sem escolha.
-        let config = match config {
-            Ok(c) => c,
-            Err(e) => return failure(&e),
-        };
+        // Configuração ilegível não derruba a tela: os projetos sem escolha aparecem pelo padrão.
+        let config = config.unwrap_or_else(|e| {
+            st.diag.record_line(json!({"evento": "dream.status_config_unreadable", "nivel": "aviso", "codigo": super::code_of(&e)}));
+            Config::default()
+        });
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
             private::status(&dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
@@ -518,7 +518,7 @@ async fn start(st: &Arc<AppState>, req: Request) -> Response {
         Err(e) => return failure(&e),
         _ => {}
     }
-    match round::start(st, Options { project: run.project, forced: true }) {
+    match round::start(st, Options { project: run.project, forced: true }).await {
         Ok(run_id) => hangar_core::http::json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
         Err(e) => failure(&e),
     }
@@ -563,24 +563,25 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
 }
 
 /// Aplica `enabled`/`mode` a cada ID sobre uma só leitura do estado e devolve quantos mudaram
-/// de fato. ID sem escolha gravada parte do que a tela mostra para ele.
+/// de fato. ID sem escolha gravada parte do padrão dele: a camada sem `enabled` no pedido segue os projetos.
 fn patch_projects(st: &AppState, ids: &[String], enabled: Option<bool>, mode: Option<Mode>, aliasing: bool) -> Result<(State, usize), Response> {
     let mut state = load_state(st).map_err(|e| failure(&e))?;
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
     if ids.iter().any(|id| private::project_id(id).is_some() != memory.enabled) || (memory.enabled && aliasing) {
         return Err(error(409, "dream_memory_changed", "projeto fora do acervo ativo"));
     }
-    // Calculado antes do laço: a camada depende das escolhas dos outros projetos, que o laço muda.
-    let missing: Vec<&String> = ids.iter().filter(|id| !state.projects.contains_key(*id)).collect();
     let mut fresh: BTreeMap<&str, ProjectState> = BTreeMap::new();
-    if memory.enabled && !missing.is_empty() {
-        let config = load_config(st).map_err(|e| failure(&e))?;
-        let listed = if missing.iter().any(|id| private::layer_of(id).is_some()) {
-            private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?
-        } else {
-            Vec::new()
-        };
-        fresh = missing.iter().map(|id| (id.as_str(), private::current(&state, &config, id, &listed))).collect();
+    if memory.enabled {
+        // Só o formato não basta: um ID fora do acervo viraria uma entrada fantasma no estado.
+        let listed: std::collections::BTreeSet<String> = private::all_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?.into_iter().collect();
+        if ids.iter().any(|id| private::layer_of(id).is_none() && !listed.contains(id)) {
+            return Err(error(422, "erro_corpo_invalido", "projeto fora do acervo"));
+        }
+        let missing: Vec<&String> = ids.iter().filter(|id| !state.projects.contains_key(*id)).collect();
+        if !missing.is_empty() {
+            let config = load_config(st).map_err(|e| failure(&e))?;
+            fresh = missing.iter().map(|id| (id.as_str(), private::unsaved(&config, id))).collect();
+        }
     }
     let mut changed = 0;
     for id in ids {
@@ -706,12 +707,19 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
     if let Some(busy) = round_running() {
         return busy;
     }
-    let records = match round::load_records(&Paths::of(st), run_id) {
-        Ok(r) => r,
-        Err(e) => return failure(&e),
+    let (app, id) = (st.clone(), run_id.to_owned());
+    let loaded = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let records = round::load_records(&Paths::of(&app), &id)?;
+        let memory = hangar_memory::settings::read(&app.hangar_dir).map_err(|_| "dream_io".to_owned())?;
+        Ok((records, memory))
+    })
+    .await;
+    let (records, memory) = match loaded {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(e)) => return failure(&e),
+        Err(_) => return failure("dream_io"),
     };
     let me = this_machine(st);
-    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if records.iter().any(|record| private::project_id(&record.project).is_some() != memory.enabled) {
         return error(409, "dream_memory_changed", "a rodada pertence a outro acervo");
     }
@@ -720,41 +728,54 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
             Ok(guard) => Some(guard), Err(e) => return failure(&e),
         }
     };
-    let mut results = Vec::new();
-    for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
-        if memory.enabled {
-            // As notas que o Desfazer apagou levam o uso junto.
-            let result = load_state(st)
-                .and_then(|state| private::undo(&st.hangar_dir, memory.generation, record, &state))
-                .map(|removed| {
-                    for (place, ids) in removed {
-                        crate::memory::forget_usage(st, &place, &ids);
+    let (records, mut results) = if memory.enabled {
+        let (app, wanted, machine) = (st.clone(), project.map(str::to_owned), me.clone());
+        let undone = tokio::task::spawn_blocking(move || {
+            let mut results = Vec::new();
+            for record in records.iter().filter(|r| wanted.as_deref().map_or(true, |p| p == r.project)) {
+                // As notas que o Desfazer apagou levam o uso junto.
+                let result = load_state(&app)
+                    .and_then(|state| private::undo(&app.hangar_dir, memory.generation, record, &state))
+                    .map(|removed| {
+                        for (place, ids) in removed {
+                            crate::memory::forget_usage(&app, &place, &ids);
+                        }
+                    });
+                results.push(json!({"project":record.project, "machine":machine, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
+            }
+            (records, results)
+        })
+        .await;
+        match undone {
+            Ok(done) => done,
+            Err(_) => return failure("dream_io"),
+        }
+    } else {
+        let mut results = Vec::new();
+        for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
+            for place in record.places.iter().filter(|p| p.written) {
+                let expect = memory::digest(&place.after);
+                // Só o código vai na resposta: o erro do peer e o de IO podem trazer caminho ou texto de lá.
+                let result: Result<(), String> = match &place.dir {
+                    Some(dir) => {
+                        let (dir, before) = (PathBuf::from(dir), place.before.clone());
+                        tokio::task::spawn_blocking(move || memory::write(&dir, &before, &expect))
+                            .await
+                            .map_err(|_| "dream_io".to_string())
+                            .and_then(|r| r.map_err(|e| e.code().to_string()))
                     }
-                });
-            results.push(json!({"project":record.project, "machine":me, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
-            continue;
+                    None => peers::memory_put(st, &place.machine, &place.root, &place.before, &expect, &me).await.map_err(|e| super::code_of(&e)),
+                };
+                results.push(json!({"project": record.project, "machine": place.machine, "root": place.root, "ok": result.is_ok(), "error": result.err()}));
+            }
         }
-        for place in record.places.iter().filter(|p| p.written) {
-            let expect = memory::digest(&place.after);
-            // Só o código vai na resposta: o erro do peer e o de IO podem trazer caminho ou texto de lá.
-            let result: Result<(), String> = match &place.dir {
-                Some(dir) => {
-                    let (dir, before) = (PathBuf::from(dir), place.before.clone());
-                    tokio::task::spawn_blocking(move || memory::write(&dir, &before, &expect))
-                        .await
-                        .map_err(|_| "dream_io".to_string())
-                        .and_then(|r| r.map_err(|e| e.code().to_string()))
-                }
-                None => peers::memory_put(st, &place.machine, &place.root, &place.before, &expect, &me).await.map_err(|e| super::code_of(&e)),
-            };
-            results.push(json!({"project": record.project, "machine": place.machine, "root": place.root, "ok": result.is_ok(), "error": result.err()}));
-        }
-    }
+        (records, results)
+    };
     // O que a rodada leu volta a ser novo: o próximo sonho relê o que foi desfeito.
     // Só projeto que voltou em todos os lugares relê as sessões; com um lugar falhando a memória
     // ficaria meio antes, meio depois.
-    let restored: Vec<&round::RunRecord> = records
-        .iter()
+    let restored: Vec<round::RunRecord> = records
+        .into_iter()
         .filter(|r| project.map_or(true, |p| p == r.project))
         .filter(|r| {
             let mine: Vec<&Value> = results.iter().filter(|x| x["project"] == r.project.as_str()).collect();
@@ -762,7 +783,8 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
         })
         .collect();
     if !restored.is_empty() {
-        let saved = super::with_state_lock(|| load_state(st).and_then(|mut state| {
+        let app = st.clone();
+        let saved = tokio::task::spawn_blocking(move || super::with_state_lock(|| load_state(&app).and_then(|mut state| {
             for (key, before) in restored.iter().flat_map(|r| &r.cursors_before) {
                 match before {
                     Some(n) => state.cursors.insert(key.clone(), *n),
@@ -775,8 +797,10 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
                 entry.last_dream_at = record.last_dream_before;
                 entry.deferred = record.deferred_before.clone();
             }
-            state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))
-        }));
+            state.save(&Paths::of(&app).state()).map_err(|e| format!("dream_io: {e}"))
+        })))
+        .await
+        .unwrap_or_else(|_| Err("dream_io".into()));
         // A memória já voltou: a resposta diz onde, mesmo sem o estado gravado.
         if let Err(e) = saved {
             return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, &super::code_of(&e), &e, json!({"results": results}));
@@ -799,7 +823,8 @@ async fn undo_user_memory(st: &Arc<AppState>, run_id: &str, me: &str) -> Vec<Val
     };
     let record = round::record_dir(&Paths::of(st), run_id);
     let target = st.accounts.env.claude_base.join(USER_MEMORY_PATH);
-    let (before, after) = match undo_user_local(&record, &target) {
+    let local = tokio::task::spawn_blocking(move || undo_user_local(&record, &target)).await.unwrap_or_else(|_| Err("dream_io".into()));
+    let (before, after) = match local {
         Ok(None) => return Vec::new(),
         Ok(Some(texts)) => texts,
         Err(code) => return vec![result(me, Err(code))],

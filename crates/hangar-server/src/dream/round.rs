@@ -87,9 +87,10 @@ impl Drop for Running {
     }
 }
 
-fn begin() -> Result<(String, Running), String> {
-    // A rota que já conferiu "sem rodada" termina de gravar o estado antes desta marcar.
-    super::with_state_lock(|| {
+async fn begin() -> Result<(String, Running), String> {
+    // A rota que já conferiu "sem rodada" termina de gravar o estado antes desta marcar. A trava fica
+    // presa durante a gravação dela: a espera não pode ocupar a thread do runtime.
+    tokio::task::spawn_blocking(|| super::with_state_lock(|| {
         let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         if running.is_some() {
             return Err("dream_running".into());
@@ -99,7 +100,9 @@ fn begin() -> Result<(String, Running), String> {
         let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
         *running = Some(run_id.clone());
         Ok((run_id, Running))
-    })
+    }))
+    .await
+    .map_err(|_| "dream_io".to_string())?
 }
 
 fn rand_u16() -> u16 {
@@ -108,8 +111,8 @@ fn rand_u16() -> u16 {
 }
 
 /// "Sonhar agora": marca a rodada e a roda em segundo plano.
-pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, guard) = begin()?;
+pub(crate) async fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
+    let (run_id, guard) = begin().await?;
     let st = st.clone();
     let id = run_id.clone();
     tokio::spawn(async move {
@@ -122,7 +125,7 @@ pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String>
 }
 
 pub(crate) async fn run(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, _guard) = begin()?;
+    let (run_id, _guard) = begin().await?;
     execute(st, &opts, &run_id).await?;
     Ok(run_id)
 }

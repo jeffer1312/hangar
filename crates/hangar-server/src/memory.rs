@@ -550,9 +550,10 @@ async fn resolve_scope(
         .home
         .clone();
     let (bench_home, bench_name) = (home.clone(), name.to_owned());
+    // Sem a resposta não se sabe se é da bancada: a porta fica fechada.
     if tokio::task::spawn_blocking(move || bench_session(&bench_home, &bench_name))
         .await
-        .unwrap_or(false)
+        .map_err(|_| Error::Unavailable)?
     {
         return Err(Error::Disabled);
     }

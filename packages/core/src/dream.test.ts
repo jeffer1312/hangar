@@ -92,8 +92,31 @@ it('servidor antigo sem a rota em lote recebe um pedido por projeto, em sequênc
     ['https://dream.test/api/dream/project?id=memory%3Ab', 'PUT', { enabled: false }],
   ]);
   fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_running', msg: 'dream_running', params: {} } }), { status: 409 }));
-  await expect(putDreamProjects(server, ['memory:a'], { mode: 'key' })).rejects.toMatchObject({ status: 409 });
+  await expect(putDreamProjects(server, ['memory:a'], { mode: 'key' })).rejects.toMatchObject({ status: 409, applied: 0 });
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it('servidor antigo: falha no meio diz quantos projetos já foram gravados', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('{"detail":"Not Found"}', { status: 404 }))
+    .mockResolvedValueOnce(new Response('{"ok":true}'))
+    .mockResolvedValueOnce(new Response('{"detail":"boom"}', { status: 500 }));
+  await expect(putDreamProjects(server, ['memory:a', 'memory:b', 'memory:c'], { enabled: true })).rejects.toMatchObject({ status: 500, applied: 1 });
+});
+
+it('manda em lotes de até 1000 ids e soma o que o servidor diz que mudou', async () => {
+  const ids = Array.from({ length: 2001 }, (_, i) => `memory:${i}`);
+  const fetch = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('{"ok":true,"changed":990}'))
+    .mockResolvedValueOnce(new Response('{"ok":true,"changed":1000}'))
+    .mockResolvedValueOnce(new Response('{"ok":true,"changed":1}'));
+  expect(await putDreamProjects(server, ids, { mode: 'key' })).toEqual({ ok: true, changed: 1991 });
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).ids.length)).toEqual([1000, 1000, 1]);
+
+  fetch.mockResolvedValueOnce(new Response('{"ok":true,"changed":1000}'))
+    .mockResolvedValueOnce(new Response('{"detail":"Not Found"}', { status: 404 }));
+  await expect(putDreamProjects(server, ids.slice(0, 1500), { enabled: false })).rejects.toMatchObject({ status: 404, applied: 1000 });
+  expect(fetch).toHaveBeenCalledTimes(5);
 });
 
 it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe', () => {

@@ -44,7 +44,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
   400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
   Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`, resumo da sessão) recusa toda sessão da bancada,
-  também a `user` (`memory_disabled`): a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
+  também a `user` (`memory_disabled`), e nenhuma delas sobe com os hooks da memória do Hangar: a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
   na memória e no Sonho ([motivo](harnesses.md#bancada-fora-da-memória-do-hangar-17122026)). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
