@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  accountUsedPct, errorText, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer, modelOptionsForServer, probeServerResponse, cotaDaConta,
+  accountUsedPct, errorText, getCodexAccountsForServer, getProvidersForServer, getRootsForServer, listClaudeConfigsForServer, modelOptionsForServer, probeServerResponse,
+  cotaDaConta, scanDirForServer,
   type CotaContaResumo, type ModelOption, type Server,
 } from '@hangar/core';
 
@@ -77,6 +78,29 @@ export async function loadAccounts(server: Server, provider: string | null): Pro
 export type ProviderProbe = Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>;
 export const providersKey = (server: Server | undefined) => (server ? `providers\n${serverKey(server)}` : null);
 export const loadProviders = (server: Server): Promise<ProviderProbe> => getProvidersForServer(server);
+
+/** As pastas de projeto da máquina, como a Nova sessão lista: o que há dentro de cada raiz liberada. */
+export const projectsKey = (server: Server | undefined) => (server ? `projects\n${serverKey(server)}` : null);
+export const loadProjects = async (server: Server): Promise<string[]> => {
+  const roots = await getRootsForServer(server);
+  const scans = await Promise.all(roots.map((root) => scanDirForServer(server, root.path).catch(() => ({ entries: [] }))));
+  return scans.flatMap((scan) => scan.entries.map((entry) => entry.path));
+};
+
+/** O caminho digitado conferido na máquina: dentro de uma raiz liberada e existente (`ok`), ausente ou fora das raízes. O
+ * `~` vira a pasta pessoal que as raízes deixam ver. */
+export type TypedFolder = { path: string; state: 'ok' | 'missing' | 'outside' };
+export const typedFolderKey = (server: Server | undefined, typed: string | null) => (server && typed ? `typed\n${typed}\n${serverKey(server)}` : null);
+export async function checkTypedFolder(server: Server, typed: string): Promise<TypedFolder> {
+  const roots = (await getRootsForServer(server)).map((r) => r.path.replace(/\/+$/, ''));
+  const home = roots.map((r) => /^\/(home|Users)\/[^/]+/.exec(r)?.[0]).find(Boolean);
+  const raw = typed.trim();
+  const path = (raw.startsWith('~') && home ? home + raw.slice(1) : raw).replace(/\/+$/, '') || '/';
+  const root = roots.filter((r) => path === r || path.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  if (!root) return { path, state: 'outside' };
+  const scan = await scanDirForServer(server, root, path === root ? undefined : path);
+  return { path, state: scan.error ? 'missing' : 'ok' };
+}
 
 /** Os modelos do agente na conta da frase (Claude: o config dir; Codex: o id); sem conta, os da conta padrão da máquina. */
 export const modelsKey = (server: Server | undefined, provider: string, account: string | null) =>

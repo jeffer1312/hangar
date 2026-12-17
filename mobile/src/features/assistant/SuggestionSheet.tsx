@@ -22,7 +22,8 @@ import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
 import { AssistantMark } from './AssistantMark';
 import { effortFor, folderChoices, machineChange, machineForServer } from './suggestion';
-import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
+import { accountsKey, checkTypedFolder, loadAccounts, loadModels, loadProjects, loadProviders, modelsKey, projectsKey, providersKey, typedFolderKey, useLoaded,
+  type Loaded } from './suggestionData';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
 import {
   chooseNewSession, closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
@@ -197,22 +198,43 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const sessions = useSessions((s) => (serverId ? s.byServerRecord?.[serverId] : undefined));
   const recent = useMemo(() => recentCwds(sessions, RECENT_FOLDERS), [sessions]);
   const { suggested, recent: others } = folderChoices(launchFromCard(card).cwd, choice.cwd, recent);
+  // As pastas de projeto da máquina, como na Nova sessão: o que não é sugerido nem recente. Sem busca, as primeiras.
+  const projects = useLoaded(projectsKey(server), () => loadProjects(server!));
+  const known = new Set([...suggested, ...others]);
+  const shownProjects = (projects.status === 'ok' ? projects.data : []).filter((p) => !known.has(p) && matches(q, p)).slice(0, q ? undefined : 30);
   const row = (path: string) => matches(q, path) ? <Option key={path} label={folderLabel(path)} desc={path} selected={choice.cwd === path}
     icon={<Icon name="Folder" size={14} color={c.muted} />} onPress={() => choose(() => editLaunch(card, { cwd: path }))} /> : null;
   // O caminho digitado vale como pasta: a sessão nasce nele, como na Nova sessão.
-  const typed = /^(~|\/|[A-Za-z]:[\\/])/.test(query.trim()) && ![...suggested, ...others].includes(query.trim()) ? query.trim() : null;
+  const typed = /^(~|\/|[A-Za-z]:[\\/])/.test(query.trim()) && ![...suggested, ...others, ...shownProjects].includes(query.trim()) ? query.trim() : null;
+  // O caminho digitado só vale quando a máquina o tem: a sessão nasce dentro de uma raiz liberada.
+  const found = useLoaded(typedFolderKey(server, typed), () => checkTypedFolder(server!, typed!));
   const shownSuggested = suggested.filter((p) => matches(q, p));
   const shownRecent = others.filter((p) => matches(q, p));
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_folder()} />
-    {typed ? <Option label={m.assistant_suggest_use_path({ path: typed })} icon={<Icon name="FolderPlus" size={14} color={c.muted} />}
-      onPress={() => choose(() => editLaunch(card, { cwd: typed }))} /> : null}
+    {typed ? <TypedFolderRow typed={typed} found={found} onPick={(path) => choose(() => editLaunch(card, { cwd: path }))} /> : null}
     {shownSuggested.length ? <><Section>{m.assistant_suggest_suggested()}</Section>{shownSuggested.map(row)}</> : null}
     {shownRecent.length ? <><Section>{m.assistant_suggest_recent_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
       {shownRecent.map(row)}</> : null}
-    {!shownSuggested.length && !shownRecent.length && !typed ? <Text style={styles.empty}>
+    {shownProjects.length ? <><Section>{m.assistant_suggest_projects_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
+      {shownProjects.map(row)}</> : null}
+    {!shownSuggested.length && !shownRecent.length && !shownProjects.length && !typed ? <Text style={styles.empty}>
       {q ? m.assistant_suggest_no_match({ query }) : m.assistant_suggest_no_recent()}</Text> : null}
   </>;
+}
+
+/** A linha do caminho digitado: escolhível quando a máquina o tem; senão diz por que não. */
+function TypedFolderRow({ typed, found, onPick }: { typed: string; found: Loaded<{ path: string; state: 'ok' | 'missing' | 'outside' }>; onPick: (path: string) => void }) {
+  const c = useSettingsColors();
+  const icon = <Icon name="FolderPlus" size={14} color={c.muted} />;
+  if (found.status !== 'ok') {
+    return <Option label={found.status === 'error' ? m.assistant_suggest_load_failed({ error: found.error }) : m.assistant_suggest_checking_path({ path: typed })}
+      icon={icon} disabled onPress={() => {}} />;
+  }
+  const { path, state } = found.data;
+  if (state === 'ok') return <Option label={m.assistant_suggest_use_path({ path })} icon={icon} onPress={() => onPick(path)} />;
+  return <Option label={state === 'outside' ? m.assistant_suggest_path_outside({ path }) : m.assistant_suggest_path_missing({ path })} icon={icon} disabled
+    onPress={() => {}} />;
 }
 
 function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
@@ -245,7 +267,8 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
     {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
       icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
     <Loading value={models}>{(data) => {
-      const shown = data.filter((x) => matches(q, x.name, x.id));
+      // O "Default" do catálogo é o mesmo "padrão" acima: uma linha só.
+      const shown = data.filter((x) => x.id.toLowerCase() !== 'default' && !(x.name ?? '').toLowerCase().startsWith('default (') && matches(q, x.name, x.id));
       if (!shown.length && !showDefault) return <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>;
       return shown.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
         desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}

@@ -479,11 +479,19 @@ fn messages(store: &Store, query: &str) -> Result<Value, Error> {
             _ => {}
         }
     }
-    let messages = match (before, after) {
+    let mut messages = match (before, after) {
         (Some(_), Some(_)) => return Err(Error::invalid("use before ou after, não os dois")),
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
     };
+    // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura.
+    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()) {
+        if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
+            && integration == super::mcp::HANGAR
+            && let Some(text) = hangar_assistant::proposal_preview(tool, arguments) {
+            *preview = text;
+        }
+    }
     let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();
     let pendings = store.pendings(&cited, Utc::now())?;
     Ok(json!({"messages": messages, "pendings": pendings}))
