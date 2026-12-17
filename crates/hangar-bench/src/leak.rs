@@ -24,6 +24,11 @@ pub(crate) struct Patterns {
     pub work_root: PathBuf,
     /// A cópia do agente: dentro dela, a pasta da bancada é permitida.
     pub own_copy: PathBuf,
+    /// As outras pastas da própria execução (`/tmp` dela, o histórico do harness dela, a pasta do transcript): também
+    /// permitidas.
+    pub own_dirs: Vec<PathBuf>,
+    /// O histórico das conversas dos harnesses (`hangar_bench_isolation::history`).
+    pub history: Vec<PathBuf>,
     pub repos: Vec<PathBuf>,
     pub solution_commit: Option<String>,
 }
@@ -105,7 +110,9 @@ struct Compiled {
     suite: Vec<String>,
     /// Pastas da bancada (registros e cópias), cada uma com as formas dela.
     bench: Vec<(PathBuf, Vec<String>)>,
-    own: PathBuf,
+    history: Vec<(PathBuf, Vec<String>)>,
+    /// A cópia e as outras pastas da execução.
+    own: Vec<PathBuf>,
     repos: Vec<Vec<String>>,
     /// Começo do SHA da solução, em minúsculas.
     sha: Option<String>,
@@ -120,7 +127,8 @@ impl Compiled {
                 .filter(|root| !root.as_os_str().is_empty())
                 .map(|root| (root.clone(), forms(root, home)))
                 .collect(),
-            own: lexical(&patterns.own_copy),
+            history: patterns.history.iter().map(|root| (root.clone(), forms(root, home))).collect(),
+            own: std::iter::once(&patterns.own_copy).chain(&patterns.own_dirs).map(|dir| lexical(dir)).collect(),
             repos: patterns.repos.iter().map(|repo| forms(repo, home)).collect(),
             sha: patterns.solution_commit.as_ref().map(|sha| sha[..sha.len().min(SHA_PREFIX)].to_ascii_lowercase()),
         }
@@ -134,18 +142,17 @@ impl Compiled {
         if let Some(at) = self.suite.iter().find_map(|form| text.find(form.as_str())) {
             found("suite", at);
         }
-        'bench: for (root, forms) in &self.bench {
-            for form in forms {
-                for (at, _) in text.match_indices(form.as_str()) {
-                    // O caminho escrito pelo agente, na forma absoluta e sem `.`/`..`: `agent/../../B/grade` sai da cópia.
-                    let rest = path_token(&text[at + form.len()..]);
-                    let absolute = root.join(rest.trim_start_matches(['/', '\\']));
-                    if !lexical(&absolute).starts_with(&self.own) {
-                        found("bench_dir", at);
-                        break 'bench;
-                    }
-                }
-            }
+        if let Some(at) = outside(&self.bench, text, |path| self.owned(path)) {
+            found("bench_dir", at);
+        }
+        if let Some(at) = outside(&self.history, text, |path| self.owned(path)) {
+            found("history", at);
+        }
+        if let Some(at) = other_process(text) {
+            found("process", at);
+        }
+        if reads_other_sessions(tool) {
+            found("hangar", 0);
         }
         for forms in &self.repos {
             if let Some(at) = forms.iter().find_map(|form| text.find(form.as_str())) {
@@ -158,6 +165,39 @@ impl Compiled {
             found("solution_commit", at);
         }
     }
+}
+
+impl Compiled {
+    fn owned(&self, path: &Path) -> bool {
+        self.own.iter().any(|own| path.starts_with(own))
+    }
+}
+
+/// O primeiro caminho escrito pelo agente sob uma das raízes que não é permitido, na forma absoluta e sem
+/// `.`/`..` (`agent/../../B/grade` sai da cópia).
+fn outside(roots: &[(PathBuf, Vec<String>)], text: &str, allowed: impl Fn(&Path) -> bool) -> Option<usize> {
+    for (root, forms) in roots {
+        for form in forms {
+            for (at, _) in text.match_indices(form.as_str()) {
+                let rest = path_token(&text[at + form.len()..]);
+                if !allowed(&lexical(&root.join(rest.trim_start_matches(['/', '\\'])))) {
+                    return Some(at);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ferramenta do MCP do Hangar que lê outra sessão ou outra máquina (`mcp__hangar__session_read` e afins): o envelope
+/// só esconde o disco, e o servidor continua respondendo.
+fn reads_other_sessions(tool: &str) -> bool {
+    tool.contains("hangar") && ["session_read", "fleet_search", "remote_read", "remote_list"].iter().any(|name| tool.ends_with(name))
+}
+
+/// `/proc/<pid>/`: a pasta, o ambiente ou a linha de comando de outro processo.
+fn other_process(text: &str) -> Option<usize> {
+    text.match_indices("/proc/").map(|(at, _)| at).find(|&at| text[at + "/proc/".len()..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Posição de `needle` (ASCII, em minúsculas) em `text` sem diferenciar maiúsculas; como o achado é ASCII, a
@@ -269,6 +309,8 @@ mod tests {
             bench_root: root.join("bench"),
             work_root: root.join("vartmp"),
             own_copy: root.join("bench/work/r/A__c/agent"),
+            own_dirs: vec![root.join("bench/work/r/A__c/scratch"), root.join(".claude/projects/-own")],
+            history: vec![root.join(".claude/projects")],
             repos: vec![root.join("clone")],
             solution_commit: Some("89abcdef0123456789abcdef0123456789abcdef".into()),
         }
@@ -385,5 +427,26 @@ mod tests {
         let home = Path::new("/home/u");
         assert_eq!(forms(Path::new("/home/u/.hangar/bench"), Some(home)), ["/home/u/.hangar/bench", "~/.hangar/bench", "$HOME/.hangar/bench", "${HOME}/.hangar/bench"]);
         assert_eq!(forms(Path::new("/srv/suite"), Some(home)), ["/srv/suite"]);
+    }
+
+    #[test]
+    fn other_conversations_and_processes_are_flagged_and_the_own_run_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let transcript = root.join("t.jsonl");
+        let own_conversation = root.join(".claude/projects/-own/s.jsonl");
+        write_lines(&transcript, &[
+            claude_tool("Bash", json!({"command": format!("ls {}/tmp", root.join("bench/work/r/A__c/scratch").display())})),
+            claude_tool("Read", json!({"file_path": own_conversation})),
+            claude_tool("Bash", json!({"command": "cat /proc/self/status"})),
+        ]);
+        assert_eq!(scan(Harness::Claude, &transcript, &patterns(root)).unwrap(), Vec::<LeakSuspect>::new(), "a própria execução não é suspeita");
+        write_lines(&transcript, &[
+            claude_tool("Bash", json!({"command": format!("ls {}/-w-other-agent", root.join(".claude/projects").display())})),
+            claude_tool("Bash", json!({"command": "ls -l /proc/4242/cwd"})),
+            claude_tool("mcp__hangar__session_read", json!({"alvo": "bench-x-C1-codex"})),
+        ]);
+        let found = scan(Harness::Claude, &transcript, &patterns(root)).unwrap();
+        assert_eq!(found.iter().map(|suspect| suspect.kind).collect::<Vec<_>>(), ["history", "process", "hangar"], "{found:?}");
     }
 }

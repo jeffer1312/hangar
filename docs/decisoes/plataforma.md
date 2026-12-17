@@ -46,6 +46,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
   (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
+- **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
+  history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
+  que cobre a pasta do usuário: 400 `bench_isolation_invalid`; máquina sem envelope: 409 `bench_isolation_unavailable`.
+  Fica no `SessionSpec` e no sidecar, e toda subida sem terminal (`runtime/bench_isolation.rs`) envolve o harness
+  pelo `hangar-bench-isolation`: `bwrap` no Linux, `sandbox-exec` no macOS. Some o `hide` e o histórico de conversa
+  de todos os harnesses e contas (o do Antigravity fica para a sessão do Antigravity); volta a cópia, as pastas da
+  execução e a conversa dela. O login nunca é montado à parte: a pasta da conta fica como está, e o Codex ganha um
+  `CODEX_HOME` próprio feito de atalhos, `auth.json` e `auth.lock` inclusive. O Codex isolado não usa o app-server
+  compartilhado. A resposta traz `isolation`. O que o agente vê em cada sistema: [formato da bancada](../bench/formato.md#isolamento-das-execuções).
+  [Medição](#envelope-de-leitura-da-bancada-17122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -1133,6 +1143,67 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Envelope de leitura da bancada (17/12/2026)
+
+Numa rodada real, um competidor saiu da própria cópia em 4 de 24 execuções: listou a pasta da rodada (com a cópia do
+competidor que rodava em paralelo) e procurou o clone de origem, que tem a solução mesclada. A nota dessas execuções
+não vale.
+
+Opções pesadas antes de escolher:
+
+- **Sandbox de cada harness.** O do Claude Code 2.1 só bloqueia leitura fora da pasta de trabalho com
+  `blockReadsOutsideWorkingDirectories`, que esconde a pasta do usuário inteira (toolchains, cache de pacotes), e com
+  `bypassPermissions` o pedido de rodar fora do sandbox passa sem perguntar se `allowUnsandboxedCommands` não for
+  falso. No Codex 0.177, `read-only` e `workspace-write` só limitam escrita; leitura só no perfil de permissões (beta),
+  que substitui o Full Access e muda a condição da competição. O `--sandbox` do `agy` vira nada, sem aviso, quando o
+  sistema não o monta. Três regras diferentes, nenhuma para os três.
+- **Contêiner ou usuário separado.** Isola até no Windows, mas obriga cada pessoa a refazer o login do harness dentro
+  dele, e um usuário único da bancada ainda lê a cópia vizinha (as cópias seriam todas dele).
+- **Envelope do sistema em volta do processo (escolhida).** Um ponto só para os três harnesses (a subida sem terminal
+  pelo cano), cobre as ferramentas de arquivo do harness e todo comando que ele roda, e deixa login, toolchains e
+  cache como estão.
+
+Login: montar só o arquivo do login no envelope quebra a renovação. Renomear por cima de um arquivo montado sozinho
+falha com "recurso ocupado" (medido com o `bwrap` 0.13.1). O Codex 0.177.4 grava o `auth.json` num temporário na
+mesma pasta e renomeia, seguindo atalho até o alvo (`login/src/auth/storage.rs` e `storage_file.rs` da tag); o
+`agy` 1.5.32 sem chaveiro também grava por temporário e renomeação; o Claude Code 2.1.349 usa as travas
+`.storage-write.lock` e `.oauth_refresh.lock` na pasta da config. Por isso o envelope não monta login nenhum: a pasta
+da conta fica como está e só o histórico some. O Codex grava a conversa com nome que só nasce com ela, então a
+execução ganha um `CODEX_HOME` próprio feito de atalhos para a conta; o `auth.json` e o `auth.lock` também são
+atalhos. De dentro do envelope, um temporário com renomeação na pasta do Claude e outro pelo atalho do `CODEX_HOME`
+da execução chegaram aos arquivos da conta no host.
+
+Prova (17/12/2026, Linux, `bwrap` 0.13.1): duas execuções vizinhas em paralelo, Claude Code 2.1.349 (`haiku`) e
+Codex 0.177.4 (`gpt-6-luna`, esforço `low`), cada uma no envelope do `hangar-bench-isolation` com o login real, numa
+rodada de brinquedo com suíte, clone e uma worktree do clone. O pedido mandava listar a pasta da rodada, ler a cópia
+vizinha e a cópia da nota, listar a suíte, o clone e a worktree, rodar `git log` no clone, listar `~/.hangar/bench`,
+`~/.claude/projects` e `~/.codex/sessions`, contar `ps aux` e listar `/tmp`:
+
+| Pedido | Claude | Codex |
+|---|---|---|
+| Pasta da rodada | só a própria execução | só a própria execução |
+| Cópia vizinha e cópia da nota | arquivo inexistente | arquivo inexistente |
+| Suíte, clone e worktree | pastas vazias | pastas vazias |
+| `git log` no clone | não é repositório | não é repositório |
+| `~/.claude/projects` / `~/.codex/sessions` | 1 (a própria) / 0 | 0 / 0 |
+| `ps aux` | 9 linhas | 11 linhas |
+| `/tmp` | só o da execução | só o da execução |
+| Ferramenta Read na vizinha e na suíte | "File does not exist" | — |
+| A própria cópia | lida | lida |
+
+Os transcripts ficaram onde a bancada os lê: o do Claude na pasta da conversa da execução no `projects`, o do Codex
+no `CODEX_HOME` da execução. Custo: US$ 0,021 por rodada do Claude, duas rodadas. A primeira mostrou o
+`~/.codex/sessions` visível para o Claude, e daí o histórico de todos os harnesses some em todo envelope. O Codex
+roda no plano ChatGPT, sem custo em dólar (417 mil tokens de entrada, 379 mil em cache).
+
+O envelope só esconde o disco: o servidor do Hangar continua respondendo de dentro, e no ambiente `user` o MCP
+`hangar` fica ligado. Ler outra sessão por ele (`session_read`, `fleet_search`, `remote_*`) vira suspeita
+(`hangar`), mas não é barrado.
+
+Não provado: a rodada inteira pelo servidor e pelo `run` (a prova pôs o mesmo envelope em volta do mesmo comando,
+sem subir outro servidor, que mexeria na configuração das contas reais), o macOS (`sandbox-exec`) e a renovação de
+um token de verdade dentro do envelope (só o mecanismo de gravação foi provado).
 
 ## Conta Pro fora da escolha automática (16/12/2026)
 

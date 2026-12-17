@@ -602,6 +602,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
         bench_env,
+        bench_isolation: crate::session_open::record::isolation_of(meta),
     }
 }
 
@@ -647,6 +648,7 @@ pub(super) fn kimi_spec_from_info(
         auto_continue_off: false,
         scheduled_task: None,
         bench_env: None,
+        bench_isolation: None,
     }
 }
 

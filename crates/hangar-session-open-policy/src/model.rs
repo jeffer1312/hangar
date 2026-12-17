@@ -280,6 +280,9 @@ pub struct SessionOpenRequest {
     /// Sessão da bancada: ambiente limpo ou o do usuário, sem troca de conta no limite. Omitido = sessão normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench_env: Option<BenchEnv>,
+    /// Envelope de leitura da execução da bancada: só com `bench_env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_isolation: Option<hangar_bench_isolation::Request>,
     /// `auto`: o servidor escolhe a máquina (`placement`); id de máquina: abre nela. Omitido, abre aqui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -481,6 +484,9 @@ pub struct SessionSpec {
     /// Sessão da bancada: vale em toda subida (religar, reabrir), não só na abertura.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench_env: Option<BenchEnv>,
+    /// Envelope de leitura da bancada: como o `bench_env`, vale em toda subida.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_isolation: Option<hangar_bench_isolation::Request>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
