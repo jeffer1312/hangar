@@ -26,7 +26,7 @@ impl SealArea {
     /// A cor do símbolo na lista: no tema claro o tom escuro, onde o claro some no fundo.
     pub(in crate::app) fn list_color(self) -> Hsla {
         let (_, dark, list_dark) = self.tones();
-        rgb(if theme::is_dark() { list_dark } else { dark }).into()
+        rgb(if theme::palette_dark() { list_dark } else { dark }).into()
     }
 }
 
@@ -63,7 +63,7 @@ pub(in crate::app) fn seal(area: SealArea, glyph: Glyph, size: f32) -> Div {
     div().relative().size(px(size)).flex_shrink_0().rounded(radius).overflow_hidden()
         .bg(linear_gradient(135., linear_color_stop(rgb(light), 0.), linear_color_stop(rgb(dark), 1.)))
         // No tema claro a sombra cheia do desenho vira um borrão cinza em volta; metade basta para descolar do fundo.
-        .shadow(vec![BoxShadow { color: hsla(0., 0., 0., if theme::is_dark() { 0.4 } else { 0.2 }), offset: point(px(0.), px(8. * size / 60.)), blur_radius: px(16. * size / 60.), spread_radius: px(0.), inset: false }])
+        .shadow(vec![BoxShadow { color: hsla(0., 0., 0., if theme::palette_dark() { 0.4 } else { 0.2 }), offset: point(px(0.), px(8. * size / 60.)), blur_radius: px(16. * size / 60.), spread_radius: px(0.), inset: false }])
         .children(watermark)
         .child(layer().bg(linear_gradient(180., linear_color_stop(ink.opacity(0.26), 0.), linear_color_stop(ink.opacity(0.), 0.5))))
         .child(layer().border_1().border_color(ink.opacity(0.16)))
