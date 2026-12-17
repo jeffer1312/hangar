@@ -43,9 +43,11 @@ jobs:
           Write-Host "cdb: $cdb"
           $test = 'worktree_routes::missing_native_context_is_a_503_with_code_never_python'
           $hangs = 0
+          $fails = 0
           for ($i = 1; $i -le 60; $i++) {
             $out = Join-Path $env:RUNNER_TEMP "run-$i.txt"
             $p = Start-Process -FilePath $exe -ArgumentList @($test, '--exact', '--nocapture') -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $null = $p.Handle
             if (-not $p.WaitForExit(90000)) {
               $hangs++
               Write-Host "=== HANG on iteration $i (pid $($p.Id))"
@@ -56,7 +58,8 @@ jobs:
               if ($hangs -ge 2) { break }
             } else {
               Write-Host "iteration $i exit $($p.ExitCode)"
-              if ($p.ExitCode -ne 0) { Get-Content $out, "$out.err" | Select-Object -Last 40 | Write-Host }
+              if ($p.ExitCode -ne 0) { $fails++; Get-Content $out, "$out.err" | Select-Object -Last 40 | Write-Host }
             }
           }
-          Write-Host "hangs: $hangs"
+          Write-Host "hangs: $hangs fails: $fails"
+          if ($hangs -gt 0 -or $fails -gt 0) { exit 1 }
