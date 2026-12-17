@@ -20,8 +20,9 @@ export const SHADE = '#000000';
 
 export interface PlayableVideo { url: string; title: string; duration: string; youtube?: string }
 
-/** Um visor aberto por qualquer cartão: as prévias dos outros também param. */
-const useViewerOpen = create<{ open: boolean }>(() => ({ open: false }));
+/** Visores abertos por qualquer cartão: com um só já param as prévias dos outros. Contados, para o fechamento de um não
+ *  soltar a prévia por trás de outro. */
+const useViewersOpen = create<{ open: number }>(() => ({ open: 0 }));
 
 /** Abre um vídeo do site no visor de tela cheia, com som e sem Salvar/Compartilhar. O da Memória leva o título dele e
  *  marca o "Como funciona" visto: o cartão grande vira o botão depois que o aperto termina, como no mock. */
@@ -35,8 +36,8 @@ export function useVideoOpener(): { open: (video: PlayableVideo) => void; modal:
   }, [markSeen]);
   useEffect(() => {
     if (!video) return;
-    useViewerOpen.setState({ open: true });
-    return () => useViewerOpen.setState({ open: false });
+    useViewersOpen.setState((s) => ({ open: s.open + 1 }));
+    return () => useViewersOpen.setState((s) => ({ open: s.open - 1 }));
   }, [video]);
   const media = video ? { uri: video.url, filename: video.title, kind: 'video' as const, hideActions: true,
     details: m.update_news_video_details({ length: video.duration }),
@@ -78,7 +79,7 @@ export function NewsVideo({ video, title }: { video: UpdateNewsVideo; title: str
     p.audioMixingMode = 'mixWithOthers';
   });
   const voice = useVoiceAudioState((s) => s.voiceActive);
-  const viewer = useViewerOpen((s) => s.open);
+  const viewer = useViewersOpen((s) => s.open > 0);
   const run = !still && visible && !viewer && !voice;
   useEffect(() => { if (run) player.play(); else player.pause(); }, [player, run]);
   const length = video.duration;

@@ -194,7 +194,8 @@ pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) 
         let reply = client.get(&address).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
         let bytes = reply.bytes().await.map_err(|e| e.to_string())?.to_vec();
         // Página de erro ou arquivo quebrado com 200 viraria capa preta para sempre: só imagem que decodifica entra.
-        image::load_from_memory(&bytes).map_err(|e| format!("não é imagem: {e}"))?;
+        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| e.to_string())?
+            .into_dimensions().map_err(|e| format!("não é imagem: {e}"))?;
         Ok::<_, String>(bytes)
     });
     let key = url.to_owned();
