@@ -5,6 +5,7 @@ pub mod http;
 pub mod mcp;
 mod media;
 mod memory;
+pub mod engine;
 pub mod round;
 pub mod suggest;
 mod web;

@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::{Failure, Input};
+use hangar_server::dream::cli::Failure;
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ impl Fake {
 impl Executor for Fake {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
-            self.accounts.lock().unwrap().push(attempt.account.map(str::to_owned));
+            self.accounts.lock().unwrap().push(attempt.engine.account.clone());
             let (lines, code, stderr) = self.replies.lock().unwrap().remove(0);
             for line in &lines {
                 (attempt.on_line)(line);
@@ -405,15 +405,8 @@ struct Sees {
 impl Executor for Sees {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
-            let seen = match attempt.input {
-                Input::Text(text) => (0, text.to_owned()),
-                Input::Turn(turn) => {
-                    let turn: Value = serde_json::from_str(turn.as_str()).unwrap();
-                    let content = turn["message"]["content"].as_array().unwrap();
-                    let images = content.iter().filter(|block| block["type"] == "image").count();
-                    (images, content.last().unwrap()["text"].as_str().unwrap().to_owned())
-                }
-            };
+            let images = attempt.prompt.images.iter().filter(|block| block["type"] == "image").count();
+            let seen = (images, attempt.prompt.text.to_owned());
             *self.seen.lock().unwrap() = Some(seen);
             Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
         })
