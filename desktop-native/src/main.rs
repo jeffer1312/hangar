@@ -83,7 +83,6 @@ pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
 /// Símbolos próprios das páginas de Configurações (`assets/settings/`), sem ícone equivalente no Lucide.
 pub const GLYPH_MEMORY: &str = "settings/memory.svg";
 pub const GLYPH_INTEGRATIONS: &str = "settings/integrations.svg";
-pub const GLYPH_HANGAR: &str = "settings/hangar.svg";
 pub const GLYPH_ASSISTANT: &str = "settings/assistant.svg";
 
 /// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
@@ -136,7 +135,6 @@ impl AssetSource for AppAssets {
             "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
             GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
             GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
-            GLYPH_HANGAR => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/hangar.svg")))),
             GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
             _ => {}
         }

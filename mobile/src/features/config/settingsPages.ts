@@ -1,71 +1,43 @@
-import type { IconName } from '../../ui/Icon';
+import settingsJson from '@hangar/core/src/settings-pages.json';
+import { isIconName, type IconName } from '../../ui/Icon';
 
-/** A cor de cada área das Configurações, a mesma do desktop: c1 é o tom claro, c2 o escuro. */
-export const SETTINGS_AREAS = {
-  graphite: { c1: '#5B5F66', c2: '#2A2C31' },
-  violet: { c1: '#A29BFF', c2: '#5B45D9' },
-  teal: { c1: '#46D3BF', c2: '#11807F' },
-  amber: { c1: '#F7B955', c2: '#DE6A26' },
-  blue: { c1: '#62A8FF', c2: '#2D63E0' },
-  rose: { c1: '#FF8DA8', c2: '#D8436B' },
-  green: { c1: '#5FD68A', c2: '#1F9A55' },
-  sky: { c1: '#5ED0F2', c2: '#1A8FC4' },
-  lime: { c1: '#D4E45A', c2: '#8FA51C' },
-} as const;
-export type SettingsArea = keyof typeof SETTINGS_AREAS;
+// Áreas e páginas vêm de settings-pages.json, a mesma fonte do desktop.
+export type SettingsArea = keyof typeof settingsJson.areas;
+export const SETTINGS_AREAS: Record<SettingsArea, { c1: string; c2: string; list_dark: string }> = settingsJson.areas;
 
 /** Símbolos próprios do Hangar, desenhados em SVG; o resto é Lucide. */
-export type CustomGlyph = 'memory' | 'integrations' | 'hangar' | 'assistant';
+export const CUSTOM_GLYPHS = ['memory', 'integrations', 'assistant', 'hangar'] as const;
+export type CustomGlyph = (typeof CUSTOM_GLYPHS)[number];
 export type SettingsGlyphName = IconName | CustomGlyph;
-export const isCustomGlyph = (g: SettingsGlyphName): g is CustomGlyph => g === 'memory' || g === 'integrations' || g === 'hangar' || g === 'assistant';
+export const isCustomGlyph = (g: string): g is CustomGlyph => (CUSTOM_GLYPHS as readonly string[]).includes(g);
 
-// Área e símbolo de cada página, os mesmos do desktop (settings.rs). orchestration_history só existe no celular.
-export const SETTINGS_PAGES = {
-  general: { area: 'graphite', glyph: 'Settings' },
-  appearance: { area: 'rose', glyph: 'Palette' },
-  sessions: { area: 'sky', glyph: 'MessagesSquare' },
-  assistant: { area: 'violet', glyph: 'assistant' },
-  connect: { area: 'blue', glyph: 'RadioTower' },
-  updates: { area: 'blue', glyph: 'CircleArrowDown' },
-  manual: { area: 'graphite', glyph: 'BookOpen' },
-  about: { area: 'graphite', glyph: 'hangar' },
-  scheduled: { area: 'sky', glyph: 'CalendarClock' },
-  memory: { area: 'teal', glyph: 'memory' },
-  diary: { area: 'teal', glyph: 'NotebookPen' },
-  servers: { area: 'blue', glyph: 'Server' },
-  status: { area: 'green', glyph: 'Activity' },
-  sync: { area: 'teal', glyph: 'RefreshCw' },
-  guests: { area: 'blue', glyph: 'Users' },
-  company: { area: 'blue', glyph: 'Building2' },
-  webhooks: { area: 'amber', glyph: 'Webhook' },
-  shared_config: { area: 'teal', glyph: 'Share2' },
-  accounts: { area: 'green', glyph: 'UserRound' },
-  limit_switch: { area: 'green', glyph: 'Repeat' },
-  plugins: { area: 'amber', glyph: 'Puzzle' },
-  integrations: { area: 'amber', glyph: 'integrations' },
-  api_keys: { area: 'rose', glyph: 'KeyRound' },
-  vault: { area: 'rose', glyph: 'LockKeyhole' },
-  whatsapp: { area: 'green', glyph: 'MessageCircle' },
-  resource_catalog: { area: 'amber', glyph: 'Boxes' },
-  orchestration: { area: 'violet', glyph: 'Workflow' },
-  orchestration_history: { area: 'violet', glyph: 'History' },
-  harnesses: { area: 'violet', glyph: 'SquareTerminal' },
-  voice: { area: 'violet', glyph: 'Mic' },
-  jev: { area: 'violet', glyph: 'Zap' },
-  notifications: { area: 'rose', glyph: 'Bell' },
-  shortcuts: { area: 'sky', glyph: 'Keyboard' },
-  attachments: { area: 'sky', glyph: 'Paperclip' },
-  worktrees: { area: 'sky', glyph: 'GitBranch' },
-  placement: { area: 'sky', glyph: 'PanelsTopLeft' },
-  advanced: { area: 'graphite', glyph: 'SlidersHorizontal' },
-} as const satisfies Record<string, { area: SettingsArea; glyph: SettingsGlyphName }>;
-export type SettingsPageId = keyof typeof SETTINGS_PAGES;
+// Só o celular tem o histórico da orquestração como página própria; fica na área da orquestração.
+const MOBILE_ONLY_PAGES = { orchestration_history: { area: 'violet', icon: 'history' } };
 
-/**
- * Cor do símbolo na lista: o tom claro no escuro e o escuro no claro, para contrastar com o fundo.
- * O c1 do grafite some no fundo escuro, por isso o cinza mais claro.
- */
+export type SettingsPageId = keyof typeof settingsJson.pages | keyof typeof MOBILE_ONLY_PAGES;
+export type SettingsPage = { area: SettingsArea; glyph: SettingsGlyphName };
+
+// O JSON usa o nome do Lucide em kebab-case ("building-2") ou "custom:<nome>"; o pacote do RN usa PascalCase.
+function glyphOf(icon: string): SettingsGlyphName {
+  const custom = icon.startsWith('custom:') ? icon.slice('custom:'.length) : null;
+  if (custom !== null && isCustomGlyph(custom)) return custom;
+  const lucide = icon.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+  if (custom === null && isIconName(lucide)) return lucide;
+  console.warn('settings-pages.json: símbolo desconhecido', icon);
+  return 'CircleAlert';
+}
+
+function areaOf(area: string): SettingsArea {
+  if (area in SETTINGS_AREAS) return area as SettingsArea;
+  console.warn('settings-pages.json: área desconhecida', area);
+  return 'graphite';
+}
+
+export const SETTINGS_PAGES = Object.fromEntries(
+  Object.entries({ ...settingsJson.pages, ...MOBILE_ONLY_PAGES }).map(([id, p]) => [id, { area: areaOf(p.area), glyph: glyphOf(p.icon) }]),
+) as Record<SettingsPageId, SettingsPage>;
+
+/** Cor do símbolo na lista: `list_dark` no tema escuro e o tom escuro da área no claro, para contrastar com o fundo. */
 export function settingsListColor(area: SettingsArea, dark: boolean): string {
-  if (!dark) return SETTINGS_AREAS[area].c2;
-  return area === 'graphite' ? '#b3b7bf' : SETTINGS_AREAS[area].c1;
+  return dark ? SETTINGS_AREAS[area].list_dark : SETTINGS_AREAS[area].c2;
 }

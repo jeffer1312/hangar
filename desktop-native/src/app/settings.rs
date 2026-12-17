@@ -86,22 +86,22 @@ impl Page {
     }
 
     pub(super) fn icon(self) -> Glyph {
-        let icon = match self {
-            Page::Assistant => return Glyph::Asset(crate::GLYPH_ASSISTANT),
-            Page::Memory => return Glyph::Asset(crate::GLYPH_MEMORY),
-            Page::Integrations => return Glyph::Asset(crate::GLYPH_INTEGRATIONS),
-            Page::About => return Glyph::Asset(crate::GLYPH_HANGAR),
-            Page::General => IconName::Settings, Page::Appearance => IconName::Palette, Page::Sessions => IconName::MessagesSquare, Page::Beta => IconName::FlaskConical,
-            Page::Updates => IconName::CircleArrowDown, Page::Manual => IconName::BookOpen, Page::Diary => IconName::NotebookPen,
-            Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::Users, Page::Connect => IconName::RadioTower, Page::Webhooks => IconName::Webhook,
-            Page::Company => IconName::Building2, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Share2,
-            Page::Accounts => IconName::UserRound, Page::LimitSwitch => IconName::Repeat, Page::Status => IconName::Activity, Page::Plugins => IconName::Puzzle, Page::ResourceCatalog => IconName::Boxes,
-            Page::Scheduled => IconName::CalendarClock, Page::ApiKeys => IconName::KeyRound, Page::Vault => IconName::LockKeyhole, Page::WhatsApp => IconName::MessageCircle,
-            Page::Orchestration => IconName::Workflow, Page::Harnesses => IconName::SquareTerminal, Page::Voice => IconName::Mic, Page::Jev => IconName::Zap,
-            Page::Windows => IconName::AppWindow, Page::Notifications => IconName::Bell, Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip,
-            Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::PanelsTopLeft, Page::Advanced => IconName::SlidersHorizontal,
-        };
-        Glyph::Icon(icon)
+        match self {
+            Page::Assistant => Glyph::Asset(crate::GLYPH_ASSISTANT), Page::Memory => Glyph::Asset(crate::GLYPH_MEMORY),
+            Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
+            Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
+            Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::Sync => Glyph::Icon(IconName::RefreshCw),
+            Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
+            Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone), Page::SharedConfig => Glyph::Icon(IconName::Share2),
+            Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
+            Page::Plugins => Glyph::Icon(IconName::Puzzle), Page::ResourceCatalog => Glyph::Icon(IconName::Boxes), Page::Scheduled => Glyph::Icon(IconName::CalendarClock),
+            Page::ApiKeys => Glyph::Icon(IconName::KeyRound), Page::Vault => Glyph::Icon(IconName::LockKeyhole), Page::WhatsApp => Glyph::Icon(IconName::MessageCircle),
+            Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
+            Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
+            Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
+            Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+        }
     }
 
     /// O selo da página no topo dela, com lado `size`.
@@ -1375,8 +1375,10 @@ pub(crate) fn page_column(el: Div) -> Div {
 const NAV_WIDTH: f32 = 284.;
 /// O símbolo da página na lista: sem caixa em volta, ele próprio carrega a cor e precisa de mais corpo que um ícone cinza.
 const LIST_GLYPH: f32 = 18.;
-/// O selo ao lado do título do cabeçalho fixo; Memória e Integrações, de topo grande, usam o de 60.
+/// O selo ao lado do título do cabeçalho fixo.
 const HEADER_SEAL: f32 = 40.;
+/// O selo do topo grande (Memória e Integrações), no lugar da antiga marca.
+pub(super) const HERO_SEAL: f32 = 60.;
 /// Na caixa solta: a margem das pontas e o vão entre os dois painéis.
 const FLOATING_GAP: f32 = 10.;
 

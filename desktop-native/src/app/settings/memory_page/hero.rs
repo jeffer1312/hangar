@@ -13,7 +13,7 @@ impl Hangar {
             (d.dreaming(), d.schedule(), d.ready() && d.has_projects(), d.organizing())
         }).unwrap_or((false, None, false, None));
         let lit = on == Some(true);
-        let mark = Page::Memory.seal(60.);
+        let mark = Page::Memory.seal(HERO_SEAL);
         let state = match on {
             Some(true) => tr_shared("memory_beta_on", &[]),
             Some(false) => tr_shared("memory_beta_off", &[]),

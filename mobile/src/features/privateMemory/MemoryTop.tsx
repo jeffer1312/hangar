@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { intlLocale, type MemoryConfig, type MemoryStats } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Collapse, usePalette } from '../assistant/AssistantPageParts';
-import { SettingsSeal } from '../config/SettingsSeal';
+import { SEAL_HERO_SIZE, SettingsSeal } from '../config/SettingsSeal';
 import { Foot, Grid2, Group, Pill, Row, Section, SectionLink, StateRow, StepNumber, Switch, WeekBars } from './pageParts';
 import { usd } from './memoryPageModel';
 import { MemoryVideo } from './MemoryVideo';
@@ -30,7 +30,7 @@ export function MemoryHero({ config, machines, nextDream, dreaming, canDream, bu
         <Rect x="0" y="0" width="100" height="100" fill="url(#memoryGlow)" />
       </Svg>
       <View style={styles.h1}>
-        <SettingsSeal page="memory" size={60} />
+        <SettingsSeal page="memory" size={SEAL_HERO_SIZE} />
         <View style={styles.h1Texts}>
           {config.kind === 'ok' ? <Text style={[styles.tt, { color: on ? p.ok : p.sub }]} accessibilityRole="header">
             {on ? m.mobile_memory_on() : m.mobile_memory_off()}

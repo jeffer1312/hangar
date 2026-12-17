@@ -24,7 +24,7 @@ import { Notice } from '../machines/parts';
 import { PluginsField } from '../plugins/parts';
 import { TourAnchor } from '../tour/TourAnchor';
 import { Icon, type IconName } from '../../ui/Icon';
-import { SettingsSeal } from '../config/SettingsSeal';
+import { SEAL_HERO_SIZE, SettingsSeal } from '../config/SettingsSeal';
 import { FoundAgentServerRow } from './FoundAgentPieces';
 import { IntegrationIcon, integrationStatusColor } from './IntegrationIcon';
 import { integrationTransportSummary } from './IntegrationRows';
@@ -43,7 +43,7 @@ export function IntegrationsHero({ connected, attention, onHow, onAdd }: {
   return (
     <Card>
       <View style={styles.heroTop}>
-        <SettingsSeal page="integrations" size={60} />
+        <SettingsSeal page="integrations" size={SEAL_HERO_SIZE} />
         <View style={styles.heroTexts}>
           <View style={styles.heroLine}>
             <Dot color={connected > 0 ? p.ok : p.ter} />
