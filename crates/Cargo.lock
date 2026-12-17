@@ -1236,6 +1236,7 @@ name = "hangar-bench"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hangar-bench-isolation",
  "hangar-core",
  "hangar-costs",
  "hangar-session-open-policy",
@@ -1249,6 +1250,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "hangar-bench-isolation"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2436,6 +2446,7 @@ dependencies = [
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-bench",
+ "hangar-bench-isolation",
  "hangar-boot",
  "hangar-browser-host",
  "hangar-claude-engine",
@@ -2595,6 +2606,7 @@ name = "hangar-session-open-policy"
 version = "0.1.0"
 dependencies = [
  "hangar-antigravity",
+ "hangar-bench-isolation",
  "hangar-core",
  "hangar-quota-priority",
  "indexmap",

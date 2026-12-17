@@ -552,7 +552,7 @@ pub(super) fn source_root_and_original(current: &Current, origin_meta: &Value) -
     (root, original)
 }
 
-pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> SessionSpec {
+pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> std::io::Result<SessionSpec> {
     let account_id = meta["codex_account"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -568,7 +568,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         .and_then(PermissionMode::codex)
         .or(Some(PermissionMode::AskForApproval));
     let bench_env = crate::session_open::BenchEnv::of_meta(meta);
-    SessionSpec {
+    Ok(SessionSpec {
         version: crate::session_open::SPEC_VERSION,
         key: key.to_owned(),
         name: name.to_owned(),
@@ -602,7 +602,8 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
         bench_env,
-    }
+        bench_isolation: crate::session_open::record::isolation_of(meta)?,
+    })
 }
 
 pub(super) fn kimi_spec_from_info(
@@ -647,6 +648,7 @@ pub(super) fn kimi_spec_from_info(
         auto_continue_off: false,
         scheduled_task: None,
         bench_env: None,
+        bench_isolation: None,
     }
 }
 
@@ -2132,7 +2134,8 @@ impl RuntimeRegistry {
                 let mut spec = crate::session_open::record::read(&env.home, &open.key)
                     .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
                     .filter(|s| s.provider == crate::session_open::AgentProvider::Codex && s.name == name)
-                    .unwrap_or_else(|| codex_spec_from_meta(name, &open.key, &meta));
+                    .map_or_else(|| codex_spec_from_meta(name, &open.key, &meta), Ok)
+                    .map_err(|error| refused("session_spec_read", &format!("o registro da sessão não foi lido: {error}")))?;
                 spec.surface = if headless { Surface::Headless } else { Surface::Terminal };
                 if let Some(model) = view["model"].as_str().filter(|m| !m.is_empty()) {
                     spec.model = Some(model.to_owned());

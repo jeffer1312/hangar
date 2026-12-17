@@ -383,6 +383,10 @@ fn created_body(spec: &SessionSpec, jsonl: Option<&str>, warnings: Vec<String>, 
     let mut body = head;
     body.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
     // A bancada grava no registro o que o ambiente limpo não conseguiu desligar (e o que saiu além do pedido).
+    // Conferido antes do lançamento: a sessão sobe dentro dele.
+    if spec.bench_isolation.is_some() && let Ok(mechanism) = crate::runtime::bench_isolation::mechanism() {
+        body["isolation"] = json!(mechanism.name());
+    }
     if let Some(env) = spec.bench_env {
         body["bench_env"] = json!(env);
         if env == super::BenchEnv::Clean {
@@ -479,6 +483,12 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
         Some(claim) => claim,
         None => claim_name(host, &spec.name).await?,
     };
+    if let Some(isolation) = &spec.bench_isolation {
+        isolation.check(host.home()).map_err(|detail| OpenError::new(400, "bench_isolation_invalid", detail))?;
+        tokio::task::spawn_blocking(crate::runtime::bench_isolation::mechanism).await
+            .map_err(|_| creation("a conferência do envelope da bancada não terminou").because("task_panic"))?
+            .map_err(|why| OpenError::new(409, "bench_isolation_unavailable", why))?;
+    }
     let runtime =crate::runtime::codex_launch::runtime_config(&crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()));
     let codex_home = match &spec.account {
         Account::Codex { account_id } => Some(super::codex::home(host.env(), account_id)?),
@@ -872,6 +882,16 @@ pub(crate) fn worktree_origin(spec: &SessionSpec, meta: &mut Value) {
     if let Some(origin) = spec.worktree.as_ref().and_then(|w| w.origin.as_deref()) { meta["worktree_origin"] = json!(origin); }
 }
 
+/// A marca e o envelope da bancada no sidecar: toda subida sem terminal os lê de lá (`runtime::bench_isolation`).
+pub(crate) fn bench_meta(spec: &SessionSpec, meta: &mut Value) {
+    if let Some(env) = spec.bench_env { meta["bench_env"] = json!(env); }
+    bench_isolation_meta(spec, meta);
+}
+
+pub(crate) fn bench_isolation_meta(spec: &SessionSpec, meta: &mut Value) {
+    if let Some(isolation) = &spec.bench_isolation { meta["bench_isolation"] = json!(isolation); }
+}
+
 /// O sidecar do Claude sem terminal com os campos que o Python grava (`sessions.save`): os dois lados
 /// ainda o leem, e um revert não pode reabrir a sessão em modo errado.
 pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan: Option<PermissionMode>, settings: Option<&Value>,
@@ -890,7 +910,7 @@ pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan:
     worktree_origin(spec, &mut meta);
     if let Some(settings) = settings { meta["claude_settings"] = settings.clone(); }
     if let Account::Engine { binding: Some(binding), .. } = &spec.account { meta["engine_binding"] = json!(binding); }
-    if let Some(env) = spec.bench_env { meta["bench_env"] = json!(env); }
+    bench_meta(spec, &mut meta);
     if let Some(route) = route {
         meta["engine_account"] = json!(route.account);
         meta["engine_credential_id"] = json!(route.credential_id);
@@ -1083,6 +1103,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
         "gemini_home": account.gemini_home, "brain_dir": account.brain_dir(host.home()), "conversation_id": resume,
         "model": spec.model, "permission_mode": spec.permission_mode.unwrap_or(PermissionMode::Manual).name(), "jev": spec.jev, "created": created});
     worktree_origin(spec, &mut meta);
+    bench_isolation_meta(spec, &mut meta);
     let meta = meta.as_object().cloned().unwrap_or_default();
     if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::antigravity_sidecar::dir(host.home()), &meta) {
         forget_first_prompt(host, spec, initial_prompt).await;
@@ -1285,6 +1306,7 @@ mod telemetry_tests {
             auto_continue_off: false,
             scheduled_task: None,
             bench_env: None,
+            bench_isolation: None,
         }
     }
 

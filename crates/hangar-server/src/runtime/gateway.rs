@@ -406,6 +406,12 @@ async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarg
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
     }
+    // Também no comando reaproveitado (reabertura); no Codex, depois de preparar a conta, que o envelope liga por atalho.
+    let program = {
+        let (provider,meta,base,env) = (target.provider.clone(),target.metadata.clone(),policy.codex_environment(),env.clone());
+        tokio::task::spawn_blocking(move||super::bench_isolation::wrap(&provider,&meta,&base.home,&base.claude_base.join("projects"),&env,program))
+            .await.map_err(|_|failure("launch_job"))??
+    };
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
         key:target.key.clone(),cwd,program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
     let (cano, connection) = match spawn_unregistered_connected(&spec,stamp).await {
@@ -3445,9 +3451,10 @@ impl RuntimeRegistry {
                 let sidecar=Value::Object(super::codex_sidecar::load(&super::codex_sidecar::path(&dir,&name)).ok_or_else(||failure("lifecycle_sidecar_read"))?);
                 let meta=super::claude_launch::relaunch_meta(sidecar,&sid,&mode,&model,&effort);
                 let launch=super::claude_launch::prepare(&env,bridge.as_ref(),&meta,&name,runtime)?;
+                let program=super::bench_isolation::wrap("claude",&meta,&env.home,&env.claude_base.join("projects"),&launch.env,launch.program)?;
                 let mut extra=serde_json::Map::new();
                 if let Ok(stamp)=super::local_policy::config_stamp(meta["config_dir"].as_str().filter(|dir|!dir.is_empty())) {extra.insert("config_marca".into(),json!(stamp));}
-                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd,program:launch.program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
+                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd,program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
                 process::prepare_launch(&spec,extra).map_err(|e|RuntimeError::new(e.code(),"não preparei o lançamento; origem conservada"))
             }).await.map_err(|_|failure("relaunch_recipe"))??
         };
@@ -6034,7 +6041,7 @@ pub(crate) mod tests {
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
             rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
             description: None, description_suggestion: None, description_auto_done: false,
-            hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None,
+            hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None, bench_isolation: None,
         };
         crate::session_open::record::write(home, &agy_spec).unwrap();
 
