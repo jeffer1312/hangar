@@ -69,13 +69,7 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
             return Err(format!("assistant_invalid_cwd: a pasta '{cwd}' não existe nesta máquina"));
         }
     }
-    let provider = blank(a.provider);
-    let agent = match provider.as_deref() {
-        // O agente omitido abre como Claude, como no Iniciar do cliente.
-        None => AgentProvider::Claude,
-        Some(name) => AgentProvider::parse(name)
-            .ok_or_else(|| format!("assistant_invalid_provider: '{name}' não é agente do Hangar ({})", commands::NAMES.join(", ")))?,
-    };
+    let agent = agent_of(blank(a.provider))?;
     let model = check_model(blank(a.model))?;
     let effort = blank(a.effort);
     if let Some(effort) = effort.as_deref() {
@@ -88,8 +82,12 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
     let send_to = match blank(a.send_to) {
         Some(raw) => {
             let target = session_target(st, &raw).await?;
-            if !target.contains("::") && !identity::exists(&Local { home: &home(st), mux: &st.list.env().mux }, &target).await {
-                return Err(format!("assistant_invalid_send_to: a sessão '{target}' não está viva nesta máquina (sessions)"));
+            match target.split_once("::") {
+                Some((peer, name)) => peer_session_alive(st, peer, name).await?,
+                None if !identity::exists(&Local { home: &home(st), mux: &st.list.env().mux }, &target).await => {
+                    return Err(format!("assistant_invalid_send_to: a sessão '{target}' não está viva nesta máquina (sessions)"));
+                }
+                None => {}
             }
             Some(target)
         }
@@ -99,7 +97,8 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
         title: a.title,
         context: a.context,
         cwd,
-        provider,
+        // Gravado sempre: a frase mostra o agente, e o Iniciar manda o mesmo, sem cair no lembrado da máquina.
+        provider: Some(agent.name().to_owned()),
         links: a.links,
         machine,
         model,
@@ -108,6 +107,30 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
         send_to,
         reasons: clip_reasons(a.reasons),
     })
+}
+
+/// O agente da frase; o omitido é o Claude.
+fn agent_of(provider: Option<String>) -> Result<AgentProvider, String> {
+    match provider.as_deref() {
+        None => Ok(AgentProvider::Claude),
+        Some(name) => AgentProvider::parse(name)
+            .ok_or_else(|| format!("assistant_invalid_provider: '{name}' não é agente do Hangar ({})", commands::NAMES.join(", "))),
+    }
+}
+
+/// A sessão `name` está viva no peer `peer`, pela lista de sessões de lá. O Mandar confere de novo na entrega: esta é a
+/// conferência da sugestão, como a da sessão desta máquina.
+async fn peer_session_alive(st: &Arc<AppState>, peer: &str, name: &str) -> Result<(), String> {
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+    match tokio::time::timeout(WAIT, st.peers.call(peer, reqwest::Method::GET, "/api/sessions", None)).await {
+        Ok(Ok(Some(Value::Array(rows)))) if rows.iter().any(|row| row["name"].as_str() == Some(name)) => Ok(()),
+        Ok(Ok(Some(Value::Array(_)))) => {
+            Err(format!("assistant_invalid_send_to: a sessão '{peer}::{name}' não está viva em {peer} (sessions)"))
+        }
+        Ok(Ok(_)) => Err(format!("assistant_unavailable: {peer} respondeu sem a lista de sessões; abra uma sessão nova")),
+        Ok(Err(error)) => Err(format!("assistant_unavailable: {peer} não respondeu ({}); abra uma sessão nova", error.text(peer))),
+        Err(_) => Err(format!("assistant_unavailable: {peer} não respondeu em {} ms; abra uma sessão nova", WAIT.as_millis())),
+    }
 }
 
 /// A sessão que recebe o Mandar, `nome` desta máquina ou `servidor::nome` com o id do peer. Não confere se ela está
@@ -151,10 +174,12 @@ async fn local_account(st: &Arc<AppState>, agent: AgentProvider, asked: &str) ->
         other => return Err(format!("assistant_invalid_account: o {} não escolhe conta; omita account", other.name())),
     };
     let list = list.map_err(|reason| format!("assistant_unavailable: a lista de contas do {} não abriu ({reason}); omita account", agent.name()))?;
-    find_account(&list, "path", "label", asked).ok_or_else(|| {
-        let names: Vec<&str> = rows(&list).filter_map(|row| row["label"].as_str()).collect();
-        format!("assistant_invalid_account: a conta '{asked}' não existe no {} desta máquina (há: {})", agent.name(), names.join(", "))
-    })
+    find_account(&list, "path", "label", asked)
+        .map_err(|ids| format!("assistant_invalid_account: o nome '{asked}' é de mais de uma conta; use o identificador ({})", ids.join(", ")))?
+        .ok_or_else(|| {
+            let names: Vec<&str> = rows(&list).filter_map(|row| row["label"].as_str()).collect();
+            format!("assistant_invalid_account: a conta '{asked}' não existe no {} desta máquina (há: {})", agent.name(), names.join(", "))
+        })
 }
 
 /// O modelo que a criação de sessão aceita (`valid_model`: sem `-` na frente, só os caracteres da linha de comando), no
@@ -175,12 +200,21 @@ fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-/// O identificador da conta cujo id ou rótulo é `asked` (o rótulo sem diferença de maiúscula).
-fn find_account(list: &Value, id: &str, label: &str, asked: &str) -> Option<String> {
+/// O identificador da conta cujo id é `asked`, ou então cujo rótulo é `asked` (sem diferença de maiúscula). O id vence: o
+/// rótulo de uma conta pode ser o caminho de outra. Rótulo de mais de uma conta é `Err` com os ids.
+fn find_account(list: &Value, id: &str, label: &str, asked: &str) -> Result<Option<String>, Vec<String>> {
     let asked = asked.trim();
-    rows(list)
-        .find(|row| row[id].as_str() == Some(asked) || row[label].as_str().is_some_and(|l| l.eq_ignore_ascii_case(asked)))
-        .and_then(|row| row[id].as_str().map(str::to_owned))
+    if let Some(found) = rows(list).find_map(|row| row[id].as_str().filter(|value| *value == asked)) {
+        return Ok(Some(found.to_owned()));
+    }
+    let labeled: Vec<String> = rows(list)
+        .filter(|row| row[label].as_str().is_some_and(|l| l.eq_ignore_ascii_case(asked)))
+        .filter_map(|row| row[id].as_str().map(str::to_owned))
+        .collect();
+    match labeled.len() {
+        0 | 1 => Ok(labeled.into_iter().next()),
+        _ => Err(labeled),
+    }
 }
 
 fn clip_reasons(reasons: TaskReasons) -> TaskReasons {
@@ -204,10 +238,25 @@ mod tests {
     #[test]
     fn the_account_is_found_by_label_or_id_and_stored_by_id() {
         let claude = json!([{"path": "/h/.claude", "label": "Felizardo"}, {"path": "/h/.claude-b", "label": "junior-2"}]);
-        assert_eq!(find_account(&claude, "path", "label", "felizardo").as_deref(), Some("/h/.claude"));
-        assert_eq!(find_account(&claude, "path", "label", "/h/.claude-b").as_deref(), Some("/h/.claude-b"));
-        assert_eq!(find_account(&claude, "path", "label", "outra"), None);
-        assert_eq!(find_account(&json!({"x": 1}), "path", "label", "felizardo"), None);
+        assert_eq!(find_account(&claude, "path", "label", "felizardo"), Ok(Some("/h/.claude".into())));
+        assert_eq!(find_account(&claude, "path", "label", "/h/.claude-b"), Ok(Some("/h/.claude-b".into())));
+        assert_eq!(find_account(&claude, "path", "label", "outra"), Ok(None));
+        assert_eq!(find_account(&json!({"x": 1}), "path", "label", "felizardo"), Ok(None));
+    }
+
+    #[test]
+    fn the_exact_id_wins_over_a_label_and_an_ambiguous_label_is_refused() {
+        let tricky = json!([{"path": "/h/.claude-a", "label": "/h/.claude-b"}, {"path": "/h/.claude-b", "label": "b"}]);
+        assert_eq!(find_account(&tricky, "path", "label", "/h/.claude-b"), Ok(Some("/h/.claude-b".into())));
+        let twins = json!([{"path": "/h/.claude-a", "label": "Casa"}, {"path": "/h/.claude-b", "label": "casa"}]);
+        assert_eq!(find_account(&twins, "path", "label", "casa"), Err(vec!["/h/.claude-a".to_owned(), "/h/.claude-b".to_owned()]));
+    }
+
+    #[test]
+    fn the_omitted_agent_is_claude_and_is_written_on_the_card() {
+        assert_eq!(agent_of(None), Ok(AgentProvider::Claude));
+        assert_eq!(agent_of(Some("codex".into())), Ok(AgentProvider::Codex));
+        assert!(agent_of(Some("gpt".into())).unwrap_err().starts_with("assistant_invalid_provider:"));
     }
 
     #[test]
