@@ -217,9 +217,11 @@ function Header({ phase, names, onBack, onSettings, onStatus }: {
     const list = on ? s.chats[on.server.id]?.messages : undefined;
     return list ? countOpenSuggestions(list.map((x) => (x.card?.type === 'task' ? x.card : null))) : null;
   });
+  // Sem a conversa, o número do evento conta as ações também: vai com o texto de cartões abertos, não de sugestões.
+  const counted = suggestions !== null ? suggestionCountText(suggestions) : openCards ? cardsCountText(openCards) : '';
   const when = nextRunText(on?.status.next_run_at);
   const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names.join(', '),
-    suggestions === null ? '' : suggestionCountText(suggestions)].filter(Boolean).join(' · ') : '';
+    counted].filter(Boolean).join(' · ') : '';
   const run = async () => {
     if (!on || running) return;
     setRunning(true); setError('');
@@ -256,6 +258,7 @@ const suggestionCountText = (n: number) => {
   const kind = openCountKind(n);
   return kind === 'none' ? m.assistant_suggest_count_none() : kind === 'one' ? m.assistant_suggest_count_one() : m.assistant_suggest_count_many({ n });
 };
+const cardsCountText = (n: number) => (n === 1 ? m.assistant_open_cards_one() : m.assistant_open_cards({ count: n }));
 
 function Off({ server, status, onDone }: { server: Server; status: AssistantStatus; onDone: () => void }) {
   const { theme } = useUnistyles();

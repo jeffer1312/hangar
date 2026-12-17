@@ -1015,3 +1015,12 @@ it('a pendência cuja tarefa abriu noutra máquina abre a sessão naquela máqui
   await act(async () => buttons(m.assistant_open_session())[0].click());
   expect(h.push).toHaveBeenCalledWith('/s/note/PM-9');
 });
+
+it('sem a conversa carregada, o cabeçalho conta cartões abertos pelo evento, não sugestões', async () => {
+  // O evento conta ações também: o texto é o de cartões.
+  routes['GET /api/assistant/messages'] = () => new Promise<Response>(() => {});
+  useAssistantLive.setState({ byServer: { casa: { openCards: 2, changes: 0, running: false, pendingsRev: 0 } } });
+  await mount();
+  await until(() => expect(host.textContent).toContain(m.assistant_open_cards({ count: 2 })));
+  expect(host.textContent).not.toContain(m.assistant_suggest_count_many({ n: 2 }));
+});

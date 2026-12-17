@@ -177,6 +177,18 @@ pub(super) fn open_count_text(n: usize) -> String {
     }
 }
 
+/// O rodapé: as tarefas abertas da conversa carregada são "sugestões"; sem ela, o número do evento conta as ações também e
+/// fica com o texto de cartões abertos. Sem nenhum dos dois, nada.
+pub(super) fn footer_count_text(tasks: Option<usize>, event: Option<usize>) -> Option<String> {
+    match (tasks, event) {
+        (Some(tasks), _) => Some(open_count_text(tasks)),
+        (None, Some(0)) => Some(tr("assistant_no_cards")),
+        (None, Some(1)) => Some(tr("assistant_open_cards_1")),
+        (None, Some(n)) => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
+        (None, None) => None,
+    }
+}
+
 fn undo_text(cards: &[Dismissed]) -> String {
     match cards {
         [one] => match one.reason {
@@ -1727,7 +1739,7 @@ mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         prune_restore_errors, sent_launch, Notice, Undo,
-        open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
+        footer_count_text, open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
         settle_start, stack_undo, start_body, started_session, suggested_folders};
     use std::collections::{HashMap, HashSet};
     use crate::api::dto::SessionInfo;
@@ -2081,5 +2093,13 @@ mod tests {
         let forms = [open_count_text(0), open_count_text(1), open_count_text(3)];
         assert!(forms[2].contains('3'));
         assert!(forms[0] != forms[1] && forms[1] != forms[2]);
+    }
+
+    #[test]
+    fn assistant_footer_says_suggestions_only_for_tasks_it_counted_itself() {
+        assert_eq!(footer_count_text(Some(2), Some(5)), Some(open_count_text(2)), "a conversa carregada vence o evento");
+        let from_event = footer_count_text(None, Some(4)).unwrap();
+        assert!(from_event.contains('4') && from_event != open_count_text(4), "o número do evento inclui ações: {from_event}");
+        assert_eq!(footer_count_text(None, None), None);
     }
 }

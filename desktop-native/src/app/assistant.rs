@@ -1337,15 +1337,14 @@ impl Hangar {
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
         let budget = tr("assistant_budget_round").replace("{valor}", &money(settings.budget_usd));
-        let open = self.suggestion_open_count()
-            .or_else(|| self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied())).unwrap_or(0);
-        let cards = suggestion::open_count_text(open);
+        let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
+        let cards = suggestion::footer_count_text(self.suggestion_open_count(), event);
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
             .child(item(IconName::Wallet, budget))
             .child(div().flex_1())
-            .child(item(IconName::Lightbulb, cards))
+            .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
     }
 }
 
