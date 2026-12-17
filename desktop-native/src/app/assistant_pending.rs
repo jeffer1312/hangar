@@ -379,8 +379,8 @@ impl Hangar {
                 Ok(Ok(lists)) => this.absorb_pendings(lists.into_iter().flatten().collect()),
                 // Servidor anterior às pendências, sem a rota: nada a reler.
                 Err(error) if error.status == Some(404) && error.code.is_none() => {}
-                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-                Ok(Err(error)) => this.assistant.notice = Some(error),
+                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error).into()),
+                Ok(Err(error)) => this.assistant.notice = Some(error.into()),
             }
             cx.notify();
         });

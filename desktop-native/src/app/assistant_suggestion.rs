@@ -216,17 +216,29 @@ fn stack_undo(undo: Option<Undo>, owner: &str, dismissed: Dismissed, seq: u64) -
     Undo { owner: owner.to_owned(), cards, seq }
 }
 
-/// O aviso depois de uma restauração de `card` que terminou: sai o erro dela, e o aviso que o mostrava passa ao de outra
-/// restauração que ainda falha, ou some. O aviso de outra origem fica.
-fn notice_after_restore(notice: Option<String>, errors: &mut HashMap<String, String>, card: &str) -> Option<String> {
-    forget_unshown_restore_errors(notice.as_deref(), errors);
-    let Some(mine) = errors.remove(card) else { return notice };
-    if notice.as_deref() == Some(mine.as_str()) { errors.values().next().cloned() } else { notice }
+/// O aviso depois de uma restauração de `card` que terminou: sai o erro dela, e o aviso que ela mostrava passa ao de outra
+/// restauração que ainda falha, ou some. O aviso de outra origem fica, mesmo com o mesmo texto.
+fn notice_after_restore(notice: Option<Notice>, errors: &mut HashMap<String, String>, card: &str) -> Option<Notice> {
+    forget_unshown_restore_errors(notice.as_ref(), errors);
+    if errors.remove(card).is_none() { return notice; }
+    if notice.as_ref().is_some_and(|n| n.restore.as_deref() == Some(card)) { restore_notice(errors) } else { notice }
+}
+
+/// O aviso de um erro do Desfazer que ainda vale.
+fn restore_notice(errors: &HashMap<String, String>) -> Option<Notice> {
+    errors.iter().next().map(|(card, text)| Notice { text: text.clone(), restore: Some(card.clone()) })
 }
 
 /// Os erros do Desfazer valem enquanto o aviso mostra um deles: o aviso zerado ou trocado por outro não os traz de volta.
-fn forget_unshown_restore_errors(notice: Option<&str>, errors: &mut HashMap<String, String>) {
-    if !notice.is_some_and(|notice| errors.values().any(|error| error == notice)) { errors.clear(); }
+fn forget_unshown_restore_errors(notice: Option<&Notice>, errors: &mut HashMap<String, String>) {
+    if !notice.and_then(|n| n.restore.as_ref()).is_some_and(|card| errors.contains_key(card)) { errors.clear(); }
+}
+
+/// Os erros do Desfazer são do lote do aviso (`undo`): o lote que venceu ou deu lugar a outro leva os dele, e o aviso que
+/// mostrava um deles sai.
+fn prune_restore_errors(undo: Option<&Undo>, notice: Option<Notice>, errors: &mut HashMap<String, String>) -> Option<Notice> {
+    errors.retain(|card, _| undo.is_some_and(|u| u.cards.iter().any(|d| &d.card == card)));
+    notice.filter(|n| n.restore.as_ref().is_none_or(|card| errors.contains_key(card)))
 }
 
 /// Tira do aviso o descarte que o servidor já desfez (ou que não é mais o atual); o aviso vazio sai.
@@ -290,16 +302,25 @@ fn reread_dismissal(card: Option<&Card>, mine: &str) -> Reread {
     }
 }
 
-/// Uma sessão que o Iniciar criou e o `start` não marcou: o próximo Iniciar só marca, sem abrir outra.
+/// Uma sessão que o Iniciar criou e o `start` não marcou: o próximo Iniciar só marca, sem abrir outra. `owner`: a chave
+/// da dona do cartão no clique; a marca vai a ela mesmo que a dona mude no meio.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Created { session: String, opened: Opened }
+pub(super) struct Created { session: String, opened: Opened, owner: String }
+
+/// O que o POST do diálogo levou de pasta, agente, modelo, esforço e conta; a conta que não foi é a automática.
+fn sent_launch(body: &Value) -> Launch {
+    let text = |key: &str| clean(body.get(key).and_then(Value::as_str));
+    let provider = text("provider");
+    let account = match provider.as_deref().unwrap_or("claude") { "claude" => text("config_dir"), "codex" => text("codex_account"), _ => None };
+    Launch { machine: None, cwd: text("cwd"), provider, model: text("model"), effort: text("effort"), account }
+}
 
 /// O fim de um Iniciar.
 #[derive(Debug, PartialEq)]
 pub(super) enum Settle { Marked(Card), Unmarked(Created, String), Failed(String) }
 
-/// Uma criação sem confirmação (a resposta se perdeu ou veio ilegível, e a releitura não a achou): a sessão pode ter nascido,
-/// e o próximo Iniciar confere na máquina (`key`, a chave do app) antes de criar outra.
+/// Uma criação sem confirmação (a resposta se perdeu ou veio ilegível): a sessão pode ter nascido, e o próximo Iniciar
+/// confere na máquina (`key`, a chave do app) antes de criar outra.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Attempt { key: String, name: String, cwd: String }
 
@@ -1242,7 +1263,7 @@ impl Hangar {
     /// nova sessão escolhe, com o resto da frase já posto.
     fn start_suggestion(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(created) = self.assistant.suggest.created.get(&card.id).cloned() { self.mark_suggestion_started(&card.id, created, cx); return; }
-        if let Some(attempt) = self.assistant.suggest.unsure.get(&card.id).cloned() { self.reconcile_suggestion(&card.id, attempt, cx); return; }
+        if let Some(attempt) = self.assistant.suggest.unsure.get(&card.id).cloned() { self.reconcile_suggestion(&card.id, attempt, window, cx); return; }
         let machines = self.suggestion_machines();
         let launch = self.suggestion_launch(card, &machines);
         if launch.cwd.is_none() { self.open_suggestion_dialog(card, &launch, &machines, window, cx); return; }
@@ -1266,7 +1287,7 @@ impl Hangar {
         let agy = launch.provider.as_deref() == Some("antigravity");
         let choices = create::TaskChoices { provider: launch.provider.as_deref().and_then(known_provider), account: launch.account.clone(),
             model: launch.model.clone(), effort: launch.effort.clone().filter(|_| !agy), cwd: launch.cwd.clone() };
-        let task = create::AssistantTask { server, card: card.id.clone(), prompt, agy_effort: launch.effort.clone().filter(|_| agy) };
+        let task = create::AssistantTask { server, card: card.id.clone(), prompt, agy_effort: launch.effort.clone().filter(|_| agy), sent: None };
         self.open_assistant_task(task, place, choices, window, cx);
     }
 
@@ -1277,7 +1298,9 @@ impl Hangar {
         let machines = self.suggestion_machines();
         let launch = self.suggestion_launch(&card, &machines);
         let Some(cwd) = launch.cwd.clone() else { return };
-        let Some(api) = self.assistant_api() else { return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx) };
+        let (Some(api), Some(owner)) = (self.assistant_api(), self.assistant.owner.clone()) else {
+            return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx);
+        };
         if !self.assistant.busy.insert(card.id.clone()) { return; }
         self.assistant.card_errors.remove(&card.id);
         let key = machines.key(launch.machine.as_deref());
@@ -1300,21 +1323,15 @@ impl Hangar {
                 name = session_name(basename(&cwd), &taken);
                 created = post(&name).await;
             }
-            let unsure = unanswered(&created);
-            // A lista da dona não tem a sessão da outra máquina: sem resposta clara, o próximo Iniciar confere lá.
-            if remote && unsure && let Some(key) = key.clone() {
+            // Sem resposta clara, a sessão de mesmo nome e pasta na lista não prova que é a deste pedido (outra tela pode tê-la
+            // aberto): o cartão fica sem marca, e o próximo Iniciar confere na máquina antes de criar outra.
+            if unanswered(&created) && let Some(key) = key {
+                if let Err(error) = &created { eprintln!("[assistente] criação da sessão {name} sem resposta clara: {}", error.detail); }
                 return Ok(Begun::Unsure(Attempt { key, name, cwd }));
             }
-            let session = match (create::opened(&api, created, &name, &cwd, None, !remote).await, key) {
-                (Ok(opened), _) => opened.session,
-                // Sem resposta e sem a sessão na releitura (ou sem releitura): pode ter nascido; o próximo Iniciar confere.
-                (Err(error), Some(key)) if unsure => {
-                    eprintln!("[assistente] criação da sessão {name} sem resposta clara: {error}");
-                    return Ok(Begun::Unsure(Attempt { key, name, cwd }));
-                }
-                (Err(error), _) => return Err(Failure::local(error)),
-            };
-            let created = Created { opened: opened_of(&launch, Some(&session)), session: started_session(launch.machine.as_deref(), own.as_deref(), &session.name) };
+            let session = create::opened(&api, created, &name, &cwd, None, false).await.map_err(Failure::local)?.session;
+            let created = Created { opened: opened_of(&launch, Some(&session)), session: started_session(launch.machine.as_deref(), own.as_deref(), &session.name),
+                owner };
             let marked = mark_started(&api, &id, &created, with_opened).await;
             Ok(Begun::Created(created, marked))
         }, cx, move |this: &mut Self, result, cx| this.suggestion_begun(&done_id, result, cx));
@@ -1324,7 +1341,7 @@ impl Hangar {
     /// O Iniciar depois de uma criação sem resposta: sem a sessão de mesmo nome e pasta, cria de novo. Com ela, não marca o
     /// cartão: sem a resposta da criação nada prova que é a deste pedido (outra tela pode ter aberto o mesmo nome), e o
     /// dono confere nela antes de o próximo Iniciar abrir outra.
-    fn reconcile_suggestion(&mut self, id: &str, attempt: Attempt, cx: &mut Context<Self>) {
+    fn reconcile_suggestion(&mut self, id: &str, attempt: Attempt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = self.suggestion_api(&attempt.key) else {
             self.assistant.card_errors.insert(id.to_owned(), tr("assistant_sug_start_unsure").replace("{session}", &attempt.name));
             cx.notify();
@@ -1333,28 +1350,30 @@ impl Hangar {
         if !self.assistant.busy.insert(id.to_owned()) { return; }
         self.assistant.card_errors.remove(id);
         let done_id = id.to_owned();
-        run_no_window(&self.runtime, async move {
+        let listed = spawn_request(&self.runtime, async move {
             let list = api.sessions().await?;
             Ok::<_, Failure>(attempt_landed(&attempt, &list).map(|session| session.name.clone()))
-        }, cx, move |this: &mut Self, result, cx| match result {
-            Ok(Some(session)) => {
-                this.assistant.busy.remove(&done_id);
-                this.assistant.suggest.unsure.remove(&done_id);
-                this.assistant.card_errors.insert(done_id.clone(), tr("assistant_sug_start_found").replace("{session}", &session));
-                cx.notify();
-            }
-            Ok(None) => {
-                this.assistant.busy.remove(&done_id);
-                this.assistant.suggest.unsure.remove(&done_id);
-                this.create_suggestion(&done_id, cx);
-            }
-            // Sem a lista de lá não dá para saber: a tentativa fica para a próxima.
-            Err(error) => {
-                this.assistant.busy.remove(&done_id);
-                this.assistant.card_errors.insert(done_id.clone(), Self::assistant_failure(&error));
-                cx.notify();
-            }
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = listed.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.assistant.busy.remove(&done_id);
+                match result {
+                    Ok(Some(session)) => {
+                        this.assistant.suggest.unsure.remove(&done_id);
+                        this.assistant.card_errors.insert(done_id.clone(), tr("assistant_sug_start_found").replace("{session}", &session));
+                    }
+                    // Nada nasceu: o Iniciar segue como o primeiro, e a frase que perdeu a pasta (outra máquina) abre o diálogo.
+                    Ok(None) => {
+                        this.assistant.suggest.unsure.remove(&done_id);
+                        if let Some(card) = this.assistant_card(&done_id).cloned() { this.start_suggestion(&card, window, cx); }
+                    }
+                    // Sem a lista de lá não dá para saber: a tentativa fica para a próxima.
+                    Err(error) => { this.assistant.card_errors.insert(done_id.clone(), Self::assistant_failure(&error)); }
+                }
+                cx.notify();
+            });
+        }).detach();
         cx.notify();
     }
 
@@ -1366,22 +1385,32 @@ impl Hangar {
         let machines = self.suggestion_machines();
         let machine = if here { None } else { identity_of(born, &machines.ids).map(str::to_owned) };
         if !here && machine.is_none() { return self.assistant_task_started(&task.server, task.card, None, cx); }
-        let launch = self.assistant_card(&task.card).map(|card| self.suggestion_launch(card, &machines)).unwrap_or_default();
+        // O que o diálogo mandou vale onde a sessão não diz: a troca de agente nele limpa modelo, esforço e conta do cartão.
+        let launch = match &task.sent {
+            Some(body) => sent_launch(body),
+            None => self.assistant_card(&task.card).map(|card| self.suggestion_launch(card, &machines)).unwrap_or_default(),
+        };
         let launch = Launch { machine: machine.clone(), ..launch };
         let created = Created { opened: opened_of(&launch, Some(session)),
-            session: started_session(machine.as_deref(), machines.own_id.as_deref(), &session.name) };
+            session: started_session(machine.as_deref(), machines.own_id.as_deref(), &session.name), owner: task.server };
         self.mark_suggestion_started(&task.card, created, cx);
     }
 
     /// O servidor dono aceita `opened` no `start`; sem a versão lida, só a sessão: o anterior recusaria o corpo.
     fn suggestion_sends_opened(&self) -> bool { sends_opened(self.assistant_owner().and_then(|m| m.api_level)) }
 
-    /// O Iniciar de novo de um cartão cuja sessão já nasceu: só o `start`, com a sessão e o que abriu.
+    /// O Iniciar de novo de um cartão cuja sessão já nasceu: só o `start`, com a sessão e o que abriu, na dona do clique
+    /// (`created.owner`), com a versão dela. Sem a conexão dela, a sessão fica guardada e o próximo Iniciar tenta só a marca.
     fn mark_suggestion_started(&mut self, id: &str, created: Created, cx: &mut Context<Self>) {
-        let Some(api) = self.assistant_api() else { return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx) };
+        let owner = self.assistant.machines.iter().find(|m| m.key == created.owner);
+        let with_opened = sends_opened(owner.and_then(|m| m.api_level));
+        let Some(api) = owner.map(|m| m.api.clone()).or_else(|| self.machine_api(&created.owner)) else {
+            let error = self.machine_error(&created.owner);
+            self.assistant.suggest.created.insert(id.to_owned(), created);
+            return self.suggestion_blocked(id, error, cx);
+        };
         if !self.assistant.busy.insert(id.to_owned()) { return; }
         self.assistant.card_errors.remove(id);
-        let with_opened = self.suggestion_sends_opened();
         let (card, done_id) = (id.to_owned(), id.to_owned());
         run_no_window(&self.runtime, async move {
             let marked = mark_started(&api, &card, &created, with_opened).await;
@@ -1530,6 +1559,8 @@ impl Hangar {
             self.assistant.suggest.undo_seq += 1;
             let seq = self.assistant.suggest.undo_seq;
             self.assistant.suggest.undo = Some(stack_undo(self.assistant.suggest.undo.take(), owner, dismissed, seq));
+            self.assistant.notice = prune_restore_errors(self.assistant.suggest.undo.as_ref(), self.assistant.notice.take(),
+                &mut self.assistant.suggest.restore_errors);
             self.arm_suggestion_undo(seq, cx);
         }
         // Terminada a saída, o cartão escondido some de vez (sem a margem da animação).
@@ -1545,7 +1576,11 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                if this.assistant.suggest.undo.as_ref().is_some_and(|u| u.seq == seq) { this.assistant.suggest.undo = None; cx.notify(); }
+                if this.assistant.suggest.undo.as_ref().is_some_and(|u| u.seq == seq) {
+                    this.assistant.suggest.undo = None;
+                    this.assistant.notice = prune_restore_errors(None, this.assistant.notice.take(), &mut this.assistant.suggest.restore_errors);
+                    cx.notify();
+                }
             });
         }).detach();
     }
@@ -1562,7 +1597,7 @@ impl Hangar {
         let Some(undo) = self.assistant.suggest.undo.as_ref() else { return };
         let owner = undo.owner.clone();
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == owner).map(|m| m.api.clone()).or_else(|| self.machine_api(&owner)) else {
-            self.assistant.notice = Some(self.machine_error(&owner));
+            self.assistant.notice = Some(self.machine_error(&owner).into());
             cx.notify();
             return;
         };
@@ -1605,9 +1640,9 @@ impl Hangar {
                     // O que falhou fica no aviso, com a janela reaberta para tentar de novo.
                     Err(error) => {
                         let text = Self::assistant_failure(&error);
-                        forget_unshown_restore_errors(this.assistant.notice.as_deref(), &mut this.assistant.suggest.restore_errors);
+                        forget_unshown_restore_errors(this.assistant.notice.as_ref(), &mut this.assistant.suggest.restore_errors);
                         this.assistant.suggest.restore_errors.insert(card.to_owned(), text.clone());
-                        this.assistant.notice = Some(text);
+                        this.assistant.notice = Some(Notice { text, restore: Some(card.to_owned()) });
                         if let Some(undo) = this.assistant.suggest.undo.as_mut() {
                             this.assistant.suggest.undo_seq += 1;
                             undo.seq = this.assistant.suggest.undo_seq;
@@ -1681,6 +1716,7 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
+        prune_restore_errors, sent_launch, Notice, Undo,
         open_count_text, open_suggestions, opened_of, quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
         settle_start, stack_undo, start_body, started_session, suggested_folders};
     use std::collections::{HashMap, HashSet};
@@ -1807,7 +1843,7 @@ mod tests {
 
     #[test]
     fn assistant_suggestion_start_that_was_not_marked_keeps_the_session_for_the_next_start() {
-        let created = Created { session: "casa::pmedico-2".into(), opened: Opened { cwd: Some("/p".into()), ..Opened::default() } };
+        let created = Created { session: "casa::pmedico-2".into(), opened: Opened { cwd: Some("/p".into()), ..Opened::default() }, owner: "dona".into() };
         let Settle::Unmarked(kept, error) = settle_start(Ok((created.clone(), Err("tempo esgotado".into())))) else { panic!("start com erro") };
         assert_eq!(kept, created, "o próximo Iniciar só marca esta");
         assert!(error.contains("casa::pmedico-2") && error.contains("tempo esgotado"), "o erro diz a sessão que já abriu: {error}");
@@ -1936,18 +1972,51 @@ mod tests {
 
     #[test]
     fn assistant_suggestion_finished_restore_clears_only_its_own_notice() {
+        let of = |card: &str| Some(Notice { text: format!("caiu {card}"), restore: Some(card.to_owned()) });
         let mut errors = HashMap::from([("k1".to_owned(), "caiu k1".to_owned()), ("k2".to_owned(), "caiu k2".to_owned())]);
-        let notice = notice_after_restore(Some("caiu k1".into()), &mut errors, "k1");
-        assert_eq!(notice.as_deref(), Some("caiu k2"), "o aviso passa ao erro que ainda vale");
-        assert_eq!(notice_after_restore(Some("caiu k2".into()), &mut errors, "k2"), None);
+        assert_eq!(notice_after_restore(of("k1"), &mut errors, "k1"), of("k2"), "o aviso passa ao erro que ainda vale");
+        assert_eq!(notice_after_restore(of("k2"), &mut errors, "k2"), None);
         let mut none = HashMap::new();
-        assert_eq!(notice_after_restore(Some("outro".into()), &mut none, "k1").as_deref(), Some("outro"), "aviso de outra origem fica");
+        assert_eq!(notice_after_restore(Some("outro".to_owned().into()), &mut none, "k1"), Some("outro".to_owned().into()), "aviso de outra origem fica");
         let mut closed = HashMap::from([("k1".to_owned(), "caiu k1".to_owned()), ("k2".to_owned(), "caiu k2".to_owned())]);
         assert_eq!(notice_after_restore(None, &mut closed, "k1"), None, "o aviso fechado não volta");
         assert!(closed.is_empty(), "{closed:?}");
         let mut replaced = HashMap::from([("k1".to_owned(), "caiu k1".to_owned())]);
-        forget_unshown_restore_errors(Some("outro"), &mut replaced);
+        forget_unshown_restore_errors(Some(&"outro".to_owned().into()), &mut replaced);
         assert!(replaced.is_empty(), "o aviso trocado por outro leva o erro junto: {replaced:?}");
+        // Outra operação pôs o mesmo texto no aviso: a restauração que termina não o apaga.
+        let mut same = HashMap::from([("k1".to_owned(), "caiu k1".to_owned())]);
+        let other: Option<Notice> = Some("caiu k1".to_owned().into());
+        assert_eq!(notice_after_restore(other.clone(), &mut same, "k1"), other, "mesmo texto de outra origem fica");
+    }
+
+    #[test]
+    fn assistant_suggestion_dialog_choice_is_what_opened_where_the_session_is_silent() {
+        // O cartão sugeria Claude com esforço alto; no diálogo a pessoa trocou para o Kimi, que não manda esforço.
+        let kimi = sent_launch(&json!({ "name": "repo", "cwd": "/p/repo", "provider": "kimi", "initial_prompt": "x" }));
+        let session = SessionInfo { name: "repo".into(), provider: "kimi".into(), ..SessionInfo::default() };
+        let opened = opened_of(&kimi, Some(&session));
+        assert_eq!((opened.provider.as_deref(), opened.effort, opened.model, opened.cwd.as_deref()), (Some("kimi"), None, None, Some("/p/repo")));
+        assert!(opened.account_auto, "sem conta no POST: a automática");
+        let claude = sent_launch(&json!({ "provider": "claude", "model": "opus", "effort": "max", "config_dir": "/h/.claude-b", "codex_account": "w" }));
+        assert_eq!((claude.model.as_deref(), claude.effort.as_deref(), claude.account.as_deref()), (Some("opus"), Some("max"), Some("/h/.claude-b")));
+        let codex = sent_launch(&json!({ "provider": "codex", "config_dir": "/h/.claude-b", "codex_account": "w" }));
+        assert_eq!(codex.account.as_deref(), Some("w"), "a conta é a do agente mandado");
+    }
+
+    #[test]
+    fn assistant_suggestion_restore_errors_leave_with_their_batch() {
+        let notice = Some(Notice { text: "caiu k1".into(), restore: Some("k1".into()) });
+        let mut errors = HashMap::from([("k1".to_owned(), "caiu k1".to_owned())]);
+        let batch = Undo { owner: "casa".into(), cards: vec![Dismissed { card: "k1".into(), reason: DismissReason::Later, dismissal: "d1".into() }], seq: 1 };
+        assert_eq!(prune_restore_errors(Some(&batch), notice.clone(), &mut errors), notice, "o lote aberto mantém o erro e o aviso");
+        let other = Undo { owner: "note".into(), cards: vec![Dismissed { card: "k2".into(), reason: DismissReason::Later, dismissal: "d2".into() }], seq: 2 };
+        assert_eq!(prune_restore_errors(Some(&other), notice.clone(), &mut errors), None, "o lote trocado leva o erro e o aviso dele");
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut expired = HashMap::from([("k1".to_owned(), "caiu k1".to_owned())]);
+        let foreign: Option<Notice> = Some("outro".to_owned().into());
+        assert_eq!(prune_restore_errors(None, foreign.clone(), &mut expired), foreign, "o lote vencido não apaga aviso de outra origem");
+        assert!(expired.is_empty(), "{expired:?}");
     }
 
     #[test]
@@ -1962,7 +2031,7 @@ mod tests {
     #[test]
     fn assistant_suggestion_start_sends_opened_only_to_a_server_that_takes_it() {
         assert_eq!([Some(51), Some(50), None].map(sends_opened), [true, false, false], "versão não lida: só a sessão");
-        let created = Created { session: "casa::repo".into(), opened: Opened { model: Some("opus".into()), ..Opened::default() } };
+        let created = Created { session: "casa::repo".into(), opened: Opened { model: Some("opus".into()), ..Opened::default() }, owner: "dona".into() };
         assert_eq!(start_body(&created, false), json!({ "session": "casa::repo" }));
         assert_eq!(start_body(&created, true)["opened"]["model"], "opus");
     }

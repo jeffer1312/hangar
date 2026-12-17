@@ -81,7 +81,7 @@ pub(super) struct Assistant {
     busy: HashSet<String>,
     card_errors: HashMap<String, String>,
     /// A falha da última ação da página (mandar, rodar, ligar).
-    notice: Option<String>,
+    notice: Option<Notice>,
     input: Option<Entity<TextareaState>>,
     _input_events: Option<Subscription>,
     scroll: ScrollHandle,
@@ -124,6 +124,15 @@ pub(super) struct Assistant {
     filtered_open: HashSet<String>,
     /// Os cartões de sugestão: a frase trocada, o menu aberto, as listas por máquina e o descarte com Desfazer.
     pub(super) suggest: suggestion::Suggest,
+}
+
+/// O aviso da página. `restore`: o cartão cujo Desfazer falhou e o mostrou; o aviso de outra origem com o mesmo texto não
+/// é dele, e a restauração que termina não o apaga.
+#[derive(Clone, Debug, PartialEq)]
+struct Notice { text: String, restore: Option<String> }
+
+impl From<String> for Notice {
+    fn from(text: String) -> Self { Self { text, restore: None } }
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -587,7 +596,7 @@ impl Hangar {
         match pendings {
             Some(Ok(list)) => self.absorb_pendings(list),
             // Não apaga um aviso que já estava na tela.
-            Some(Err(error)) => { self.assistant.notice.get_or_insert(error); }
+            Some(Err(error)) => { self.assistant.notice.get_or_insert(error.into()); }
             None => {}
         }
     }
@@ -621,11 +630,11 @@ impl Hangar {
         let mic = self.field_mic(&AnyInputState::Textarea(input.clone()), cx);
         if text.is_empty() && attached == 0 || self.assistant.busy.contains("send") || self.uploading.contains_key(&key) { return; }
         if mic.recording || mic.transcribing {
-            self.assistant.notice = Some(tr("assistant_wait_dictation"));
+            self.assistant.notice = Some(tr("assistant_wait_dictation").into());
             return cx.notify();
         }
         if attached > MAX_ATTACHMENTS {
-            self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()));
+            self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()).into());
             return cx.notify();
         }
         self.assistant.busy.insert("send".into());
@@ -649,7 +658,7 @@ impl Hangar {
             None => {
                 self.end_assistant_batch();
                 self.assistant.busy.remove("send");
-                self.assistant.notice = Some(tr("attach_not_sent"));
+                self.assistant.notice = Some(tr("attach_not_sent").into());
                 self.restore_assistant_text(text, window, cx);
             }
         }
@@ -682,7 +691,7 @@ impl Hangar {
                         }
                         if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
                         else { this.restore_assistant_text(text, window, cx); }
-                        this.assistant.notice = Some(Self::assistant_failure(&error));
+                        this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
                 }
@@ -782,7 +791,7 @@ impl Hangar {
                 match result {
                     Ok(_) => this.reload_assistant_owner(cx),
                     Err(error) => {
-                        this.assistant.notice = Some(Self::assistant_failure(&error));
+                        this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         this.assistant_page_run_failed(&error);
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
@@ -883,7 +892,7 @@ impl Hangar {
     /// "Ligar o Assistente" da tela desligada: da primeira vez, pela abertura, que liga na terceira tela.
     fn enable_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_onboarding_seen() { return self.open_assistant_onboarding(true, window, cx); }
-        self.enable_assistant_then(window, cx, |this, result, _, _| if let Err(error) = result { this.assistant.notice = Some(error) });
+        self.enable_assistant_then(window, cx, |this, result, _, _| if let Err(error) = result { this.assistant.notice = Some(error.into()) });
     }
 
     /// Liga como o interruptor das Configurações: na dona, na escolhida ou na que o Beta apontaria, com o Beta ligado
@@ -1020,7 +1029,7 @@ impl Hangar {
 
     fn render_assistant_notice(&self) -> Option<Stateful<Div>> {
         self.assistant.notice.clone().map(|notice| div().id("assistant-notice").role(Role::Alert).py_1().text_xs()
-            .text_color(theme::warning()).whitespace_normal().child(notice))
+            .text_color(theme::warning()).whitespace_normal().child(notice.text))
     }
 
     fn render_assistant_off(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -361,9 +361,10 @@ pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate:
 /// O Iniciar de um cartão do Assistente: a máquina dona e o cartão (marcado como iniciado só depois que a sessão nasce) e o
 /// pedido, que vai inteiro como primeira mensagem. `agy_effort`: o esforço do Antigravity que o cartão validou e que o
 /// diálogo não oferece (o seletor dele não tem nível), levado até a criação.
+/// `sent`: o corpo do último POST, para o cartão registrar o que a pessoa escolheu aqui, não a frase do cartão.
 #[derive(Clone)]
 pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String,
-    pub(in crate::app) agy_effort: Option<String> }
+    pub(in crate::app) agy_effort: Option<String>, pub(in crate::app) sent: Option<Value> }
 
 /// A frase do cartão que o diálogo do Iniciar já abre posta: agente, conta, modelo, esforço e a pasta, quando há.
 pub(in crate::app) struct TaskChoices {
@@ -1668,6 +1669,7 @@ impl NewSession {
             if let Some(obj) = body.as_object_mut() { obj.remove("name"); }
         }
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
+        if let Some(task) = self.assistant.as_mut() { task.sent = Some(body.clone()); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
