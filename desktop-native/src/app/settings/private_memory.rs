@@ -313,6 +313,7 @@ impl Panel {
         self.storage_error = None;
         let api = self.api.clone();
         let load_accounts = body.is_none();
+        let write = body.is_some();
         let storage_update = body.as_ref().and_then(|v| v.get("storage_dir")).is_some();
         // Trocar modelo ou reserva não apaga a pasta digitada e ainda não salva.
         let refresh_storage = body.is_none() || storage_update;
@@ -333,24 +334,31 @@ impl Panel {
                 match result {
                     Ok(config) => {
                         let moved = this.config.as_ref().is_some_and(|old| old.effective_storage_dir != config.effective_storage_dir);
+                        let enabled_changed = this.config.as_ref().is_some_and(|old| old.enabled != config.enabled);
+                        let semantic_changed = write && this.config.as_ref().is_some_and(|old| old.semantic != config.semantic);
                         // O que se achou no acervo anterior não vale para o novo.
                         if !config.enabled || moved {
                             this.claude_groups = None;
                             this.claude_selected.clear();
                             this.claude_epoch = this.claude_epoch.wrapping_add(1);
                         }
-                        if moved || this.config.as_ref().is_some_and(|old| old.enabled != config.enabled) {
-                            // O Sonho troca de acervo assim que o servidor confirma a mudança.
-                            let _ = this.owner.update(cx, |app, cx| {
-                                app.settings_ui.memory_epoch = app.settings_ui.memory_epoch.wrapping_add(1);
-                                cx.notify();
-                            });
-                        }
                         if refresh_storage {
                             let shown = config.shown_storage();
                             this.storage_input.update(cx, |input, cx| input.set_value(shown, window, cx));
                         }
                         this.config = Some(config);
+                        if moved || enabled_changed || semantic_changed {
+                            // O Sonho troca de acervo quando o modo geral muda; o estado da busca pelo sentido vem de `/api/memory/places`.
+                            let _ = this.owner.update(cx, |app, cx| {
+                                if moved || enabled_changed {
+                                    app.settings_ui.memory_epoch = app.settings_ui.memory_epoch.wrapping_add(1);
+                                }
+                                if semantic_changed && app.settings == Some(Page::Memory) {
+                                    app.load_memory_places(cx);
+                                }
+                                cx.notify();
+                            });
+                        }
                         if load_accounts {
                             this.load_accounts(window, cx);
                         }

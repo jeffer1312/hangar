@@ -735,7 +735,14 @@ impl Hangar {
     fn render_semantic_box(&mut self, panel: &Entity<Panel>, semantic: bool, available: bool, first_prompt: bool, saving: bool, enabled: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let reload_panel = panel.clone();
-        let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_panel.update(cx, |p, cx| p.configure(None, window, cx)));
+        let weak_owner = cx.entity().downgrade();
+        let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            reload_panel.update(cx, |p, cx| p.configure(None, window, cx));
+            let owner = weak_owner.clone();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |this, cx| if this.settings == Some(Page::Memory) { this.load_memory_places(cx); });
+            });
+        });
         let (row, error) = self.memory_key_row("memory-semantic-key", Feature::MemorySemantic, Mark::Text("OR"), tr("memory_page_openrouter_key"),
             tr("memory_page_no_key"), tr("memory_page_no_key"), true, reload, cx);
         let key_row = div().flex().flex_col()
@@ -794,9 +801,9 @@ impl Hangar {
             }
         };
         Some(div().py(px(14.)).flex().flex_col()
-            .child(div().mb(px(8.)).flex().justify_between().gap(px(10.))
-                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color.unwrap_or_else(theme::text)).whitespace_normal().child(title))
-                .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right)))
+            .child(div().when(color.is_none(), |el| el.mb(px(8.))).flex().justify_between().gap(px(10.))
+                .child(div().flex_1().min_w_0().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color.unwrap_or_else(theme::text)).whitespace_normal().child(title))
+                .when(!right.is_empty(), |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right))))
             .when(color.is_none(), |el| el.child(bar(fraction))))
     }
 

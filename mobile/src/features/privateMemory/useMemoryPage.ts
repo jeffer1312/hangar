@@ -26,7 +26,12 @@ export function useMemoryServer(): Server | null {
  * resposta de uma leitura que já não é a última não entra.
  */
 export function useMemoryPage(server: Server | null) {
-  const [config, setConfig] = useState<Load<MemoryConfig>>({ kind: 'loading' });
+  const [config, setConfigState] = useState<Load<MemoryConfig>>({ kind: 'loading' });
+  const configRef = useRef<Load<MemoryConfig>>(config);
+  const setConfig = useCallback((next: Load<MemoryConfig>) => {
+    configRef.current = next;
+    setConfigState(next);
+  }, []);
   const [places, setPlaces] = useState<Load<MemoryPlaces>>({ kind: 'loading' });
   const [stats, setStats] = useState<Load<MemoryStats>>({ kind: 'loading' });
   const [activity, setActivity] = useState<Load<MemoryActivity>>({ kind: 'loading' });
@@ -60,7 +65,7 @@ export function useMemoryPage(server: Server | null) {
     setConfig({ kind: 'ok', data: next });
     if (!next.enabled) { ++dataSeq.current; setPlaces({ kind: 'off' }); setStats({ kind: 'off' }); setActivity({ kind: 'off' }); }
     else if (reload) loadData(target);
-  }, [loadData]);
+  }, [setConfig, loadData]);
 
   const load = useCallback(async () => {
     if (!server) return;
@@ -77,7 +82,7 @@ export function useMemoryPage(server: Server | null) {
       const failed: Load<never> = { kind: 'error', text: failure(e) };
       setConfig(failed); setPlaces(failed); setStats(failed); setActivity(failed);
     }
-  }, [server, apply, loadData]);
+  }, [server, apply, loadData, setConfig]);
 
   useFocusEffect(useCallback(() => {
     void load();
@@ -96,9 +101,15 @@ export function useMemoryPage(server: Server | null) {
     try {
       const next = await memorySettings(server, patch);
       if (id !== writeSeq.current) return false;
-      // Só ligar ou desligar muda o que os outros blocos mostram.
-      if (config.kind === 'ok' && config.data.enabled === next.enabled) setConfig({ kind: 'ok', data: next });
-      else apply(server, next);
+      // Só ligar, desligar ou trocar o modo de busca muda o que os outros blocos mostram.
+      const current = configRef.current;
+      if (current.kind === 'ok' && current.data.enabled === next.enabled) {
+        setConfig({ kind: 'ok', data: next });
+        // Uma releitura no meio da gravação pode já ter trazido o modo novo sem os lugares dele.
+        if (next.enabled && patch.semantic !== undefined) loadData(server);
+      } else {
+        apply(server, next);
+      }
       return true;
     } catch (e) {
       if (id === writeSeq.current) toast.erro(failure(e));
@@ -106,7 +117,7 @@ export function useMemoryPage(server: Server | null) {
     } finally {
       if (id === writeSeq.current) setBusy(false);
     }
-  }, [server, config, apply]);
+  }, [server, setConfig, apply, loadData]);
 
   // Com o ajuste em falha, o "tentar de novo" dos blocos relê o ajuste junto: só ele diz se há dados a ler.
   const reloadData = useCallback(() => {
