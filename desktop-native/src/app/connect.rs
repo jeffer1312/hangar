@@ -1230,8 +1230,11 @@ impl Hangar {
         match reply {
             ConnectReply::Loaded(seq, result) => {
                 let result = result.map_err(|error| failure_text(&error)).and_then(parse_status);
+                let ready = |value: &Option<Result<Status, String>>| matches!(value, Some(Ok(status)) if matches!(phase(status), Phase::Ready));
+                let was_ready = ready(&self.connect.status.value);
                 if !self.connect.status.finish(seq, result) { return; }
-                if let Some(Ok(status)) = &self.connect.status.value && matches!(phase(status), Phase::Ready) { self.wake_company_inbox(); }
+                // Só a passagem para pronto reabre a consulta: reler o mesmo estado não desfaz a espera da máquina recusada.
+                if !was_ready && ready(&self.connect.status.value) { self.wake_company_inbox(); }
             }
             ConnectReply::Saved(result) => {
                 // A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
