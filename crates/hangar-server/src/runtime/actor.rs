@@ -767,7 +767,7 @@ fn spawn_sid_commit(jobs:&mut JoinSet<Job>,registry:Option<std::sync::Weak<super
 #[derive(Clone)]
 /// `volatile`: escrita fora do diário (assinatura da TUI); preparo, recibo e desfecho não tocam a fila.
 /// `persisted`: o `exec_batch` de preparo+despacho concluiu no SQLite (só tentativas persistidas recebem `Finish`).
-struct Attempt { logical_id:String,phase_id:String,frame:Value,order:u64,epoch:u64,generation:u64,volatile:bool,persisted:bool }
+struct Attempt { logical_id:String,phase_id:String,frame:Value,order:u64,epoch:u64,generation:u64,volatile:bool,persisted:bool,acked:bool }
 /// A próxima escrita preparada desta geração, na ordem em que foi pedida. Cada uma sai daqui uma vez só,
 /// e leva o quadro junto: guardado, ele (com a imagem em base64) ficava na memória até o ator fechar.
 fn next_current_write(ready:&mut BTreeMap<u64,(String,u64,Result<(),RuntimeError>)>,next:&mut u64,attempts:&mut BTreeMap<String,Attempt>,generation:u64)->Option<(Attempt,Result<(),RuntimeError>)> {
@@ -946,7 +946,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     let mut attempts:BTreeMap<String,Attempt> = initial.operations.values().filter(|phase|recover_phase(&initial,phase))
         .filter_map(|phase|Some((phase.id.clone(),Attempt { logical_id:phase.payload["logical_id"].as_str()?.into(),
             // Fase recuperada nunca volta ao fio daqui: fica sem o quadro, só com o que o desfecho e a queda consultam.
-            phase_id:phase.id.clone(),frame:Value::Null,order:0,epoch:0,generation:phase.payload["generation"].as_u64().unwrap_or(target.generation),volatile:false,persisted:true }))).collect();
+            phase_id:phase.id.clone(),frame:Value::Null,order:0,epoch:0,generation:phase.payload["generation"].as_u64().unwrap_or(target.generation),volatile:false,persisted:true,acked:true }))).collect();
     // Época local do transporte adotado: sobe na queda e na reconexão, e escrita preparada em outra época
     // não sai no socket novo.
     let mut transport_epoch = 0u64;
@@ -1286,7 +1286,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     let logical_id = operation_id.unwrap_or_else(||format!("system:{}:{sequence}",target.generation));
                     let wire = format!("wire:{logical_id}:{sequence}");
                     let volatile = engine.volatile_write(&logical_id);
-                    let attempt = Attempt { logical_id:logical_id.clone(),phase_id:wire.clone(),frame:frame.clone(),order:write_order,epoch:transport_epoch,generation:target.generation,volatile,persisted:false };
+                    let attempt = Attempt { logical_id:logical_id.clone(),phase_id:wire.clone(),frame:frame.clone(),order:write_order,epoch:transport_epoch,generation:target.generation,volatile,persisted:false,acked:false };
                     attempts.insert(wire.clone(),attempt);
                     // Sem preparo nem vista forçada: os IDs dela nunca entram no diário, então o contador salvo
                     // continua cobrindo todos os que entram. Mantém a ordem das escritas.
@@ -1764,6 +1764,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 && (root.command.kind == OperationKind::Steer || root.steered_inline)
                 && root.command.payload.get("expected_turn").is_some_and(|expected|turn_marker(&engine.view()).as_ref()!=Some(expected)));
             if result.is_err() || ended || stale_transport || stale_work || interaction_error.is_some() || !engine.write_is_current(&attempt.logical_id) {
+                // Não saiu ao socket, então não receberá IoEvent::WriteAck: marca acked para poder ser limpa.
+                if let Some(entry) = attempts.get_mut(&wire) { entry.acked = true; }
                 let mut acknowledgements = engine.apply(EngineInput::WriteAck { operation_id:attempt.logical_id.clone(),outcome:WriteOutcome::NotWritten },clock(start))?;
                 if let Some(failure) = interaction_error {
                     for effect in &mut acknowledgements {
@@ -1778,7 +1780,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 effects.extend(acknowledgements);
                 // O prazo cancelou no preparo e já devolveu a entrada: não é erro da sessão.
                 if let Err(failure) = result && failure.code != WRITE_CANCELLED { enter_error(&mut error,&target,failure); }
-            } else if sid_transition || io.try_send(WireFrame { operation_id:wire,frame:attempt.frame,ephemeral:false,until:None,guard:engine.interaction_guard(&attempt.logical_id)? }).is_err() {
+            } else if sid_transition || io.try_send(WireFrame { operation_id:wire.clone(),frame:attempt.frame,ephemeral:false,until:None,guard:engine.interaction_guard(&attempt.logical_id)? }).is_err() {
+                if let Some(entry) = attempts.get_mut(&wire) { entry.acked = true; }
                 effects.extend(engine.apply(EngineInput::WriteAck { operation_id:attempt.logical_id.clone(),outcome:WriteOutcome::NotWritten },clock(start))?);
             } else {
                 handed.insert(attempt.logical_id.clone());
@@ -2065,7 +2068,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             IoEvent::WriteGuardAck { operation_id,outcome,error } => (operation_id,outcome,Some(error)),
                             _ => unreachable!(),
                         };
-                        if let Some(attempt) = attempts.get(&operation_id) {
+                        if let Some(attempt) = attempts.get_mut(&operation_id) {
+                            attempt.acked = true;
                             let logical_id = attempt.logical_id.clone();
                             let volatile = attempt.volatile;
                             let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
@@ -2073,7 +2077,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 let result = async {
                                   if volatile { return Ok(()); }
                                   let state = queue.snapshot().await.map_err(io_failure)?;
-                                  if state.operations.get(&operation_id).is_some_and(|phase|matches!(phase.status,Status::Accepted | Status::Rejected | Status::Confirmed)) { return Ok(()); }
+                                  // Operação já fechada e podada (None) ou já em estado terminal: nada a gravar.
+                                  if state.operations.get(&operation_id).is_none_or(|phase|matches!(phase.status,Status::Accepted | Status::Rejected | Status::Confirmed)) { return Ok(()); }
                                   queue.exec(generation,&format!("ack:{operation_id}:{}",unique()),sample,Action::Finish {
                                     id:operation_id,status:match outcome { WriteOutcome::Written=>Status::Accepted,
                                         WriteOutcome::NotWritten=>Status::Rejected,WriteOutcome::Unknown=>Status::Unknown },
@@ -2487,6 +2492,14 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                           }
                           if let Some(pending) = roots.get_mut(&reply.operation_id) {
                             pending.settle(reply.clone());
+                            if result.is_ok() && matches!(reply.disposition, Disposition::Accepted | Disposition::Rejected) {
+                                // Tentativas já reconhecidas de uma operação concluída não voltam ao fio nem precisam ficar em memória.
+                                attempts.retain(|wire, attempt| {
+                                    attempt.logical_id != reply.operation_id
+                                        || !attempt.acked
+                                        || preparing.contains_key(wire)
+                                });
+                            }
                             // A reserva só pode acordar depois de a entrada voltar à fila no disco (já gravado no lote de `Effect::Reply`).
                             if wake_unclaimed {
                                 effects.extend(engine.queue_problem(None));
@@ -3376,9 +3389,17 @@ async fn transcript_turn_ended(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mute
     let Some(end) = ended else { return Ok(None) };
     // Lida depois do transcript: entrada que chegou a ele depois da leitura ainda aparece aqui sem prova.
     let state = queue.snapshot().await.map_err(io_failure)?;
-    // A operação pode seguir `accepted` com a linha da fila já confirmada: vale qualquer das duas provas.
-    let proved = |id:&str|state.operations.get(id).is_some_and(|op|op.status == Status::Confirmed
-        || op.entry_id.as_deref().is_some_and(|entry|state.rows.iter().any(|row|row["id"] == entry && row["confirmed"] == true)));
+    // A operação pode seguir `accepted` com a linha da fila já confirmada, ou já ter sido podada após a confirmação
+    // (inclusive quando `operation_id` tem prefixo, como `{steer_id}:{entry_id}` no SteerQueue).
+    let proved = |id:&str|state.operations.get(id).map_or_else(
+        || state.rows.iter().any(|row| {
+            row["confirmed"] == true && row["id"].as_str().is_some_and(|rid| {
+                !rid.is_empty() && (rid == id || id.strip_suffix(rid).is_some_and(|prefix| prefix.ends_with(':')))
+            })
+        }),
+        |op|op.status == Status::Confirmed
+            || op.entry_id.as_deref().is_some_and(|entry|state.rows.iter().any(|row|row["id"] == entry && row["confirmed"] == true)),
+    );
     let consumed = active.as_deref().is_none_or(proved) && unproved_inputs(&state).is_empty() && super::queue::legacy_rows(&state).is_empty();
     Ok(consumed.then_some(end))
 }
@@ -4155,7 +4176,7 @@ mod tests {
     }
     #[test]
     fn deadline_and_dispatch_race_on_the_write_gate() {
-        let attempt=|logical:&str|Attempt {logical_id:logical.into(),phase_id:format!("wire:{logical}"),frame:json!({}),order:1,epoch:0,generation:4,volatile:false,persisted:true};
+        let attempt=|logical:&str|Attempt {logical_id:logical.into(),phase_id:format!("wire:{logical}"),frame:json!({}),order:1,epoch:0,generation:4,volatile:false,persisted:true,acked:false};
         let attempts=BTreeMap::from([("wire:steer:5b4c".to_owned(),attempt("steer:5b4c"))]);
         let native=BTreeSet::new();
         let gates=|state|BTreeMap::from([("wire:steer:5b4c".to_owned(),InflightWrite::new(state))]);
@@ -4189,8 +4210,8 @@ mod tests {
         let (release,wait)=oneshot::channel();let old_queue=queue.clone();
         let old=tokio::spawn(async move {wait.await.unwrap();Job::Write {wire:"wire-a".into(),generation:4,result:old_queue.exec(4,"late-cursor-a",clock,Action::BindDispatch {id:"wire-a".into(),cursor:json!({})}).await.map(|_|()).map_err(io_failure)}});
         queue.exec(4,"sid-b",clock,Action::AdvanceLifecycle {generation:5,state:json!({"conversation_reset":{"previous":"a","next":"b"},"metadata":{"key":"key","session_id":"b"}})}).await.unwrap();
-        let mut attempts=BTreeMap::from([("wire-a".into(),Attempt {logical_id:"a".into(),phase_id:"wire-a".into(),frame:json!({"message":"a"}),order:1,epoch:0,generation:4,volatile:false,persisted:true}),
-            ("wire-b".into(),Attempt {logical_id:"b".into(),phase_id:"wire-b".into(),frame:json!({"message":"b"}),order:2,epoch:0,generation:5,volatile:false,persisted:true})]);
+        let mut attempts=BTreeMap::from([("wire-a".into(),Attempt {logical_id:"a".into(),phase_id:"wire-a".into(),frame:json!({"message":"a"}),order:1,epoch:0,generation:4,volatile:false,persisted:true,acked:false}),
+            ("wire-b".into(),Attempt {logical_id:"b".into(),phase_id:"wire-b".into(),frame:json!({"message":"b"}),order:2,epoch:0,generation:5,volatile:false,persisted:true,acked:false})]);
         let mut ready=BTreeMap::from([(2,("wire-b".into(),5,Ok(())))]);let mut next=1;
         assert!(next_current_write(&mut ready,&mut next,&mut attempts,5).is_none());
         release.send(()).unwrap();let Job::Write {wire,generation,result}=old.await.unwrap() else {panic!("resultado de escrita")};assert!(result.is_err());
@@ -4910,6 +4931,61 @@ mod tests {
             other => panic!("esperava Job::Confirmed desarmando o poll, veio outra variante: {}", std::any::type_name_of_val(&other)),
         }
 
+        Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transcript_turn_ended_recognizes_compacted_confirmed_active_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let mut target = commit_target();
+        target.generation = 1;
+        target.transcript = transcript.clone();
+        let store = super::super::queue::Store::open(
+            &dir.path().join("state"),
+            dir.path(),
+            super::super::queue::State::new("key", 1, "s", vec![]),
+        )
+        .unwrap();
+        let queue = Arc::new(QueueActor::start(
+            store,
+            super::super::queue::acquire_lease(&dir.path().join("lease")).unwrap(),
+        ));
+        let clock = ClockSample { monotonic_s: 0.0, epoch_s: 1.0 };
+        let receipt = Arc::new(std::sync::Mutex::new(ReceiptIndex::new("claude", "sid-1")));
+
+        queue.exec(1, "append", clock, Action::Append { text: "oi".into(), delivered: true, ts: None, pre_transcript: false, entry_id: Some("m1".into()) }).await.unwrap();
+        queue.exec(1, "prepare", clock, Action::Prepare { id: "m1".into(), payload: json!({"kind": "input"}), entry_id: Some("m1".into()) }).await.unwrap();
+        let cursor = capture_cursor(&target, &json!({"conversation": "sid-1"})).await.unwrap();
+        queue.exec(1, "cursor", clock, Action::BindDispatch { id: "m1".into(), cursor }).await.unwrap();
+        queue.exec(1, "finish", clock, Action::Finish { id: "m1".into(), status: Status::Accepted, result: json!({"operation_id":"m1","disposition":"accepted"}) }).await.unwrap();
+
+        std::fs::write(
+            &transcript,
+            format!(
+                "{}\n{}\n",
+                json!({"type": "user", "uuid": "u1", "sessionId": "sid-1", "message": {"role": "user", "content": "oi"}}),
+                json!({"type": "assistant", "uuid": "a1", "sessionId": "sid-1", "timestamp": "2026-12-17T19:00:00.000Z", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "pronto"}]}}),
+            ),
+        )
+        .unwrap();
+        let (confirmed, _) = prove_inputs(queue.clone(), receipt.clone(), transcript.clone(), Some("sid-1".into()), 1, clock).await.unwrap();
+        assert_eq!(confirmed, vec!["m1".to_owned()]);
+
+        // Avança chamadas o suficiente para `compact_inner` podar `m1` de `state.operations`.
+        for i in 0..270 {
+            queue.exec(1, &format!("state-{i}"), clock, Action::AdvanceLifecycle {
+                generation: 1,
+                state: json!({"view": {"step": i}}),
+            }).await.unwrap();
+        }
+        assert!(!queue.snapshot().await.unwrap().operations.contains_key("m1"));
+
+        let ended = transcript_turn_ended(queue.clone(), receipt.clone(), transcript.clone(), Some("sid-1".into()), Some("m1".into())).await.unwrap();
+        assert!(ended.is_some(), "fim de turno pelo transcript precisa reconhecer active_input já confirmado e podado");
+        let ended_steer = transcript_turn_ended(queue.clone(), receipt, transcript, Some("sid-1".into()), Some("steer-1:m1".into())).await.unwrap();
+        assert!(ended_steer.is_some(), "fim de turno pelo transcript precisa reconhecer SteerQueue prefixado já podado");
         Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
     }
 }
