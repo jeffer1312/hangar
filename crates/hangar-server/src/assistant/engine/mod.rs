@@ -1,5 +1,6 @@
 //! Os motores em que a rodada do Assistente roda: a lista do dono (ou a ordem automática), as linhas que cada um
 //! escreve e como cada desfecho se lê.
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 
@@ -128,7 +129,7 @@ pub fn tool_calls(provider: EngineProvider, line: &str) -> Vec<(String, RoundCal
     match provider {
         EngineProvider::Claude => claude::tool_calls(line),
         EngineProvider::Codex => codex::tool_calls(line),
-        EngineProvider::Antigravity => Vec::new(),
+        EngineProvider::Antigravity => antigravity::tool_calls(line),
     }
 }
 
@@ -137,7 +138,7 @@ pub fn tool_results(provider: EngineProvider, line: &str) -> Vec<(String, Option
     match provider {
         EngineProvider::Claude => claude::tool_results(line),
         EngineProvider::Codex => codex::tool_results(line),
-        EngineProvider::Antigravity => Vec::new(),
+        EngineProvider::Antigravity => antigravity::tool_results(line),
     }
 }
 
@@ -153,7 +154,7 @@ pub fn classify(provider: EngineProvider, out: &Output) -> Classified {
     match provider {
         EngineProvider::Claude => claude::classify(out),
         EngineProvider::Codex => codex::classify(out),
-        EngineProvider::Antigravity => Classified::Failed(format!("o motor {} ainda não roda a rodada.", name(provider))),
+        EngineProvider::Antigravity => antigravity::classify(out),
     }
 }
 

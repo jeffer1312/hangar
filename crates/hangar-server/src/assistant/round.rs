@@ -88,7 +88,7 @@ impl Executor for Cli {
             match attempt.engine.provider {
                 EngineProvider::Claude => self.claude(attempt).await,
                 EngineProvider::Codex => self.codex(attempt).await,
-                provider => Err(Failure::Start(format!("o motor {} ainda não roda a rodada.", engine::name(provider)))),
+                EngineProvider::Antigravity => self.antigravity(attempt).await,
             }
         })
     }
@@ -189,6 +189,52 @@ impl Cli {
         cli::stream(command, attempt.prompt.text, ROUND_TIMEOUT, attempt.on_line, &|_| true, async move {
             let _ = stop.changed().await;
         }, "codex exec")
+        .await
+    }
+}
+
+impl Cli {
+    async fn antigravity(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
+        let env = &self.st.accounts.env;
+        let account = match attempt.engine.account.as_deref() {
+            None => hangar_antigravity::paths::Account::default(),
+            Some(id) => crate::accounts::antigravity::account(&env.home, id)
+                .ok_or_else(|| Failure::Start(format!("a conta do Antigravity {id} não existe nesta máquina")))?,
+        };
+        let program = crate::cli_probe::resolve_program("agy", env).ok_or_else(|| Failure::Start("agy não encontrado".to_owned()))?;
+        let mut command = tokio::process::Command::new(program);
+        command.arg("acp");
+        if let Some(dir) = &account.gemini_home {
+            command.arg("--gemini-dir").arg(dir);
+        }
+        // Nada da autoridade do servidor nem a identidade de um pane para o `hangar-mcp-stdio` do perfil da conta.
+        for key in crate::terminal_process::PRIVATE_ENV_KEYS {
+            command.env_remove(key);
+        }
+        for (key, _) in std::env::vars_os() {
+            if ["CP_", "HANGAR_", "TMUX"].iter().any(|p| key.to_string_lossy().starts_with(p)) {
+                command.env_remove(&key);
+            }
+        }
+        // Sem tela e com `BROWSER` mudo: sem login o `agy` abriria o login do Google na máquina, numa rodada agendada.
+        let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned()).without_browser();
+        for key in &process.unset {
+            command.env_remove(key);
+        }
+        command.envs(process.set.iter().map(|(k, v)| (k, v)));
+        command.current_dir(attempt.mcp.dir);
+        let driver = engine::antigravity::Driver::new(
+            attempt.mcp.dir,
+            attempt.mcp.url,
+            attempt.mcp.token,
+            attempt.engine.model.as_deref(),
+            attempt.prompt.text,
+            attempt.prompt.images,
+        );
+        let mut stop = attempt.stop;
+        engine::antigravity::run(command, driver, ROUND_TIMEOUT, attempt.on_line, async move {
+            let _ = stop.changed().await;
+        })
         .await
     }
 }
@@ -525,6 +571,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     loop {
         tried.push(current.clone());
         *account = Some(current.label());
+        // A pesquisa na web do `agy` roda sem pedir permissão e traz texto de terceiros sem o servidor saber: toda ação
+        // dessa rodada vira cartão.
+        if current.provider == EngineProvider::Antigravity {
+            st.assistant.mark_third_party_read(&round.id);
+        }
         let provider = current.provider;
         let on_line = |line: &str| {
             let found = engine::tool_calls(provider, line);

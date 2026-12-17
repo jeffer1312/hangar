@@ -239,6 +239,13 @@ impl Assistant {
         token
     }
 
+    /// A rodada lê texto de terceiros que o MCP não vê (a pesquisa do motor): o que ela pedir dali em diante vira cartão.
+    pub(crate) fn mark_third_party_read(&self, round_id: &str) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            grant.guards.third_party_read.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Fecha o MCP da rodada: o token deixa de valer no pedido seguinte, e a gravação em curso termina antes.
     /// `None` = rodada desconhecida.
     pub fn end_round(&self, round_id: &str) -> Option<RoundWrites> {
