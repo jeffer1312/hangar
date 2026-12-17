@@ -295,6 +295,35 @@ it('o X de descartar fica desabilitado enquanto o Iniciar corre', async () => {
   expect(button(m.assistant_suggest_dismiss())).toBeUndefined();
 });
 
+it('descarte sem resposta que gravou continua escondido e com o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    messages = [{ ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } }];
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(1));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_start())).toBeUndefined();
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('descarte sem resposta que não gravou devolve o cartão relido', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = () => { throw new TypeError('Network request failed'); };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
+  expect(button(m.assistant_suggest_undo())).toBeUndefined();
+});
+
 it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve todos', async () => {
   const other = { ...task, id: 'k3', title: 'Medir os hooks' };
   messages = [{ ...base[3], card: task }, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];

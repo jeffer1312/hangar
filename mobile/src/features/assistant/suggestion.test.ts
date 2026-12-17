@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AssistantCard, AssistantLaunch, AssistantTaskSuggestion, CreateSessionBody, SessionInfo } from '@hangar/core';
-import { effortFor, folderChoices, launchSuggestion, machineChange, machineForServer, serverForMachine, sessionTarget, splitSessionRef } from './suggestion';
+import { dismissalReread, effortFor, folderChoices, launchSuggestion, machineChange, machineForServer, serverForMachine, sessionTarget, splitSessionRef } from './suggestion';
 import { editLaunch, resetLaunch, setLaunchPhase, setSendTarget, useSuggestionState } from './suggestionState';
 
 const card: AssistantTaskSuggestion = {
@@ -9,6 +9,18 @@ const card: AssistantTaskSuggestion = {
 };
 const choice: AssistantLaunch = { machine: 'notebook', cwd: '/h/pmedico', provider: 'claude', model: 'opus', effort: 'high', account: null };
 const idents = new Map([['srv-casa', 'casa'], ['srv-note', 'notebook']]);
+
+describe('descarte sem resposta', () => {
+  it('a releitura diz se o cartão escondido é este descarte', () => {
+    const hidden = { ...card, state: 'hidden' as const, dismissed: 'later' as const };
+    expect(dismissalReread({ ...hidden, dismissal: 'd1' }, 'd1')).toBe('mine');
+    expect(dismissalReread({ ...hidden, dismissal: null }, 'd1')).toBe('mine');
+    expect(dismissalReread({ ...hidden, dismissal: 'd2' }, 'd1')).toBe('other');
+    expect(dismissalReread(card, 'd1')).toBe('open');
+    expect(dismissalReread(null, 'd1')).toBe('unknown');
+    expect(dismissalReread(undefined, 'd1')).toBe('unknown');
+  });
+});
 
 describe('máquina do cartão e do app', () => {
   it('cartão sem máquina é a dona; com máquina, a do app com aquele identificador', () => {

@@ -4,6 +4,14 @@ import {
 } from '@hangar/core';
 import { samePath } from '../create/folderGroups';
 
+/** O cartão relido depois de um descarte sem resposta: `mine` o descarte gravou (servidor anterior ao id do descarte não
+ * grava o id: o escondido é este), `open` não gravou, `other` outro estado, `unknown` sem o cartão na releitura. */
+export function dismissalReread(card: AssistantCard | null | undefined, dismissal: string): 'mine' | 'open' | 'other' | 'unknown' {
+  if (!card) return 'unknown';
+  if (card.state === 'hidden' && (card.dismissal ?? dismissal) === dismissal) return 'mine';
+  return card.state === 'open' ? 'open' : 'other';
+}
+
 /** A máquina do app que corresponde ao identificador do cartão; `null` no cartão é a dona do Assistente. Desconhecida: `null`. */
 export function serverForMachine(machine: string | null | undefined, ownerServerId: string, identities: ReadonlyMap<string, string>): string | null {
   if (!machine) return ownerServerId;

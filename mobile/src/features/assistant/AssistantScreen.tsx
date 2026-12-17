@@ -36,7 +36,7 @@ import {
 } from './model';
 import { openSession } from '../worktrees/worktreeUi';
 import { useIdentities } from '../pair/identities';
-import { launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
+import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
 import { UndoToast } from './UndoToast';
@@ -569,18 +569,28 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const dismissal = newDismissal();
     applyCard({ ...card, state: 'hidden', dismissed: reason, dismissal });
     setUndo((u) => ({ id: u?.id ?? Date.now(), at: Date.now(), items: [...(u?.items ?? []).filter((x) => x.card.id !== card.id), { card, reason, dismissal }] }));
-    const run = dismissAssistantCard(server, card.id, reason, dismissal).then((next) => { applyCard(next); return true; }, (e: unknown) => {
-      applyCard(card);
+    const run = dismissAssistantCard(server, card.id, reason, dismissal).then((next) => { applyCard(next); return true; }, async (e: unknown) => {
+      // Sem resposta, o descarte pode ter gravado: o cartão relido diz se o escondido é este antes de devolver o aberto.
+      const answered = errorStatus(e) !== undefined;
+      const found = answered ? undefined : await getAssistantMessages(server, { limit: PAGE })
+        .then((page) => page.messages.map((x) => x.card).filter((c): c is AssistantCard => c?.id === card.id).at(-1) ?? null, () => undefined);
+      const seen = dismissalReread(found, dismissal);
+      if (found) applyCard(found);
+      // Recusa clara: nada mudou no servidor. O cartão que já não está aberto, ou que a releitura não achou, vem da conversa.
+      else if (answered && errorCode(e) !== 'assistant_card_not_open') applyCard(card);
+      else void load();
+      if (seen === 'mine' && found?.dismissal === dismissal) return true;
       setUndo((u) => {
         const items = u?.items.filter((x) => x.card.id !== card.id) ?? [];
         return u && items.length ? { ...u, items } : null;
       });
+      if (seen === 'mine' || seen === 'other') return false;
       haptic.error();
-      setNotice(errorText(e));
+      setNotice(!answered && seen === 'unknown' ? m.assistant_send_uncertain() : errorText(e));
       return false;
     });
     dismissing.current.set(card.id, run);
-  }, [server, applyCard]);
+  }, [server, applyCard, load]);
   const restore = useCallback(async () => {
     const u = undo;
     if (!u) return;
