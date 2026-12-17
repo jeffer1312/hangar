@@ -40,8 +40,8 @@ const TITLES: Record<Exclude<AssistantDoneKind, 'message' | 'integration' | 'oth
   task_enable: [m.assistant_done_task_enable, m.assistant_done_task_enable_failed],
   task_disable: [m.assistant_done_task_disable, m.assistant_done_task_disable_failed],
   memory: [m.assistant_done_memory, m.assistant_done_memory_failed],
-  help_create: [m.assistant_done_help_create, m.assistant_done_help_create_failed],
-  help_comment: [m.assistant_done_help_comment, m.assistant_done_help_comment_failed],
+  help_create: [m.assistant_done_help_create, m.assistant_done_help_create_failed, m.assistant_done_help_create_uncertain],
+  help_comment: [m.assistant_done_help_comment, m.assistant_done_help_comment_failed, m.assistant_done_help_comment_uncertain],
 };
 /** Na integração a chave muda com o que se sabe: sem alvo não sobra dois-pontos, sem o nome do app "numa integração". */
 const APP_TITLES: Record<'message' | 'integration', Record<'app' | 'appPlain' | 'noApp' | 'noAppPlain', Titles>> = {
@@ -105,6 +105,9 @@ export function DoneCard({ message, done, ownerServerId, onOpenSession }: {
   const failed = done.failed != null;
   // Sem resposta do envio: aviso, não falha (o pedido pode ter saído).
   const unsure = !failed && done.uncertain != null;
+  const help = done.kind === 'help_create' || done.kind === 'help_comment';
+  // Só endereço https: a url vem do `ppc`, e o atalho não abre outro esquema.
+  const helpUrl = help && done.url?.startsWith('https://') ? done.url : null;
   const alert = failed || unsure;
   const warn = theme.tokens.status.warning;
   const [before, target, after] = doneTitle(done);
@@ -137,7 +140,7 @@ export function DoneCard({ message, done, ownerServerId, onOpenSession }: {
       {line ? <Text style={styles.detail}>{line}</Text> : null}
       {failed ? <Text style={[styles.detail, { color: warn }]} accessibilityRole="text">{done.failed}</Text> : null}
       {unsure ? <>
-        <Text style={[styles.detail, { color: warn }]} accessibilityRole="text">{m.assistant_done_uncertain_hint()}</Text>
+        <Text style={[styles.detail, { color: warn }]} accessibilityRole="text">{help ? m.assistant_done_help_uncertain_hint() : m.assistant_done_uncertain_hint()}</Text>
         <Text style={styles.detail}>{done.uncertain}</Text>
       </> : null}
       {/* Falhou: o que ia junto continua à vista, para saber o que não saiu. */}
@@ -147,7 +150,7 @@ export function DoneCard({ message, done, ownerServerId, onOpenSession }: {
       </View> : null}
       {session && onOpenSession ? link(m.assistant_open_session(), () => onOpenSession(session))
         : done.kind === 'memory' && !failed ? link(m.assistant_done_view_memory(), () => router.push('/config/memoria' as never))
-        : (done.kind === 'help_create' || done.kind === 'help_comment') && !failed && done.url ? link(m.assistant_done_open_help(), () => openTextLink(done.url!))
+        : helpUrl && !failed ? link(m.assistant_done_open_help(), () => openTextLink(helpUrl))
         : null}
     </View>
   </View>;

@@ -1470,7 +1470,7 @@ impl Hangar {
             { "id": "d14", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": { "id": "k14", "type": "action", "state": "open",
                 "integration": "Hangar", "tool": "help_create", "arguments": { "titulo": "Som de entrada não toca no app iOS",
                     "body": "Na sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
-                    "tipo": "Bug", "responsavel": "triagem" },
+                    "tipo": "Bug", "responsavel": "triagem", "versoes": "2.4" },
                 "preview": "Criar PM no Help: Som de entrada não toca no app iOS:\n\ntipo: Bug\nresponsavel: triagem\n\nNa sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
                 "config_fingerprint": "Hangar" } },
         ] });

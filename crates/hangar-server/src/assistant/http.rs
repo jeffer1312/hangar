@@ -707,19 +707,26 @@ async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json
         let result = super::help::call(&st.accounts.env.home, &tool, raw).await;
         let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
         let failed = (result.is_error == Some(true)).then_some(text);
-        if let Some(done) = hangar_assistant::done_action(&call, result.structured_content.as_ref(), failed.as_deref()) {
+        // O prazo que estoura não é falha: o Help pode ter criado. O registro diz "não confirmado", como o envio sem resposta.
+        let unsure = failed.as_deref().and_then(super::help::timed_out);
+        if unsure.is_some() {
+            tracing::warn!(code = "assistant_send_uncertain", card = %card.id, "o pedido ao Help ficou sem resposta");
+        }
+        let done_failed = failed.as_deref().filter(|_| unsure.is_none());
+        if let Some(mut done) = hangar_assistant::done_action(&call, result.structured_content.as_ref(), done_failed) {
+            done.uncertain.clone_from(&unsure);
             let saved = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await;
             if let Err(error) = saved {
                 tracing::warn!(code = "assistant_action_note_unsaved", card = %card.id, %error, "a PM do Help ficou sem linha na conversa");
             }
             st.assistant.mark_changed();
         }
-        let state = match &failed {
-            None => CardState::Sent,
-            Some(error) if error.starts_with("help_timeout") => CardState::Uncertain,
-            Some(_) => CardState::Failed,
+        let state = match (&failed, &unsure) {
+            (None, _) => CardState::Sent,
+            (Some(_), Some(_)) => CardState::Uncertain,
+            (Some(_), None) => CardState::Failed,
         };
-        finish_card(&st, &card, state, failed).await
+        finish_card(&st, &card, state, unsure.or(failed)).await
     })
     .await;
     match ran {

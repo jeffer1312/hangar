@@ -52,7 +52,12 @@ terceiros.", true, json!({"chave": text("Chave da PM, como ABC-123, ou só o nú
 onde e o que se espera); tipo Bug, Melhoria ou Tarefa; responsavel é login, nome, \"eu\" ou \"triagem\" (padrão). Sem ordem do dono \
 nesta conversa vira cartão \"Criar PM no Help\" que ele aprova.", false,
             json!({"titulo": text("Resumo da PM"), "body": text("Descrição em Markdown"), "tipo": {"type": "string", "enum": KINDS},
-                "responsavel": text("Login, nome, \"eu\" ou \"triagem\""), "owner_request": owner}), &["titulo", "body", "tipo"]),
+                "responsavel": text("Login, nome, \"eu\" ou \"triagem\""),
+                "versoes": text("Versões afetadas, separadas por vírgula. Sem elas (e sem sem_versao) o Help recusa e a resposta lista as \
+abertas: pergunte ao dono qual vale"),
+                "sem_versao": {"type": "boolean", "description": "true só quando o dono disser que a PM não tem versão afetada"},
+                "equipe": text("Equipe (nome); o Help pede quando a PM fica na Triagem ou o responsável está em mais de uma"),
+                "owner_request": owner}), &["titulo", "body", "tipo"]),
         tool("help_comment", "Comenta numa PM do Help, em Markdown. Sem ordem do dono nesta conversa vira cartão que ele aprova.", false,
             json!({"chave": text("Chave da PM, como ABC-123"), "text": text("Comentário em Markdown"), "owner_request": owner}), &["chave", "text"]),
     ]
@@ -114,6 +119,14 @@ pub(crate) fn args(tool: &str, raw: &JsonObject) -> Result<Vec<String>, String> 
             push("tipo", Some(kind));
             push("desc", Some(text(raw, "body").ok_or("help_invalid: informe body")?.to_owned()));
             push("responsavel", text(raw, "responsavel").map(str::to_owned));
+            push("equipe", text(raw, "equipe").map(str::to_owned));
+            let versions = text(raw, "versoes").map(str::to_owned);
+            match (versions, raw.get("sem_versao").and_then(Value::as_bool) == Some(true)) {
+                (Some(_), true) => return Err("help_invalid: use versoes ou sem_versao, não os dois".into()),
+                (Some(versions), false) => push("versoes", Some(versions)),
+                (None, true) => out.push("--sem-versao".to_owned()),
+                (None, false) => {}
+            }
             out.insert(1, "create".to_owned());
             out.extend(["--".to_owned(), title]);
         }
@@ -127,6 +140,12 @@ pub(crate) fn args(tool: &str, raw: &JsonObject) -> Result<Vec<String>, String> 
         other => return Err(format!("help_invalid: '{other}' não é ferramenta do Help")),
     }
     Ok(out)
+}
+
+/// O motivo do "não confirmado" quando o erro é o prazo do `ppc`, que pode ter criado ou comentado no Help.
+pub(crate) fn timed_out(error: &str) -> Option<String> {
+    let why = error.strip_prefix("help_timeout: ")?;
+    Some(why.split_once(';').map_or(why, |(why, _)| why).to_owned())
 }
 
 /// Roda a ferramenta pelo `ppc` e devolve o JSON dele; a recusa (saída 1) e o pedido a corrigir (saída 2) vêm com o texto do
@@ -156,16 +175,23 @@ async fn run(ppc: &Path, tool: &str, raw: &JsonObject) -> Result<Value, String> 
         Ok(Err(error)) => return Err(format!("help_unavailable: o ppc não abriu ({error})")),
         Err(_) => {
             tracing::warn!(code = "assistant_help_timeout", tool, "o ppc help-pm passou do prazo");
-            return Err(format!("help_timeout: o ppc não respondeu em {} s; confira no Help antes de repetir", TIMEOUT.as_secs()));
+            return Err(format!("help_timeout: o ppc não respondeu em {} s; não confirmado, confira no Help antes de repetir", TIMEOUT.as_secs()));
         }
     };
     let stderr = String::from_utf8_lossy(&output.stderr).trim().chars().take(1000).collect::<String>();
+    let reason = if stderr.is_empty() { "o ppc falhou sem dizer o motivo".to_owned() } else { stderr.clone() };
     match output.status.code() {
         Some(0) => {}
-        Some(2) => return Err(format!("help_invalid: {stderr}")),
+        Some(2) => return Err(format!("help_invalid: {reason}")),
+        // A recusa do próprio Help vem como "Erro HTTP <código>: <corpo>"; o resto da saída 1 é o ppc que não chegou lá.
+        Some(1) if stderr.contains("Erro HTTP") => {
+            tracing::info!(code = "assistant_help_refused", tool, "o Help recusou o pedido do ppc");
+            return Err(format!("help_refused: {reason}"));
+        }
         code => {
-            tracing::info!(code = "assistant_help_refused", tool, exit = ?code, "o ppc help-pm recusou");
-            return Err(format!("help_refused: {}", if stderr.is_empty() { "o ppc falhou sem dizer o motivo".to_owned() } else { stderr }));
+            let head: String = stderr.chars().take(200).collect();
+            tracing::warn!(code = "assistant_help_failed", tool, exit = ?code, stderr = %head, "o ppc help-pm falhou");
+            return Err(format!("help_failed: {reason}"));
         }
     }
     if output.stdout.len() > OUTPUT_MAX {
@@ -194,6 +220,28 @@ mod tests {
     }
 
     #[test]
+    fn the_version_and_the_team_go_as_asked() {
+        let base = json!({"titulo": "Som", "body": "x", "tipo": "Tarefa", "equipe": "Mobile"});
+        let mut with = base.clone();
+        with["versoes"] = json!("2.4, 2.5");
+        assert_eq!(args("help_create", &object(with)).unwrap(),
+            ["help-pm", "create", "--tipo=Tarefa", "--desc=x", "--equipe=Mobile", "--versoes=2.4, 2.5", "--", "Som"]);
+        let mut without = base.clone();
+        without["sem_versao"] = json!(true);
+        assert_eq!(args("help_create", &object(without)).unwrap(), ["help-pm", "create", "--tipo=Tarefa", "--desc=x", "--equipe=Mobile", "--sem-versao", "--", "Som"]);
+        let mut both = base;
+        (both["versoes"], both["sem_versao"]) = (json!("2.4"), json!(true));
+        assert!(args("help_create", &object(both)).unwrap_err().starts_with("help_invalid:"));
+    }
+
+    #[test]
+    fn the_timeout_reads_as_not_confirmed() {
+        assert_eq!(timed_out("help_timeout: o ppc não respondeu em 90 s; não confirmado, confira no Help antes de repetir").as_deref(),
+            Some("o ppc não respondeu em 90 s"));
+        assert!(timed_out("help_refused: x").is_none());
+    }
+
+    #[test]
     fn a_wrong_request_is_refused_before_running() {
         for (tool, raw) in [("help_get", json!({"chave": "ABC-1; rm -rf"})), ("help_get", json!({"chave": "-1"})), ("help_get", json!({"chave": "A1-2"})), ("help_create", json!({"titulo": "x", "tipo": "Épico"})),
             ("help_create", json!({"tipo": "Bug"})), ("help_create", json!({"titulo": "x", "tipo": "Bug"})), ("help_comment", json!({"chave": "ABC-1"})), ("help_search", json!({"categoria": "todas"})),
@@ -205,10 +253,10 @@ mod tests {
 
     /// Um `ppc` de mentira que responde `stdout` e sai com `code`.
     #[cfg(unix)]
-    fn fake_ppc(dir: &Path, stdout: &str, code: i32) -> PathBuf {
+    fn fake_ppc(dir: &Path, stdout: &str, stderr: &str, code: i32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(format!("ppc-{code}"));
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{stdout}'\necho 'o help disse não' >&2\nexit {code}\n")).unwrap();
+        let path = dir.join(format!("ppc-{code}-{}", stderr.len()));
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{stdout}'\nprintf '%s' '{stderr}' >&2\nexit {code}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -218,13 +266,15 @@ mod tests {
     async fn the_ppc_answer_becomes_json_and_its_exit_code_the_kind_of_failure() {
         let dir = tempfile::tempdir().unwrap();
         let raw = object(json!({"titulo": "Som", "body": "No web toca.", "tipo": "Bug"}));
-        let created = run(&fake_ppc(dir.path(), r#"{"chave": "ABC-123", "url": "https://help.example.com/pm/ABC-123"}"#, 0), "help_create", &raw).await;
+        let created = run(&fake_ppc(dir.path(), r#"{"chave": "ABC-123", "url": "https://help.example.com/pm/ABC-123"}"#, "", 0), "help_create", &raw).await;
         assert_eq!(created.unwrap()["chave"], "ABC-123");
-        let invalid = run(&fake_ppc(dir.path(), "", 2), "help_create", &raw).await.unwrap_err();
-        assert_eq!(invalid, "help_invalid: o help disse não");
-        let refused = run(&fake_ppc(dir.path(), "", 1), "help_create", &raw).await.unwrap_err();
-        assert_eq!(refused, "help_refused: o help disse não");
-        let garbled = run(&fake_ppc(dir.path(), "ok", 0), "help_create", &raw).await.unwrap_err();
+        let cases = [(2, "Erro: falta a versão", "help_invalid: Erro: falta a versão"), (2, "", "help_invalid: o ppc falhou sem dizer o motivo"),
+            (1, "Erro HTTP 403: sem permissão", "help_refused: Erro HTTP 403: sem permissão"), (1, "sem credencial", "help_failed: sem credencial"),
+            (1, "", "help_failed: o ppc falhou sem dizer o motivo"), (9, "caiu", "help_failed: caiu")];
+        for (code, stderr, expected) in cases {
+            assert_eq!(run(&fake_ppc(dir.path(), "", stderr, code), "help_create", &raw).await.unwrap_err(), expected, "{code} {stderr}");
+        }
+        let garbled = run(&fake_ppc(dir.path(), "ok", "", 0), "help_create", &raw).await.unwrap_err();
         assert!(garbled.starts_with("help_unreadable:"), "{garbled}");
     }
 

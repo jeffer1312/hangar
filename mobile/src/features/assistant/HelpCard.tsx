@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AssistantCard } from '@hangar/core';
@@ -25,8 +25,11 @@ export function HelpCard({ card, busy, handlers, status, statusColor }: {
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const [edit, setEdit] = useState<{ title: string; body: string } | null>(null);
+  const [draft, setEdit] = useState<{ title: string; body: string } | null>(null);
+  // O cartão que deixou de estar aberto (aprovado, oculto, enviado noutra tela) larga o rascunho.
+  useEffect(() => { if (card.state !== 'open') setEdit(null); }, [card.state]);
   if (card.type !== 'action' || card.state === 'sent') return null;
+  const edit = card.state === 'open' ? draft : null;
   const args = (card.arguments ?? {}) as Record<string, unknown>;
   const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '');
   const onEdit = handlers.pending?.onEditCard;
@@ -48,6 +51,9 @@ export function HelpCard({ card, busy, handlers, status, statusColor }: {
       {field(m.assistant_help_project(), 'PM')}
       {field(m.assistant_help_kind(), str('tipo'))}
       {field(m.assistant_help_assignee(), helpAssignee(str('responsavel')))}
+      {/* Versão e equipe só quando vão no pedido: o cartão mostra tudo o que sai para o Help. */}
+      {str('versoes') || args.sem_versao === true ? field(m.assistant_help_version(), str('versoes') || m.assistant_help_no_version()) : null}
+      {str('equipe') ? field(m.assistant_help_team(), str('equipe')) : null}
     </View>
     <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
       {edit ? <>

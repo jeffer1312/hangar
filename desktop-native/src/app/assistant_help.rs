@@ -21,6 +21,11 @@ fn assignee(value: Option<&str>) -> String {
     }
 }
 
+/// A versão afetada pedida, ou "Sem versão" quando o dono disse que não tem; `None` quando não vai nada.
+fn version(versions: Option<String>, without: bool) -> Option<String> {
+    versions.or_else(|| without.then(|| tr_shared("assistant_help_no_version", &[])))
+}
+
 impl Hangar {
     pub(super) fn render_help_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Action { arguments, .. } = &card.body else { return div().into_any_element() };
@@ -40,7 +45,11 @@ impl Hangar {
         let fields = div().flex().flex_wrap().gap(px(8.)).px(px(14.)).pb(px(10.))
             .child(field(tr_shared("assistant_help_project", &[]), "PM".to_owned()))
             .child(field(tr_shared("assistant_help_kind", &[]), text("tipo").unwrap_or_default()))
-            .child(field(tr_shared("assistant_help_assignee", &[]), assignee(text("responsavel").as_deref())));
+            .child(field(tr_shared("assistant_help_assignee", &[]), assignee(text("responsavel").as_deref())))
+            // Versão e equipe só quando vão no pedido: o cartão mostra tudo o que sai para o Help.
+            .children(version(text("versoes"), arguments.get("sem_versao").and_then(Value::as_bool) == Some(true))
+                .map(|value| field(tr_shared("assistant_help_version", &[]), value)))
+            .children(text("equipe").map(|value| field(tr_shared("assistant_help_team", &[]), value)));
         let description = match editing {
             Some(input) => div().mt(px(4.)).p(px(8.)).rounded(px(8.)).bg(theme::elevated()).border_1().border_color(theme::border_strong()).text_size(px(13.))
                 .child(Textarea::new(&input).appearance(false).aria_label(tr_shared("assistant_help_body", &[]))).into_any_element(),

@@ -213,7 +213,8 @@ pub fn done_text(done: &DoneAction) -> String {
         DoneKind::TaskEnable => (format!("Tarefa agendada ativada: {target}"), format!("Não consegui ativar a tarefa {target}")),
         DoneKind::TaskDisable => (format!("Tarefa agendada pausada: {target}"), format!("Não consegui pausar a tarefa {target}")),
         DoneKind::Memory => (format!("Guardado na Memória: {target}"), format!("Não consegui guardar na Memória: {target}")),
-        DoneKind::HelpCreate => (format!("PM criada no Help: {target}"), "Não consegui criar a PM no Help".to_owned()),
+        DoneKind::HelpCreate => (if done.target.is_none() { "PM criada no Help".to_owned() } else { format!("PM criada no Help: {target}") },
+            "Não consegui criar a PM no Help".to_owned()),
         DoneKind::HelpComment => (format!("Comentário na {target} do Help"), format!("Não consegui comentar na {target} do Help")),
         DoneKind::Message => match done.target.as_deref() {
             Some(to) => (format!("Mensagem enviada {app} para {to}"), format!("Não consegui mandar a mensagem {app} para {to}")),
@@ -227,6 +228,8 @@ pub fn done_text(done: &DoneAction) -> String {
     let mut out = match (&done.failed, &done.uncertain) {
         (Some(why), _) => format!("{fail}: {why}"),
         // A rodada seguinte lê esta linha: o envio sem resposta não se repete às cegas.
+        (None, Some(why)) if matches!(done.kind, DoneKind::HelpCreate | DoneKind::HelpComment) =>
+            format!("Não confirmado ({ok}): {why}. Pode ter saído: confira no Help antes de repetir; não repita sem conferir"),
         (None, Some(why)) => format!("Talvez feito, sem confirmação ({ok}): {why}. Pode ter saído: confira na integração antes de repetir; não repita sem conferir"),
         (None, None) => ok,
     };
@@ -435,6 +438,14 @@ mod tests {
         assert_eq!(comment, "Comentar na ABC-1 do Help:\n\nFeito.");
         let failed = done_action(&create, None, Some("help_refused: o help recusou")).unwrap();
         assert_eq!(done_text(&failed), "Não consegui criar a PM no Help: o help recusou — \"Som de entrada no iOS\"");
+        // O prazo estourado: sem chave nem falha, o registro manda conferir no Help.
+        let mut unsure = done_action(&create, None, None).unwrap();
+        unsure.uncertain = Some("o ppc não respondeu em 90 s".into());
+        assert_eq!(done_text(&unsure), "Não confirmado (PM criada no Help): o ppc não respondeu em 90 s. Pode ter saído: confira no Help \
+antes de repetir; não repita sem conferir — \"Som de entrada no iOS\"");
+        // Versão e equipe vão na prévia, que mostra tudo o que sai.
+        let versioned = json!({"titulo": "Som", "body": "x", "tipo": "Tarefa", "versoes": "2.4", "equipe": "Mobile"});
+        assert_eq!(proposal_preview("help_create", &versioned, None).unwrap(), "Criar PM no Help: Som:\n\ntipo: Tarefa\nversoes: 2.4\nequipe: Mobile\n\nx");
     }
 
     #[test]

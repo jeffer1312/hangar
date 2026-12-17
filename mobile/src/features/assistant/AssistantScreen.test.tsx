@@ -304,11 +304,17 @@ it('a ação feita direto vira cartão com o alvo, a citação e o atalho; a que
 
 it('o cartão do Help mostra o que vai para a PM, edita título e descrição, e a PM criada abre no Help', async () => {
   const pm = { id: 'k9', type: 'action', state: 'open', error: null, integration: 'Hangar', tool: 'help_create', config_fingerprint: 'Hangar',
-    arguments: { titulo: 'Som no iOS', body: 'Não toca.', tipo: 'Bug', responsavel: 'triagem' }, preview: 'Criar PM no Help: Som no iOS' };
+    arguments: { titulo: 'Som no iOS', body: 'Não toca.', tipo: 'Bug', responsavel: 'triagem', sem_versao: true, equipe: 'Mobile' },
+    preview: 'Criar PM no Help: Som no iOS' };
   messages = [
     { id: 'h9', at, round: 'r1', kind: 'assistant', text: '', card: pm },
     { id: 'd9', at, round: 'r1', kind: 'system', text: 'PM criada no Help: ABC-123', card: null,
       done: { kind: 'help_create', target: 'ABC-123', text: 'Som no iOS', url: 'https://help.example.com/pm/ABC-123' } },
+    // Endereço que não é https não vira atalho; o prazo estourado diz "sem confirmação" e manda conferir no Help.
+    { id: 'd10', at, round: 'r1', kind: 'system', text: 'Comentário na ABC-7 do Help', card: null,
+      done: { kind: 'help_comment', target: 'ABC-7', text: 'Feito', url: 'javascript:alert(1)' } },
+    { id: 'd11', at, round: 'r1', kind: 'system', text: 'Não confirmado (PM criada no Help)', card: null,
+      done: { kind: 'help_create', text: 'Outra', uncertain: 'o ppc não respondeu em 90 s' } },
   ];
   routes['POST /api/assistant/cards/k9/edit'] = (init) => {
     const { text, title } = JSON.parse(String(init?.body));
@@ -318,6 +324,11 @@ it('o cartão do Help mostra o que vai para a PM, edita título e descrição, e
   await mount();
   await until(() => expect(host.textContent).toContain(m.assistant_help_title()));
   expect(host.textContent).toContain(m.assistant_help_triage());
+  expect(host.textContent).toContain(m.assistant_help_no_version());
+  expect(host.textContent).toContain('Mobile');
+  expect(host.textContent).toContain(m.assistant_done_help_create_uncertain());
+  expect(host.textContent).toContain(m.assistant_done_help_uncertain_hint());
+  expect(buttons(m.assistant_done_open_help())).toHaveLength(1);
   expect(host.textContent).toContain('Não toca.');
   await act(async () => button(m.assistant_help_edit())!.click());
   const title = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_help_title_field()}"]`)!;
