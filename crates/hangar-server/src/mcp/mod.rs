@@ -366,6 +366,9 @@ mod tests {
     use serde_json::{Value, json};
     use tower_service::Service;
 
+    const ALL_ON: FeatureFlags { memory: true, whatsapp: true, connect: true, peers: true };
+    const ALL_OFF: FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false };
+
     /// Mais que o prazo mais longo de uma tool (`browser_goal`, 300 s do Jev).
     const SLOW: std::time::Duration = std::time::Duration::from_secs(400);
 
@@ -490,7 +493,7 @@ mod tests {
     /// Com o schema adiado pelo cliente, as instruções são o único lugar onde o modelo vê os campos.
     #[test]
     fn the_instructions_name_the_required_fields_of_each_tool() {
-        let all = build_instructions(FeatureFlags { memory: true, whatsapp: true, connect: true, peers: true });
+        let all = build_instructions(ALL_ON);
         for signature in [
             "who_am_i()",
             "send(alvo, texto, …)",
@@ -505,14 +508,12 @@ mod tests {
             assert!(all.contains(signature), "faltou {signature} em: {all}");
         }
 
-        let minimal = build_instructions(FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false });
+        let minimal = build_instructions(ALL_OFF);
         assert!(minimal.contains("hangar_help(…)"), "hangar_help deve estar presente no mínimo: {minimal}");
         for hidden in ["org_members(", "webhooks(", "continue_on_machine(", "remote_read(", "whatsapp_chats("] {
             assert!(!minimal.contains(hidden), "{hidden} não deveria aparecer sem o recurso ativo: {minimal}");
         }
     }
-
-    const ALL_ON: FeatureFlags = FeatureFlags { memory: true, whatsapp: true, connect: true, peers: true };
 
     /// O cliente corta instruções longas; o teto deixa folga e as assinaturas, que o corte leva
     /// primeiro, ficam depois de todo o índice.
@@ -538,7 +539,7 @@ mod tests {
 
     #[test]
     fn memory_beta_exposes_private_tools_only_while_enabled() {
-        let off = FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false };
+        let off = ALL_OFF;
         let on = FeatureFlags { memory: true, ..off };
         for name in ["memory_search", "memory_read", "memory_save", "memory_forget"] {
             assert!(!build_instructions(off).contains(name));
