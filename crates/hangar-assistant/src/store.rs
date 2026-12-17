@@ -37,6 +37,8 @@ const PAGE_MAX: usize = 200;
 const TEXT_MAX: usize = 32 * 1024;
 const NOTE_MAX: usize = 2000;
 const NOTES_MAX: usize = 100;
+/// Teto do id de um descarte (`Card::dismissal`).
+const DISMISSAL_MAX: usize = 64;
 const BUDGET_MAX_USD: f64 = 10.0;
 const CALLS_MAX: usize = 200;
 const CALL_ARGUMENTS_MAX: usize = 2048;
@@ -349,30 +351,42 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `assistant_not_found`; `assistant_card_not_open` (409) para cartão que não está aberto.
-    pub fn dismiss_card(&self, id: &str, reason: DismissReason, now: DateTime<Utc>) -> Result<Card, Error> {
+    /// `dismissal` é o id deste descarte que o cliente guarda para o Desfazer; sem ele, o servidor sorteia um.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_open` (409) para cartão que não está aberto; `assistant_invalid` para
+    /// id de descarte fora de `DISMISSAL_MAX` letras, números, `-` e `_`.
+    pub fn dismiss_card(&self, id: &str, reason: DismissReason, dismissal: Option<&str>, now: DateTime<Utc>) -> Result<Card, Error> {
+        if dismissal.is_some_and(|d| d.is_empty() || d.len() > DISMISSAL_MAX || !d.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
+            return Err(Error::invalid("Id de descarte inválido."));
+        }
+        let dismissal = dismissal.map_or_else(|| hangar_core::ids::random_hex(16), str::to_owned);
         self.change_card(id, now, |card| {
             check_transition(card, CardState::Hidden)?;
             card.state = CardState::Hidden;
             card.dismissed = Some(reason);
+            card.dismissal = Some(dismissal);
             Ok(())
         })
     }
 
-    /// O Desfazer do descarte: volta a `open` e a pendência que o "Já resolvi" fechou reabre.
+    /// O Desfazer do descarte `dismissal`: volta a `open` e a pendência que o "Já resolvi" dele fechou reabre.
     ///
     /// # Errors
     ///
-    /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono.
-    pub fn restore_card(&self, id: &str, now: DateTime<Utc>) -> Result<Card, Error> {
+    /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono ou cujo
+    /// descarte de agora é outro.
+    pub fn restore_card(&self, id: &str, dismissal: &str, now: DateTime<Utc>) -> Result<Card, Error> {
         self.change_card(id, now, |card| {
-            // A volta do Mandar recusado também é `→ open`; o Desfazer só vale para o descartado.
-            if card.dismissed.is_none() {
+            // A volta do Mandar recusado também é `→ open`; o Desfazer só vale para o descartado, e só para este descarte.
+            if card.dismissed.is_none() || card.dismissal.as_deref() != Some(dismissal) {
                 return Err(not_dismissed());
             }
             check_transition(card, CardState::Open)?;
             card.state = CardState::Open;
             card.dismissed = None;
+            card.dismissal = None;
             Ok(())
         })
     }
@@ -908,6 +922,7 @@ fn new_message(
             session: None,
             opened: None,
             dismissed: None,
+            dismissal: None,
         }),
         summary,
         attachments: Vec::new(),

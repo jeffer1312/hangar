@@ -235,27 +235,62 @@ fn dismissing_as_done_resolves_the_linked_pending_and_undo_reopens_it() {
     let (pending, _) = store.track_pending(linked, now).unwrap();
     let read = |id: &str| store.pendings(&[id.to_owned()], now).unwrap().remove(0);
 
-    let hidden = store.dismiss_card(&card, DismissReason::Done, now).unwrap();
-    assert_eq!((hidden.state, hidden.dismissed), (CardState::Hidden, Some(DismissReason::Done)));
+    let hidden = store.dismiss_card(&card, DismissReason::Done, Some("d1"), now).unwrap();
+    assert_eq!((hidden.state, hidden.dismissed, hidden.dismissal.as_deref()), (CardState::Hidden, Some(DismissReason::Done), Some("d1")));
     let closed = read(&pending.id);
     assert_eq!((closed.state, closed.resolved_reason.as_deref()), (PendingState::Resolved, Some("Você marcou como resolvida")));
-    assert_eq!(store.dismiss_card(&card, DismissReason::Later, now).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.dismiss_card(&card, DismissReason::Later, None, now).unwrap_err().code, "assistant_card_not_open");
 
-    let back = store.restore_card(&card, now).unwrap();
-    assert_eq!((back.state, back.dismissed), (CardState::Open, None));
+    let back = store.restore_card(&card, "d1", now).unwrap();
+    assert_eq!((back.state, back.dismissed, back.dismissal), (CardState::Open, None, None));
     let reopened = read(&pending.id);
     assert_eq!((reopened.state, reopened.resolved_reason), (PendingState::Open, None));
-    assert_eq!(store.restore_card(&card, now).unwrap_err().code, "assistant_card_not_dismissed");
+    assert_eq!(store.restore_card(&card, "d1", now).unwrap_err().code, "assistant_card_not_dismissed");
 
-    // "Agora não" só esconde: a pendência segue aberta.
-    store.dismiss_card(&card, DismissReason::Later, now).unwrap();
+    // "Agora não" só esconde: a pendência segue aberta. Sem id do cliente, o servidor dá um.
+    let later = store.dismiss_card(&card, DismissReason::Later, None, now).unwrap().dismissal.unwrap();
     assert_eq!(read(&pending.id).state, PendingState::Open);
     // A resolvida pela rodada não reabre no Desfazer.
-    store.restore_card(&card, now).unwrap();
+    store.restore_card(&card, &later, now).unwrap();
     store.resolve_pending_key("slack:C1:1", "Você respondeu na DM", now).unwrap();
-    store.dismiss_card(&card, DismissReason::Done, now).unwrap();
-    store.restore_card(&card, now).unwrap();
+    store.dismiss_card(&card, DismissReason::Done, Some("d2"), now).unwrap();
+    store.restore_card(&card, "d2", now).unwrap();
     assert_eq!(read(&pending.id).state, PendingState::Resolved);
+    for bad in ["", "a b", "x/y", &"a".repeat(65)] {
+        assert_eq!(store.dismiss_card(&card, DismissReason::Later, Some(bad), now).unwrap_err().status, 400, "{bad:?}");
+    }
+}
+
+#[test]
+fn undo_reopens_only_what_this_dismissal_resolved() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    let mut linked = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    (linked.task_card, linked.reply_card) = (Some(task_card.clone()), Some(reply_card.clone()));
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+    let read = || store.pendings(std::slice::from_ref(&pending.id), now).unwrap().remove(0);
+
+    // O Desfazer de um descarte já desfeito não desfaz o descarte seguinte do mesmo cartão.
+    store.dismiss_card(&task_card, DismissReason::Later, Some("first"), now).unwrap();
+    store.restore_card(&task_card, "first", now).unwrap();
+    store.dismiss_card(&task_card, DismissReason::Never, Some("second"), now).unwrap();
+    assert_eq!(store.restore_card(&task_card, "first", now).unwrap_err().code, "assistant_card_not_dismissed");
+    store.restore_card(&task_card, "second", now).unwrap();
+
+    // "Já resolvi" na tarefa; o Desfazer de outro descarte da resposta não reabre a pendência.
+    store.dismiss_card(&task_card, DismissReason::Done, Some("done"), now).unwrap();
+    store.dismiss_card(&reply_card, DismissReason::Later, Some("later"), now).unwrap();
+    store.restore_card(&reply_card, "later", now).unwrap();
+    assert_eq!(read().state, PendingState::Resolved, "resolvida pela tarefa, não pela resposta");
+
+    // A resposta enviada depois do "Já resolvi" confirma a resolução: o Desfazer da tarefa não a reabre.
+    store.set_card_state(&reply_card, CardState::Approved, None).unwrap();
+    store.set_card_state(&reply_card, CardState::Sent, None).unwrap();
+    store.restore_card(&task_card, "done", now).unwrap();
+    let kept = read();
+    assert_eq!((kept.state, kept.resolved_by_card), (PendingState::Resolved, None));
 }
 
 #[test]
@@ -269,12 +304,12 @@ fn never_and_later_list_the_titles_the_owner_refused_or_postponed_newest_first()
         store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id
     };
     let (a, b, c) = (titled("Medir os hooks"), titled("Gravar o vídeo"), titled("Revisar o PR"));
-    store.dismiss_card(&a, DismissReason::Never, now).unwrap();
-    store.dismiss_card(&b, DismissReason::Later, now).unwrap();
-    store.dismiss_card(&c, DismissReason::Never, now).unwrap();
+    store.dismiss_card(&a, DismissReason::Never, None, now).unwrap();
+    store.dismiss_card(&b, DismissReason::Later, None, now).unwrap();
+    store.dismiss_card(&c, DismissReason::Never, Some("c"), now).unwrap();
     assert_eq!(store.never_suggest_titles(30).unwrap(), ["Revisar o PR", "Medir os hooks"]);
     assert_eq!(store.later_suggest_titles(30).unwrap(), ["Gravar o vídeo"]);
-    store.restore_card(&c, now).unwrap();
+    store.restore_card(&c, "c", now).unwrap();
     assert_eq!(store.never_suggest_titles(30).unwrap(), ["Medir os hooks"], "o Desfazer tira da lista");
 }
 
@@ -307,7 +342,7 @@ fn sending_to_a_live_session_marks_the_card_sent_and_puts_the_pending_to_work() 
     assert_eq!(store.begin_send(&bare, Some("casa::outra")).unwrap().session.as_deref(), Some("casa::outra"));
     let back = store.set_card_state(&bare, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
     assert_eq!((back.state, back.session, back.error.as_deref()), (CardState::Open, None, Some("sessão 'outra' não existe")));
-    assert_eq!(store.restore_card(&bare, now).unwrap_err().code, "assistant_card_not_dismissed", "não é o Desfazer");
+    assert_eq!(store.restore_card(&bare, "x", now).unwrap_err().code, "assistant_card_not_dismissed", "não é o Desfazer");
     let again = store.begin_send(&bare, Some("casa::certa")).unwrap();
     assert_eq!((again.state, again.session.as_deref(), again.error), (CardState::Approved, Some("casa::certa"), None));
     let failed = store.set_card_state(&bare, CardState::Failed, Some("caiu")).unwrap();

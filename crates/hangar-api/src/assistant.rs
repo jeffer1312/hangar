@@ -72,6 +72,9 @@ pub struct Pending {
     /// Por que fechou, escrito pelo modelo ("Você respondeu na DM às 11:20"); fechada pelo dono ou pelo envio, vazio.
     #[serde(default)]
     pub resolved_reason: Option<String>,
+    /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by_card: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -146,6 +149,10 @@ pub struct Card {
     /// Por que o dono descartou o cartão (`CardState::Hidden`); o Desfazer limpa.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed: Option<DismissReason>,
+    /// O id deste descarte, dado pelo cliente ou pelo servidor: o Desfazer o cita, e o de um descarte já desfeito não
+    /// reabre um descarte posterior do mesmo cartão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissal: Option<String>,
 }
 
 /// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
