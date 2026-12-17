@@ -78,7 +78,11 @@ A seta ↑ na caixa de mensagem traz de volta as mensagens que você já mandou 
   sozinho diz o ganho; parágrafos seguintes (após linha em branco) ou animação abrem a página toda.
 - Demais campos: `manual` (id em `docs/manual/` sem `.md` → "Ler no manual"), `experimente` (ação
   concreta), `animacao` (passo 4; obrigatório em `novo`, nunca em `correcao`), `ancora` (quando a
-  novidade mora numa peça do nativo, id de `desktop-native/src/tour/anchors.rs` → "Mostrar no app").
+  novidade mora numa peça do nativo, id de `desktop-native/src/tour/anchors.rs` → "Mostrar no app"),
+  `app` (quando o cartão depende de peça nova nos apps — animação nova, tipo de cartão novo: suba o
+  `NEWS_APP_LEVEL` em `packages/core/src/api.ts` e em `desktop-native/src/update/confirm.rs` no mesmo
+  PR e ponha o valor novo aqui; sem isso o app antigo mostra o cartão incompleto e a novidade some
+  para ele. `video` já conta como nível 1).
 
 ## 4. Animação (obrigatória em `novo`)
 
