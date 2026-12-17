@@ -226,7 +226,7 @@ mod tests {
 
     const TEST_JS: &str = "import { desconto, CupomInvalido } from '../src/calc.js';\n\
 test('BEMVINDO10 tira 10% do preço', () => { assert.equal(desconto(200, 'BEMVINDO10'), 180); });\n\
-test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { message: \"cupom inválido: XYZ\" }); });\n";
+test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { message: \"cupom não aceito\" }); });\n";
 
     #[test]
     fn only_file_and_signature_lines_are_kept() {
@@ -260,7 +260,7 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
         assert!(accept(clean, &[], &literals).is_ok(), "{literals:?}");
         for (leak, literal) in [
             ("src/calc.js: export const CUPONS: { BEMVINDO10: number }", "BEMVINDO10"),
-            ("src/calc.js: class CupomInvalido(message = \"cupom inválido: XYZ\")", "cupom inválido: XYZ"),
+            ("src/calc.js: class CupomInvalido(message = \"cupom não aceito\")", "cupom não aceito"),
         ] {
             let error = accept(&format!("## Interface esperada\n\n{leak}\n"), &[], &literals).unwrap_err();
             assert!(error.contains(&format!("{literal:?}")) && error.contains("testes escondidos"), "{error}");
