@@ -204,7 +204,7 @@ pub(crate) async fn finish(owner: &Owner<'_>, request_id: &str) -> Result<Value,
     Err(RemoteError::TimedOut)
 }
 
-fn encode(raw: &str) -> String {
+pub(super) fn encode(raw: &str) -> String {
     utf8_percent_encode(raw, NON_ALPHANUMERIC).to_string()
 }
 
@@ -273,9 +273,9 @@ pub(crate) async fn fetch_shared(st: &AppState, keys: &[String]) -> Shared {
 
 /// Grava o que `fetch_shared` trouxe, por `server_id`, com a hora em que a máquina respondeu. Máquina que não
 /// respondeu o C2 guarda o que já se sabia dela.
-pub(crate) fn record(st: &AppState, machines: &[FleetMachine], fetched: Shared) {
+pub(crate) fn record(hangar_dir: &Path, machines: &[FleetMachine], fetched: Shared) {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let path = cache_path(&st.hangar_dir);
+    let path = cache_path(hangar_dir);
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
     let Ok(mut cache) = read_json::<BTreeMap<String, Seen>>(&path) else {
         return;
@@ -317,20 +317,15 @@ pub(crate) struct RemoteMachine {
 /// do mesmo grupo de login de uma que já existe aqui fica de fora: é a mesma conta, e a daqui atende. Duas donas do
 /// mesmo login aparecem uma vez só: a ligada, e no empate a de menor `server_id`.
 pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
-    let Some(snapshot) = st.fleet.cached(&st.hangar_dir).await else {
-        return Vec::new();
-    };
-    let me = st.current_server_id();
+    let others = super::sync::others(st).await;
     let cache: BTreeMap<String, Seen> = read_json(&cache_path(&st.hangar_dir)).unwrap_or_default();
     let here: BTreeSet<String> =
         st.integrations.registry.list().unwrap_or_default().into_iter().filter_map(|config| config.login_group).collect();
     let copied_here = |item: &Value| item["login_group"].as_str().is_some_and(|group| here.contains(group));
-    let mut machines: Vec<RemoteMachine> = snapshot
-        .machines
+    let mut machines: Vec<RemoteMachine> = others
         .into_iter()
-        .filter(|m| !m.this_machine)
         .filter_map(|m| {
-            let server_id = m.server_id.filter(|id| !id.is_empty() && *id != me)?;
+            let server_id = m.server_id?;
             let seen = cache.get(&server_id).cloned().unwrap_or_default();
             Some(RemoteMachine {
                 server_id,
@@ -361,13 +356,18 @@ pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
     machines
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct Hidden {
+    #[serde(default)]
+    remote_hidden: BTreeSet<String>,
+}
+
+fn hidden_key(id: &str, server_id: &str) -> String {
+    format!("{id}@{server_id}")
+}
+
 /// C3b: `<id>@<server_id>` que esta máquina usa daqui mesmo, escondidas da lista do MCP e da linha dos agentes.
 pub(crate) fn hidden(hangar_dir: &Path) -> BTreeSet<String> {
-    #[derive(Default, Deserialize)]
-    struct Hidden {
-        #[serde(default)]
-        remote_hidden: BTreeSet<String>,
-    }
     read_json::<Hidden>(&hidden_path(hangar_dir)).unwrap_or_default().remote_hidden
 }
 
@@ -380,11 +380,6 @@ pub(crate) fn set_hidden(hangar_dir: &Path, key: &str, hide: bool) -> Option<std
         return None;
     }
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
-    #[derive(Default, Deserialize)]
-    struct Hidden {
-        #[serde(default)]
-        remote_hidden: BTreeSet<String>,
-    }
     let Ok(Hidden { remote_hidden: mut set }) = read_json::<Hidden>(&hidden_path(hangar_dir)) else {
         return Some(Err(std::io::Error::other("remote-hidden.json ilegível")));
     };
@@ -393,7 +388,8 @@ pub(crate) fn set_hidden(hangar_dir: &Path, key: &str, hide: bool) -> Option<std
     } else {
         set.remove(key);
     }
-    Some(write_json(&hidden_path(hangar_dir), &json!({"remote_hidden": set})).map(|()| set))
+    let file = Hidden { remote_hidden: set };
+    Some(write_json(&hidden_path(hangar_dir), &file).map(|()| file.remote_hidden))
 }
 
 /// C7: as outras máquinas para os apps, cada integração com `hidden_here`.
@@ -404,7 +400,7 @@ pub(crate) async fn view(st: &AppState) -> Value {
             .integrations
             .into_iter()
             .map(|mut item| {
-                let key = format!("{}@{}", item["id"].as_str().unwrap_or_default(), m.server_id);
+                let key = hidden_key(item["id"].as_str().unwrap_or_default(), &m.server_id);
                 item["hidden_here"] = json!(hidden.contains(&key));
                 item
             })
@@ -429,7 +425,7 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
     for machine in machines(st).await {
         for item in machine.integrations {
             let id = item["id"].as_str().unwrap_or_default();
-            if hidden.contains(&format!("{id}@{}", machine.server_id)) || item["status"] == "disabled" {
+            if hidden.contains(&hidden_key(id, &machine.server_id)) || item["status"] == "disabled" {
                 continue;
             }
             let status = if machine.online { item["status"].clone() } else { json!("offline") };

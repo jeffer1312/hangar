@@ -56,11 +56,11 @@ type Lines = BTreeMap<String, String>;
 pub(crate) fn unsent(
     stdin: &[u8], context: &Context, folder: &str, lines: &Lines, full: fn(&Lines) -> String, changes: fn(&Lines, &Lines) -> String,
 ) -> Option<String> {
-    let whole = (!lines.is_empty()).then(|| full(lines));
+    let whole = || (!lines.is_empty()).then(|| full(lines));
     let event = input::parse(&input::decode(stdin))?;
     let sid = event.get("session_id").filter(|_| context.var("CP_PROVIDER") == Some("claude"));
-    let (Some(sid), Some(base)) = (sid, roster_base(context)) else { return whole };
-    let Some(key) = input::file_key(sid) else { return whole };
+    let (Some(sid), Some(base)) = (sid, roster_base(context)) else { return whole() };
+    let Some(key) = input::file_key(sid) else { return whole() };
     let sent: Option<Lines> = hangar_core::fs::read_replaced(&base.join(folder).join(format!("{key}.json"))).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     if sent.as_ref().map_or(lines.is_empty(), |sent| sent == lines) {
@@ -70,9 +70,9 @@ pub(crate) fn unsent(
     // desta linha: a outra segue valendo.
     if crate::state::marker(context, &base, folder, sid, &serde_json::json!(lines)).is_none() {
         remove_marker(context, &base, folder, key);
-        return whole;
+        return whole();
     }
-    match (sent.filter(|sent| !sent.is_empty()), whole) {
+    match (sent.filter(|sent| !sent.is_empty()), whole()) {
         (Some(sent), Some(all)) => Some(Some(changes(&sent, lines)).filter(|text| text.len() < all.len()).unwrap_or(all)),
         (Some(sent), None) => Some(changes(&sent, lines)),
         (None, whole) => whole,

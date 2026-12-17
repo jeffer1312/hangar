@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::http::{invalid_body, not_found_integration, now_unix_secs, registry_error, secret_store_error};
+use super::remote::encode;
 use crate::fleet::FleetMachine;
 use crate::groups::peers::{MAX_BODY, PeerError, json_body};
 use crate::routes::AppState;
@@ -182,7 +183,7 @@ fn points_here(url: &str) -> bool {
 }
 
 /// As outras máquinas do último retrato da frota, por `server_id`.
-async fn others(st: &AppState) -> Vec<FleetMachine> {
+pub(super) async fn others(st: &AppState) -> Vec<FleetMachine> {
     let Some(snapshot) = st.fleet.cached(&st.hangar_dir).await else {
         return Vec::new();
     };
@@ -222,12 +223,7 @@ pub(crate) async fn copy(st: &AppState, id: &str, body: CopyBody) -> Response {
     let mut chosen = Vec::with_capacity(targets.len());
     for target in &targets {
         let Some(machine) = machines.iter().find(|m| server_id(m) == target) else {
-            return detail(
-                StatusCode::NOT_FOUND,
-                "integration_machine_unknown",
-                "máquina fora do peers.json ou ainda não vista pela frota",
-                json!({"server_id": target}),
-            );
+            return unknown_machine(target);
         };
         chosen.push(machine.clone());
     }
@@ -621,10 +617,6 @@ async fn send_token(st: &AppState, key: &str, id: &str) -> Delivery {
     }
 }
 
-fn encode(raw: &str) -> String {
-    percent_encoding::utf8_percent_encode(raw, percent_encoding::NON_ALPHANUMERIC).to_string()
-}
-
 /// Depois de renovar `id` aqui: aos outros membros do grupo de login, só a eles; o desligado vai para a fila.
 async fn spread(st: &AppState, id: &str) {
     if let Some(config) = st.integrations.registry.get(id).ok().flatten().filter(|config| config.login_group.is_some()) {
@@ -691,11 +683,10 @@ async fn ask_members(st: &AppState, config: &IntegrationConfig, only_online: boo
     let Some(group) = config.login_group.as_deref() else {
         return Vec::new();
     };
-    let me = st.current_server_id();
     let keys: Vec<String> = others(st)
         .await
         .into_iter()
-        .filter(|m| (m.online || !only_online) && server_id(m) != me && config.login_members.iter().any(|member| member == server_id(m)))
+        .filter(|m| (m.online || !only_online) && config.login_members.iter().any(|member| member == server_id(m)))
         .map(|m| m.id)
         .collect();
     if keys.is_empty() {
@@ -773,12 +764,7 @@ pub(crate) async fn copy_here(st: &AppState, body: CopyHereBody) -> Response {
         return detail(StatusCode::CONFLICT, "integration_no_server_id", &super::remote::no_server_id(), json!({}));
     }
     let Some(owner) = others(st).await.into_iter().find(|m| server_id(m) == body.server_id) else {
-        return detail(
-            StatusCode::NOT_FOUND,
-            "integration_machine_unknown",
-            "máquina fora do peers.json ou ainda não vista pela frota",
-            json!({"server_id": body.server_id}),
-        );
+        return unknown_machine(&body.server_id);
     };
     let path = format!("/api/integrations/{}/copy", encode(&body.id));
     match st.peers.call(&owner.id, Method::POST, &path, Some(&json!({"to": [me]}))).await {
@@ -804,6 +790,15 @@ pub(crate) async fn copy_here(st: &AppState, body: CopyHereBody) -> Response {
         }
         Err(error) => offline(&owner.id, error.text(&owner.id)),
     }
+}
+
+fn unknown_machine(server_id: &str) -> Response {
+    detail(
+        StatusCode::NOT_FOUND,
+        "integration_machine_unknown",
+        "máquina fora do peers.json ou ainda não vista pela frota",
+        json!({"server_id": server_id}),
+    )
 }
 
 fn offline(machine: &str, reason: String) -> Response {

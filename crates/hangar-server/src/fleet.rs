@@ -652,10 +652,10 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
 
     let peers = st.peers.clone();
     let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
-    let shared_keys: Vec<String> = keys.iter().filter(|key| local_id.is_empty() || **key != local_id).cloned().collect();
-    let remote_futures = keys
-        .into_iter()
-        .filter(|key| local_id.is_empty() || key != &local_id)
+    let shared_keys: Vec<String> = keys.into_iter().filter(|key| local_id.is_empty() || *key != local_id).collect();
+    let remote_futures = shared_keys
+        .iter()
+        .cloned()
         .map(|key| {
             let prev = prev_by_id.get(key.as_str()).copied().cloned();
             let st = st.clone();
@@ -672,7 +672,8 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
     let mut machines = Vec::with_capacity(1 + remotes.len());
     machines.push(local_entry);
     machines.extend(remotes);
-    crate::integrations::remote::record(st, &machines, shared);
+    let (dir, seen) = (st.hangar_dir.clone(), machines.clone());
+    let _ = tokio::task::spawn_blocking(move || crate::integrations::remote::record(&dir, &seen, shared)).await;
     // O que espera uma máquina que voltou segue sem segurar a volta da frota.
     tokio::spawn(crate::integrations::sync::deliver_pending(st.clone(), machines.clone()));
     FleetSnapshot { updated_at: now_secs(), local_id, machines }

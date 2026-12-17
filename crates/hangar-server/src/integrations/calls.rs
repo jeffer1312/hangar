@@ -155,10 +155,21 @@ fn accepted(request_id: &str) -> Response {
     json_response(StatusCode::ACCEPTED, json!({"request_id": request_id}))
 }
 
+/// O repasse a `caller` e a integração ligada, conferidos antes de abrir chamada ou listar ferramentas.
+pub(super) fn admit_peer(config: &IntegrationConfig, caller: &PeerCaller) -> Result<(), Response> {
+    if let Err(error) = ensure_peer_allowed(config, caller) {
+        return Err(refusal(error.message()));
+    }
+    if !config.enabled {
+        return Err(refusal(&format!("integration_disabled: integração '{}' está desabilitada", config.id)));
+    }
+    Ok(())
+}
+
 /// `POST /api/integrations/{id}/calls`: confere o que dá para recusar já e abre a chamada numa tarefa daqui.
 pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) -> Response {
     if !request.is_valid() {
-        return detail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "corpo inválido", json!({}));
+        return super::http::invalid_body();
     }
     let key = format!("{}\n{}", request.caller.server_id, request.call_id);
     if let Some(request_id) = state.integrations.calls.existing(&key) {
@@ -168,11 +179,8 @@ pub(crate) async fn open(state: &Arc<AppState>, id: &str, request: CallRequest) 
         Ok(config) => config,
         Err(error) => return refusal(error.message()),
     };
-    if let Err(error) = ensure_peer_allowed(&config, &request.caller) {
-        return refusal(error.message());
-    }
-    if !config.enabled {
-        return refusal(&format!("integration_disabled: integração '{id}' está desabilitada"));
+    if let Err(response) = admit_peer(&config, &request.caller) {
+        return response;
     }
     if let Err(error) = check_local_auth_state(state, &config).await {
         return refusal(&error);

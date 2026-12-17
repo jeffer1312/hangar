@@ -877,13 +877,13 @@ export async function copyIntegration(s: Server, id: string, to: string[]): Prom
 
 /** "Copiar para esta máquina": pede à dona `serverId` a cópia de `id`; o resultado é o da dona. */
 export async function copyIntegrationHere(s: Server, serverId: string, id: string): Promise<IntegrationCopyResult[]> {
-  const res = await integrationsFetchForServer<{ results?: IntegrationCopyResult[] }>(
+  const res = await integrationsFetchForServer<IntegrationCopyResult | null>(
     s,
     '/api/integrations/remote/copy-here',
     { method: 'POST', body: JSON.stringify({ server_id: serverId, id }) },
     KEYRING_MS,
   );
-  return Array.isArray(res?.results) ? res.results : [];
+  return res?.server_id ? [res] : [];
 }
 
 /** A máquina `serverId` usa a integração por repasse. Sem `share` (servidor anterior), vale para todas. */

@@ -17,7 +17,7 @@ use crate::model::{IntegrationConfig, Transport, canonicalize_url_for_fingerprin
 const MAX_ID_BYTES: usize = 64;
 /// Entradas que o próprio Hangar registra nos agentes; importá-las criaria um laço.
 const HANGAR_OWNED: [&str; 2] = ["hangar", "hangar-computer-control"];
-const RESERVED_IDS: [&str; 7] = ["catalog", "oauth", "approvals", "calls", "import", "remote", "shared"];
+const RESERVED_IDS: [&str; 3] = ["catalog", "oauth", "approvals"];
 const SCHEMES: [&str; 3] = ["Bearer ", "Basic ", "Token "];
 /// Cabeçalhos que o cliente MCP monta sozinho; a integração recusa salvá-los como extra.
 const RESERVED_HEADERS: [&str; 4] = ["accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
@@ -498,7 +498,7 @@ pub fn suggest_id(name: &str, taken: &[String]) -> String {
     let base: String = base.chars().take(MAX_ID_BYTES).collect::<String>().trim_end_matches('-').to_owned();
     let base = if base.is_empty() { "mcp".to_owned() } else { base };
     let free = |candidate: &str| {
-        valid_slug(candidate, MAX_ID_BYTES) && !RESERVED_IDS.contains(&candidate) && !taken.iter().any(|t| t == candidate)
+        valid_slug(candidate, MAX_ID_BYTES) && !RESERVED_IDS.contains(&candidate) && !crate::model::ROUTE_WORDS.contains(&candidate) && !taken.iter().any(|t| t == candidate)
     };
     if free(&base) {
         return base;

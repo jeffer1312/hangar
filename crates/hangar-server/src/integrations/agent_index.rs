@@ -31,7 +31,7 @@ async fn write_locked(st: &AppState) {
     if hangar_core::fs::read_replaced(&path).is_ok_and(|old| old == bytes) {
         return;
     }
-    if let Err(error) = remote::write_json(&path, &entries) {
+    if let Err(error) = hangar_core::fs::atomic_write(&path, &bytes) {
         tracing::warn!(code = "integrations_index_write_failed", %error, "não gravou o índice das integrações para os agentes");
     }
 }

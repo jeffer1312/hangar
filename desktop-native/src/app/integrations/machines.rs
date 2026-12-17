@@ -85,16 +85,8 @@ pub(crate) enum CopyStatus {
 }
 
 #[derive(Deserialize)]
-struct CopyResult {
-    server_id: String,
-    status: CopyStatus,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct CopyResults {
-    results: Vec<CopyResult>,
+    results: Vec<CopyRecord>,
 }
 
 /// O repasse depois de ligar (`on`) ou desligar uma máquina; `all` são as máquinas conhecidas agora. Todas ligadas
@@ -439,7 +431,7 @@ impl IntegrationsPage {
             cx,
             move |this: &mut Self, result, window, cx| {
                 this.remote_busy.remove(&key);
-                let feedback = match result.map(|v| serde_json::from_value::<CopyResult>(v)) {
+                let feedback = match result.map(|v| serde_json::from_value::<CopyRecord>(v)) {
                     Ok(Ok(done)) => {
                         if done.status == CopyStatus::Copied {
                             this.reload_items(true, window, cx);

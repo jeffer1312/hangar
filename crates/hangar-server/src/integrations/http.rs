@@ -189,7 +189,7 @@ async fn public(
     if changed {
         crate::assistant::enable::integrations_changing();
     }
-    let mut response = reply(&state, peer.ok().map(|p| p.0), request).await;
+    let mut response = reply(&state, peer.ok().map(|p| p.0), request, route).await;
     // A integração mudou (pronta ou não mais): o Assistente pode ligar ou se desligar sozinho.
     if changed && response.status().is_success() {
         crate::assistant::enable::integrations_changed(state.clone());
@@ -215,7 +215,7 @@ fn is_guest_request(request: &Request) -> bool {
             .is_some()
 }
 
-async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request) -> Response {
+async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request, route: Option<Route>) -> Response {
     // Convidado (porta convidado, cabeçalho ou login) nunca administra integrações nem acessa callback.
     if is_guest_request(&request) {
         return detail(
@@ -227,7 +227,6 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
     }
 
     let method = request.method().clone();
-    let route = classify_path(&method, request.uri().path());
 
     if method == Method::GET && matches!(route, Some(Route::OAuthCallback)) {
         return handle_oauth_callback(state, request).await;
@@ -273,10 +272,9 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
         }
         (Method::POST, Route::Test(id)) => test_integration(state, &id).await,
         (Method::GET, Route::Tools(id)) => {
-            let for_machine = query_values(&request, "for").into_iter().next();
-            list_tools(state, &id, for_machine, query_values(&request, "paths")).await
+            list_tools(state, &id, query_value(&request, "for"), query_values(&request, "paths")).await
         }
-        (Method::GET, Route::Shared) => list_shared(state, query_values(&request, "for").into_iter().next()).await,
+        (Method::GET, Route::Shared) => list_shared(state, query_value(&request, "for")).await,
         (Method::POST, Route::Calls(id)) => match read_json_body::<super::calls::CallRequest>(request).await {
             Ok(body) => super::calls::open(state, &id, body).await,
             Err(resp) => resp,
@@ -301,7 +299,7 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
             Err(resp) => resp,
         },
         (Method::GET, Route::TokenLatest(id)) => {
-            super::sync::token_latest(state, &id, query_values(&request, "group").into_iter().next()).await
+            super::sync::token_latest(state, &id, query_value(&request, "group")).await
         }
         (Method::POST, Route::Approval(request_id)) => {
             answer_approval(state, &request_id, request).await
@@ -1576,11 +1574,8 @@ async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, pat
         origin: Default::default(),
         voice_confirmed: false,
     };
-    if let Err(error) = crate::mcp::integrations::ensure_peer_allowed(&config, &caller) {
-        return super::calls::refusal(error.message());
-    }
-    if !config.enabled {
-        return super::calls::refusal(&format!("integration_disabled: integração '{id}' está desabilitada"));
+    if let Err(response) = super::calls::admit_peer(&config, &caller) {
+        return response;
     }
     let tools = match state.integrations.tools_cache.get(&config.id) {
         Some(tools) => tools,
@@ -1654,6 +1649,12 @@ async fn set_remote_hidden(state: &AppState, request: Request) -> Response {
             json!({}),
         ),
     }
+}
+
+fn query_value(request: &Request, key: &str) -> Option<String> {
+    form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
 }
 
 fn query_values(request: &Request, key: &str) -> Vec<String> {

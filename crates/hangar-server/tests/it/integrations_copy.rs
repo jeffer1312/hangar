@@ -2,7 +2,7 @@
 //! cópias (C5): a cópia chega, espera a máquina desligada, recusa o que o destino não aceita e, quando qualquer uma
 //! renova, as outras ficam com o token novo.
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,6 +10,7 @@ use axum::routing::get;
 use serde_json::{Value, json};
 
 use crate::fake::{OWNER, client};
+use crate::integrations_remote_caller::{closed_port, write_peers};
 use crate::mcp_integrations::{FakeSlackApi, McpClient, SceneBuilder, TestScene, login_slack_app, pane_key, structured};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -52,14 +53,6 @@ async fn outsider() -> (String, Seen, tokio::task::JoinHandle<()>) {
 
 fn token_calls(seen: &Seen) -> Vec<String> {
     seen.lock().unwrap().iter().filter(|path| path.contains("token-") || path.ends_with("/import")).cloned().collect()
-}
-
-fn write_peers(path: &Path, entries: &[(&str, String)]) {
-    let map: serde_json::Map<String, Value> = entries
-        .iter()
-        .map(|(key, url)| ((*key).to_owned(), json!({"base_url": url, "token": OWNER})))
-        .collect();
-    std::fs::write(path, Value::Object(map).to_string()).unwrap();
 }
 
 async fn machines() -> Machines {
@@ -121,13 +114,6 @@ where
     while !check().await {
         rounds.changed().await.unwrap_or_else(|_| panic!("não aconteceu: {what}"));
     }
-}
-
-async fn closed_port() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
 }
 
 fn remote_ids(machines: &Value, server_id: &str) -> Vec<String> {

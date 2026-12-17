@@ -819,7 +819,7 @@ describe('integrações entre máquinas', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify([machine({ integrations: [remote()] })])))
       .mockResolvedValueOnce(new Response(JSON.stringify({ remote_hidden: ['gmail@srv-nb'] })))
       .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ server_id: 'srv-nb', status: 'queued' }] })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ server_id: 'srv-me', status: 'copied' }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ server_id: 'srv-me', status: 'copied' })))
       .mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true })));
 
     await expect(listRemoteIntegrations(server)).resolves.toEqual([machine({ integrations: [remote()] })]);
