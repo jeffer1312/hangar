@@ -466,27 +466,29 @@ it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve t
 it('a busca da folha de conta deixa só as opções que casam', async () => {
   await mount(); await opened_();
   const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
-    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_account({ value: m.assistant_suggest_auto() }));
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_account({ value: m.assistant_suggest_auto_title() }));
   await act(async () => token!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_auto_title()));
+  // O cartão atrás da folha também mostra "Automática": a conta da busca é a opção da folha.
+  const autoOption = () => [...host.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-label')?.startsWith(m.assistant_suggest_auto_title()));
   const label = m.assistant_suggest_search_account();
   const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"], input[placeholder="${label}"], textarea[placeholder="${label}"]`)!;
   await act(async () => { input.value = 'nada-assim'; input.dispatchEvent(new Event('input', { bubbles: true })); });
-  await until(() => expect(host.textContent).not.toContain(m.assistant_suggest_auto_title()));
+  await until(() => expect(autoOption()).toBeUndefined());
   expect(host.textContent).toContain(m.assistant_suggest_no_match({ query: 'nada-assim' }));
   // A explicação da Automática não conta na busca: só o nome.
   await act(async () => { input.value = m.assistant_suggest_auto_hint(); input.dispatchEvent(new Event('input', { bubbles: true })); });
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_no_match({ query: m.assistant_suggest_auto_hint() })));
-  expect(host.textContent).not.toContain(m.assistant_suggest_auto_title());
+  expect(autoOption()).toBeUndefined();
   await act(async () => { input.value = m.assistant_suggest_auto_title().slice(0, 4); input.dispatchEvent(new Event('input', { bubbles: true })); });
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_auto_title()));
+  await until(() => expect(autoOption()).toBeTruthy());
 });
 
 it('máquina cujo identificador não deu para ler aparece indisponível, não carregando', async () => {
   useServers.setState({ servers: [casa, note], activeId: 'casa' });
   await mount(); await opened_();
   const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
-    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.trim() ?? '' }));
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.split(' · ')[0].trim() ?? '' }));
   await act(async () => token!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_machine_unavailable()));
   expect(host.textContent).not.toContain(m.assistant_loading());

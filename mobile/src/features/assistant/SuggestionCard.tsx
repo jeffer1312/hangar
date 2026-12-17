@@ -190,6 +190,7 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
   const busy = phase?.phase === 'busy' || phase?.phase === 'done';
   const readOnly = !isOpen || busy || !!created;
   const { serverId, server, identities } = useChoiceServer(view.machine, handlers.ownerServerId);
+  const own = !!serverId && serverId === handlers.ownerServerId;
   const tags = useSessions((s) => (serverId ? s.tags?.[serverId] ?? null : null));
   // O nome da máquina como a lista mostra; desconhecida, o identificador.
   const machineName = server ? machineLabel(server, tags) : view.machine ?? '—';
@@ -206,8 +207,9 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
     : m.assistant_suggest_model_default();
   const accountName = view.account ? accounts.status === 'ok' ? accounts.data.find((a) => a.id === view.account)?.label ?? folderLabel(view.account) : folderLabel(view.account) : null;
   // A conta automática que abriu aparece com o nome real e a marca de que foi automática.
-  const accountValue = accountName ?? m.assistant_suggest_auto();
-  const accountSub = started && accountName && card.opened?.account_auto ? ` · ${m.assistant_suggest_auto()}` : undefined;
+  const accountValue = accountName ?? m.assistant_suggest_auto_title();
+  const accountSub = !accountName ? ` · ${m.assistant_suggest_auto_sub()}`
+    : started && card.opened?.account_auto ? ` · ${m.assistant_suggest_auto()}` : undefined;
   // A troca desta tela vale só enquanto o cartão está aberto; depois, quem recebeu é o que o servidor diz.
   const sendTo = (isOpen ? target ?? card.send_to : card.session ?? target ?? card.send_to) ?? '';
   const retargeted = isOpen && !!target && target !== card.send_to;
@@ -219,12 +221,13 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
       readOnly={readOnly} onPress={() => open('target')} label={m.assistant_suggest_token_target({ value: sendTo })} />
   </Field> : <>
     <Field label={m.assistant_suggest_row_machine()}>
-      <Token icon={<Icon name="Monitor" size={14} color={c.muted} />} value={machineName} edited={is('machine')} readOnly={readOnly}
+      <Token icon={<Icon name="Monitor" size={14} color={c.muted} />} value={machineName} sub={own ? ` · ${m.assistant_suggest_this_machine()}` : undefined}
+        edited={is('machine')} readOnly={readOnly}
         onPress={() => open('machine')} label={m.assistant_suggest_token_machine({ value: machineName })} />
     </Field>
     <Field label={m.assistant_suggest_row_folder()}>
       <Token icon={<Icon name="Folder" size={14} color={c.muted} />} value={view.cwd ? folderLabel(view.cwd) : m.assistant_suggest_no_folder()}
-        edited={is('cwd')} readOnly={readOnly} onPress={() => open('cwd')} label={m.assistant_suggest_token_folder({ value: view.cwd ?? m.assistant_suggest_no_folder() })} />
+        sub={view.cwd ? ` · ${homeShort(view.cwd)}` : undefined} edited={is('cwd')} readOnly={readOnly} onPress={() => open('cwd')} label={m.assistant_suggest_token_folder({ value: view.cwd ?? m.assistant_suggest_no_folder() })} />
     </Field>
     <Field label={m.assistant_suggest_row_agent()}>
       <Token icon={<ProviderGlyph provider={provider} size={14} inline />} value={providerName(provider as never)}
@@ -267,18 +270,26 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
     : (isOpen || card.state === 'failed') && card.error ? m.assistant_state_failed({ error: card.error }) : null;
   const failure = phase?.phase === 'error' && phase.error ? phase.error : cardError;
   const ok = theme.tokens.status.success;
+  const failureText = failure ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{failure}</Text> : null;
+  const barView = status || action ? <View style={[styles.bar, dismissable && styles.barFlush, { borderTopColor: tint ? withAlpha(ok, 0.2) : c.border,
+    backgroundColor: tint ? withAlpha(ok, 0.06) : withAlpha(theme.tokens.text.primary, 0.025) }]}>
+    {status ? <Text style={styles.status} numberOfLines={2}>{status}</Text> : null}
+    {action ? <View style={styles.actions}>{action}</View> : null}
+  </View> : null;
+  // O cartão solto não tem painel: os campos ficam na superfície dele e a barra é a faixa de baixo.
+  if (dismissable) return <View style={styles.launchWrap}>
+    <View style={[styles.rows, styles.rowsFlush]}>{rows}</View>
+    {failureText}
+    {barView}
+  </View>;
   return <View style={styles.launchWrap}>
     <View style={[styles.launch, { backgroundColor: tint ? withAlpha(ok, 0.045) : withAlpha(theme.tokens.text.primary, 0.035),
       borderColor: tint ? withAlpha(ok, 0.2) : c.border }]}>
       <View style={styles.rows}>{rows}</View>
       {/* A barra de ações: o estado em cima, as ações embaixo; aberta, ela passa a verde. */}
-      {status || action ? <View style={[styles.bar, { borderTopColor: tint ? withAlpha(ok, 0.2) : c.border,
-        backgroundColor: tint ? withAlpha(ok, 0.06) : withAlpha(theme.tokens.text.primary, 0.025) }]}>
-        {status ? <Text style={styles.status} numberOfLines={2}>{status}</Text> : null}
-        {action ? <View style={styles.actions}>{action}</View> : null}
-      </View> : null}
+      {barView}
     </View>
-    {failure ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{failure}</Text> : null}
+    {failureText}
   </View>;
 }
 
@@ -393,6 +404,9 @@ function SourceTile({ pending, handlers, running }: { pending?: AssistantPending
 }
 
 /** O cartão de sugestão inteiro: de onde veio, o título, o porquê, a citação, a escolha e a barra de ações. */
+/** `/home/<usuário>/x` como `~/x`; a própria pasta pessoal, `~/`. */
+const homeShort = (path: string) => path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~').replace(/^~$/, '~/');
+
 export function SuggestionCard({ card, serverId, handlers, why }: {
   card: AssistantTaskSuggestion; serverId: string; handlers: SuggestionHandlers; why?: string;
 }) {
@@ -451,6 +465,10 @@ const styles = StyleSheet.create((theme) => ({
   tokenText: { flex: 1, minWidth: 0, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
   tokenSub: { color: theme.tokens.text.muted },
   bar: { borderTopWidth: 1, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
+  // A faixa de baixo do cartão solto: desfaz o respiro dele e acompanha os cantos.
+  barFlush: { marginHorizontal: -theme.base.space[3], marginBottom: -theme.base.space[3], marginTop: theme.base.space[1],
+    borderBottomLeftRadius: theme.base.radius.lg - 1, borderBottomRightRadius: theme.base.radius.lg - 1 },
+  rowsFlush: { padding: 0 },
   status: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   buttons: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], width: '100%' },
   dismiss: { minHeight: 40, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.sm, borderWidth: 1, alignItems: 'center',

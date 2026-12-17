@@ -1358,20 +1358,20 @@ impl Hangar {
 impl Hangar {
     pub(super) fn assistant_suggestion_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_assistant(window, cx);
-        let status = Status { machine: "preview".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
+        let status = Status { machine: "Notebook".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
         let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
         let a = &mut self.assistant;
-        a.machines = vec![Machine { key: "preview".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
-        (a.owner, a.beta, a.pending) = (Some("preview".into()), true, HashSet::new());
+        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
+        (a.owner, a.beta, a.pending) = (Some("Notebook".into()), true, HashSet::new());
         a.checked = Some((self.connection, self.servers.len()));
         let at = chrono::Utc::now().to_rfc3339();
         let task = |id: &str, title: &str, state: &str| serde_json::json!({ "id": id, "type": "task", "state": state, "title": title,
             "context": "Spam, promoções e newsletters lotaram a caixa de entrada. Arquivar as promoções, apagar o spam e sair das listas que você não abre há 3 meses.",
-            "cwd": "/home/jefferson", "provider": "claude", "machine": "Notebook", "model": "opus", "effort": "high", "links": [],
+            "cwd": "/home/jefferson", "provider": "claude", "model": "opus", "effort": "high", "links": [],
             "reasons": { "machine": "É onde o Gmail já está ligado." } });
         let mut started = task("k2", "Revisar o PR #1055 do cartão de sugestão", "started");
         started["session"] = "revisar-pr-1055".into();
-        started["opened"] = serde_json::json!({ "machine": "Notebook", "cwd": "/home/jefferson/pessoal/hangar", "provider": "claude", "model": "opus",
+        started["opened"] = serde_json::json!({ "cwd": "/home/jefferson/pessoal/hangar", "provider": "claude", "model": "opus",
             "effort": "high", "account": "/home/jefferson/.claude-pessoal", "account_auto": true });
         let value = serde_json::json!({
             "messages": [

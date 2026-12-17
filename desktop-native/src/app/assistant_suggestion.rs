@@ -688,7 +688,7 @@ impl Hangar {
             .children(reason.into_iter().map(|line| div().ml(px(44.)).mt(px(8.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(line)))
             .children(quote.map(|q| div().ml(px(44.)).mt(px(8.)).pl(px(11.)).py(px(6.)).pr(px(10.)).border_l_2().border_color(theme::accent().opacity(0.35))
                 .rounded_r(px(8.)).bg(theme::hover()).text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(q)))
-            .child(div().mt(px(16.)).child(self.render_suggestion_launch(&group, card, &machines, true, focused, cx)));
+            .child(div().mt(px(12.)).child(self.render_suggestion_launch(&group, card, &machines, true, focused, cx)));
         let body = popup::anchor(div().w_full(), format!("{group}-frame")).child(body);
         match self.assistant.suggest.leaving.get(&card.id).copied() {
             // Saindo: a altura fecha e o cartão apaga, sem esperar a resposta do servidor.
@@ -734,9 +734,10 @@ impl Hangar {
 
     /// A escolha em lista (rótulo à esquerda, valor à direita) e, embaixo, "voltar à sugestão" e o Iniciar (ou Mandar);
     /// aberta, só leitura com "Abrir sessão". `place` separa o mesmo cartão desenhado em dois lugares.
-    /// `dismissable`: o cartão solto tem o Dispensar dele; dentro da pendência quem dispensa é a pendência.
+    /// `standalone`: o cartão solto, com o Dispensar dele e a barra como a faixa de baixo do cartão; dentro da pendência
+    /// quem dispensa é a pendência, e a escolha fica num painel.
     /// `focused`: o cartão tem o foco, e as ações mostram as teclas ↵ e ⌘⌫.
-    pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, dismissable: bool, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, standalone: bool, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Task { send_to, .. } = &card.body else { return div().into_any_element() };
         let open = card_open(card);
         let sends = self.suggestion_sends(card);
@@ -793,17 +794,22 @@ impl Hangar {
             let changed = if open { edited(&initial, &launch) } else { Vec::new() };
             let key = machines.key(launch.machine.as_deref());
             let provider = launch.provider.clone().unwrap_or_else(|| "claude".into());
-            let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx), None,
-                changed.contains(&Token::Machine), cx);
+            let own = key.as_deref().is_some_and(|k| machines.is_owner(k));
+            let machine_sub = own.then(|| format!("· {}", shared("assistant_suggest_this_machine")));
+            let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx),
+                machine_sub, changed.contains(&Token::Machine), cx);
             let folder = launch.cwd.as_deref().map(basename).filter(|f| !f.is_empty()).map_or_else(|| tr("assistant_sug_pick_folder"), str::to_owned);
-            let folder = token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, None, changed.contains(&Token::Folder), cx);
+            let folder_sub = launch.cwd.as_deref().map(|cwd| match crate::app::search::home_short(cwd) { s if s == "~" => "· ~/".to_owned(), s => format!("· {s}") });
+            let folder = token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, folder_sub, changed.contains(&Token::Folder), cx);
             // O agente em destaque e o modelo e o esforço em cinza ao lado.
             let agent_text = self.suggestion_agent_text(key.as_deref(), &launch);
             let (agent_main, agent_sub) = match agent_text.split_once(" · ") { Some((a, b)) => (a.to_owned(), Some(format!("· {b}"))), None => (agent_text, None) };
             let agent = token(Token::Agent, provider_mark(&provider), agent_main, agent_sub, changed.contains(&Token::Agent), cx);
-            let account = self.suggestion_account_text(key.as_deref(), &provider, launch.account.as_deref());
-            // Sem conta gravada o próprio valor já diz "automática": o complemento só nomeia a que a automática escolheu.
-            let sub = (auto && launch.account.is_some()).then(|| format!("· {}", shared("assistant_suggest_auto")));
+            // Sem conta, a automática com o que ela faz ao lado; aberta por ela, o nome da escolhida com "automática" ao lado.
+            let (account, sub) = match launch.account.as_deref() {
+                None => (shared("assistant_suggest_auto_title"), Some(format!("· {}", shared("assistant_suggest_auto_sub")))),
+                Some(account) => (self.suggestion_account_text(key.as_deref(), &provider, Some(account)), auto.then(|| format!("· {}", shared("assistant_suggest_auto")))),
+            };
             let mark = if launch.account.is_none() || auto { Mark::Assistant(SharedString::from(format!("{place}-account-mark")), open) }
                 else { Mark::Icon(IconName::UserRound, theme::muted()) };
             let account = token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx);
@@ -815,7 +821,7 @@ impl Hangar {
         // Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar.
         let changed_any = open && if sends { self.assistant.suggest.targets.contains_key(&card.id) }
             else { initial != current || send_to.is_some() };
-        let actions = self.render_suggestion_actions(place, card, sends, changed_any, busy, flash, dismissable, focused, cx);
+        let actions = self.render_suggestion_actions(place, card, sends, changed_any, busy, flash, standalone, focused, cx);
         // O erro local é da tentativa que não abriu; o cartão já aberto ou entregue não o mostra mais.
         let local = self.assistant.card_errors.get(&card.id).filter(|_| !matches!(card.state, CardState::Started | CardState::Sent));
         let error = local.cloned().or_else(|| card_failure(card))
@@ -832,18 +838,27 @@ impl Hangar {
             (CardState::Failed, _) => String::new(),
             _ => state_text(card).unwrap_or_default(),
         };
+        // Só o Iniciar desta tela anima a passagem para o verde; o cartão que já chega aberto aparece pronto.
+        let fresh = started && !cx.reduce_motion() && self.assistant.suggest.done.get(&card.id).is_some_and(|at| at.elapsed() < OPENED_TINT * 2);
         // A barra de ações: o estado à esquerda, as ações à direita; aberta, ela e o painel passam a verde.
         let tint = |el: Div, t: f32| el.bg(theme::success().opacity(0.06 * t)).border_color(theme::success().opacity(0.18 * t));
-        let bar = div().w_full().min_h(px(48.)).flex().flex_wrap().items_center().gap(px(12.)).pl(px(16.)).pr(px(10.)).py(px(8.)).border_t_1()
+        // Solto, a barra ocupa a borda de baixo do cartão: as margens negativas desfazem o respiro dele (16 dos lados, 14 embaixo).
+        let bar = div().min_h(px(48.)).flex().flex_wrap().items_center().gap(px(12.)).pl(px(16.)).pr(px(10.)).py(px(8.)).border_t_1()
+            .map(|el| if standalone { el.mt(px(16.)).mx(px(-16.)).mb(px(-14.)).rounded_b(px(13.)).bg(theme::text().opacity(0.025)) } else { el.w_full() })
             .when(!started, |el| el.border_color(theme::border()))
             .child(div().flex_1().min_w(px(160.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(status))
             .child(div().ml_auto().child(actions));
+        if standalone {
+            let error = error.map(|e| e.mt(px(10.)));
+            let bar = if fresh {
+                bar.with_animation(SharedString::from(format!("{place}-opened")), Animation::new(OPENED_TINT).with_easing(motion::ease_out), move |el, t| tint(el, t)).into_any_element()
+            } else if started { tint(bar, 1.).into_any_element() } else { bar.into_any_element() };
+            return div().w_full().flex().flex_col().child(fields).children(error).child(bar).into_any_element();
+        }
         let panel = div().w_full().flex().flex_col().rounded(px(12.)).overflow_hidden().border_1()
             .bg(if started { theme::success().opacity(0.04) } else { theme::inset() })
             .border_color(if started { theme::success().opacity(0.18) } else { theme::border() })
             .child(div().w_full().p(px(12.)).child(fields));
-        // Só o Iniciar desta tela anima a passagem para o verde; o cartão que já chega aberto aparece pronto.
-        let fresh = started && !cx.reduce_motion() && self.assistant.suggest.done.get(&card.id).is_some_and(|at| at.elapsed() < OPENED_TINT * 2);
         let bar = if fresh {
             bar.with_animation(SharedString::from(format!("{place}-opened")), Animation::new(OPENED_TINT).with_easing(motion::ease_out), move |el, t| tint(el, t)).into_any_element()
         } else if started { tint(bar, 1.).into_any_element() } else { bar.into_any_element() };
@@ -910,7 +925,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(card.clone(), Token::Dismiss, anchor.clone(), window, cx)))
         };
         let dismiss = dismissable.then(|| popup::anchor(div().flex_shrink_0(), anchor).child(dismiss));
-        let divider = dismissable.then(|| div().w(px(1.)).h(px(16.)).bg(theme::border_strong()));
+        let divider = dismissable.then(|| div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(theme::border_strong()));
         let (label, icon) = if send { (tr_shared("assistant_suggest_send", &[]), IconName::ArrowRight) } else { (tr("assistant_start"), IconName::Zap) };
         let go = if flash {
             Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label)
