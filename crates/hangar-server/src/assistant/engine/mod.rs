@@ -24,16 +24,8 @@ impl Engine {
         let account = self.account.as_deref().unwrap_or("padrão");
         match self.provider {
             EngineProvider::Claude => account.to_owned(),
-            other => format!("{}:{account}", name(other)),
+            other => format!("{}:{account}", other.as_str()),
         }
-    }
-}
-
-pub fn name(provider: EngineProvider) -> &'static str {
-    match provider {
-        EngineProvider::Claude => "claude",
-        EngineProvider::Codex => "codex",
-        EngineProvider::Antigravity => "antigravity",
     }
 }
 
@@ -77,7 +69,7 @@ pub fn candidates(settings: &Settings, rows: &[Value], installed: Option<&[Strin
     let (mut kept, mut skipped) = (Vec::new(), Vec::new());
     for engine in listed {
         let row = row_of(rows, &engine);
-        let why = if installed.is_some_and(|agents| !agents.iter().any(|a| a == name(engine.provider))) {
+        let why = if installed.is_some_and(|agents| !agents.iter().any(|a| a == engine.provider.as_str())) {
             Some(Skip::NotInstalled)
         } else if engine.provider != EngineProvider::Claude && row.is_some_and(|r| r["estado"] == "sem_credencial") {
             Some(Skip::NoLogin)
@@ -105,7 +97,7 @@ fn automatic(settings: &Settings, rows: &[Value]) -> Vec<Engine> {
         .map(|account| Engine { provider: EngineProvider::Claude, account, model: Some(settings.model.clone()) })
         .collect();
     for provider in [EngineProvider::Codex, EngineProvider::Antigravity] {
-        out.extend(rows.iter().filter(|r| r["provedor"] == name(provider)).map(|r| Engine {
+        out.extend(rows.iter().filter(|r| r["provedor"] == provider.as_str()).map(|r| Engine {
             provider,
             account: r["conta"].as_str().map(str::to_owned),
             model: None,
@@ -116,12 +108,16 @@ fn automatic(settings: &Settings, rows: &[Value]) -> Vec<Engine> {
 
 /// A linha de cota do motor: a do Claude pela pasta (a padrão é a `ativa`), as outras pelo campo `conta`.
 fn row_of<'a>(rows: &'a [Value], engine: &Engine) -> Option<&'a Value> {
-    let provider = name(engine.provider);
-    rows.iter().filter(|r| r["provedor"] == provider).find(|r| match (engine.provider, engine.account.as_deref()) {
+    rows.iter().filter(|r| r["provedor"] == engine.provider.as_str()).find(|r| match (engine.provider, engine.account.as_deref()) {
         (EngineProvider::Claude, None) => r["ativa"] == true,
         (EngineProvider::Claude, Some(dir)) => r["id"].as_str().map(|v| v.strip_prefix("claude:").unwrap_or(v)) == Some(dir),
         (_, account) => r["conta"].as_str() == account,
     })
+}
+
+/// A chamada que o modelo pediu. Nasce `failed`: a que fica sem resultado (rodada interrompida) não foi feita.
+fn started_call(tool: &str, arguments: Value) -> RoundCall {
+    RoundCall { tool: tool.to_owned(), arguments, failed: true, unread: false, file: None }
 }
 
 /// As chamadas que a linha traz, com o `id` que o resultado cita; nascem `failed` até o resultado chegar.

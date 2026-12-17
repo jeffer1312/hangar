@@ -28,12 +28,8 @@ pub fn args(model: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> V
         args.extend(["--model".to_owned(), model.to_owned()]);
     }
     // O mínimo do ditado (sem shell, pesquisa, imagem, skills, plugins, apps), menos o `mcp_servers = {}` dele.
-    for (key, value) in crate::dictation::catalog::codex_minimal_config() {
-        if key != "mcp_servers" {
-            args.extend(["-c".to_owned(), format!("{key}={value}")]);
-        }
-    }
-    let config = [
+    let minimal = crate::dictation::catalog::codex_minimal_config().into_iter().filter(|(key, _)| key != "mcp_servers");
+    let round = [
         (format!("mcp_servers.{SERVER}.url"), json!(url)),
         (format!("mcp_servers.{SERVER}.bearer_token_env_var"), json!(TOKEN_ENV)),
         (format!("mcp_servers.{SERVER}.default_tools_approval_mode"), json!("approve")),
@@ -41,7 +37,7 @@ pub fn args(model: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> V
         ("sqlite_home".to_owned(), json!(dir.join("state").to_string_lossy())),
         ("history.persistence".to_owned(), json!("none")),
     ];
-    for (key, value) in config {
+    for (key, value) in minimal.chain(round) {
         args.extend(["-c".to_owned(), format!("{key}={value}")]);
     }
     args
@@ -56,11 +52,11 @@ fn mcp_item(line: &str, kind: &str) -> Option<Value> {
     (value["type"] == kind && item["type"] == "mcp_tool_call" && item["server"] == SERVER).then(|| item.clone())
 }
 
-/// A chamada que começa (`item.started` de `mcp_tool_call` do servidor do Assistente); nasce `failed`.
+/// A chamada que começa (`item.started` de `mcp_tool_call` do servidor do Assistente).
 pub(super) fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     let Some(item) = mcp_item(line, "item.started") else { return Vec::new() };
     let (Some(id), Some(tool)) = (item["id"].as_str(), item["tool"].as_str()) else { return Vec::new() };
-    vec![(id.to_owned(), RoundCall { tool: tool.to_owned(), arguments: item["arguments"].clone(), failed: true, unread: false, file: None })]
+    vec![(id.to_owned(), super::started_call(tool, item["arguments"].clone()))]
 }
 
 /// A chamada que terminou; com `status: failed` ou `error`, o código que abre a mensagem.

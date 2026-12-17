@@ -523,6 +523,17 @@ pub enum EngineProvider {
     Antigravity,
 }
 
+impl EngineProvider {
+    /// O nome no JSON, que é também o `provedor` das linhas de cota.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
 pub const ENGINES_API: u32 = 56;
 /// Teto de `Settings::engines`.

@@ -134,37 +134,12 @@ impl Cli {
             env_prefixes: &["ANTHROPIC_", "CLAUDE_", "CP_", "HANGAR_", "TMUX"],
             on_line: attempt.on_line,
         };
-        let mut stop = attempt.stop;
-        cli::run(&self.st.accounts, spec, async move {
-            let _ = stop.changed().await;
-        })
-        .await
+        cli::run(&self.st.accounts, spec, stopped(attempt.stop)).await
     }
-}
 
-/// A conta de cada linha de cota Codex e Antigravity, pelo `id` dela (o mesmo formato de `accounts::quotas`): a
-/// linha não traz o id da conta, e a padrão fica `null`. Lê o disco.
-fn account_ids(st: &AppState) -> HashMap<String, Option<String>> {
-    let mut ids = HashMap::new();
-    match st.accounts.visible_codex_accounts() {
-        Ok(accounts) => ids.extend(accounts.into_iter().map(|account| {
-            let path = crate::accounts::catalog::resolved(&account.home);
-            (format!("codex:{}", path.to_string_lossy()), (!account.is_default).then_some(account.id))
-        })),
-        Err(error) => tracing::warn!(code = error.code, "contas Codex ilegíveis; a rodada do Assistente usa só a padrão delas"),
-    }
-    let home = &st.accounts.env.home;
-    ids.extend(hangar_antigravity::paths::used_accounts(home).into_iter().map(|agy| {
-        let dir = crate::accounts::catalog::resolved(&agy.gemini_dir(home));
-        (format!("antigravity:{}", dir.to_string_lossy()), (!agy.is_default()).then(|| crate::accounts::antigravity::id_of(&agy)))
-    }));
-    ids
-}
-
-impl Cli {
     async fn codex(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
         let st = &self.st;
-        let start = |why: String| Failure::Start(why);
+        let start = Failure::Start;
         let wanted = attempt.engine.account.as_deref();
         let accounts = st.accounts.visible_codex_accounts().map_err(|error| start(format!("contas Codex ilegíveis ({})", error.code)))?;
         let account = accounts
@@ -185,15 +160,9 @@ impl Cli {
         command.arg("-");
         environment.insert(engine::codex::TOKEN_ENV.to_owned(), attempt.mcp.token.to_owned());
         command.current_dir(attempt.mcp.dir).env_clear().envs(environment);
-        let mut stop = attempt.stop;
-        cli::stream(command, attempt.prompt.text, ROUND_TIMEOUT, attempt.on_line, &|_| true, async move {
-            let _ = stop.changed().await;
-        }, "codex exec")
-        .await
+        cli::stream(command, attempt.prompt.text, ROUND_TIMEOUT, attempt.on_line, &|_| true, stopped(attempt.stop), "codex exec").await
     }
-}
 
-impl Cli {
     async fn antigravity(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
         let env = &self.st.accounts.env;
         let account = match attempt.engine.account.as_deref() {
@@ -231,12 +200,32 @@ impl Cli {
             attempt.prompt.text,
             attempt.prompt.images,
         );
-        let mut stop = attempt.stop;
-        engine::antigravity::run(command, driver, ROUND_TIMEOUT, attempt.on_line, async move {
-            let _ = stop.changed().await;
-        })
-        .await
+        engine::antigravity::run(command, driver, ROUND_TIMEOUT, attempt.on_line, stopped(attempt.stop)).await
     }
+}
+
+/// Termina quando o Assistente pede a parada (`Assistant::stop_round`).
+async fn stopped(mut stop: watch::Receiver<u64>) {
+    let _ = stop.changed().await;
+}
+
+/// A conta de cada linha de cota Codex e Antigravity, pelo `id` dela (o mesmo formato de `accounts::quotas`): a
+/// linha não traz o id da conta, e a padrão fica `null`. Lê o disco.
+fn account_ids(st: &AppState) -> HashMap<String, Option<String>> {
+    let mut ids = HashMap::new();
+    match st.accounts.visible_codex_accounts() {
+        Ok(accounts) => ids.extend(accounts.into_iter().map(|account| {
+            let path = crate::accounts::catalog::resolved(&account.home);
+            (format!("codex:{}", path.to_string_lossy()), (!account.is_default).then_some(account.id))
+        })),
+        Err(error) => tracing::warn!(code = error.code, "contas Codex ilegíveis; a rodada do Assistente usa só a padrão delas"),
+    }
+    let home = &st.accounts.env.home;
+    ids.extend(hangar_antigravity::paths::used_accounts(home).into_iter().map(|agy| {
+        let dir = crate::accounts::catalog::resolved(&agy.gemini_dir(home));
+        (format!("antigravity:{}", dir.to_string_lossy()), (!agy.is_default()).then(|| crate::accounts::antigravity::id_of(&agy)))
+    }));
+    ids
 }
 
 /// As imagens do dono (blocos `image` em base64) como arquivos 0600 na pasta da rodada, que some com ela.
@@ -286,11 +275,7 @@ fn machine(st: Arc<AppState>) -> BoxFuture<'static, Machine> {
                     None
                 }
             };
-            let agents = crate::placement::facts::AGENTS
-                .into_iter()
-                .filter(|(_, cli)| crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some())
-                .map(|(name, _)| name.to_owned())
-                .collect();
+            let agents = crate::placement::facts::installed_agents(&st.accounts.env).into_iter().map(str::to_owned).collect();
             Machine { folders, agents: Some(agents), owner: owner_name() }
         })
         .await
@@ -553,12 +538,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         Ok(dir) => dir,
         Err(e) => return Outcome::Failed(format!("pasta temporária da rodada: {}", e.kind())),
     };
-    let port = st.cfg.listen.port();
-    let config = match mcp_config(dir.path(), port, token) {
+    let url = format!("http://127.0.0.1:{}/mcp/assistant/", st.cfg.listen.port());
+    let config = match mcp_config(dir.path(), &url, token) {
         Ok(path) => path,
         Err(e) => return Outcome::Failed(format!("arquivo do MCP da rodada: {}", e.kind())),
     };
-    let url = format!("http://127.0.0.1:{port}/mcp/assistant/");
     let mcp = RoundMcp { dir: dir.path(), config: &config, url: &url, token };
     // Sem o registro, o "lendo …" mostra o id da integração no lugar do nome.
     let names: HashMap<String, String> = st.integrations.registry.list()
@@ -566,8 +550,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         .unwrap_or_default();
     let prompt = Prompt { text: &text, images: &attached.blocks };
     let installed = machine.agents.as_deref();
-    let clock_now = crate::accounts::quotas::now();
-    let (mut candidates, skipped) = engine::candidates(&settings, &rows, installed, clock_now);
+    let (mut candidates, skipped) = engine::candidates(&settings, &rows, installed, crate::accounts::quotas::now());
     let Some(mut current) = candidates.first().cloned() else {
         return nothing_runs(&skipped, settings.quota_ceiling_pct);
     };
@@ -707,11 +690,11 @@ fn load_attachments(vault: &crate::uploads::store::UploadStore, names: &[String]
 }
 
 /// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.
-fn mcp_config(dir: &Path, port: u16, token: &str) -> std::io::Result<std::path::PathBuf> {
+fn mcp_config(dir: &Path, url: &str, token: &str) -> std::io::Result<std::path::PathBuf> {
     let path = dir.join("mcp.json");
     let body = json!({"mcpServers": {"assistant": {
         "type": "http",
-        "url": format!("http://127.0.0.1:{port}/mcp/assistant/"),
+        "url": url,
         "headers": {"Authorization": format!("Bearer {token}")},
     }}});
     private_write(&path, body.to_string().as_bytes())?;

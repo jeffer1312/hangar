@@ -31,6 +31,18 @@ enum Step {
     Prompt,
 }
 
+impl Step {
+    const fn method(self) -> &'static str {
+        match self {
+            Self::Initialize => "initialize",
+            Self::Authenticate => "authenticate",
+            Self::Open => "session/new",
+            Self::SetModel => "session/set_model",
+            Self::Prompt => "session/prompt",
+        }
+    }
+}
+
 /// O cliente ACP de uma rodada, sem processo: recebe as linhas do `agy` e devolve as que vão para ele.
 pub struct Driver {
     next_id: u64,
@@ -73,7 +85,7 @@ impl Driver {
     }
 
     pub fn start(&mut self) -> Vec<String> {
-        vec![self.request(Step::Initialize, "initialize", json!({
+        vec![self.request(Step::Initialize, json!({
             "protocolVersion": hangar_antigravity::acp::PROTOCOL_VERSION,
             "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
             "clientInfo": {"name": "hangar-assistant", "version": env!("CARGO_PKG_VERSION")},
@@ -107,11 +119,11 @@ impl Driver {
         }
     }
 
-    fn request(&mut self, step: Step, method: &str, params: Value) -> String {
+    fn request(&mut self, step: Step, params: Value) -> String {
         let id = self.next_id;
         self.next_id += 1;
         self.waiting.insert(id, step);
-        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+        json!({"jsonrpc": "2.0", "id": id, "method": step.method(), "params": params}).to_string()
     }
 
     fn permission(&mut self, id: &Value, params: &Value) -> String {
@@ -131,33 +143,24 @@ impl Driver {
         // do MCP também tem "schedule" no título.
         let schedule = update["sessionUpdate"] == "tool_call"
             && (update["rawInput"].get("DurationSeconds").is_some() || update["title"] == "Run schedule");
-        match (&self.session, schedule, self.cancelled.is_none()) {
-            (Some(session), true, true) => {
-                self.cancelled = Some(update["title"].as_str().unwrap_or("schedule").to_owned());
-                vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}).to_string()]
-            }
-            _ => Vec::new(),
+        if schedule && self.cancelled.is_none() && let Some(session) = &self.session {
+            self.cancelled = Some(update["title"].as_str().unwrap_or("schedule").to_owned());
+            return vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}).to_string()];
         }
+        Vec::new()
     }
 
     fn answer(&mut self, step: Step, result: Option<&Value>, error: Option<&Value>) -> Vec<String> {
         if let Some(error) = error.filter(|e| !e.is_null()) {
-            let stage = match step {
-                Step::Initialize => "initialize",
-                Step::Authenticate => "authenticate",
-                Step::Open => "session/new",
-                Step::SetModel => "session/set_model",
-                Step::Prompt => "session/prompt",
-            };
-            self.end = Some(json!({"error": format!("{stage}: {}", error["message"].as_str().unwrap_or("sem resultado"))}));
+            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado"))}));
             return Vec::new();
         }
         let result = result.unwrap_or(&Value::Null);
         match step {
-            Step::Initialize => vec![self.request(Step::Authenticate, "authenticate", json!({"methodId": hangar_antigravity::acp::AUTH_PERSONAL}))],
+            Step::Initialize => vec![self.request(Step::Authenticate, json!({"methodId": hangar_antigravity::acp::AUTH_PERSONAL}))],
             Step::Authenticate => {
                 let server = json!({"type": "http", "name": SERVER, "url": self.url, "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.token)}]});
-                vec![self.request(Step::Open, "session/new", json!({"cwd": self.cwd, "mcpServers": [server]}))]
+                vec![self.request(Step::Open, json!({"cwd": self.cwd, "mcpServers": [server]}))]
             }
             Step::Open => {
                 let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
@@ -166,7 +169,7 @@ impl Driver {
                 };
                 self.session = Some(session.clone());
                 match self.model.clone() {
-                    Some(model) => vec![self.request(Step::SetModel, "session/set_model", json!({"sessionId": session, "modelId": model}))],
+                    Some(model) => vec![self.request(Step::SetModel, json!({"sessionId": session, "modelId": model}))],
                     None => vec![self.prompt()],
                 }
             }
@@ -181,7 +184,7 @@ impl Driver {
     fn prompt(&mut self) -> String {
         let session = self.session.clone().unwrap_or_default();
         let prompt = std::mem::take(&mut self.prompt);
-        self.request(Step::Prompt, "session/prompt", json!({"sessionId": session, "prompt": prompt}))
+        self.request(Step::Prompt, json!({"sessionId": session, "prompt": prompt}))
     }
 }
 
@@ -263,11 +266,11 @@ fn assistant_update(line: &str) -> Option<Value> {
     (update["rawInput"]["ServerName"] == SERVER).then(|| update.clone())
 }
 
-/// A chamada que começa (`tool_call` do MCP do Assistente); nasce `failed`.
+/// A chamada que começa (`tool_call` do MCP do Assistente).
 pub(super) fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     let Some(update) = assistant_update(line).filter(|u| u["sessionUpdate"] == "tool_call") else { return Vec::new() };
     let (Some(id), Some(tool)) = (update["toolCallId"].as_str(), update["rawInput"]["ToolName"].as_str()) else { return Vec::new() };
-    vec![(id.to_owned(), RoundCall { tool: tool.to_owned(), arguments: update["rawInput"]["Arguments"].clone(), failed: true, unread: false, file: None })]
+    vec![(id.to_owned(), super::started_call(tool, update["rawInput"]["Arguments"].clone()))]
 }
 
 /// A chamada que terminou (`tool_call_update` com `completed` ou `failed`).

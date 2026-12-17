@@ -1745,15 +1745,11 @@ pub(super) struct EngineUi {
 #[derive(Clone, Debug, PartialEq)]
 struct EngineChoice { provider: EngineProvider, account: Option<String>, label: String, signed_in: Option<bool> }
 
-fn engine_name(provider: EngineProvider) -> &'static str {
-    match provider { EngineProvider::Claude => "claude", EngineProvider::Codex => "codex", EngineProvider::Antigravity => "antigravity" }
-}
-
 fn engine_title(provider: EngineProvider) -> &'static str {
     match provider { EngineProvider::Claude => "Claude", EngineProvider::Codex => "Codex", EngineProvider::Antigravity => "Antigravity" }
 }
 
-fn engine_key(provider: EngineProvider, account: Option<&str>) -> String { format!("{}\u{1f}{}", engine_name(provider), account.unwrap_or_default()) }
+fn engine_key(provider: EngineProvider, account: Option<&str>) -> String { format!("{}\u{1f}{}", provider.as_str(), account.unwrap_or_default()) }
 
 /// As contas das três rotas (`claude-configs`, `codex-contas`, `antigravity-contas`) no formato do `EngineSlot`: a padrão de
 /// cada motor é `None`.
@@ -1815,7 +1811,7 @@ impl Hangar {
         let remote = self.assistant.page.engines.models.entry(entry.clone()).or_default();
         if remote.value.is_some() || remote.loading { return; }
         let seq = remote.start();
-        let mut query = vec![("provider", engine_name(provider).to_owned())];
+        let mut query = vec![("provider", provider.as_str().to_owned())];
         match (provider, account) {
             (EngineProvider::Claude, Some(dir)) => query.push(("config_dir", dir)),
             (EngineProvider::Codex, Some(id)) => query.push(("codex_account", id)),
@@ -1887,7 +1883,7 @@ impl Hangar {
                 .child(div().mt(px(6.)).child(self.claude_model_seg(&settings.model, cx)))
         } else {
             let count = slots.len();
-            let rows = slots.iter().enumerate().map(|(i, slot)| self.render_engine_row(i, count, slot, &slots, &choices, window, cx)).collect::<Vec<_>>();
+            let rows = (0..count).map(|i| self.render_engine_row(i, &slots, &choices, window, cx)).collect::<Vec<_>>();
             let present: Vec<String> = slots.iter().map(|s| engine_key(s.provider, s.account.as_deref())).collect();
             let available: Vec<EngineChoice> = choices.iter().filter(|c| !present.contains(&engine_key(c.provider, c.account.as_deref()))).cloned().collect();
             let weak = cx.entity().downgrade();
@@ -1923,9 +1919,8 @@ impl Hangar {
         popup::anchor(card, crate::tour::anchors::ASSISTANT_ENGINES)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_engine_row(&self, i: usize, count: usize, slot: &EngineSlot, slots: &[EngineSlot], choices: &[EngineChoice], window: &mut Window,
-        cx: &mut Context<Self>) -> Div {
+    fn render_engine_row(&self, i: usize, slots: &[EngineSlot], choices: &[EngineChoice], window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (slot, count) = (&slots[i], slots.len());
         let engines = &self.assistant.page.engines;
         let key = engine_key(slot.provider, slot.account.as_deref());
         let choice = choices.iter().find(|c| c.provider == slot.provider && c.account == slot.account);
@@ -1992,7 +1987,7 @@ impl Hangar {
 /// acende a borda e o fundo na cor da marca. A animação da novidade desenha a mesma linha.
 pub(crate) fn engine_row(index: usize, provider: EngineProvider, account: String, model: AnyElement, chip: Option<Div>, tail: Vec<AnyElement>,
     glow: f32) -> Div {
-    let name = engine_name(provider);
+    let name = provider.as_str();
     let (brand, _) = theme::provider(name);
     // O modelo e o selo vão sob o nome: a coluna da direita da página é estreita.
     div().flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(8.)).rounded(px(10.)).bg(s2()).border_1()
@@ -2031,7 +2026,7 @@ mod tests {
             {"id": "work", "name": "Work", "is_default": false, "auth": {"status": "disconnected"}}]);
         let agy = json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "logado": true}, {"id": "extra", "padrao": false, "logado": false}]});
         let choices = super::engine_choices(Some(&claude), Some(&codex), Some(&agy));
-        let short: Vec<(&str, Option<&str>, Option<bool>)> = choices.iter().map(|c| (super::engine_name(c.provider), c.account.as_deref(), c.signed_in)).collect();
+        let short: Vec<(&str, Option<&str>, Option<bool>)> = choices.iter().map(|c| (c.provider.as_str(), c.account.as_deref(), c.signed_in)).collect();
         assert_eq!(short, [("claude", None, None), ("claude", Some("/home/d/.claude-b"), None), ("codex", None, Some(true)), ("codex", Some("work"), Some(false)),
             ("antigravity", None, Some(true)), ("antigravity", Some("extra"), Some(false))]);
     }

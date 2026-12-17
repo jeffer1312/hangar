@@ -306,7 +306,7 @@ pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
         // Sem a linha de resultado não há custo nem motivo confiável; só o código sai daqui.
         None => Err(ModelError::Other("dream_unparsed_output".into())),
         // O `result` de uma resposta com erro é a frase do motivo; `errors` e stderr só quando ele vem vazio.
-        _ => Err(ModelError::Other([&text, &errors, &out.stderr].into_iter().find(|t| !t.trim().is_empty()).map_or_else(|| last_line(""), |t| last_line(t)))),
+        _ => Err(ModelError::Other(last_line([&text, &errors, &out.stderr].into_iter().find(|t| !t.trim().is_empty()).map_or("", String::as_str)))),
     }
 }
 

@@ -64,12 +64,7 @@ pub struct Machine {
 impl Probe for Machine {
     fn engine_ready(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            let env = &self.st.accounts.env;
-            let installed: Vec<&str> = crate::placement::facts::AGENTS
-                .into_iter()
-                .filter(|(_, cli)| crate::cli_probe::resolve_program(cli, env).is_some())
-                .map(|(name, _)| name)
-                .collect();
+            let installed = crate::placement::facts::installed_agents(&self.st.accounts.env);
             if installed.is_empty() {
                 return false;
             }

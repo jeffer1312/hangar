@@ -34,7 +34,7 @@ pub(super) fn result_cost(line: &str) -> Option<f64> {
 }
 
 /// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
-/// `tool_use`, que o resultado cita. Nasce `failed`: a chamada que fica sem resultado (rodada interrompida) não foi feita.
+/// `tool_use`, que o resultado cita.
 pub(super) fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     if !line.starts_with("{\"type\":\"assistant\"") {
         return Vec::new();
@@ -48,8 +48,7 @@ pub(super) fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
         .filter_map(|block| {
             let name = block["name"].as_str()?;
             let id = block["id"].as_str().unwrap_or_default().to_owned();
-            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: true,
-                unread: false, file: None }))
+            Some((id, super::started_call(name.strip_prefix(MCP_PREFIX).unwrap_or(name), block["input"].clone())))
         })
         .collect()
 }

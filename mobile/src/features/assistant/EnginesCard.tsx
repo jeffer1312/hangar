@@ -61,6 +61,7 @@ export function EnginesSection({ server, engines, save, claudeModel }: {
   const list = choices.status === 'ok' ? choices.data : [];
   const present = new Set(engines.map((e) => key(e.provider, e.account)));
   const available = list.filter((c) => !present.has(key(c.provider, c.account)));
+  const full = engines.length >= ASSISTANT_ENGINES_MAX;
   const mode = (toAuto: boolean) => {
     if (toAuto === auto) return;
     haptic.selection();
@@ -91,13 +92,13 @@ export function EnginesSection({ server, engines, save, claudeModel }: {
               : [{ id: 'none', title: choices.status === 'loading' ? m.comum_carregando() : choices.status === 'error' ? choices.error : m.assistant_engines_add_none(), attributes: { disabled: true } }]}
             onPressAction={({ nativeEvent }) => {
               const c = available.find((x) => key(x.provider, x.account) === nativeEvent.event);
-              if (!c || engines.length >= ASSISTANT_ENGINES_MAX) return;
+              if (!c || full) return;
               haptic.selection();
               save([...engines, { provider: c.provider, account: c.account, model: '' }]);
             }}>
             {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
             <View accessible accessibilityRole="button" accessibilityLabel={m.assistant_engines_add()} style={styles.touch}>
-              <View style={[styles.pill, { backgroundColor: p.s2, borderColor: p.line2, opacity: engines.length >= ASSISTANT_ENGINES_MAX ? 0.4 : 1 }]}>
+              <View style={[styles.pill, { backgroundColor: p.s2, borderColor: p.line2, opacity: full ? 0.4 : 1 }]}>
                 <Icon name="Plus" size={14} color={p.sub} />
                 <Text style={[styles.pillText, { color: p.ink }]}>{m.assistant_engines_add()}</Text>
               </View>
