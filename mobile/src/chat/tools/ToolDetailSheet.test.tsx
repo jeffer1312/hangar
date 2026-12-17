@@ -130,7 +130,7 @@ it('cópia recusada mostra o erro e deixa o aviso no log', async () => {
   const container = await open(memoryUse, memoryResult);
   await act(async () => button(container, m.mobile_tool_sheet_copy())!.click());
   expect(toast.erro).toHaveBeenCalledWith('sem área de transferência');
-  expect(warn).toHaveBeenCalledWith('ToolDetailSheet: copiar falhou', expect.any(Error));
+  expect(warn).toHaveBeenCalledWith('ToolDetailSheet: copy failed', expect.any(Error));
   warn.mockRestore();
 });
 

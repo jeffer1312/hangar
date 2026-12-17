@@ -107,7 +107,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
         try {
           dir = (await memoryPlaces(server)).projects.find((p) => p.id === own.id)?.dir;
         } catch (e) {
-          console.warn('ToolDetailSheet: pasta do projeto da nota não lida', e);
+          console.warn('ToolDetailSheet: note project folder not read', e);
         }
         params = { place: projectPlace(own.id), id, name: own.label, ...(dir ? { dir } : {}) };
       } else {
@@ -134,7 +134,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
       const text = raw ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result ?? ''].filter(Boolean).join('\n\n') : model.copyText;
       // O toast.ok já dá o toque leve de sucesso no iOS.
       Clipboard.setStringAsync(text).then(() => toast.ok(m.mobile_tool_sheet_copied()), (e: unknown) => {
-        console.warn('ToolDetailSheet: copiar falhou', e);
+        console.warn('ToolDetailSheet: copy failed', e);
         toast.erro(errorText(e));
       });
     };
