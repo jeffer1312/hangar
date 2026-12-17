@@ -5,6 +5,9 @@ import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   agentMcpAgents,
+  copyIntegrationHere,
+  copyResultOk,
+  copyResultText,
   createIntegration,
   googleCardPresets,
   googleOwnPresets,
@@ -15,8 +18,10 @@ import {
   listAgentMcpServers,
   listCatalog,
   listIntegrations,
+  listRemoteIntegrations,
   presetGroup,
   registrarDiag,
+  setRemoteHidden,
   suggestIntegrationId,
   supportsIntegrationOAuth,
   type AgentMcpAgent,
@@ -24,6 +29,8 @@ import {
   type AgentMcpServer,
   type IntegrationPreset,
   type IntegrationView,
+  type RemoteIntegration,
+  type RemoteMachine,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -32,6 +39,8 @@ import { Notice } from '../../src/features/machines/parts';
 import { IntegrationDetailSheet } from '../../src/features/integrations/IntegrationSheets';
 import { IntegrationEditorSheet } from '../../src/features/integrations/IntegrationEditorSheet';
 import { OwnProjectSheet } from '../../src/features/integrations/OwnProjectSheet';
+import { CopyToSheet } from '../../src/features/integrations/CopyToSheet';
+import { RemoteSection, remoteKey } from '../../src/features/integrations/RemoteMachines';
 import { SectionHead } from '../../src/features/integrations/IntegrationPageParts';
 import {
   AttentionBanner,
@@ -103,6 +112,12 @@ export default function IntegrationsScreen() {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [found, setFound] = useState<AgentMcpScan | null>(null);
   const [foundError, setFoundError] = useState('');
+  // Outras máquinas (C7): lista própria, a falha dela não derruba a página.
+  const [remote, setRemote] = useState<RemoteMachine[] | null>(null);
+  const [remoteError, setRemoteError] = useState('');
+  const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
+  const remoteGeneration = useRef(0);
+  const [copyTarget, setCopyTarget] = useState<{ serverKey: string; id: string } | null>(null);
 
   const generation = useRef(0);
   const hasLoadedRef = useRef(false);
@@ -163,6 +178,24 @@ export default function IntegrationsScreen() {
       });
   }, []);
 
+  const loadRemote = useCallback((opts?: { silent?: boolean }) => {
+    const now = ++remoteGeneration.current;
+    const current = serverRef.current;
+    const currentKey = serverKeyRef.current;
+    if (!current || !currentKey) return;
+    if (!opts?.silent) setRemoteError('');
+    void listRemoteIntegrations(current)
+      .then((next) => {
+        if (now !== remoteGeneration.current || serverKeyRef.current !== currentKey) return;
+        setRemoteError('');
+        setRemote(next);
+      })
+      .catch((e: unknown) => {
+        if (now !== remoteGeneration.current || serverKeyRef.current !== currentKey) return;
+        setRemoteError(integrationErrorText(e) || m.integrations_remote_load_error());
+      });
+  }, []);
+
   // `listOnly`: depois de criar, só a lista muda; o catálogo continua o mesmo.
   const load = useCallback((opts?: { silent?: boolean; listOnly?: boolean }) => {
     const silent = opts?.silent ?? false;
@@ -176,6 +209,7 @@ export default function IntegrationsScreen() {
       setError('');
     }
     loadFound(opts);
+    loadRemote(opts);
     void Promise.all([listIntegrations(current), opts?.listOnly ? null : listCatalog(current)])
       .then(([list, catalog]) => {
         if (now !== generation.current || serverKeyRef.current !== currentKey) return;
@@ -216,7 +250,7 @@ export default function IntegrationsScreen() {
           setLoading(false);
         }
       });
-  }, [loadFound]);
+  }, [loadFound, loadRemote]);
 
   useEffect(() => {
     hasLoadedRef.current = false;
@@ -234,10 +268,15 @@ export default function IntegrationsScreen() {
     foundLoadedRef.current = false;
     setFound(null);
     setFoundError('');
+    setRemote(null);
+    setRemoteError('');
+    setRemoteBusy(null);
+    setCopyTarget(null);
     load();
     return () => {
       generation.current++;
       foundGeneration.current++;
+      remoteGeneration.current++;
       manualLoadingRef.current = false;
       activeEditorInstanceRef.current = null;
     };
@@ -343,6 +382,50 @@ export default function IntegrationsScreen() {
     else openEditor({ mode: 'preset', preset });
   };
 
+  // "Usar daqui" vale mesmo com a dona desligada: só muda o ajuste desta máquina.
+  const useRemote = async (machine: RemoteMachine, item: RemoteIntegration, use: boolean) => {
+    const current = serverRef.current;
+    const key = serverKeyRef.current;
+    if (!current || !key || remoteBusy) return;
+    const hiddenKey = remoteKey(machine, item);
+    setRemoteBusy(hiddenKey);
+    try {
+      const hidden = await setRemoteHidden(current, hiddenKey, !use);
+      if (!sameServerScope(key)) return;
+      setRemote((cur) => cur?.map((mc) => mc.server_id !== machine.server_id ? mc : {
+        ...mc,
+        integrations: mc.integrations.map((it) => ({ ...it, hidden_here: hidden.includes(remoteKey(mc, it)) })),
+      }) ?? cur);
+    } catch (e) {
+      if (sameServerScope(key)) toast.erro(m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) }));
+    } finally {
+      if (sameServerScope(key)) setRemoteBusy(null);
+    }
+  };
+
+  const copyHere = async (machine: RemoteMachine, item: RemoteIntegration) => {
+    const current = serverRef.current;
+    const key = serverKeyRef.current;
+    if (!current || !key || remoteBusy) return;
+    setRemoteBusy(`copy:${remoteKey(machine, item)}`);
+    try {
+      const results = await copyIntegrationHere(current, machine.server_id, item.id);
+      if (!sameServerScope(key)) return;
+      const text = results.map((r) => copyResultText(r, m.integrations_this_machine(), item.id)).join(' · ');
+      if (results.length > 0 && results.every(copyResultOk)) toast.ok(text);
+      else toast.erro(text || m.integrations_load_error());
+      load({ silent: true, listOnly: true });
+    } catch (e) {
+      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+    } finally {
+      if (sameServerScope(key)) setRemoteBusy(null);
+    }
+  };
+
+  const copyIntegrationView = copyTarget && serverKey && copyTarget.serverKey === serverKey
+    ? integrations?.find((i) => i.id === copyTarget.id) ?? null
+    : null;
+
   const scrollToY = (y: number | null) => {
     if (y === null) return;
     scrollRef.current?.scrollTo({ y: Math.max(0, y - (IOS ? header : 0) - theme.base.space[2]), animated: true });
@@ -391,6 +474,15 @@ export default function IntegrationsScreen() {
           <SectionHead title={m.integrations_mine_heading()} hint={integrations.length ? m.integrations_mine_hint_touch() : undefined} />
           {integrations.length === 0 ? <InfoNotice text={m.integrations_empty()} /> : null}
           <MineList groups={groups} onOpen={(item) => open(item)} onAdd={goAdd} />
+
+          <RemoteSection
+            machines={remote}
+            error={remoteError}
+            busyKey={remoteBusy}
+            onRetry={() => loadRemote()}
+            onUse={(machine, item, use) => void useRemote(machine, item, use)}
+            onCopyHere={(machine, item) => void copyHere(machine, item)}
+          />
 
           <SectionHead title={m.integrations_add_heading()} hint={m.integrations_add_hint()} onLayout={trackY(addY)} />
           {!hasAddable ? <InfoNotice text={m.integrations_catalog_empty()} /> : null}
@@ -475,6 +567,25 @@ export default function IntegrationsScreen() {
             setSelection(null);
             openEditor({ mode: 'edit', integration: item });
           }}
+          machines={remote}
+          machinesError={remoteError}
+          onRetryMachines={() => loadRemote()}
+          onCopyTo={(item) => {
+            if (!sameServerScope(activeSelection.serverKey)) return;
+            setSelection(null);
+            setCopyTarget({ serverKey: activeSelection.serverKey, id: item.id });
+          }}
+        />
+      ) : null}
+
+      {server && copyIntegrationView ? (
+        <CopyToSheet
+          key={`${serverKey}:${copyIntegrationView.id}`}
+          server={server}
+          integration={copyIntegrationView}
+          machines={remote ?? []}
+          onClose={() => setCopyTarget(null)}
+          onCopied={() => load({ silent: true, listOnly: true })}
         />
       ) : null}
 

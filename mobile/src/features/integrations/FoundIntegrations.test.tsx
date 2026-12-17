@@ -39,6 +39,8 @@ vi.mock('expo-linking', () => ({ openURL: vi.fn() }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
+  // A seção das outras máquinas lê a própria rota; sem máquina, ela some.
+  listRemoteIntegrations: async () => [],
   listCatalog: mocks.listCatalog,
   listIntegrations: mocks.listIntegrations,
   listAgentMcpServers: mocks.listAgentMcpServers,

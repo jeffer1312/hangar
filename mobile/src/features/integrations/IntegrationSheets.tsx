@@ -20,6 +20,7 @@ import {
   type IntegrationView,
   type OAuthStartResult,
   type PermissionPolicy,
+  type RemoteMachine,
   type Server,
 } from '@hangar/core';
 import { MachineSheet, Notice } from '../machines/parts';
@@ -34,6 +35,7 @@ import {
 import { IntegrationIcon, integrationStatusColor } from './IntegrationIcon';
 import { ActionButton, Card, Divider, Dot, PolicyOptions } from './IntegrationPageParts';
 import { integrationErrorText } from './errors';
+import { OtherMachinesCard } from './RemoteMachines';
 import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
@@ -62,7 +64,7 @@ function googleHint(view: IntegrationView, presetGroup: string | null | undefine
 }
 
 /** Folha de detalhes em cartões: estado e login (no aparelho ou repassado ao computador), política, ferramentas, onde vale,
- * fixar, teste, edição e remoção. */
+ * fixar, outras máquinas, teste, edição e remoção. */
 export function IntegrationDetailSheet({
   server,
   integration,
@@ -71,6 +73,10 @@ export function IntegrationDetailSheet({
   onClose,
   onChanged,
   onEdit,
+  machines = null,
+  machinesError = '',
+  onRetryMachines,
+  onCopyTo,
 }: {
   server: Server;
   integration: IntegrationView;
@@ -80,6 +86,11 @@ export function IntegrationDetailSheet({
   onClose: () => void;
   onChanged: (updated?: IntegrationView) => void;
   onEdit: (integration: IntegrationView) => void;
+  /** Outras máquinas do dono (C7); `null` enquanto lê. */
+  machines?: RemoteMachine[] | null;
+  machinesError?: string;
+  onRetryMachines?: () => void;
+  onCopyTo?: (integration: IntegrationView) => void;
 }) {
   const [localIntegration, setLocalIntegration] = useState(integration);
   const [tools, setTools] = useState<IntegrationToolSummary[]>([]);
@@ -555,6 +566,11 @@ export function IntegrationDetailSheet({
           <Toggle value={view.pinned} label={m.integrations_pinned_title()} disabled={busy} onChange={(pinned) => void patch({ pinned })} />
         </View>
       </Card>
+
+      {onCopyTo ? (
+        <OtherMachinesCard view={view} machines={machines} error={machinesError} busy={busy}
+          onRetry={() => onRetryMachines?.()} onShare={(share) => void patch({ share })} onCopyTo={() => onCopyTo(view)} />
+      ) : null}
 
       <View style={styles.footer}>
         <View style={styles.buttons}>

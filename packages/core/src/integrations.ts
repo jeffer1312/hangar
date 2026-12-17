@@ -3,7 +3,7 @@
 import { integrationsFetchForServer } from './api';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
-import { providerName } from './format';
+import { providerName, relativeTime } from './format';
 import { fold } from './accountsList';
 import type { SessionInfo } from './types';
 
@@ -92,6 +92,55 @@ export interface IntegrationView {
   can_reuse_google_credentials?: boolean;
   /** Time e usuário da conta conectada pelo app do Hangar, sem segredo; `null` antes do login. */
   account_label?: string | null;
+  /** Repasse às outras máquinas do dono; ausente em servidor anterior a ele, que vale como `all`. */
+  share?: IntegrationShare;
+  /** Cópias com o mesmo login em outras máquinas; `login_members` traz os `server_id` (esta inclusa). */
+  login_group?: string | null;
+  login_members?: string[];
+  /** O último resultado da cópia para cada máquina; omitido quando não há. */
+  copies?: IntegrationCopyRecord[];
+}
+
+export interface IntegrationShare {
+  mode: 'all' | 'none' | 'only';
+  machines: string[];
+}
+
+export type IntegrationCopyStatus = 'copied' | 'queued' | 'old_version' | 'conflict' | 'local_only' | 'preset_unavailable' | 'failed';
+
+export interface IntegrationCopyResult {
+  server_id: string;
+  status: IntegrationCopyStatus;
+  message?: string;
+}
+
+export interface IntegrationCopyRecord extends IntegrationCopyResult {
+  at: string;
+}
+
+/** Integração que outra máquina repassa a esta (C7), sem segredo. */
+export interface RemoteIntegration {
+  id: string;
+  name: string;
+  preset?: string | null;
+  brand?: IntegrationBrand | null;
+  status: IntegrationStatus;
+  policy: PermissionPolicy;
+  account_label?: string | null;
+  login_group?: string | null;
+  project_bound?: boolean;
+  /** "Usar daqui" desligado nesta máquina. */
+  hidden_here: boolean;
+}
+
+/** Outra máquina do dono; desligada, vem do que a última volta viu. `name` é o apelido do `peers.json`. */
+export interface RemoteMachine {
+  server_id: string;
+  name: string;
+  online: boolean;
+  last_seen: string | null;
+  outdated: boolean;
+  integrations: RemoteIntegration[];
 }
 
 export interface IntegrationToolSummary {
@@ -138,6 +187,7 @@ export interface UpdateIntegrationInput {
   add_allowed_tools?: string[];
   remove_allowed_tools?: string[];
   secrets?: IntegrationSecretsPatch | null;
+  share?: IntegrationShare;
 }
 
 export type OAuthOrigin = 'desktop' | 'mobile';
@@ -517,6 +567,9 @@ const ERROR_TEXT: Record<string, () => string> = {
   approval_answered: m.integrations_err_answered,
   approval_lost: m.integrations_approval_lost,
   approval_not_found: m.integrations_approval_lost,
+  integration_owner_offline: m.integrations_err_owner_offline,
+  integration_owner_outdated: m.integrations_err_owner_outdated,
+  integration_machine_unknown: m.integrations_err_machine_unknown,
 };
 
 /** Traduz os códigos de erro do servidor para integrações; código desconhecido retorna `undefined`. */
@@ -792,6 +845,138 @@ export function answerIntegrationApproval(
 
 export function cancelIntegrationApproval(s: Server, requestId: string): Promise<{ ok: boolean }> {
   return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
+}
+
+/** C7: as outras máquinas do dono com o que cada uma repassa a esta. Servidor sem a rota: lista vazia. */
+export async function listRemoteIntegrations(s: Server): Promise<RemoteMachine[]> {
+  const res = await integrationsFetchForServer<unknown>(s, '/api/integrations/remote', undefined, READ_MS);
+  return Array.isArray(res) ? (res as RemoteMachine[]) : [];
+}
+
+/** C3b: liga ou desliga "Usar daqui" (`<id>@<server_id>`); devolve as escondidas. */
+export async function setRemoteHidden(s: Server, key: string, hidden: boolean): Promise<string[]> {
+  const res = await integrationsFetchForServer<{ remote_hidden?: string[] }>(
+    s,
+    '/api/integrations/remote/hidden',
+    { method: 'PUT', body: JSON.stringify({ key, hidden }) },
+    READ_MS,
+  );
+  return Array.isArray(res?.remote_hidden) ? res.remote_hidden : [];
+}
+
+/** C4: copia a integração (configuração e login) para as máquinas `to` (`server_id`). */
+export async function copyIntegration(s: Server, id: string, to: string[]): Promise<IntegrationCopyResult[]> {
+  const res = await integrationsFetchForServer<{ results?: IntegrationCopyResult[] }>(
+    s,
+    `${integrationPath(id)}/copy`,
+    { method: 'POST', body: JSON.stringify({ to }) },
+    KEYRING_MS,
+  );
+  return Array.isArray(res?.results) ? res.results : [];
+}
+
+/** "Copiar para esta máquina": pede à dona `serverId` a cópia de `id`; o resultado é o da dona. */
+export async function copyIntegrationHere(s: Server, serverId: string, id: string): Promise<IntegrationCopyResult[]> {
+  const res = await integrationsFetchForServer<{ results?: IntegrationCopyResult[] }>(
+    s,
+    '/api/integrations/remote/copy-here',
+    { method: 'POST', body: JSON.stringify({ server_id: serverId, id }) },
+    KEYRING_MS,
+  );
+  return Array.isArray(res?.results) ? res.results : [];
+}
+
+/** A máquina `serverId` usa a integração por repasse. Sem `share` (servidor anterior), vale para todas. */
+export function shareIncludes(share: IntegrationShare | undefined, serverId: string): boolean {
+  if (!share || share.mode === 'all') return true;
+  return share.mode === 'only' && share.machines.includes(serverId);
+}
+
+/**
+ * O repasse depois de ligar ou desligar `serverId`. `known` são as máquinas da frota: com todas ligadas volta a
+ * `all` (a máquina nova também recebe), e sem nenhuma vira `none`.
+ */
+export function toggleShare(share: IntegrationShare | undefined, serverId: string, on: boolean, known: string[]): IntegrationShare {
+  const base = !share || share.mode === 'all' ? known : share.mode === 'only' ? share.machines : [];
+  const next = on ? (base.includes(serverId) ? [...base] : [...base, serverId]) : base.filter((id) => id !== serverId);
+  if (known.every((id) => next.includes(id))) return { mode: 'all', machines: [] };
+  if (next.length === 0) return { mode: 'none', machines: [] };
+  return { mode: 'only', machines: next };
+}
+
+/** Comando local ou endereço de loopback: não existe em outra máquina, então a cópia é recusada. */
+export function integrationIsLocalOnly(view: Pick<IntegrationView, 'transport'>): boolean {
+  if (view.transport.kind === 'local_stdio') return true;
+  if (view.transport.kind !== 'remote_http') return false;
+  let host: string;
+  try {
+    host = new URL(view.transport.url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  return host === 'localhost' || host.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(host)
+    || host === '0.0.0.0' || host === '::1' || host === '::';
+}
+
+/** O Slack troca o token a cada renovação: as cópias dependem do reenvio. */
+export function integrationRotatesToken(view: Pick<IntegrationView, 'transport'>): boolean {
+  return view.transport.kind === 'builtin' && view.transport.service === 'slack';
+}
+
+/** A máquina `serverId` já tem uma cópia com o mesmo login. */
+export function hasLoginCopy(view: Pick<IntegrationView, 'login_members'>, serverId: string): boolean {
+  return view.login_members?.includes(serverId) ?? false;
+}
+
+/** Linha de estado da máquina: desligada (com o visto por último), antiga ou online. */
+export function remoteMachineStatusText(machine: Pick<RemoteMachine, 'online' | 'last_seen' | 'outdated'>): string {
+  if (!machine.online) {
+    const seen = machine.last_seen ? Date.parse(machine.last_seen) : NaN;
+    return Number.isFinite(seen) ? m.integrations_remote_offline_seen({ ago: relativeTime(seen / 1000) }) : m.integrations_remote_offline();
+  }
+  return machine.outdated ? m.integrations_remote_outdated() : m.integrations_remote_online();
+}
+
+export type RemotePillTone = 'ok' | 'warning' | 'danger' | 'neutral';
+
+/** Pílula da integração remota: "Usar daqui" desligado, dona fora do ar, ou o estado dela na dona. */
+export function remoteIntegrationPill(
+  machine: Pick<RemoteMachine, 'online' | 'name'>,
+  item: Pick<RemoteIntegration, 'status' | 'hidden_here'>,
+): { text: string; tone: RemotePillTone } {
+  if (item.hidden_here) return { text: m.integrations_remote_hidden(), tone: 'neutral' };
+  if (!machine.online) return { text: m.integrations_remote_offline_pill(), tone: 'neutral' };
+  switch (item.status) {
+    case 'ready': return { text: m.integrations_remote_available(), tone: 'ok' };
+    case 'auth_required':
+    case 'auth_expired': return { text: m.integrations_remote_needs_login({ machine: machine.name }), tone: 'warning' };
+    case 'disabled': return { text: m.integrations_remote_disabled({ machine: machine.name }), tone: 'neutral' };
+    default: return { text: m.integrations_remote_error({ machine: machine.name }), tone: 'danger' };
+  }
+}
+
+/** A cópia chegou ou vai chegar sozinha quando a máquina voltar. */
+export const copyResultOk = (r: IntegrationCopyResult): boolean => r.status === 'copied' || r.status === 'queued';
+
+/** O que a cópia deu em `machine` (apelido), numa frase. */
+export function copyResultText(r: IntegrationCopyResult, machine: string, id: string): string {
+  switch (r.status) {
+    case 'copied': return m.integrations_copy_result_copied({ machine });
+    case 'queued': return m.integrations_copy_result_queued({ machine });
+    case 'old_version': return m.integrations_copy_result_old_version({ machine });
+    case 'conflict': return m.integrations_copy_result_conflict({ machine, id });
+    case 'local_only': return m.integrations_copy_result_local_only({ machine });
+    case 'preset_unavailable': return m.integrations_copy_result_preset_unavailable({ machine });
+    default: return m.integrations_copy_result_failed({ machine, message: r.message ?? r.status });
+  }
+}
+
+/** Linha do registro da cópia no detalhe; a que chegou não tem linha (a máquina aparece como "tem uma cópia"). */
+export function copyRecordText(r: IntegrationCopyRecord, machine: string, id: string): string | null {
+  if (r.status === 'copied') return null;
+  if (r.status === 'queued') return m.integrations_copies_queued({ machine });
+  if (r.status === 'failed') return m.integrations_copies_failed({ machine, message: r.message ?? '' });
+  return copyResultText(r, machine, id);
 }
 
 /**
