@@ -1018,6 +1018,7 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
                 "groups:read",
                 "users:read",
                 "chat:write",
+                "files:read",
             ]
             .map(str::to_owned)
             .to_vec(),
@@ -3687,7 +3688,7 @@ async fn oauth_refresh_rejects_mismatched_config_fingerprint_before_posting() {
 // --- Login pelo app público do Hangar (Slack, PKCE sem segredo) ---
 
 const SLACK_APP_CLIENT_ID: &str = "12894633499463.12909866880946";
-const SLACK_APP_SCOPES: &str = "search:read,channels:history,groups:history,im:history,mpim:history,channels:read,groups:read,users:read,chat:write";
+const SLACK_APP_SCOPES: &str = "search:read,channels:history,groups:history,im:history,mpim:history,channels:read,groups:read,users:read,chat:write,files:read";
 
 fn slack_app_config(id: &str) -> IntegrationConfig {
     IntegrationConfig {

@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use futures_util::future::BoxFuture;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
-use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinApi, BuiltinAuth, slack_server, spawn};
+use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinApi, BuiltinAuth, SlackFileError, slack_server, spawn};
 use crate::client::{ClientError, TokenRefresher};
 
 struct Reply {
@@ -48,7 +48,10 @@ struct SlackDouble {
 impl SlackDouble {
     async fn start(replies: Vec<Reply>) -> Self {
         let state = Arc::new(DoubleState { replies: Mutex::new(replies.into()), ..Default::default() });
-        let app = Router::new().route("/api/{method}", post(answer)).with_state(state.clone());
+        let app = Router::new()
+            .route("/api/{method}", post(answer))
+            .route("/files/{name}", get(download))
+            .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("porta livre no loopback");
         let address = listener.local_addr().expect("endereço do dublê");
         let server = tokio::spawn(async move {
@@ -102,6 +105,29 @@ async fn answer(
     }
     response
 }
+
+/// O arquivo do dublê: `foto.png` com o token certo, a página de login, ou o redirecionamento para fora do Slack.
+async fn download(Path(name): Path<String>, headers: HeaderMap) -> Response {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    // Só o token renovado baixa este; o "negado" recusa qualquer um.
+    let wanted = if name == "renovado.png" { "Bearer xoxp-renovado" } else { "Bearer xoxp-atual" };
+    if token != wanted || name == "negado" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match name.as_str() {
+        "renovado.png" => ([(header::CONTENT_TYPE, "image/png")], PHOTO.to_vec()).into_response(),
+        // Sem Content-Length: o teto só se vê enquanto chega.
+        "sem-tamanho" => {
+            let chunks = (0..4).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![0u8; 512])));
+            axum::body::Body::from_stream(futures_util::stream::iter(chunks)).into_response()
+        }
+        "foto.png" => ([(header::CONTENT_TYPE, "image/png")], PHOTO.to_vec()).into_response(),
+        "login" => ([(header::CONTENT_TYPE, "text/html")], "<html>entrar</html>").into_response(),
+        _ => (StatusCode::FOUND, [(header::LOCATION, "http://fora.invalid/roubo")]).into_response(),
+    }
+}
+
+const PHOTO: &[u8] = b"\x89PNG-foto";
 
 fn ok(body: Value) -> Reply {
     Reply { status: StatusCode::OK, retry_after: None, body }
@@ -252,7 +278,9 @@ async fn search_messages_shapes_the_real_slack_response() {
                 "username": "contato",
                 "ts": "1734264000.000100",
                 "text": "deploy feito",
-                "permalink": "https://hangarteste.slack.com/archives/C123/p1734264000000100"
+                "permalink": "https://hangarteste.slack.com/archives/C123/p1734264000000100",
+                "files": [{ "id": "F9", "name": "print.png", "mimetype": "image/png", "filetype": "png", "size": 2048,
+                            "url_private": "https://files.slack.com/files-pri/T1-F9/print.png" }]
             }]
         }
     }))])
@@ -275,6 +303,8 @@ async fn search_messages_shapes_the_real_slack_response() {
     assert_eq!(found["ts"], "1734264000.000100");
     assert_eq!(found["date"], "2024-12-15T12:00:00Z");
     assert_eq!(found["permalink"], "https://hangarteste.slack.com/archives/C123/p1734264000000100");
+    assert_eq!(found["files"], json!([{ "id": "F9", "name": "print.png", "mimetype": "image/png", "filetype": "png", "size": 2048 }]),
+        "o anexo vem curto, sem o endereço privado");
 
     let requests = double.recorded();
     assert_eq!(requests.len(), 1);
@@ -290,7 +320,9 @@ async fn channel_history_returns_messages_cursor_and_the_slack_cut() {
         "ok": true,
         "messages": [
             { "type": "message", "user": "U42", "ts": "1765800000.000200", "text": "oi", "team": "T1",
-              "thread_ts": "1765800000.000200", "reply_count": 2 },
+              "thread_ts": "1765800000.000200", "reply_count": 2,
+              "files": [{ "id": "F1", "name": "audio_message.m4a", "mimetype": "audio/mp4", "filetype": "m4a", "size": 9000,
+                          "url_private_download": "https://files.slack.com/files-pri/T1-F1/download/audio_message.m4a" }] },
             { "type": "message", "user": "U7", "ts": "1734264000.000100", "text": "antes", "team": "T1" }
         ],
         "has_more": true,
@@ -308,6 +340,8 @@ async fn channel_history_returns_messages_cursor_and_the_slack_cut() {
     assert_eq!(out["messages"][0]["text"], "oi");
     assert_eq!(out["messages"][0]["date"], "2025-12-15T12:00:00Z");
     assert_eq!(out["messages"][0]["reply_count"], 2);
+    assert_eq!(out["messages"][0]["files"][0], json!({ "id": "F1", "name": "audio_message.m4a", "mimetype": "audio/mp4", "filetype": "m4a", "size": 9000 }));
+    assert!(out["messages"][1].get("files").is_none(), "mensagem sem anexo não ganha lista vazia");
     assert_eq!(out["messages"][1]["ts"], "1734264000.000100");
     assert_eq!(out["has_more"], true);
     assert_eq!(out["next_cursor"], "bmV4dF90czoxNzM0");
@@ -324,7 +358,8 @@ async fn channel_history_returns_messages_cursor_and_the_slack_cut() {
 async fn thread_replies_without_more_pages_has_no_cursor() {
     let double = SlackDouble::start(vec![ok(json!({
         "ok": true,
-        "messages": [{ "user": "U42", "ts": "1765800000.000200", "text": "pergunta", "thread_ts": "1765800000.000200" }],
+        "messages": [{ "user": "U42", "ts": "1765800000.000200", "text": "pergunta", "thread_ts": "1765800000.000200",
+                       "files": [{ "id": "F2", "name": "tela.jpg", "mimetype": "image/jpeg", "filetype": "jpg", "size": 300 }] }],
         "has_more": false,
         "response_metadata": { "next_cursor": "" }
     }))])
@@ -336,6 +371,7 @@ async fn thread_replies_without_more_pages_has_no_cursor() {
     assert!(!is_error, "{text}");
     let out = parse(&text);
     assert_eq!(out["messages"][0]["text"], "pergunta");
+    assert_eq!(out["messages"][0]["files"][0]["id"], "F2");
     assert_eq!(out["next_cursor"], Value::Null);
     let requests = double.recorded();
     assert_eq!(requests[0].method, "conversations.replies");
@@ -616,4 +652,125 @@ async fn account_tells_a_renewal_network_failure_from_a_lost_login() {
         assert_eq!(matches!(error, ClientError::AuthExpired(_)), lost_login, "{error:?}");
         assert_eq!(matches!(error, ClientError::Transport(_)), !lost_login, "{error:?}");
     }
+}
+
+/// O servidor direto, sem MCP: o anexo não passa pela lista de ferramentas.
+fn server(double: &SlackDouble) -> super::SlackServer {
+    server_with(double, None)
+}
+
+fn server_with(double: &SlackDouble, refresher: Option<Arc<dyn TokenRefresher>>) -> super::SlackServer {
+    let auth = BuiltinAuth { integration_id: "slack-1".to_owned(), access_token: Zeroizing::new("xoxp-atual".to_owned()), refresher };
+    slack_server(&BuiltinApi::with_slack_base(double.base.clone()), auth)
+}
+
+/// A resposta do `files.info` com o endereço de download no dublê.
+fn info(double: &SlackDouble, name: &str, size: u64, download: &str) -> Reply {
+    let root = double.base.trim_end_matches("/api");
+    ok(json!({ "ok": true, "file": { "id": "F1", "name": name, "mimetype": "image/png", "filetype": "png", "size": size,
+        "url_private_download": format!("{root}/files/{download}") } }))
+}
+
+#[tokio::test]
+async fn a_file_is_read_by_files_info_and_downloaded_with_the_token() {
+    let double = SlackDouble::start(vec![]).await;
+    double.state.replies.lock().expect("trava do dublê").push_back(info(&double, "foto.png", 10, "foto.png"));
+    let file = server(&double).file(" F1 ", |meta| (meta.filetype == "png").then_some(1024)).await.expect("o anexo baixa");
+    assert_eq!((file.meta.name.as_str(), file.data.as_slice()), ("foto.png", PHOTO));
+    let requests = double.recorded();
+    assert_eq!((requests[0].method.as_str(), form_value(&requests[0], "file")), ("files.info", Some("F1")));
+}
+
+#[tokio::test]
+async fn a_file_off_the_kind_or_above_the_cap_is_not_downloaded() {
+    let double = SlackDouble::start(vec![]).await;
+    double.state.replies.lock().expect("trava do dublê").extend([info(&double, "foto.png", 10, "login"), info(&double, "foto.png", 4096, "login")]);
+    let kind = server(&double).file("F1", |_| None).await.expect_err("tipo recusado");
+    assert!(matches!(kind, SlackFileError::NotAccepted(ref meta) if meta.name == "foto.png"), "{kind:?}");
+    let big = server(&double).file("F1", |_| Some(1024)).await.expect_err("acima do teto");
+    assert!(matches!(big, SlackFileError::TooLarge { size: 4096, max: 1024 }), "{big:?}");
+}
+
+#[tokio::test]
+async fn a_file_stays_inside_the_slack_domains() {
+    let double = SlackDouble::start(vec![]).await;
+    let outside = ok(json!({ "ok": true, "file": { "name": "foto.png", "filetype": "png", "size": 10, "url_private": "https://slack.com.fora.invalid/x" } }));
+    double.state.replies.lock().expect("trava do dublê").extend([outside, info(&double, "foto.png", 10, "moved"), info(&double, "foto.png", 10, "login")]);
+    let failed = |error: SlackFileError| match error { SlackFileError::Failed(text) => text, other => panic!("esperava falha: {other:?}") };
+    let text = failed(server(&double).file("F1", |_| Some(1024)).await.expect_err("endereço fora do Slack"));
+    assert!(text.contains("não é do Slack"), "{text}");
+    let text = failed(server(&double).file("F1", |_| Some(1024)).await.expect_err("redirecionamento para fora"));
+    assert!(text.contains("fora dos domínios"), "{text}");
+    let text = failed(server(&double).file("F1", |_| Some(1024)).await.expect_err("página de login no lugar do arquivo"));
+    assert!(text.contains("reconecte o Slack"), "{text}");
+}
+
+#[tokio::test]
+async fn a_missing_scope_says_which_permission_and_how_to_get_it() {
+    let double = SlackDouble::start(vec![ok(json!({ "ok": false, "error": "missing_scope", "needed": "files:read", "provided": "search:read" }))]).await;
+    let error = server(&double).file("F1", |_| Some(1024)).await.expect_err("sem a permissão");
+    let SlackFileError::Failed(text) = error else { panic!("falta de permissão não derruba o login: {error:?}") };
+    assert!(text.contains("files:read") && text.contains("reconecte o Slack"), "{text}");
+}
+
+#[test]
+fn only_https_slack_domains_or_the_api_origin_count_as_slack() {
+    let url = |text: &str| reqwest::Url::parse(text).expect("endereço válido");
+    let own = url("http://127.0.0.1:9/api");
+    for good in ["https://files.slack.com/x", "https://slack.com/x", "https://a.slack-edge.com/x", "http://127.0.0.1:9/files/x"] {
+        assert!(super::slack_url(&url(good), Some(&own)), "{good}");
+    }
+    for bad in ["http://files.slack.com/x", "https://evilslack.com/x", "https://slack.com.fora.invalid/x", "http://127.0.0.1:10/x"] {
+        assert!(!super::slack_url(&url(bad), Some(&own)), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_download_renews_the_token_once_and_then_drops_the_login() {
+    let double = SlackDouble::start(vec![]).await;
+    double.state.replies.lock().expect("trava do dublê").extend([info(&double, "foto.png", 10, "renovado.png"), info(&double, "foto.png", 10, "negado")]);
+    let renewing = TestRefresher::new("xoxp-renovado");
+    let file = server_with(&double, Some(renewing.clone())).file("F1", |_| Some(1024)).await.expect("baixa com o token renovado");
+    assert_eq!(file.data, PHOTO);
+    let refused = TestRefresher::new("xoxp-renovado");
+    let error = server_with(&double, Some(refused.clone())).file("F1", |_| Some(1024)).await.expect_err("recusado também depois de renovar");
+    assert!(matches!(error, SlackFileError::Login(ClientError::AuthExpired(_))), "{error:?}");
+    assert_eq!(refused.rejected(), ["xoxp-renovado"], "o token recusado de vez fica marcado");
+}
+
+#[tokio::test]
+async fn a_body_without_size_stops_at_the_cap_with_size_and_cap() {
+    let double = SlackDouble::start(vec![]).await;
+    double.state.replies.lock().expect("trava do dublê").push_back(info(&double, "foto.png", 0, "sem-tamanho"));
+    let error = server(&double).file("F1", |_| Some(1000)).await.expect_err("passa do teto enquanto chega");
+    assert!(matches!(error, SlackFileError::TooLarge { size: 1024, max: 1000 }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_missing_or_hidden_file_says_so_without_downloading() {
+    let double = SlackDouble::start(vec![
+        ok(json!({ "ok": false, "error": "file_not_found" })),
+        ok(json!({ "ok": false, "error": "file_deleted" })),
+        ok(json!({ "ok": true, "file": { "name": "foto.png", "filetype": "png", "size": 10, "mode": "hidden_by_limit" } })),
+    ]).await;
+    for _ in 0..2 {
+        let error = server(&double).file("F1", |_| Some(1024)).await.expect_err("sem o arquivo");
+        assert!(matches!(error, SlackFileError::NotFound), "{error:?}");
+    }
+    let error = server(&double).file("F1", |_| Some(1024)).await.expect_err("escondido pelo plano");
+    assert!(matches!(error, SlackFileError::Hidden), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_file_hidden_by_the_free_plan_is_marked_in_the_read() {
+    let double = SlackDouble::start(vec![ok(json!({
+        "ok": true,
+        "messages": [{ "user": "U1", "ts": "1765800000.000200", "text": "print",
+                       "files": [{ "id": "F3", "name": "antigo.png", "mode": "hidden_by_limit" }, { "id": "F4", "name": "novo.png" }] }],
+        "has_more": false
+    }))]).await;
+    let client = connect(&double, None).await;
+    let (_, text) = call(&client, "channel_history", json!({ "channel": "C1" })).await;
+    let files = &parse(&text)["messages"][0]["files"];
+    assert_eq!((files[0]["hidden"].clone(), files[1].get("hidden")), (json!(true), None));
 }

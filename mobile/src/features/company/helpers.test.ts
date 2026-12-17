@@ -9,6 +9,7 @@ import {
   orgAvatarErrorText,
   orgAvatarPayload,
   orgAvatarTypeFromBytes,
+  pausesConnectInvitesPoll,
   suggestSlugFromName,
 } from './helpers';
 
@@ -22,6 +23,21 @@ describe('company helpers', () => {
     expect(isConnectUnlinkedError(codedError('connect_not_running'))).toBe(true);
     expect(isConnectUnlinkedError(codedError('erro_org_ja_existe'))).toBe(false);
     expect(isConnectUnlinkedError(new Error('network'))).toBe(false);
+  });
+
+  it('pauses invites polling when Connect is unlinked or refuses the machine, but not while starting', () => {
+    for (const code of [
+      'connect_not_linked',
+      'connect_unlinked',
+      'connect_account_machine_unknown',
+      'connect_account_machine_revoked',
+      'connect_account_machine_pending',
+    ]) {
+      expect(pausesConnectInvitesPoll(codedError(code))).toBe(true);
+    }
+    expect(pausesConnectInvitesPoll(codedError('connect_not_running'))).toBe(false);
+    expect(pausesConnectInvitesPoll(codedError('connect_service_unreachable'))).toBe(false);
+    expect(pausesConnectInvitesPoll(new Error('network'))).toBe(false);
   });
 
   it('formats member labels with optional display name', () => {

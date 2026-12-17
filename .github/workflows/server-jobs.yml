@@ -144,10 +144,24 @@ jobs:
       # Prazo no passo, não só no job: estouro de passo é falha, e o `continue-on-error` do sistema experimental vale
       # para ela; job estourado sai cancelado e seguraria o portão.
       # Em debug no Windows os futuros do servidor passam dos 2 MiB da thread de cada teste, um módulo depois do outro.
+      # Teste que trava no Windows estoura o passo sem dizer onde parou: a vigia grava a pilha de quem passa de
+      # 15 min (o executável mais lento leva uns 4). Defeito na vigia não segura os testes nem a publicação.
+      - name: Vigiar testes travados no Windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\scripts\ci-hang-stacks.ps1", '-Out', "$env:RUNNER_TEMP\hang-stacks.txt"
       - run: cargo test --locked --workspace --no-fail-fast
         timeout-minutes: 60
         env:
           RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
+      - name: Pilha dos testes travados no Windows
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\hang-stacks.txt"
+          if (Test-Path $out) { Get-Content $out } else { 'nenhum teste passou de 15 min' }
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'

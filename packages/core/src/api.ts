@@ -253,6 +253,21 @@ export function rotaGenerica(path: string): string {
   return path.split('?')[0].replace(SEGMENTOS_OPACOS, '/$1/*').replace(ID_DA_FILA, '/queue/*');
 }
 
+/** Respostas HTTP não-2xx que são contrato normal de "ausente" ou "fora de escopo" (espelha o nativo
+ *  `is_expected_http`) e não devem entrar no diário nem nas falhas recentes como erro.
+ *  Recebe o caminho bruto (sem query string, antes de `rotaGenerica`). */
+export function isExpectedHttp(method: string, rawPath: string, status: number, code?: string): boolean {
+  const at = rawPath.lastIndexOf('/api/');
+  const path = at >= 0 ? rawPath.slice(at) : rawPath;
+  if (method === 'GET' && path === '/api/fs/branches' && status === 404) return true;
+  if (method === 'GET' && path === '/api/cotas/sugestao' && status === 404) return true;
+  if (method === 'GET' && path === '/api/orgs/invites' && status === 409
+    && (code === 'connect_not_linked' || code === 'connect_unlinked')) return true;
+  if (method === 'PUT' && path === '/api/sessions/prewarm' && status === 422
+    && code === 'erro_prewarm_nao_suportado') return true;
+  return false;
+}
+
 function ehCredencialAtiva(server?: Server | null): boolean {
   const ativo = apiEnv().getToken();
   return !!ativo && (!server || server.token === ativo);
@@ -393,9 +408,11 @@ async function apiFetchRes(path: string, init?: RequestInit, server?: Server, pr
   // 304 não é falha: é a resposta certa pra "o que eu tenho ainda vale". Sem esta exceção, toda
   // entrada em sessão sem novidade viraria uma linha de aviso no diário.
   if (acao || (!res.ok && res.status !== 304)) {
+    const rawPath = path.split('?')[0];
     const rota = `${metodo} ${rotaGenerica(path)}`;
     // Código estável explica a recusa sem copiar texto livre do servidor; o clone preserva a resposta da tela.
     let motivo = '';
+    let expected = false;
     if (!res.ok) {
       let code: string | undefined;
       try {
@@ -403,20 +420,23 @@ async function apiFetchRes(path: string, init?: RequestInit, server?: Server, pr
       } catch {
         code = undefined;
       }
+      expected = isExpectedHttp(metodo, rawPath, res.status, code);
       motivo = code && /^[a-z][a-z0-9_]{0,79}$/.test(code) ? code : '';
       // Convite fica de fora: o relatório é do dono e vai só ao servidor dele.
-      if (!convite) {
+      if (!convite && !expected) {
         recordFailure(destino, { ts: Date.now() / 1000, route: rota, status: res.status, code: code ?? null });
       }
     }
-    registrarDiag({
-      evento: acao ? 'acao' : 'leitura',
-      nivel: res.ok ? 'ok' : (res.status >= 500 ? 'erro' : 'aviso'),
-      codigo: String(res.status),
-      ms: Date.now() - t0,
-      req,
-      detalhe: [rota, motivo].filter(Boolean).join(' — '),
-    }, destino);
+    if (!expected) {
+      registrarDiag({
+        evento: acao ? 'acao' : 'leitura',
+        nivel: res.ok ? 'ok' : (res.status >= 500 ? 'erro' : 'aviso'),
+        codigo: String(res.status),
+        ms: Date.now() - t0,
+        req,
+        detalhe: [rota, motivo].filter(Boolean).join(' — '),
+      }, destino);
+    }
   }
   return res;
 }

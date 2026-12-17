@@ -430,7 +430,7 @@ pub(crate) fn image_bytes(mut file: std::fs::File, mime: &'static str, shrink: b
 }
 
 /// Lado maior até `IMAGE_EDGE`; fica o original quando não decodifica, passa dos limites, é GIF ou não diminui.
-fn shrunk(data: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
+pub(crate) fn shrunk(data: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
     if data.len() <= SHRINK_FROM || mime == "image/gif" { return (data, mime); }
     let Some(image) = decode_upright(&data) else { return (data, mime) };
     if image.width().max(image.height()) <= IMAGE_EDGE { return (data, mime); }

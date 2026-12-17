@@ -13,7 +13,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use super::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinAuth};
+use hangar_core::net::http_client;
+
+use super::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinAuth, SlackFile, SlackFileError, SlackFileMeta};
 use crate::client::{ClientError, TokenRefresher};
 use crate::oauth::{OAuthError, TokenResponse, map_oauth_error_code, read_bounded_body};
 
@@ -24,6 +26,12 @@ pub(super) const SCOPE_SEPARATOR: &str = ",";
 
 // Folga larga sobre a maior página das ferramentas (100 resultados de busca).
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+// O download do anexo tem o teto do chamador; o prazo cobre áudio longo numa rede lenta.
+const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const MAX_REDIRECTS: usize = 5;
+/// O arquivo só sai destes domínios (e dos subdomínios): o token vai junto no primeiro pedido.
+const SLACK_DOMAINS: [&str; 3] = ["slack.com", "slack-edge.com", "slack-files.com"];
 
 // Vale para conversations.history e conversations.replies de app fora do Marketplace.
 const UNLISTED_APP_NOTE: &str = "Limite do Slack para apps fora do Marketplace: até 15 mensagens por \
@@ -40,6 +48,8 @@ pub(super) struct SlackServer {
 enum SlackError {
     MissingArgument(&'static str),
     Api(String),
+    /// O login não tem a permissão que o método pede (`needed`, quando o Slack diz qual).
+    MissingScope(Option<String>),
     RateLimited(Option<u64>),
     Http(u16),
     Network(String),
@@ -151,6 +161,68 @@ impl SlackServer {
         Ok(Value::Object(out))
     }
 
+    /// Um anexo pelo id: `files.info` diz o nome, o tipo e o tamanho; `cap` dá o teto do tipo (`None` recusa) antes
+    /// do download, que só segue redirecionamento para os domínios do Slack.
+    pub(super) async fn file(&self, file_id: &str, cap: impl FnOnce(&SlackFileMeta) -> Option<u64>) -> Result<SlackFile, SlackFileError> {
+        let body = self.call("files.info", vec![("file", file_id.trim().to_owned())]).await?;
+        let file = &body["file"];
+        let text = |key: &str| file[key].as_str().unwrap_or_default().to_owned();
+        let meta = SlackFileMeta { name: text("name"), mimetype: text("mimetype"), filetype: text("filetype"), size: file["size"].as_u64().unwrap_or(0) };
+        let Some(max_bytes) = cap(&meta) else {
+            return Err(SlackFileError::NotAccepted(meta));
+        };
+        if meta.size > max_bytes {
+            return Err(SlackFileError::TooLarge { size: meta.size, max: max_bytes });
+        }
+        let failed = |why: &str| SlackFileError::Failed(why.to_owned());
+        if is_hidden(file) {
+            return Err(SlackFileError::Hidden);
+        }
+        let address = file["url_private_download"].as_str().or_else(|| file["url_private"].as_str())
+            .ok_or_else(|| failed("o Slack não deu o endereço do arquivo"))?;
+        let own = reqwest::Url::parse(&self.api_base).ok();
+        let url = reqwest::Url::parse(address).map_err(|_| failed("o Slack deu um endereço de arquivo inválido"))?;
+        if !slack_url(&url, own.as_ref()) {
+            return Err(failed("o endereço do arquivo não é do Slack"));
+        }
+        let client = download_client(own)?;
+        let mut token = self.token.lock().await.clone();
+        let mut response = download(&client, &url, &token).await?;
+        // Token recusado no download: renova uma vez, como `call`; recusado de novo, o login caiu.
+        if is_refused(response.status()) {
+            let Some(refresher) = &self.refresher else {
+                return Err(SlackFileError::Login(ClientError::AuthExpired(SlackError::Http(response.status().as_u16()).to_string())));
+            };
+            token = self.renew(refresher.as_ref(), &token).await?;
+            response = download(&client, &url, &token).await?;
+            if is_refused(response.status()) {
+                refresher.mark_rejected(&self.integration_id, &token).await;
+                return Err(SlackFileError::Login(ClientError::AuthExpired(SlackError::Http(response.status().as_u16()).to_string())));
+            }
+        }
+        if !response.status().is_success() {
+            return Err(SlackFileError::Failed(SlackError::Http(response.status().as_u16()).to_string()));
+        }
+        // Sem a permissão de arquivo o Slack responde 200 com a página de login.
+        let html = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/html"));
+        if html {
+            return Err(failed("o Slack devolveu uma página em vez do arquivo; reconecte o Slack em Integrações para autorizar a leitura de arquivos"));
+        }
+        if let Some(size) = response.content_length().filter(|size| *size > max_bytes) {
+            return Err(SlackFileError::TooLarge { size, max: max_bytes });
+        }
+        // Sem tamanho declarado, o teto vale enquanto chega: passou dele, para e diz quanto já veio.
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| SlackFileError::Failed(network_error(error).to_string()))? {
+            let size = (data.len() + chunk.len()) as u64;
+            if size > max_bytes {
+                return Err(SlackFileError::TooLarge { size, max: max_bytes });
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(SlackFile { meta, data })
+    }
+
     /// A conta e o token que o `auth.test` usou (o renovado, se o Slack recusou o primeiro).
     pub(super) async fn account(&self) -> Result<(BuiltinAccount, Zeroizing<String>), ClientError> {
         let body = self.call("auth.test", Vec::new()).await.map_err(|error| {
@@ -230,11 +302,20 @@ impl SlackServer {
             .map_err(SlackError::Network)?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|error| SlackError::Network(format!("resposta que não é JSON: {error}")))?;
-        if value["ok"].as_bool() == Some(true) {
-            Ok(value)
-        } else {
-            let code = value["error"].as_str().unwrap_or("unknown_error");
-            Err(SlackError::Api(code.to_owned()))
+        match value["error"].as_str() {
+            _ if value["ok"].as_bool() == Some(true) => Ok(value),
+            Some("missing_scope") => Err(SlackError::MissingScope(value["needed"].as_str().map(str::to_owned))),
+            code => Err(SlackError::Api(code.unwrap_or("unknown_error").to_owned())),
+        }
+    }
+}
+
+impl From<SlackError> for SlackFileError {
+    fn from(error: SlackError) -> Self {
+        match &error {
+            SlackError::Api(code) if matches!(code.as_str(), "file_not_found" | "file_deleted") => Self::NotFound,
+            _ if error.lost_login() => Self::Login(ClientError::AuthExpired(error.to_string())),
+            _ => Self::Failed(error.to_string()),
         }
     }
 }
@@ -257,7 +338,7 @@ impl SlackError {
             Self::Http(status) => *status >= 500,
             Self::Api(code) => is_transient(code),
             Self::Refresh(error) => matches!(error, ClientError::Transport(_) | ClientError::Timeout(_)),
-            Self::MissingArgument(_) => false,
+            Self::MissingArgument(_) | Self::MissingScope(_) => false,
         }
     }
 }
@@ -267,6 +348,8 @@ impl std::fmt::Display for SlackError {
         match self {
             Self::MissingArgument(name) => write!(f, "falta o campo obrigatório {name}"),
             Self::Api(code) => write!(f, "o Slack recusou o pedido: {code}"),
+            Self::MissingScope(needed) => write!(f, "o login do Slack não tem a permissão {} que este pedido precisa (missing_scope): \
+                reconecte o Slack em Integrações para autorizar", needed.as_deref().unwrap_or("nova")),
             Self::RateLimited(Some(seconds)) => {
                 write!(f, "o Slack limitou as chamadas (HTTP 429); tente de novo em {seconds} s")
             }
@@ -446,6 +529,7 @@ fn message_page(body: &Value) -> Value {
 
 fn message(source: &Value) -> Value {
     let mut out = pick(source, &["user", "text", "ts", "thread_ts", "reply_count"]);
+    insert_files(&mut out, source);
     insert_date(&mut out, source);
     Value::Object(out)
 }
@@ -456,8 +540,64 @@ fn search_match(source: &Value) -> Value {
         "channel".to_owned(),
         Value::Object(pick(&source["channel"], &["id", "name", "is_private"])),
     );
+    insert_files(&mut out, source);
     insert_date(&mut out, source);
     Value::Object(out)
+}
+
+/// Os anexos da mensagem, curtos: o id abre a foto ou o áudio pelo `assistant_media`.
+fn insert_files(out: &mut Map<String, Value>, source: &Value) {
+    let files = map_array(&source["files"], |file| {
+        let mut out = pick(file, &["id", "name", "title", "mimetype", "filetype", "size"]);
+        // O plano gratuito esconde o arquivo antigo: o modelo vê que ele existe e que não abre.
+        if is_hidden(file) {
+            out.insert("hidden".to_owned(), Value::Bool(true));
+        }
+        Value::Object(out)
+    });
+    if !files.is_empty() {
+        out.insert("files".to_owned(), Value::Array(files));
+    }
+}
+
+fn is_hidden(file: &Value) -> bool {
+    file["mode"].as_str() == Some("hidden_by_limit")
+}
+
+fn is_refused(status: reqwest::StatusCode) -> bool {
+    matches!(status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN)
+}
+
+async fn download(client: &reqwest::Client, url: &reqwest::Url, token: &str) -> Result<reqwest::Response, SlackFileError> {
+    client.get(url.clone()).bearer_auth(token).send().await.map_err(|error| {
+        if error.is_redirect() {
+            SlackFileError::Failed("o Slack mandou o arquivo para fora dos domínios dele; o download parou".to_owned())
+        } else {
+            SlackFileError::Failed(network_error(error).to_string())
+        }
+    })
+}
+
+/// O endereço é do Slack: https num dos domínios dele, ou a origem da própria API (o dublê dos testes).
+fn slack_url(url: &reqwest::Url, own: Option<&reqwest::Url>) -> bool {
+    if own.is_some_and(|own| own.origin() == url.origin()) {
+        return true;
+    }
+    let Some(host) = url.host_str() else { return false };
+    url.scheme() == "https" && SLACK_DOMAINS.iter().any(|domain| host == *domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// Cliente do download: cada redirecionamento passa pela mesma conferência de domínio do primeiro endereço.
+fn download_client(own: Option<reqwest::Url>) -> Result<reqwest::Client, SlackFileError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS || !slack_url(attempt.url(), own.as_ref()) {
+            attempt.error("redirecionamento recusado: o arquivo só sai dos domínios do Slack")
+        } else {
+            attempt.follow()
+        }
+    });
+    http_client().timeout(DOWNLOAD_TIMEOUT).redirect(policy).build()
+        .map_err(|error| SlackFileError::Failed(format!("o cliente do download não abriu: {error}")))
 }
 
 fn next_cursor(body: &Value) -> Value {
