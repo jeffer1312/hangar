@@ -45,7 +45,7 @@ fn a_quiet_round_reads_like_the_owner_would_say_it() {
         line(RoundStepApp::Hangar, "Máquinas", None),
         line(RoundStepApp::Hangar, "Tarefas agendadas", None),
         line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12 · e as que você mandou")),
-        line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("principal, desde 15/12 · sem avisos automáticos")),
+        line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("principal, desde 15/12 · com remetentes excluídos")),
     ]);
 }
 

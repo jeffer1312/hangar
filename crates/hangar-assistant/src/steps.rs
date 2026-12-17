@@ -244,8 +244,9 @@ fn line(seen: &Seen, slot: &Slot) -> RoundStep {
             if !first.is_empty() {
                 parts.push(first.join(", "));
             }
+            // O `-from:` é o remetente que o dono pediu para não ler (prompt), não um filtro de avisos automáticos.
             if g.filtered {
-                parts.push("sem avisos automáticos".into());
+                parts.push("com remetentes excluídos".into());
             }
             if g.opened > 0 {
                 parts.push(format!("abriu {}", plural(g.opened, "conversa", "conversas")));
