@@ -1144,7 +1144,7 @@ impl Hangar {
             _ => Button::new("app-update-search").outline().small().icon(IconName::RefreshCw)
                 .label(tr(if matches!(check, crate::update::AppCheck::Checking) { "settings_about_searching_short" } else { "settings_about_search" }))
                 .disabled(matches!(check, crate::update::AppCheck::Checking) || updating)
-                .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.check_app(cx))),
+                .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.search(cx))),
         }.into_any_element()).unwrap_or_else(|| div().into_any_element());
         let app_row = self.row_with(IconName::Monitor, "settings_about_app",
             with_local(format!("{} ({app_version}) · {}", env!("HANGAR_NATIVE_RELEASE"), tr("settings_about_built").replace("{date}", env!("HANGAR_NATIVE_BUILD_DATE"))), app_local)
