@@ -85,7 +85,10 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     let parts: Vec<&str> = path["/api/assistant".len()..].split('/').filter(|part| !part.is_empty()).collect();
     match (method.as_str(), parts.as_slice()) {
         ("GET", []) => status(st).await,
-        ("GET", ["messages"]) => with_store(st, move |store| messages(store, &query)).await,
+        ("GET", ["messages"]) => {
+            let tasks = st.scheduled_tasks.published();
+            with_store(st, move |store| messages(store, &query, tasks.as_deref().map(Vec::as_slice))).await
+        }
         ("GET", ["slack", "channels"]) => slack_channels(routes).await,
         ("POST", ["messages"]) => {
             #[derive(Deserialize)]
@@ -469,7 +472,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     out
 }
 
-fn messages(store: &Store, query: &str) -> Result<Value, Error> {
+fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<Value, Error> {
     let (mut before, mut after, mut limit) = (None, None, PAGE);
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
@@ -479,11 +482,24 @@ fn messages(store: &Store, query: &str) -> Result<Value, Error> {
             _ => {}
         }
     }
-    let messages = match (before, after) {
+    let mut messages = match (before, after) {
         (Some(_), Some(_)) => return Err(Error::invalid("use before ou after, não os dois")),
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
     };
+    // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura. Só o
+    // aberto: o já resolvido guarda a prévia que o dono viu, e a tarefa dele pode nem existir mais.
+    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()).filter(|card| card.state == CardState::Open) {
+        if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
+            && integration == super::mcp::HANGAR {
+            let current = super::mcp::current_task_name(tasks, tool, arguments);
+            match hangar_assistant::proposal_preview(tool, arguments, current.as_deref()) {
+                Some(text) => *preview = text,
+                // Fica a prévia crua (os clientes a mostram como código); o registro diz qual ferramenta ficou sem frase.
+                None => tracing::info!(code = "assistant_hangar_preview_raw", tool = %tool, card = %card.id, "cartão do Hangar sem frase na prévia"),
+            }
+        }
+    }
     let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();
     let pendings = store.pendings(&cited, Utc::now())?;
     Ok(json!({"messages": messages, "pendings": pendings}))

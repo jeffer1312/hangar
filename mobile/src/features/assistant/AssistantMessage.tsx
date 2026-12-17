@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
-  groupAssistantPendings, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
+  groupAssistantPendings, hangarPreviewParts, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
   type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
   type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
@@ -302,7 +302,7 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
       <Text selectable style={styles.cardBody}>{card.context}</Text>
       {card.cwd || card.provider ? <Text selectable style={styles.tag}>{[card.cwd, card.provider].filter(Boolean).join(' · ')}</Text> : null}
       {card.links.map((link) => <Text key={link} selectable style={[styles.tag, { color: c.accentText }]}>{link}</Text>)}
-    </> : <>
+    </> : card.integration === HANGAR && hangarPreviewParts(card.preview) ? <HangarProposal parts={hangarPreviewParts(card.preview)!} /> : <>
       <Text style={styles.tag}>{m.assistant_action_tag({ integration: card.integration, tool: card.tool })}</Text>
       {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
       <Text selectable style={styles.calls}>{card.preview}</Text>
@@ -314,6 +314,19 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
       style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
     {opensSession(card) ? <View style={styles.cardActions}><OpenSessionPill card={card} handlers={handlers} /></View> : null}
   </View>;
+}
+
+/** O `integration` do cartão de ação que o Assistente propõe pelo Hangar. */
+const HANGAR = 'Hangar';
+
+/** A ação do Hangar se lê como frase ("Recado para x:\n\ntexto", montada pelo servidor): o título em cima e o texto que vai
+ * junto em citação, como no cartão de ação feita. Só a integração mostra os argumentos como código. */
+function HangarProposal({ parts: [head, text] }: { parts: [string, string] }) {
+  const c = useSettingsColors();
+  return <>
+    <Text selectable style={styles.cardTitle}>{head}</Text>
+    {text ? <View style={[styles.proposalQuote, { borderLeftColor: c.borderStrong }]}><Text selectable style={styles.cardBody}>{text}</Text></View> : null}
+  </>;
 }
 
 const quietOpen = (n: number | undefined) => (!n ? '' : n === 1 ? m.assistant_quiet_open_one() : m.assistant_quiet_open({ n }));
@@ -631,6 +644,7 @@ const styles = StyleSheet.create((theme) => ({
   tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   cardBody: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
+  proposalQuote: { borderLeftWidth: 2, paddingLeft: theme.base.space[2] },
   cardActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.base.space[2], marginTop: theme.base.space[1] },
   reading: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1] },
   dots: { flexDirection: 'row', gap: theme.base.space[1], alignItems: 'center', height: 16 },
