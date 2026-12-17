@@ -968,14 +968,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
 - **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
   pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
-  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe e conta da
-  lista do agente só quando é esta máquina, esforço nos níveis que a criação de sessão aceita para o agente
+  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
+  máquina, conta da lista do agente da máquina escolhida (noutra, a lista de contas de lá; sem ela, recusa: o rótulo
+  gravado sem conferir não abre), esforço nos níveis que a criação de sessão aceita para o agente
   (`check_effort`); conta omitida é a automática e agente omitido fica gravado como Claude. Com `send_to` (sessão
   viva aqui ou no peer, conferida na lista de sessões dele) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
-  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa devolve o cartão a `open` com
-  o erro, para o dono trocar o destino ou iniciar, e a rede que cai com a outra máquina (`peer_transport`) o deixa
-  `uncertain`, porque lá o pedido pode ter chegado. O corpo do `/send` sempre diz a sessão que a tela mostra no clique.
-  O Aprovar e o Mandar rodam numa tarefa própria: o cliente que desiste no meio não deixa o cartão em `approved`. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. Descartar é
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa que prova que nada entrou na fila
+  da sessão (sessão inexistente, `/clear` em curso, máquina fora do `peers.json`) devolve o cartão a `open` com o erro,
+  para o dono trocar o destino ou iniciar; outra recusa (a escrita que cai depois de pôr o pedido na fila) e a rede que
+  cai com a outra máquina (`peer_transport`) o deixam `uncertain`, porque o pedido pode ter chegado. O corpo do `/send` sempre diz a sessão que a tela mostra no clique.
+  O Aprovar e o Mandar rodam numa tarefa própria: o cliente que desiste no meio não deixa o cartão em `approved`. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. A criação sem resposta fica como tentativa: o próximo Iniciar relê a lista da máquina e, achando a sessão de mesmo nome e pasta, não marca o cartão (nada prova que é a deste pedido) e pede ao dono conferir nela. Descartar é
   `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
   das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer, cita o id do descarte (`dismissal`, dado pelo cliente no
   `dismiss`) e só reabre a pendência que o `done` daquele cartão fechou (`resolved_by_card`), enquanto nenhum envio
