@@ -1244,13 +1244,25 @@ fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiR
     let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
         401 => Some(ApiRefusal::Auth),
-        // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): pausa apenas quando a
-        // mensagem fala da chave, lida em `error.message` para o texto da entrada ecoado no corpo não contar.
-        403 if provider == "openrouter" => serde_json::from_slice::<Value>(body)
-            .ok()
-            .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_ascii_lowercase))
-            .is_some_and(|message| message.contains("key"))
-            .then_some(ApiRefusal::Auth),
+        // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): com `error.message` legível,
+        // pausa apenas se ela fala da chave; o texto da entrada ecoado em outros campos não conta.
+        403 if provider == "openrouter" => {
+            let message = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+            });
+            match message {
+                Some(message)
+                    if !message
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == "key") =>
+                {
+                    None
+                }
+                _ => Some(ApiRefusal::Auth),
+            }
+        }
         403 => Some(ApiRefusal::Auth),
         402 => Some(ApiRefusal::Billing),
         400 => {
@@ -1694,6 +1706,11 @@ mod tests {
             classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your input was flagged","metadata":{"flagged_input":"my api key"}}}"#),
             None
         );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Blocked keyword in prompt"}}"#),
+            None
+        );
+        assert_eq!(classify_api_refusal("openrouter", 403, b"<html>Forbidden</html>"), Some(ApiRefusal::Auth));
         assert_eq!(classify_api_refusal("anthropic", 400, br#"{"error":{"message":"invalid prompt"}}"#), None);
         assert_eq!(classify_api_refusal("anthropic", 429, b"{}"), None);
         assert_eq!(classify_api_refusal("anthropic", 500, b"{}"), None);
