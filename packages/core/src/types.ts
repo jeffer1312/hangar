@@ -1288,6 +1288,18 @@ export interface UpdateNews {
   platforms: UpdateNewsPlatforms;
   try_it: string | null;
   animation: string | null;
+  /** Vídeo do cartão: o servidor só manda com os quatro campos e os arquivos em https://hangar.dev.br/. */
+  video?: UpdateNewsVideo;
+}
+export interface UpdateNewsVideo {
+  /** MP4 com som, que abre no player. */
+  url: string;
+  /** Trecho curto sem som que toca em laço no cartão. */
+  preview: string;
+  /** Imagem parada: fundo da prévia e o cartão com "reduzir movimento". */
+  poster: string;
+  /** Como a pílula mostra, `1:23`. */
+  duration: string;
 }
 /** Item do histórico de novidades (`GET /api/news`); `summary` é o 1º parágrafo de `text`. */
 export interface NewsHistoryItem extends UpdateNews {

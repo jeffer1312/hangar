@@ -67,6 +67,8 @@ pub struct SetupGuide {
     /// Vídeo curto (HTTPS) que mostra a configuração; os clientes o abrem no navegador antes dos passos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_minutes: Option<u32>,
 }
 
 /// Marca do serviço: logo (`icon`, nome do arquivo que os clientes embutem) e a cor de fundo dele, `#RRGGBB`.
@@ -97,6 +99,12 @@ pub struct CatalogPreset {
     pub brand: Option<Brand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hangar_app: Option<HangarAppOAuth>,
+    /// Família que os clientes mostram num cartão só (ex.: `google`), em vez de soltos na grade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Nome do serviço dentro do cartão da família, sem o "(projeto próprio)".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_name: Option<String>,
     /// Fora da grade de adicionar dos clientes; continua servido para quem edita uma integração já criada com ele.
     #[serde(default)]
     pub hidden: bool,
@@ -242,6 +250,8 @@ fn served_presets(presets: &[CatalogPreset], port: u16) -> Vec<CatalogPreset> {
                 setup_guide,
                 brand: preset.brand.clone(),
                 hangar_app: preset.hangar_app.as_ref().filter(|app| app.service.is_some()).cloned(),
+                group: preset.group.clone(),
+                short_name: preset.short_name.clone(),
                 hidden: preset.hidden,
             })
         })

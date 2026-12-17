@@ -556,12 +556,12 @@ function StepIcon({ app }: { app: AssistantRoundStepApp }) {
   return <View style={styles.stepTile}><Icon name={look.icon} size={17} color={look.color(theme)} /></View>;
 }
 
-/** "● ● ● lendo Slack, Gmail…" enquanto a rodada corre. */
-export function ReadingRow({ names }: { names: readonly string[] }) {
+/** "● ● ● lendo Slack…" enquanto a rodada corre: o que ela lê agora, ou o genérico antes da primeira leitura. */
+export function ReadingRow({ what }: { what: string | null }) {
   const reduced = useReducedMotion();
   return <View style={styles.reading} accessibilityLiveRegion="polite">
     <View style={styles.dots}>{[0, 1, 2].map((k) => <Dot key={k} index={k} still={reduced} />)}</View>
-    <Text style={styles.readingText}>{names.length ? m.assistant_reading({ names: names.join(', ') }) : m.assistant_reading_generic()}</Text>
+    <Text style={styles.readingText}>{what ? m.assistant_reading({ names: what }) : m.assistant_reading_generic()}</Text>
   </View>;
 }
 

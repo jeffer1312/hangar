@@ -688,8 +688,8 @@ impl Hangar {
         self.assistant.suggest.menu.as_ref().is_some_and(|m| m.card == card && m.token == token && m.anchor == anchor)
     }
 
-    /// A frase com as partes e, à direita, "voltar à sugestão" e o Iniciar (ou Mandar); aberta, só leitura com "Abrir
-    /// sessão". `place` separa o mesmo cartão desenhado em dois lugares.
+    /// A escolha em lista (rótulo à esquerda, valor à direita) e, embaixo, "voltar à sugestão" e o Iniciar (ou Mandar);
+    /// aberta, só leitura com "Abrir sessão". `place` separa o mesmo cartão desenhado em dois lugares.
     pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Task { send_to, .. } = &card.body else { return div().into_any_element() };
         let open = card_open(card);
@@ -723,7 +723,9 @@ impl Hangar {
                     .border_2().border_color(theme::ask_card_bg())));
             popup::anchor(div().flex_shrink_0(), anchor).child(button).into_any_element()
         };
-        let word = |text: String| div().flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(text).into_any_element();
+        let row = |label: String, value: AnyElement| div().w_full().min_h(px(32.)).flex().items_center().justify_between().gap(px(12.))
+            .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(label))
+            .child(value).into_any_element();
         let shared = |key: &str| tr_shared(key, &[]);
         let mut parts: Vec<AnyElement> = Vec::new();
         let initial = self.suggestion_initial(card, machines);
@@ -731,8 +733,8 @@ impl Hangar {
         if let Some(target) = send_to.as_ref().filter(|_| sends) {
             let target = self.assistant.suggest.targets.get(&card.id).cloned().filter(|_| open).or_else(|| card.session.clone().filter(|_| !open)).unwrap_or_else(|| target.clone());
             let changed = open && target != *send_to.as_ref().unwrap_or(&target);
-            parts.push(word(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" })));
-            parts.push(token(Token::Target, Mark::Icon(IconName::SquareTerminal, theme::muted()), target, None, changed, cx));
+            let value = token(Token::Target, Mark::Icon(IconName::SquareTerminal, theme::muted()), target, None, changed, cx);
+            parts.push(row(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" }), value));
         } else {
             let (launch, auto) = match card.opened.clone().filter(|_| !open) {
                 None => (current.clone(), false),
@@ -741,19 +743,17 @@ impl Hangar {
             let changed = if open { edited(&initial, &launch) } else { Vec::new() };
             let key = machines.key(launch.machine.as_deref());
             let provider = launch.provider.clone().unwrap_or_else(|| "claude".into());
-            parts.push(word(shared(if open { "assistant_suggest_open_in" } else { "assistant_suggest_opened_in" })));
-            parts.push(token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx), None,
-                changed.contains(&Token::Machine), cx));
-            parts.push(word(shared("assistant_suggest_in")));
+            let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx), None,
+                changed.contains(&Token::Machine), cx);
+            parts.push(row(shared("assistant_suggest_row_machine"), machine));
             let folder = launch.cwd.as_deref().map(basename).filter(|f| !f.is_empty()).map_or_else(|| tr("assistant_sug_pick_folder"), str::to_owned);
-            parts.push(token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, None, changed.contains(&Token::Folder), cx));
-            parts.push(word(shared("assistant_suggest_with")));
-            parts.push(token(Token::Agent, provider_mark(&provider), self.suggestion_agent_text(key.as_deref(), &launch), None, changed.contains(&Token::Agent), cx));
-            parts.push(word(tr("assistant_sug_account")));
+            parts.push(row(shared("assistant_suggest_row_folder"), token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, None, changed.contains(&Token::Folder), cx)));
+            let agent = token(Token::Agent, provider_mark(&provider), self.suggestion_agent_text(key.as_deref(), &launch), None, changed.contains(&Token::Agent), cx);
+            parts.push(row(shared("assistant_suggest_row_agent"), agent));
             let account = self.suggestion_account_text(key.as_deref(), &provider, launch.account.as_deref());
             let sub = auto.then(|| format!("· {}", shared("assistant_suggest_auto")));
             let mark = if launch.account.is_none() && open { Mark::Icon(IconName::Sparkles, theme::accent_text()) } else { Mark::Icon(IconName::UserRound, theme::muted()) };
-            parts.push(token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx));
+            parts.push(row(shared("assistant_suggest_row_account"), token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx)));
         }
         // Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar.
         let changed_any = open && if sends { self.assistant.suggest.targets.contains_key(&card.id) }
@@ -766,10 +766,10 @@ impl Hangar {
         let state = (!open && !matches!(card.state, CardState::Started | CardState::Sent | CardState::Failed)).then(|| state_text(card)).flatten()
             .map(|text| div().text_xs().text_color(theme::muted()).child(text));
         let started = matches!(card.state, CardState::Started | CardState::Sent);
-        let launch_box = div().w_full().flex().flex_wrap().items_center().gap(px(16.)).py(px(8.)).pl(px(12.)).pr(px(8.)).rounded(px(12.))
+        let launch_box = div().w_full().flex().flex_col().gap(px(8.)).py(px(8.)).pl(px(12.)).pr(px(8.)).rounded(px(12.))
             .bg(if started { theme::success().opacity(0.05) } else { theme::inset() })
             .border_1().border_color(if started { theme::success().opacity(0.18) } else { theme::border() })
-            .child(div().flex_1().min_w(px(240.)).flex().flex_wrap().items_center().gap(px(6.)).children(parts))
+            .child(div().w_full().flex().flex_col().gap(px(2.)).children(parts))
             .child(actions);
         div().w_full().flex().flex_col().gap(px(6.)).child(launch_box).children(error).children(state).into_any_element()
     }

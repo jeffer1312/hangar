@@ -4,6 +4,7 @@ import { integrationsFetchForServer } from './api';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
 import { providerName } from './format';
+import { fold } from './accountsList';
 import type { SessionInfo } from './types';
 
 // `oauth_dcr_or_bearer` só chega de servidor anterior ao preset por token.
@@ -20,6 +21,7 @@ export interface IntegrationSetupGuide {
   redirect_uri?: string | null;
   /** Vídeo curto da configuração, aberto no navegador do sistema. */
   video_url?: string | null;
+  video_minutes?: number | null;
 }
 
 /** Marca do serviço que o servidor manda: logo embutido nos clientes (`icon`) e a cor dele (`#RRGGBB`). */
@@ -44,6 +46,10 @@ export interface IntegrationPreset {
   hangar_app?: { service: string } | null;
   /** Fora da lista de adicionar; vem só para editar a integração já criada com ele. */
   hidden?: boolean;
+  /** Família mostrada num cartão só (ex.: `google`). */
+  group?: string | null;
+  /** Nome do serviço dentro do cartão da família. */
+  short_name?: string | null;
 }
 
 export type IntegrationTransport =
@@ -826,6 +832,32 @@ export function supportsIntegrationOAuth(i: Pick<IntegrationView, 'transport' | 
     || (i.transport.kind === 'remote_http' && (i.auth.kind === 'oauth_dcr' || i.auth.kind === 'oauth_manual_client'));
 }
 
+/**
+ * Criação de um preset com cliente OAuth próprio (Google pelo projeto próprio): o Client ID digitado, com o segredo
+ * opcional, ou o de outra integração do Google já salva.
+ */
+export function presetIntegrationInput(
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'url' | 'default_scopes'>,
+  id: string,
+  credentials: { clientId: string; clientSecret?: string } | { reuseFrom: string },
+): CreateIntegrationInput {
+  const reuseFrom = 'reuseFrom' in credentials ? credentials.reuseFrom : null;
+  const clientId = 'clientId' in credentials ? credentials.clientId.trim() : '';
+  const clientSecret = 'clientSecret' in credentials ? credentials.clientSecret?.trim() : '';
+  return {
+    id,
+    name: preset.name,
+    preset: preset.id,
+    transport: { kind: 'remote_http', url: preset.url, header_names: [] },
+    auth: { kind: 'oauth_manual_client', client_id: clientId, scopes: preset.default_scopes },
+    policy: 'read_free_ask_write',
+    pinned: false,
+    projects: [],
+    ...(reuseFrom ? { reuse_google_credentials_from: reuseFrom } : {}),
+    ...(clientSecret ? { secrets: { oauth_client_secret: clientSecret } } : {}),
+  };
+}
+
 /** Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que o desktop. */
 export function isGoogleHangarApp(preset: string | null | undefined, authKind: string): boolean {
   return authKind === 'oauth_hangar_app' && !!preset?.startsWith('google-');
@@ -834,4 +866,179 @@ export function isGoogleHangarApp(preset: string | null | undefined, authKind: s
 /** Integração de tipo que este app não conhece (servidor mais novo): a tela pede atualização em vez de quebrar. */
 export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
   return !KNOWN_TRANSPORTS.has(i.transport?.kind) || !KNOWN_AUTHS.has(i.auth?.kind);
+}
+
+// Página de Integrações: agrupar a lista, faixa de atenção, catálogo, cartão do Google e miniatura do vídeo.
+
+type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;
+
+// Servidor antigo não manda `group`: os seis presets do Google se reconhecem pelo id.
+const GOOGLE_PRESET_IDS: ReadonlySet<string> = new Set([
+  'google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app',
+]);
+
+/** Grupo do preset: o `group` do servidor ou, sem ele, `google` para os seis presets do Google. */
+export function presetGroup(p: Pick<IntegrationPreset, 'id' | 'group'>): string | null {
+  return p.group ?? (GOOGLE_PRESET_IDS.has(p.id) ? 'google' : null);
+}
+
+const isGoogleFamily = (p: Pick<IntegrationPreset, 'id' | 'group'>) => presetGroup(p) === 'google';
+
+/** Erro, ou login pendente que falhou com motivo: fazer login de novo não resolve sozinho. */
+export function integrationIsBroken(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
+  return i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
+}
+
+/**
+ * Problema de login (vencido, ou pendente que falhou com motivo): entra na faixa de atenção. Erro sozinho (o servidor
+ * MCP não respondeu) fica só como "Erro" na lista e no detalhe: fazer login não o resolve.
+ */
+export function integrationNeedsAttention(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
+  return i.status === 'auth_expired' || (i.status === 'auth_required' && !!i.last_error);
+}
+
+const CATEGORY_LABELS: Record<string, () => string> = {
+  productivity: m.integrations_category_productivity,
+  dev: m.integrations_category_dev,
+  cloud: m.integrations_category_cloud,
+  design: m.integrations_category_design,
+};
+/** Categorias com rótulo, na ordem dos filtros. */
+export const INTEGRATION_CATEGORIES: readonly string[] = Object.keys(CATEGORY_LABELS);
+
+/** Rótulo da categoria do catálogo; categoria que este cliente não conhece fica sem rótulo. */
+export function integrationCategoryLabel(category: string | null | undefined): string | null {
+  return category && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, category) ? CATEGORY_LABELS[category]() : null;
+}
+
+export interface IntegrationGroup {
+  /** `google`, a categoria, ou `null` para as sem rótulo conhecido. */
+  key: string | null;
+  label: string | null;
+  items: IntegrationView[];
+}
+
+/** "Suas integrações" agrupadas: Google primeiro, depois as categorias; sem rótulo conhecido vão no fim, sem título. */
+export function groupIntegrations(
+  list: readonly IntegrationView[],
+  presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'group'>[],
+): IntegrationGroup[] {
+  const categoryOf = new Map(presets.map((p) => [p.id, isGoogleFamily(p) ? 'google' : p.category]));
+  const byKey = new Map<string, IntegrationView[]>();
+  const loose: IntegrationView[] = [];
+  for (const item of list) {
+    const key = item.preset ? categoryOf.get(item.preset) : undefined;
+    if (key && (key === 'google' || integrationCategoryLabel(key))) {
+      const bucket = byKey.get(key);
+      if (bucket) bucket.push(item);
+      else byKey.set(key, [item]);
+    } else {
+      loose.push(item);
+    }
+  }
+  const groups: IntegrationGroup[] = ['google', ...INTEGRATION_CATEGORIES].flatMap((key) => {
+    const items = byKey.get(key);
+    if (!items) return [];
+    return [{ key, label: key === 'google' ? m.integrations_google_title() : integrationCategoryLabel(key), items }];
+  });
+  return loose.length ? [...groups, { key: null, label: null, items: loose }] : groups;
+}
+
+const addable = (p: GroupedPreset) => !p.hidden && !isGoogleFamily(p);
+
+/** Grade do catálogo: o que dá para adicionar, fora o Google (que tem cartão próprio), pela busca e pela categoria. */
+export function catalogGridPresets<T extends Pick<IntegrationPreset, 'id' | 'name' | 'description' | 'category' | 'hidden' | 'group'>>(
+  presets: readonly T[],
+  filter: { query?: string; category?: string | null } = {},
+): T[] {
+  const q = fold(filter.query?.trim() ?? '');
+  return presets.filter((p) => addable(p)
+    && (!filter.category || p.category === filter.category)
+    && (!q || fold(`${p.name} ${p.id} ${p.description}`).includes(q)));
+}
+
+/** Categorias com rótulo que a grade tem, na ordem fixa: o filtro não oferece categoria vazia. */
+export function catalogCategories(presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'hidden' | 'group'>[]): string[] {
+  const present = new Set(presets.filter(addable).map((p) => p.category));
+  return INTEGRATION_CATEGORIES.filter((c) => present.has(c));
+}
+
+type GooglePreset = GroupedPreset & Pick<IntegrationPreset, 'auth_kind'>;
+
+/** Os da família Google que o servidor serve, na ordem do catálogo: os de um clique ou os de projeto próprio. */
+function googlePresets<T extends GooglePreset>(presets: readonly T[], app: boolean): T[] {
+  return presets.filter((p) => !p.hidden && isGoogleFamily(p) && (p.auth_kind === 'oauth_hangar_app') === app);
+}
+
+/**
+ * Serviços do cartão do Google: os de um clique quando o servidor os serve; sem eles (build sem o segredo do app),
+ * os de projeto próprio, que seguem pelo formulário.
+ */
+export function googleCardPresets<T extends GooglePreset>(presets: readonly T[]): { mode: 'app' | 'own'; presets: T[] } | null {
+  const app = googlePresets(presets, true);
+  if (app.length) return { mode: 'app', presets: app };
+  const own = googlePresets(presets, false);
+  return own.length ? { mode: 'own', presets: own } : null;
+}
+
+/** Os de projeto próprio que o servidor serve, na ordem do catálogo. */
+export const googleOwnPresets = <T extends GooglePreset>(presets: readonly T[]): T[] => googlePresets(presets, false);
+
+export type PresetConnection =
+  | { kind: 'none' }
+  | { kind: 'connected' | 'broken' | 'needs_login' | 'off'; integration: IntegrationView };
+
+/**
+ * Estado de um serviço no catálogo pelas integrações dele: conectada vence a com erro, que vence login pendente, que
+ * vence desligada. Erro (ou login que falhou com motivo) não vira "falta login": fazer login não resolve.
+ */
+export function presetConnection(presetId: string, list: readonly IntegrationView[]): PresetConnection {
+  const mine = list.filter((i) => i.preset === presetId);
+  const ready = mine.find((i) => i.status === 'ready');
+  if (ready) return { kind: 'connected', integration: ready };
+  const broken = mine.find(integrationIsBroken);
+  if (broken) return { kind: 'broken', integration: broken };
+  const pending = mine.find((i) => i.status !== 'disabled');
+  if (pending) return { kind: 'needs_login', integration: pending };
+  return mine[0] ? { kind: 'off', integration: mine[0] } : { kind: 'none' };
+}
+
+/** Identificador livre para mais uma conta do mesmo serviço: `gmail`, `gmail-2`, `gmail-3`… */
+export function suggestIntegrationId(baseId: string, existingIds: Iterable<string>): string {
+  const used = new Set(existingIds);
+  if (!used.has(baseId)) return baseId;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${baseId}-${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return baseId;
+}
+
+/** Id do vídeo de um link do YouTube (youtu.be, watch, embed, shorts); outro endereço devolve `null`. */
+export function youtubeVideoId(url: string | null | undefined): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.replace(/^(www|m)\./, '');
+  let id: string | null = null;
+  if (host === 'youtu.be') id = parsed.pathname.split('/')[1] ?? null;
+  else if (/^youtube(-nocookie)?\.com$/.test(host)) {
+    id = parsed.pathname === '/watch'
+      ? parsed.searchParams.get('v')
+      : /^\/(?:embed|shorts|live)\/([^/]+)/.exec(parsed.pathname)?.[1] ?? null;
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+
+/** Miniatura pública do vídeo do YouTube, ou `null` quando o link não é de um vídeo. */
+export function youtubeThumbnailUrl(url: string | null | undefined): string | null {
+  const id = youtubeVideoId(url);
+  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
+}
+
+/** Agentes que têm algum MCP achado, na ordem fixa, para o filtro "Mostrar de". */
+export function agentMcpAgents(servers: readonly Pick<AgentMcpServer, 'sources'>[]): AgentMcpAgent[] {
+  const present = new Set(servers.flatMap((s) => s.sources.map((src) => src.agent)));
+  return AGENT_ORDER.filter((a) => present.has(a));
 }

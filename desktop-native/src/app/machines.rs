@@ -2648,7 +2648,7 @@ impl Hangar {
 
 /// Diálogo sem ação principal: o Enter vira o "confirmar" do kit, que sem `propagate` para a tecla ali e o botão focado nunca
 /// recebe o clique de teclado. Seguindo, o botão focado clica ao soltar a tecla, e o diálogo não fecha.
-pub(super) fn enter_to_focused(_: &ClickEvent, _: &mut Window, cx: &mut App) -> bool {
+pub(crate) fn enter_to_focused(_: &ClickEvent, _: &mut Window, cx: &mut App) -> bool {
     cx.propagate();
     false
 }

@@ -1,5 +1,6 @@
-//! O catálogo e as capas vêm com o app. Só o vídeo escolhido usa a rede.
-use std::sync::LazyLock;
+//! O catálogo e as capas vêm com o app. Só o vídeo escolhido usa a rede. Aqui também mora o player dos vídeos das
+//! novidades e do "Como funciona" da Memória: o mesmo diálogo dos tutoriais.
+use std::{cell::RefCell, sync::LazyLock};
 
 use super::*;
 use super::machines::enter_to_focused;
@@ -29,6 +30,23 @@ static CONNECT: Tutorial = Tutorial {
     cover: LazyLock::new(|| cover(include_bytes!("../../../site/media/tutorials/connect-v1.webp"))),
 };
 const VIDEOS: [&Tutorial; 3] = [&INSTALL, &CHAT, &CONNECT];
+
+/// O vídeo "Como funciona" da Memória: a página dela e a novidade que o anuncia abrem este.
+pub(crate) const MEMORY_VIDEO: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.mp4";
+pub(crate) const MEMORY_POSTER: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.jpg";
+const MEMORY_YOUTUBE: &str = "https://youtu.be/tScNxM7tiRE";
+pub(crate) const MEMORY_LENGTH: &str = "1:23";
+/// A capa vem com o app: o cartão da Memória aparece igual sem rede.
+pub(crate) static MEMORY_COVER: LazyLock<Arc<Image>> = LazyLock::new(||
+    Arc::new(Image::from_bytes(ImageFormat::Jpeg, include_bytes!("../../../site/media/tutorials/memoria-como-funciona-v1.jpg").to_vec())));
+
+thread_local! {
+    /// O player aberto por aqui: a prévia da novidade embaixo dele para de tocar. Fraco porque o diálogo pode sumir sem
+    /// passar pelo `on_close` (`close_all_dialogs`); o player vai junto com ele.
+    static PLAYING: RefCell<Option<WeakEntity<VideoPlayer>>> = const { RefCell::new(None) };
+    /// Capas baixadas, por endereço; `None` enquanto baixa ou depois de falhar (fica o fundo preto).
+    static POSTERS: RefCell<HashMap<String, Option<Arc<Image>>>> = RefCell::default();
+}
 
 pub(super) fn install() -> Button { INSTALL.shortcut() }
 pub(super) fn connect() -> Button { CONNECT.shortcut() }
@@ -97,25 +115,105 @@ impl Tutorial {
     }
 
     fn play(&'static self, window: &mut Window, cx: &mut App) {
-        let player = cx.new(|cx| VideoPlayer::tutorial(self.media, cx));
-        let focus = player.read(cx).focus();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let viewport = window.viewport_size();
-            let available = (f32::from(viewport.height) - 206.).max(100.);
-            let width = (f32::from(viewport.width) - 88.).min(available * 16. / 9.).max(180.);
-            let height = width * 9. / 16. + crate::video::CONTROLS_H + 8.;
-            let closed = player.clone();
-            let site = Button::new("tutorial-site").ghost().small().icon(IconName::ExternalLink)
-                .label(tr("tutorial_site")).on_click(move |_, _, cx| {
-                    let lang = if crate::i18n::english() { "en/" } else { "" };
-                    cx.open_url(&format!("https://hangar.dev.br/{lang}#{}", self.anchor));
-                });
-            popup::dialog(dialog).w(px(width + 42.)).margin_top(px(((f32::from(viewport.height) - height - 130.) / 2.).max(8.)))
-                .title(self.label()).on_ok(enter_to_focused)
-                .child(div().w_full().h(px(height)).child(player.clone()))
-                .footer(site)
-                .on_close(move |_, window, cx| closed.update(cx, |player, cx| player.release(window, cx)))
-        });
-        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        let lang = if crate::i18n::english() { "en/" } else { "" };
+        let site = (tr("tutorial_site"), format!("https://hangar.dev.br/{lang}#{}", self.anchor));
+        open_player(self.media, self.label(), Some(site), window, cx);
     }
+}
+
+/// O vídeo num diálogo, com os controles do player. `link`: o botão do rodapé (texto e endereço que ele abre).
+fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(String, String)>, window: &mut Window, cx: &mut App) {
+    let player = cx.new(|cx| VideoPlayer::tutorial(url, cx));
+    let focus = player.read(cx).focus();
+    PLAYING.set(Some(player.downgrade()));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let viewport = window.viewport_size();
+        let available = (f32::from(viewport.height) - 206.).max(100.);
+        let width = (f32::from(viewport.width) - 88.).min(available * 16. / 9.).max(180.);
+        let height = width * 9. / 16. + crate::video::CONTROLS_H + 8.;
+        let closed = player.clone();
+        let dialog = popup::dialog(dialog).w(px(width + 42.)).margin_top(px(((f32::from(viewport.height) - height - 130.) / 2.).max(8.)))
+            .title(title.clone()).on_ok(enter_to_focused)
+            .child(div().w_full().h(px(height)).child(player.clone()))
+            .on_close(move |_, window, cx| {
+                PLAYING.with_borrow_mut(|open| if open.as_ref().is_some_and(|open| open.entity_id() == closed.entity_id()) { *open = None });
+                closed.update(cx, |player, cx| player.release(window, cx));
+            });
+        match link.clone() {
+            Some((label, url)) => dialog.footer(Button::new("video-link").ghost().small().icon(IconName::ExternalLink).label(label)
+                .on_click(move |_, _, cx| cx.open_url(&url))),
+            None => dialog,
+        }
+    });
+    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+}
+
+/// Há um player de vídeo aberto por cima da janela.
+pub(crate) fn playing() -> bool { PLAYING.with_borrow(|player| player.as_ref().is_some_and(|player| player.upgrade().is_some())) }
+
+/// O "Como funciona" da Memória no player, com o link para o YouTube no rodapé. A primeira abertura neste aparelho faz o
+/// cartão grande da página virar o botão "Ver vídeo", depois que o aperto termina, como no desenho.
+pub(crate) fn play_memory_video(window: &mut Window, cx: &mut App) {
+    open_player(MEMORY_VIDEO, tr_shared("memory_video_title", &[]), Some((tr("video_open_youtube"), MEMORY_YOUTUBE.to_owned())), window, cx);
+    if crate::appearance::get().memory_video_seen { return; }
+    let Some(hangar) = Hangar::weak(cx) else { return };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+        let _ = hangar.update(cx, |this, cx| {
+            this.apply_appearance(crate::appearance::Appearance { memory_video_seen: true, ..crate::appearance::get() }, true, cx);
+        });
+    }).detach();
+}
+
+/// O vídeo de uma novidade. O servidor só manda arquivo do site do Hangar; o app confere de novo antes de entregar o
+/// endereço à libmpv.
+pub(crate) fn play_news_video(video: &crate::news::NewsVideo, title: &str, window: &mut Window, cx: &mut App) {
+    if video.url == MEMORY_VIDEO { return play_memory_video(window, cx); }
+    if !crate::news::hosted_media(&video.url) { return crate::log_line(&format!("novidade: vídeo fora do site ignorado: {}", video.url)); }
+    open_player(video.url.clone(), title.to_owned(), None, window, cx);
+}
+
+/// O tokio do app, para baixar a capa fora do `render` do próprio Hangar.
+pub(crate) fn runtime(cx: &App) -> Option<tokio::runtime::Handle> {
+    Hangar::weak(cx)?.upgrade().map(|hangar| hangar.read(cx).runtime.handle().clone())
+}
+
+/// A capa do vídeo de uma novidade: a da Memória vem com o app; outra é baixada uma vez e redesenha a janela quando
+/// chega. `None` enquanto baixa ou se falhou (o motivo vai ao log).
+pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) -> Option<Arc<Image>> {
+    if url == MEMORY_POSTER { return Some(MEMORY_COVER.clone()); }
+    if let Some(found) = POSTERS.with_borrow(|posters| posters.get(url).cloned()) { return found; }
+    if !crate::news::hosted_media(url) { return None; }
+    POSTERS.with_borrow_mut(|posters| posters.insert(url.to_owned(), None));
+    let format = crate::composer::image_format(url).unwrap_or(ImageFormat::Jpeg);
+    let address = url.to_owned();
+    let task = runtime.spawn(async move {
+        // Sem seguir redirecionamento: só o endereço conferido no site do Hangar é baixado.
+        let client = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+        let reply = client.get(&address).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+        let bytes = reply.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        // Página de erro ou arquivo quebrado com 200 viraria capa preta para sempre: só imagem que decodifica entra.
+        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| e.to_string())?
+            .into_dimensions().map_err(|e| format!("não é imagem: {e}"))?;
+        Ok::<_, String>(bytes)
+    });
+    let key = url.to_owned();
+    cx.spawn(async move |cx| {
+        let image = match task.await {
+            Ok(Ok(bytes)) => Some(Arc::new(Image::from_bytes(format, bytes))),
+            Ok(Err(e)) => { crate::log_line(&format!("novidade: capa do vídeo não veio de {key}: {e}")); None }
+            Err(e) => { crate::log_line(&format!("novidade: capa do vídeo: {e}")); None }
+        };
+        let failed = image.is_none();
+        POSTERS.with_borrow_mut(|posters| posters.insert(key.clone(), image));
+        cx.update(|cx| cx.refresh_windows());
+        // Falhou: sem rede ao abrir, por exemplo. Um minuto depois a entrada sai e o próximo quadro tenta de novo.
+        if failed {
+            cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+            POSTERS.with_borrow_mut(|posters| posters.remove(&key));
+            cx.update(|cx| cx.refresh_windows());
+        }
+    }).detach();
+    None
 }

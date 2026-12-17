@@ -192,7 +192,7 @@ export function AssistantScreen() {
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
-          : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
+          : <Chat key={phase.server.id} server={phase.server} status={phase.status}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
@@ -281,8 +281,8 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-export function Chat({ server, status, names, onDisabled, onStatus }: {
-  server: Server; status: AssistantStatus; names: readonly string[]; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+export function Chat({ server, status, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatus; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -320,6 +320,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
+  const liveReading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const pendingsRev = useAssistantLive((s) => s.byServer[server.id]?.pendingsRev ?? 0);
   const pendings = useAssistantPendings(server.id);
   const [stale, setStale] = useState(false);
@@ -732,7 +733,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   }, [takeEnter, server.id, cards, pendingRows, pendingCards, cited, handlers, rounds, openRounds, toggleRound]);
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
-  const reading = status.running ? <ReadingRow names={names} /> : null;
+  const reading = status.running ? <ReadingRow what={liveReading} /> : null;
 
   const body = messages === null
     ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>

@@ -35,7 +35,31 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     let mut item = json!({"id": id, "title": title, "kind": kind, "text": body, "platforms": platforms, "try_it": opt("experimente"), "animation": animation});
     // Ausente sai sem a chave: o JSON de quem não usa o campo continua o de antes.
     if let Some(anchor) = opt("ancora") { item["anchor"] = Value::String(anchor); }
+    if kind != "fix" && let Some(video) = video(&opt) { item["video"] = video; }
     Ok(Some((rank, item)))
+}
+
+/// `video`, `previa`, `capa` e `duracao` juntos viram o vídeo do cartão. O app toca o endereço direto, sem
+/// perguntar: só sai com os três arquivos no site do Hangar; faltando um campo, ou fora dele, o cartão fica sem vídeo.
+/// A mesma regra do `_video` do `scripts/montar-pacote.py`.
+fn video(opt: &impl Fn(&str) -> Option<String>) -> Option<Value> {
+    let (url, preview, poster, duration) = (opt("video")?, opt("previa")?, opt("capa")?, opt("duracao")?);
+    if ![&url, &preview, &poster].into_iter().all(|u| hosted_media(u)) || !clock(&duration) { return None; }
+    Some(json!({"url": url, "preview": preview, "poster": poster, "duration": duration}))
+}
+
+/// `https://hangar.dev.br/<caminho>`, sem espaço, aspas nem `@` ou `\` que um leitor de URL possa tomar por outro host.
+fn hosted_media(url: &str) -> bool {
+    url.strip_prefix("https://hangar.dev.br/").is_some_and(|path| !path.is_empty()
+        && path.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '@' | '\\' | '"' | '\'' | '<' | '>')))
+}
+
+/// `m:ss` ou `h:mm:ss`, como a pílula mostra.
+fn clock(text: &str) -> bool {
+    let parts: Vec<&str> = text.split(':').collect();
+    (2..=3).contains(&parts.len()) && parts.iter().enumerate().all(|(i, p)| {
+        !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()) && (i == 0 || p.len() == 2)
+    })
 }
 
 /// O item do histórico: o de `news_item` mais `date`, `summary`, `more` e, quando o artigo

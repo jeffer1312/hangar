@@ -48,8 +48,6 @@ pub(super) struct PageUi {
     was_dreaming: bool,
     /// A faixa "Como funciona" voltando (`true`) ou saindo, desde quando.
     how_motion: Option<(bool, Instant)>,
-    /// A miniatura do vídeo do "Como funciona": `Some(None)` enquanto chega ou quando não veio (fica o degradê).
-    video_thumb: Option<Option<Arc<Image>>>,
     /// O vídeo sob o ponteiro e apertado, para a animação deles.
     video_hover: bool,
     video_press: bool,

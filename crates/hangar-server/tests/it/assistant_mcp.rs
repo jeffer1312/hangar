@@ -364,7 +364,8 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
     for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
         ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({})),
-        ("remote_list", json!({})), ("remote_status", json!({})), ("assistant_media", json!({"path": "/etc/passwd"}))] {
+        ("remote_list", json!({})), ("remote_status", json!({})), ("assistant_media", json!({"path": "/etc/passwd"})),
+        ("assistant_web_read", json!({"url": "http://127.0.0.1/"}))] {
         let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
         let mut round = RoundClient::open(scene.addr, &token).await;
         round.call(name, arguments).await;
@@ -372,7 +373,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
         assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
-    assert_eq!(cards().len(), 12);
+    assert_eq!(cards().len(), 13);
     scene.shutdown().await;
 }
 

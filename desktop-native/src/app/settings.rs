@@ -17,12 +17,14 @@ mod private_memory;
 pub(crate) mod memory_dream;
 mod memory_page;
 pub(super) mod page_kit;
+pub(super) mod page_seal;
 mod guide;
 pub(super) use guide::markdown_block;
 mod manual_page;
 mod updates_page;
 
 pub(super) use guide::Guide;
+use page_seal::{Glyph, SealArea};
 // As partes que a animação da novidade `atualizacoes-e-manual` desenha.
 pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_kind_icon, kind_pill as news_kind_pill, markdown_block as news_markdown_block};
 
@@ -63,21 +65,47 @@ impl Page {
         match self {
             Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
-            Page::Assistant | Page::Memory => PageWidth::Full,
+            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
             _ => PageWidth::Comfortable,
         }
     }
 
-    fn icon(self) -> IconName {
+    /// A família de cor da página: a do selo no topo e a do símbolo na lista. A mesma tabela do app Expo.
+    pub(super) fn area(self) -> SealArea {
         match self {
-            Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Assistant => IconName::Bot, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
-            Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
-            Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Webhooks => IconName::Link, Page::Company => IconName::Users, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
-            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::ApiKeys => IconName::Key, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
-            Page::Voice => IconName::Mic, Page::Jev => IconName::Zap, Page::Windows => IconName::Monitor, Page::Notifications => IconName::Bell,
-            Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::Workflow, Page::Advanced => IconName::SlidersHorizontal,
+            Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
+            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev => SealArea::Violet,
+            Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
+            Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
+            Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
+            Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
+            Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
+            Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
+            Page::Beta => SealArea::Lime,
         }
     }
+
+    pub(super) fn icon(self) -> Glyph {
+        match self {
+            Page::Assistant => Glyph::Asset(crate::GLYPH_ASSISTANT), Page::Memory => Glyph::Asset(crate::GLYPH_MEMORY),
+            Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
+            Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
+            Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::Sync => Glyph::Icon(IconName::RefreshCw),
+            Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
+            Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone), Page::SharedConfig => Glyph::Icon(IconName::Share2),
+            Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
+            Page::Plugins => Glyph::Icon(IconName::Puzzle), Page::ResourceCatalog => Glyph::Icon(IconName::Boxes), Page::Scheduled => Glyph::Icon(IconName::CalendarClock),
+            Page::ApiKeys => Glyph::Icon(IconName::KeyRound), Page::Vault => Glyph::Icon(IconName::LockKeyhole), Page::WhatsApp => Glyph::Icon(IconName::MessageCircle),
+            Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
+            Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
+            Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
+            Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+        }
+    }
+
+    /// O selo da página no topo dela, com lado `size`.
+    pub(super) fn seal(self, size: f32) -> Div { page_seal::seal(self.area(), self.icon(), size) }
 
     pub(super) fn title(self) -> String {
         match self {
@@ -1053,7 +1081,8 @@ impl Hangar {
                 .when(on, |el| el.bg(selected))
                 // O botão centraliza o conteúdo; a linha de navegação alinha ícone e nome à esquerda.
                 .child(div().w_full().flex().items_center().gap(px(10.))
-                    .child(chrome::small_icon(page_item.icon(), 16., if on { theme::text() } else { theme::faint() }))
+                    // O símbolo leva a cor da área também no item aberto: o fundo da seleção já marca qual é.
+                    .child(page_item.icon().render(LIST_GLYPH, page_item.area().list_color()))
                     .child(div().text_size(px(13.5)).child(page_item.title()))
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
                     .when(page_item == Page::Updates && !on && new_count > 0, |el| el.child(div().ml_auto()
@@ -1162,7 +1191,7 @@ impl Hangar {
         let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         let header = header.map(|header| div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)));
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header.seal(page.seal(HEADER_SEAL)))));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
@@ -1344,6 +1373,12 @@ pub(crate) fn page_column(el: Div) -> Div {
 
 /// Largura da navegação das Configurações.
 const NAV_WIDTH: f32 = 284.;
+/// O símbolo da página na lista: sem caixa em volta, ele próprio carrega a cor e precisa de mais corpo que um ícone cinza.
+const LIST_GLYPH: f32 = 18.;
+/// O selo ao lado do título do cabeçalho fixo.
+const HEADER_SEAL: f32 = 40.;
+/// O selo do topo grande (Memória e Integrações), no lugar da antiga marca.
+pub(super) const HERO_SEAL: f32 = 60.;
 /// Na caixa solta: a margem das pontas e o vão entre os dois painéis.
 const FLOATING_GAP: f32 = 10.;
 
@@ -1435,6 +1470,7 @@ impl FluentBuilder for SettingsPage {}
 #[derive(IntoElement)]
 pub(crate) struct PageHeader {
     back: Option<AnyElement>,
+    seal: Option<AnyElement>,
     title: AnyElement,
     badges: Vec<AnyElement>,
     lead: Option<AnyElement>,
@@ -1445,8 +1481,11 @@ pub(crate) struct PageHeader {
 
 impl PageHeader {
     pub(crate) fn new(title: impl IntoElement) -> Self {
-        Self { back: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
+        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
     }
+
+    /// O selo da página, à esquerda do título; quem põe é o `render_settings`, que sabe a página aberta.
+    fn seal(mut self, seal: impl IntoElement) -> Self { self.seal = Some(seal.into_any_element()); self }
 
     /// A linha que explica a página, na largura de leitura.
     pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self { self.lead = Some(lead.into_any_element()); self }
@@ -1469,12 +1508,13 @@ impl PageHeader {
 
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { back, title, badges, lead, actions, toolbar, notes } = self;
+        let Self { back, seal, title, badges, lead, actions, toolbar, notes } = self;
         let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
             .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
-        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
-        let text = div().flex_1().min_w(px(240.)).flex().flex_col().child(heading)
+        let words = div().flex_1().min_w_0().flex().flex_col().child(heading)
             .children(lead.map(|lead| div().mt(px(4.)).max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(lead)));
+        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
+        let text = div().flex_1().min_w(px(240.)).flex().items_center().gap(px(14.)).children(seal).child(words);
         div().flex().flex_col()
             .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
             .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)

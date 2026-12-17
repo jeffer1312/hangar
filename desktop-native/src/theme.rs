@@ -527,6 +527,9 @@ pub fn veil() -> Hsla {
     tinted(if floating() { c.float_bg } else { c.bg }, 1. - appearance::get().transparency as f32 / 100. * 0.9)
 }
 
+/// Se a paleta desenhada agora é escura; num tema de paleta única pode divergir de `is_dark`, que é o pedido.
+pub fn palette_dark() -> bool { colors().dark }
+
 /// Opacidade do grão: no claro ele aparece muito mais.
 pub fn grain_opacity() -> f32 { if colors().dark { 0.05 } else { 0.03 } }
 

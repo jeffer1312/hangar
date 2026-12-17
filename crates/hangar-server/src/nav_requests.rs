@@ -249,13 +249,13 @@ fn tailnet(ip: IpAddr) -> bool {
 }
 
 /// O IPv4 que um IPv6 mapeado leva dentro, que é o destino de fato.
-fn unmapped(ip: IpAddr) -> IpAddr {
+pub(crate) fn unmapped(ip: IpAddr) -> IpAddr {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4), _ => ip }
 }
 
 /// Os endereços que o proxy do app recusa além do loopback: rede privada, de enlace, CGNAT (a do Tailscale),
 /// `198.18.0.0/15`, `0.0.0.0/8`, multicast, broadcast, ULA e site-local.
-fn local_or_network(ip: IpAddr) -> bool {
+pub(crate) fn local_or_network(ip: IpAddr) -> bool {
     match unmapped(ip) {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();

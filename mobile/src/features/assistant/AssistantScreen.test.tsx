@@ -86,7 +86,7 @@ import { useSuggestionState } from './suggestionState';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
 const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'note' };
-const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [],
+const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', notes: [],
   instructions: '', excluded_integrations: [] };
 const action = { id: 'k2', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: {}, preview: 'text: "Olho hoje à tarde."', config_fingerprint: 'f' };
 const task = { id: 'k1', type: 'task', state: 'open', error: null, title: 'Revisar o PR', context: 'O Ciclano pediu.', cwd: '/p/hangar', provider: 'claude', links: [] };
@@ -248,7 +248,7 @@ it('Iniciar cria a sessão direto no servidor dono e marca o cartão com a conta
   expect(body).not.toHaveProperty('config_dir');
   expect(body).not.toHaveProperty('machine');
   expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'hangar', opened });
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
   // A conta real aparece com a marca de automática.
   await until(() => expect(host.textContent).toContain(`Felizardo · ${m.assistant_suggest_auto()}`));
   expect(host.textContent).toContain(m.assistant_suggest_count_none());
@@ -260,7 +260,7 @@ it('Iniciar que falha mostra o erro no cartão e não marca nada', async () => {
   await act(async () => button(m.assistant_start())!.click());
   await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('boom'));
   expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(0);
-  expect(host.textContent).toContain(m.assistant_suggest_open_in());
+  expect(button(m.assistant_start())).toBeTruthy();
 });
 
 it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () => {
@@ -305,7 +305,7 @@ it('Iniciar cuja marcação falha diz qual sessão abriu, e o próximo Iniciar s
   expect(button(m.assistant_suggest_reset())).toBeUndefined();
   fail = false;
   await act(async () => button(m.assistant_start())!.click());
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
   expect(calls('/api/sessions', 'POST')).toHaveLength(1);
   const starts = calls('/api/assistant/cards/k1/start', 'POST').map(([, init]) => JSON.parse(String(init?.body)).session);
   expect(starts).toEqual(['hangar', 'hangar']);
@@ -322,7 +322,7 @@ it('o X de descartar fica desabilitado enquanto o Iniciar corre', async () => {
   await act(async () => button(m.assistant_start())!.click());
   await until(() => expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(true));
   await act(async () => release());
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
   expect(button(m.assistant_suggest_dismiss())).toBeUndefined();
 });
 
@@ -423,7 +423,7 @@ it('o cartão iniciado mostra o padrão que abriu, não o modelo sugerido', asyn
   const opened = { machine: null, cwd: '/p/hangar', provider: 'claude', model: null, effort: null, account: '/h/.claude-x', account_auto: true };
   messages = [{ ...base[3], card: { ...task, model: 'opus', effort: 'max', state: 'started', session: 'hangar', opened } }];
   await mount(); await opened_();
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
   const prefix = m.assistant_suggest_token_agent({ value: '@@' }).split('@@')[0];
   const agent = [...host.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label') ?? '').find((l) => l.startsWith(prefix));
   expect(agent).toBeDefined();
@@ -498,7 +498,7 @@ it('a sessão sugerida morreu: "Abrir sessão nova" troca o Mandar pelo Iniciar,
   // O Mandar do cartão (o rótulo à vista); o do campo de mensagem tem o mesmo nome acessível.
   const cardSend = () => [...host.querySelectorAll('button')].find((b) => b.textContent === m.assistant_suggest_send());
   await pickNew();
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_open_in()));
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
   expect(cardSend()).toBeUndefined();
   await act(async () => button(m.assistant_suggest_reset())!.click());
   await until(() => expect(cardSend()).toBeTruthy());
@@ -509,7 +509,7 @@ it('a sessão sugerida morreu: "Abrir sessão nova" troca o Mandar pelo Iniciar,
   await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
   expect(JSON.parse(String(calls('/api/sessions', 'POST')[0][1]?.body))).toMatchObject({ cwd: '/p/hangar', provider: 'claude' });
   expect(calls('/api/assistant/cards/k1/send', 'POST')).toHaveLength(0);
-  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
 });
 
 it('Iniciar sem pasta abre o menu da pasta e não cria nada', async () => {
@@ -995,9 +995,9 @@ it('o cartão da pendência lembra amanhã e dispensa como resolvida, relendo as
   expect(host.textContent).toContain('consegue fazer o vídeo?');
   expect(host.textContent).toContain(m.assistant_pending_last_not_yours());
   expect(host.textContent).toContain('para Ana: Opa Ana');
-  // A tarefa da pendência traz o contexto e a mesma frase de abertura do cartão solto.
+  // A tarefa da pendência traz o contexto e a mesma lista de abertura do cartão solto.
   expect(host.textContent).toContain('Gravar o vídeo do Assistente');
-  expect(host.textContent).toContain(`${m.assistant_suggest_open_in()}`);
+  expect(host.textContent).toContain(m.assistant_suggest_row_machine());
   expect(host.textContent).toContain('Codex · ');
   await act(async () => button(m.assistant_pending_remind())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_pending_snoozed({ when: pendingWhen('2026-12-17T12:00:00Z') })));

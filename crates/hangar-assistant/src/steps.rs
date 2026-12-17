@@ -13,9 +13,9 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
 /// Leituras cuja falha vira linha: o dono vê a fonte que ficou sem conferir. O `integration_call` do Assistente só lê.
-const READS: [&str; 9] = [
+const READS: [&str; 12] = [
     "integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search", "remote_read",
-    "remote_list", "remote_status",
+    "remote_list", "remote_status", "assistant_web_read", "assistant_memory_search", "assistant_memory_read",
 ];
 
 /// Quantos itens a leitura traz: a tentativa com outro tamanho lê o mesmo que a que falhou.
@@ -130,8 +130,11 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
         (count("assistant_pending_track"), "Anotou", "pendência", "pendências"),
         (count("assistant_pending_resolve"), "Fechou", "pendência", "pendências"),
         (count("assistant_suggest_task"), "Sugeriu", "tarefa", "tarefas"),
-        (count("assistant_propose_action") + proposed_hangar, "Propôs", "ação", "ações"),
+        // A proposta que saiu direto por ordem do dono (`integration_send`) já é linha de ação, não proposta.
+        (count("assistant_propose_action").saturating_sub(actions.iter().filter(|a| a.tool == "integration_send").count()) + proposed_hangar,
+            "Propôs", "ação", "ações"),
         (count("assistant_remember"), "Guardou", "nota", "notas"),
+        (count("assistant_memory_save"), "Guardou na Memória", "nota", "notas"),
     ];
     for (n, verb, one, many) in results {
         if n > 0 {
@@ -139,6 +142,26 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
         }
     }
     steps
+}
+
+/// O que a chamada lê, para o "lendo …" da rodada em curso: o nome da integração (`names`, id → nome configurado) ou a
+/// parte do Hangar. `None` para a que não lê nada que o dono reconheça (preparação, escrita do Assistente, ação).
+#[must_use]
+pub fn reading_source(call: &RoundCall, names: &HashMap<String, String>) -> Option<String> {
+    let args = &call.arguments;
+    Some(match call.tool.as_str() {
+        "integration_call" => {
+            let id = text(args, "integration")?;
+            names.get(id).cloned().unwrap_or_else(|| id.to_owned())
+        }
+        "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" | "assistant_media" => "WhatsApp".to_owned(),
+        "sessions" | "session_read" | "fleet_search" => "suas sessões".to_owned(),
+        "scheduled_tasks" if !acts("scheduled_tasks", args) => "suas tarefas agendadas".to_owned(),
+        "machines" | "remote_read" | "remote_list" | "remote_status" => "suas máquinas".to_owned(),
+        "assistant_memory_search" | "assistant_memory_read" => "sua memória".to_owned(),
+        "assistant_web_read" => text(args, "url").and_then(domain).unwrap_or_else(|| "uma página".to_owned()),
+        _ => return None,
+    })
 }
 
 fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zone: Tz, logos: &HashMap<String, Option<IntegrationLogo>>) {
@@ -182,6 +205,11 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
             }
             seen.slot(Slot::Remote);
         }
+        "assistant_memory_search" | "assistant_memory_read" => seen.slot(Slot::Other(step(RoundStepApp::Hangar, "Memória do Hangar".into(), None))),
+        "assistant_web_read" => {
+            let title = text(args, "url").and_then(domain).map_or_else(|| "Página na web".to_owned(), |host| format!("Página {host}"));
+            seen.slot(Slot::Other(step(RoundStepApp::Other, title, None)));
+        }
         tool if acts(tool, args) => *proposed_hangar += 1,
         tool if SILENT.contains(&tool) || tool.starts_with("assistant_") => {}
         tool => seen.slot(Slot::Other(step(RoundStepApp::Other, humanize(tool), None))),
@@ -215,6 +243,7 @@ fn read_key(call: &RoundCall) -> Vec<Value> {
         "session_read" => pick(&["alvo"]),
         "remote_read" | "remote_list" | "remote_status" => pick(&["machine", "root", "path"]),
         "assistant_media" => vec![media_file(call).map_or(Value::Null, Value::from)],
+        "assistant_web_read" => pick(&["url"]),
         _ => Vec::new(),
     }
 }
@@ -376,6 +405,8 @@ fn action_title(action: &RoundCall, n: usize) -> Option<String> {
             (None, n) => format!("Mandou {n} recados a sessões"),
         },
         "close_session" => named("Fechou a sessão", "alvo"),
+        "integration_send" => times(format!("Fez em {}: {}", text(args, "app").unwrap_or("uma integração"),
+            text(args, "tool").map_or_else(|| "uma ação".to_owned(), |tool| humanize(tool).to_lowercase()))),
         "session_rename" => named("Renomeou a sessão para", "new_name"),
         "session_description" => times("Atualizou a descrição de uma sessão".to_owned()),
         "scheduled_tasks" => match (action_arg(args), n) {
@@ -404,6 +435,15 @@ fn joined(parts: Vec<String>) -> Option<String> {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// O host de um endereço, sem `www.`: "https://www.x.com/a?b" vira "x.com".
+fn domain(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let host = if host.starts_with('[') { host.split_inclusive(']').next()? } else { host.split(':').next()? };
+    let host = host.trim_start_matches("www.").to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
 }
 
 /// `snake_case` ou `kebab-case` como frase: "list_issues" vira "List issues".

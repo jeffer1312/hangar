@@ -20,7 +20,8 @@ mod round_steps;
 // A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
 #[path = "settings/assistant_page.rs"]
 mod page;
-use feed::{Block, cited_ids, money, split_cited, summary_frame};
+pub(crate) use page::{radio_dot, tag};
+use feed::{Block, cited_ids, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};
 use std::time::Instant;
 use super::device::Remote;
@@ -120,6 +121,8 @@ pub(super) struct Assistant {
     /// A versão das pendências da dona no último evento e a das mostradas: diferentes, as mostradas são relidas.
     pendings_rev: Option<u64>,
     pendings_read_rev: Option<u64>,
+    /// O que a rodada da dona lê agora (`ListEvent::reading`): o "lendo …" da conversa e da página.
+    pub(super) reading: Option<String>,
     /// O "Dispensar" aberto, pela linha (`<mensagem>#p:<pendência>`).
     pending_menu: Option<String>,
     /// O rascunho de resposta em edição: o cartão e o campo.
@@ -189,8 +192,10 @@ fn parse_times(text: &str) -> Option<Vec<String>> {
     (!times.is_empty()).then_some(times)
 }
 
-/// "0,50" ou "0.5" → 0.5; zero, negativo ou texto é `None`.
-fn parse_budget(text: &str) -> Option<f64> { super::settings::memory_dream::cap(text.trim().trim_start_matches("US$").trim()) }
+/// O teto de uso digitado ("90" ou "90%"), de `QUOTA_CEILING_MIN` a 100.
+fn parse_quota(text: &str) -> Option<u32> {
+    text.trim().trim_end_matches('%').trim().parse::<u32>().ok().filter(|v| (hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(v))
+}
 
 /// Põe `fresh`, o que o servidor tem depois de `after`, logo depois dela: a mensagem posta daqui pelo envio volta no
 /// lugar que o servidor deu. Sem `after` na lista, nada muda.
@@ -362,6 +367,10 @@ impl Hangar {
         // A pendência muda de estado sem mensagem nova (resolvida, iniciada): as mostradas são relidas. A mensagem nova já
         // traz as dela no GET de mensagens.
         if is_owner { self.assistant.pendings_rev = Some(event.pendings_rev); }
+        if is_owner && self.assistant.reading != event.reading {
+            self.assistant.reading = event.reading.clone();
+            running_changed = true;
+        }
         self.sync_assistant_pendings(cx);
         if event.messages_changed && watching && is_owner {
             if self.assistant.open { self.load_assistant_news(cx); }
@@ -970,7 +979,7 @@ impl Hangar {
             View::Off => (Some(self.render_assistant_off(cx)), None),
             // O que depende do estado sai aqui, emprestado: a conversa, que mexe na página, vem depois.
             View::Ready(_, status) => {
-                let typing = (status.running || self.assistant.busy.contains("run")).then(|| self.render_assistant_typing(status));
+                let typing = (status.running || self.assistant.busy.contains("run")).then(|| self.render_assistant_typing());
                 (None, Some((self.render_assistant_apps(status, cx), typing, self.render_assistant_composer(status, window, cx))))
             }
         };
@@ -1329,13 +1338,15 @@ impl Hangar {
             let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
-        let budget = tr("assistant_budget_round").replace("{valor}", &money(settings.budget_usd));
+        // A máquina antiga não tem o teto de uso: o rodapé não promete uma pausa que ela não faz.
+        let quota = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API)
+            .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
         let cards = suggestion::footer_count_text(self.suggestion_open_count(), event);
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
-            .child(item(IconName::Wallet, budget))
+            .children(quota.map(|quota| item(IconName::Gauge, quota)))
             .child(div().flex_1())
             .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
     }
@@ -1344,7 +1355,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
-        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_budget, parse_times, state_text, tr, unreachable_machines};
+        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
@@ -1434,12 +1445,12 @@ mod tests {
     }
 
     #[test]
-    fn budget_takes_comma_or_dot_and_refuses_zero() {
-        assert_eq!(parse_budget("0,50"), Some(0.5));
-        assert_eq!(parse_budget("US$ 1.25"), Some(1.25));
-        assert_eq!(parse_budget("0"), None);
-        assert_eq!(parse_budget("-1"), None);
-        assert_eq!(parse_budget("abc"), None);
+    fn quota_takes_a_percent_from_50_to_100() {
+        assert_eq!(parse_quota("90"), Some(90));
+        assert_eq!(parse_quota(" 80% "), Some(80));
+        assert_eq!(parse_quota("49"), None);
+        assert_eq!(parse_quota("101"), None);
+        assert_eq!(parse_quota("abc"), None);
     }
 
     #[test]

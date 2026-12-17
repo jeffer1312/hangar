@@ -231,7 +231,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let patch: serde_json::Map<String, Value> = body(req).await?;
             let state = st.clone();
             let saved = with_store(st, move |store| super::enable::save_patch(&state, store, &patch, Utc::now())).await?;
-            Ok(json!(saved))
+            Ok(with_legacy_budget(json!(saved)))
         }
         ("GET", ["overview"]) => {
             let now = Utc::now();
@@ -277,6 +277,14 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
 }
 
 /// O `GET /api/assistant`, também a resposta do `PUT /beta`.
+/// O app do celular de antes do teto de uso formata `settings.budget_usd` e quebra sem ele: vai o freio de segurança da rodada.
+fn with_legacy_budget(mut settings: Value) -> Value {
+    if let Some(fields) = settings.as_object_mut() {
+        fields.entry("budget_usd").or_insert(json!(super::round::ROUND_SAFETY_USD));
+    }
+    settings
+}
+
 async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
     let read = with_store(st, |store| {
         let settings = store.settings()?;
@@ -289,7 +297,9 @@ async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
     for integration in &mut integrations {
         integration.used = !settings.excluded_integrations.contains(&integration.id);
     }
-    Ok(json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations }))
+    let mut status = json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations });
+    status["settings"] = with_legacy_budget(status["settings"].take());
+    Ok(status)
 }
 
 /// A próxima rodada agendada, calculada aqui no fuso desta máquina: os clientes não fazem a conta no relógio do

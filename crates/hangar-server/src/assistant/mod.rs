@@ -4,8 +4,10 @@ pub mod enable;
 pub mod http;
 pub mod mcp;
 mod media;
+mod memory;
 pub mod round;
 pub mod suggest;
+mod web;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -136,6 +138,9 @@ pub struct Assistant {
     /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
     stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
+    /// O que a rodada em curso lê agora (`reading_source`); muda `reading_changed`.
+    reading: Mutex<Option<String>>,
+    reading_changed: watch::Sender<u64>,
 }
 
 impl Default for Assistant {
@@ -147,6 +152,8 @@ impl Default for Assistant {
             pendings: Arc::new(watch::Sender::new(0)),
             stop: watch::Sender::new(0),
             dispatch: OnceLock::new(),
+            reading: Mutex::default(),
+            reading_changed: watch::Sender::new(0),
         }
     }
 }
@@ -170,6 +177,24 @@ impl Assistant {
     /// Uma pendência mudou sem mensagem nova (registro, fechar, adiar, dispensar).
     pub fn mark_pendings_changed(&self) {
         self.pendings.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// O que a rodada em curso lê agora ("Slack", "suas sessões"); `None` fora dela ou antes da primeira leitura.
+    pub fn reading(&self) -> Option<String> {
+        lock(&self.reading).clone()
+    }
+
+    /// Muda a cada troca de `reading`: a lista publica sem `messages_changed`.
+    pub fn reading_changed(&self) -> watch::Receiver<u64> {
+        self.reading_changed.subscribe()
+    }
+
+    pub(crate) fn set_reading(&self, source: Option<String>) {
+        let mut reading = lock(&self.reading);
+        if *reading != source {
+            *reading = source;
+            self.reading_changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     /// Para a rodada em curso (desligar o Assistente): ela termina `failed`, sem push. A seguinte roda normal.
@@ -217,6 +242,7 @@ impl Assistant {
     /// `None` = rodada desconhecida.
     pub fn end_round(&self, round_id: &str) -> Option<RoundWrites> {
         let slot = self.rounds().remove(round_id)?.writes;
+        self.set_reading(None);
         lock(&slot).take()
     }
 

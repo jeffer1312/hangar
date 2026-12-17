@@ -279,6 +279,9 @@ impl Player {
 
     pub fn set_muted(&self, muted: bool) { self.command(&["set", "mute", if muted { "yes" } else { "no" }]); }
 
+    /// Volta ao começo no fim do arquivo, sem parar (`loop-file`): a prévia de uma novidade toca em laço.
+    pub fn set_looping(&self, looping: bool) { self.command(&["set", "loop-file", if looping { "inf" } else { "no" }]); }
+
     pub fn stop(&self) { self.command(&["stop"]); }
 
     fn command(&self, args: &[&str]) {

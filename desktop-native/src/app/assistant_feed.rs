@@ -89,10 +89,9 @@ pub(super) fn split_cited(text: &str) -> Vec<Block> {
 
 pub(super) use crate::app::settings::page_kit::money;
 
-/// "lendo Slack e Gmail…": as integrações ligadas que a rodada consegue ler.
-pub(super) fn reading_line(integrations: &[Integration]) -> String {
-    let names: Vec<&str> = integrations.iter().filter(|i| reads(i)).map(|i| i.name.as_str()).collect();
-    if names.is_empty() { tr("assistant_reading_any") } else { tr("assistant_reading").replace("{integracoes}", &super::and_list(&names)) }
+/// "lendo Slack…": o que a rodada lê agora; antes da primeira leitura, o genérico.
+pub(super) fn reading_line(reading: Option<&str>) -> String {
+    reading.map_or_else(|| tr("assistant_reading_any"), |what| tr("assistant_reading").replace("{integracoes}", what))
 }
 
 /// A ordem dos apps do catálogo: Gmail, Google Agenda, Slack.
@@ -254,9 +253,9 @@ impl Hangar {
     }
 
     /// A linha da rodada em andamento: os três pontos e o que ela está lendo.
-    pub(super) fn render_assistant_typing(&self, status: &Status) -> AnyElement {
+    pub(super) fn render_assistant_typing(&self) -> AnyElement {
         in_column(div().id("assistant-typing").py(px(8.)).flex().items_center().gap(px(10.)).text_sm().text_color(theme::muted())
-            .child(TypingDots::new("assistant-typing-dots")).child(reading_line(&status.integrations))).into_any_element()
+            .child(TypingDots::new("assistant-typing-dots")).child(reading_line(self.assistant.reading.as_deref()))).into_any_element()
     }
 
     /// "↓ N novidades": chegou mensagem enquanto a conversa estava rolada para cima.
