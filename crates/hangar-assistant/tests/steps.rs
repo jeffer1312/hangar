@@ -12,7 +12,7 @@ fn steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep> {
 }
 
 fn call(tool: &str, arguments: Value) -> RoundCall {
-    RoundCall { tool: tool.into(), arguments, failed: false }
+    RoundCall { tool: tool.into(), arguments, failed: false, unread: false }
 }
 
 fn failed(tool: &str, arguments: Value) -> RoundCall {
@@ -176,6 +176,18 @@ fn a_read_that_failed_stays_as_a_line_of_its_app() {
         line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("não conseguiu ler")),
         line(RoundStepApp::Hangar, "Sessões abertas", Some("não conseguiu ler")),
     ]);
+}
+
+#[test]
+fn an_audio_the_transcription_did_not_hear_is_unread_and_a_refused_path_is_not() {
+    let unheard = RoundCall { unread: true, ..failed("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"})) };
+    let calls = vec![call("whatsapp_read", json!({"chat": "Sandy"})), unheard];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+    ]);
+    let refused = vec![call("whatsapp_read", json!({"chat": "Sandy"})), failed("assistant_media", json!({"path": "/etc/passwd"}))];
+    assert_eq!(steps(&refused, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None)]);
 }
 
 #[test]

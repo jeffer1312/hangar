@@ -365,13 +365,14 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     };
     let on_line = |line: &str| {
         let found = tool_calls(line);
-        let failed = failed_results(line);
-        if !found.is_empty() || !failed.is_empty() {
+        let answered = tool_results(line);
+        if !found.is_empty() || !answered.is_empty() {
             let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
             calls.extend(found);
-            for id in failed {
+            for (id, error) in answered {
                 if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
-                    call.failed = true;
+                    call.failed = error.is_some();
+                    call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unheard);
                 }
             }
         }
@@ -451,7 +452,7 @@ fn result_cost(line: &str) -> Option<f64> {
 }
 
 /// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
-/// `tool_use`, que o resultado com erro cita.
+/// `tool_use`, que o resultado cita. Nasce `failed`: a chamada que fica sem resultado (rodada interrompida) não foi feita.
 fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     if !line.starts_with("{\"type\":\"assistant\"") {
         return Vec::new();
@@ -465,13 +466,15 @@ fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
         .filter_map(|block| {
             let name = block["name"].as_str()?;
             let id = block["id"].as_str().unwrap_or_default().to_owned();
-            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: false }))
+            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: true,
+                unread: false }))
         })
         .collect()
 }
 
-/// O `tool_use_id` dos resultados que voltaram com erro (`is_error`), sem ler o que eles trazem.
-fn failed_results(line: &str) -> Vec<String> {
+/// O `tool_use_id` de cada resultado e, no que voltou com erro (`is_error`), o código que abre o texto dele
+/// (`código: frase`, como o MCP do Assistente responde), sem ler o resto.
+fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
     if !line.starts_with("{\"type\":\"user\"") {
         return Vec::new();
     }
@@ -480,9 +483,24 @@ fn failed_results(line: &str) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
-        .filter_map(|block| block["tool_use_id"].as_str().map(str::to_owned))
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let id = block["tool_use_id"].as_str()?.to_owned();
+            Some((id, (block["is_error"] == true).then(|| error_code(&block["content"]))))
+        })
         .collect()
+}
+
+/// O código antes do primeiro `:` do texto do erro; vazio quando o texto não abre com um.
+fn error_code(content: &Value) -> String {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str()).unwrap_or_default(),
+        _ => "",
+    };
+    let code = text.split_once(':').map_or("", |(code, _)| code);
+    let is_code = code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if is_code { code.to_owned() } else { String::new() }
 }
 
 /// Os anexos que a rodada leva: as imagens, os nomes delas e o que ficou de fora, com o motivo.

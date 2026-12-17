@@ -86,8 +86,8 @@ impl Seen {
 }
 
 /// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). A chamada que falhou
-/// não conta como feita; a leitura que falhou (`READS`) vira, depois das outras, a linha do mesmo app com o detalhe
-/// "não conseguiu ler". Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o
+/// não conta como feita; a leitura que falhou (`READS`, ou a fonte que não entregou, `RoundCall::unread`) vira, depois
+/// das outras, a linha do mesmo app com o detalhe "não conseguiu ler". Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o
 /// fuso da máquina, que decide o dia de cada data da Agenda; `logos` é o logo de cada integração configurada pelo preset
 /// dela, para o id que não começa pelo nome do preset (sem ele, vale `IntegrationLogo::from_integration_id`).
 #[must_use]
@@ -97,7 +97,7 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
     for call in calls {
         if !call.failed {
             read_call(&mut seen, call, &mut proposed_hangar, zone, logos);
-        } else if READS.contains(&call.tool.as_str()) {
+        } else if READS.contains(&call.tool.as_str()) || call.unread {
             read_call(&mut unread, call, &mut 0, zone, logos);
         }
     }

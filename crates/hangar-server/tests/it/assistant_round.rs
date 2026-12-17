@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::{Failure, Input};
@@ -86,7 +86,8 @@ async fn round(state: &Arc<AppState>, fake: &dyn Executor) -> (Round, Message) {
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let last = store.messages(None, 1).unwrap().pop().expect("a rodada deixa uma linha na conversa");
     assert_eq!(last.round.as_deref(), Some(round.id.as_str()));
-    assert_eq!(store.round(&round.id).unwrap(), round, "o fim da rodada fica gravado");
+    // O store não monta as linhas: quem serve a rodada é que as acrescenta.
+    assert_eq!(store.round(&round.id).unwrap(), Round { steps: Vec::new(), ..round.clone() }, "o fim da rodada fica gravado");
     (round, last)
 }
 
@@ -100,24 +101,30 @@ async fn assistant_round_without_a_post_is_quiet() {
     let (round, last) = round(&state, &fake).await;
     assert_eq!(round.status, RoundStatus::Done);
     assert_eq!(last.kind, MessageKind::Quiet);
-    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false }],
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false }],
         "só a chamada do modelo, nunca o que a ferramenta devolveu");
     assert!(changed.has_changed().unwrap(), "o fim da rodada avisa quem segue o Assistente");
     assert_eq!(fake.accounts(), [None]);
 }
 
 #[tokio::test]
-async fn assistant_round_marks_the_call_whose_result_was_an_error() {
+async fn assistant_round_marks_the_call_whose_result_was_an_error_or_never_came() {
     const MEDIA_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__assistant__assistant_media","input":{"path":"a.ogg"}}]}}"#;
     const MEDIA_FAILED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"transcription_not_configured: x"}]}}"#;
+    const REFUSED_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"mcp__assistant__assistant_media","input":{"path":"doc.pdf"}}]}}"#;
+    const REFUSED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":[{"type":"text","text":"assistant_media_kind: x"}]}]}}"#;
+    // Interrompida no meio: a chamada sem resultado não foi feita.
+    const PENDING_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"mcp__assistant__assistant_media","input":{"path":"b.ogg"}}]}}"#;
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
-    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, MEDIA_CALL, MEDIA_FAILED, SUCCESS], 0, "")]);
+    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, MEDIA_CALL, MEDIA_FAILED, REFUSED_CALL, REFUSED, PENDING_CALL, SUCCESS], 0, "")]);
 
     let (round, _) = round(&state, &fake).await;
-    let failed: Vec<(&str, bool)> = round.calls.iter().map(|call| (call.tool.as_str(), call.failed)).collect();
-    assert_eq!(failed, [("integrations_list", false), ("assistant_media", true)], "só o resultado com is_error marca a chamada dele");
-    assert!(round.steps.is_empty(), "o áudio que não foi ouvido não vira \"ouviu 1 áudio\": {:?}", round.steps);
+    let marks: Vec<(&str, bool, bool)> = round.calls.iter().map(|call| (call.tool.as_str(), call.failed, call.unread)).collect();
+    assert_eq!(marks, [("integrations_list", false, false), ("assistant_media", true, true), ("assistant_media", true, false),
+        ("assistant_media", true, false)], "só a transcrição que falhou deixa a mídia sem ler; a recusa e a pendente só não contam");
+    assert_eq!(round.steps, [RoundStep { app: RoundStepApp::Whatsapp, title: "Conversas do WhatsApp".into(), detail: Some("não conseguiu ler".into()) }],
+        "nenhum áudio vira \"ouviu\"");
 }
 
 #[tokio::test]

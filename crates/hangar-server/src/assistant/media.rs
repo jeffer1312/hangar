@@ -135,6 +135,15 @@ pub(crate) fn not_installed() -> MediaError {
     MediaError::refused("assistant_media_not_installed", "O WhatsApp não está instalado nesta máquina: a mídia dele não abre.")
 }
 
+/// A transcrição veio sem texto.
+const EMPTY_TRANSCRIPT: &str = "assistant_media_empty_transcript";
+
+/// O código do erro de `assistant_media` é da transcrição: o áudio não foi ouvido. A recusa (`assistant_media_*`) e o
+/// argumento inválido (`assistant_invalid_arguments`) são pedido errado do modelo.
+pub(crate) fn unheard(code: &str) -> bool {
+    code == EMPTY_TRANSCRIPT || (!code.is_empty() && !code.starts_with("assistant_"))
+}
+
 fn not_transcribed(code: String, detail: String) -> MediaError {
     MediaError::NotTranscribed {
         message: format!("O áudio não foi transcrito ({detail}). Diga ao dono que não deu para ouvir este áudio."),
@@ -196,7 +205,7 @@ where
             let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| not_transcribed(e.code, e.detail))?;
             // Texto vazio não é o que a pessoa disse: o modelo concluiria "o áudio não pede nada".
             if heard.text.trim().is_empty() {
-                return Err(not_transcribed("assistant_media_empty_transcript".into(), "a transcrição veio vazia".into()));
+                return Err(not_transcribed(EMPTY_TRANSCRIPT.into(), "a transcrição veio vazia".into()));
             }
             Ok((MediaKind::Audio, dict(json!({"transcript": heard.text, "provider": heard.provider}))))
         }
@@ -392,6 +401,18 @@ mod tests {
         assert_eq!(failures().len(), 1, "foto vista não ouve o áudio");
         note_read(&assistant, "r", Ok(MediaKind::Audio));
         assert!(failures().is_empty());
+    }
+
+    #[test]
+    fn only_a_transcription_code_is_an_unheard_audio() {
+        let (_home, dir) = folder();
+        let refusals = [refused(&dir, "doc.pdf"), refused(&dir, "nao-existe.ogg"), not_installed().code().to_owned()];
+        for code in refusals.iter().map(String::as_str).chain(["assistant_invalid_arguments", ""]) {
+            assert!(!unheard(code), "{code}");
+        }
+        for code in ["transcription_not_configured", "transcription_provider_failed", EMPTY_TRANSCRIPT] {
+            assert!(unheard(code), "{code}");
+        }
     }
 
     #[tokio::test]

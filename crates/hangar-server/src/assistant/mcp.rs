@@ -428,7 +428,7 @@ impl Handler {
                 if round.read_third_party() {
                     return self.propose_hangar(round, name, raw).await;
                 }
-                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false };
+                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false };
                 let result = self.tools.call_as_assistant(name, raw).await;
                 if result.is_error != Some(true) {
                     self.record_done(round, call).await;

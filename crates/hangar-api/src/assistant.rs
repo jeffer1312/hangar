@@ -364,9 +364,14 @@ pub enum RoundStatus {
 pub struct RoundCall {
     pub tool: String,
     pub arguments: Value,
-    /// O resultado voltou com erro (`is_error`): a linha da rodada não conta esta chamada.
+    /// O resultado voltou com erro (`is_error`) ou não voltou (rodada interrompida no meio): a linha da rodada não conta
+    /// esta chamada.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// A fonte não entregou o que a chamada ia ler (o áudio que a transcrição não ouviu): a linha da rodada diz que não
+    /// leu. A recusa de um pedido errado do modelo não marca.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
