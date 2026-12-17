@@ -848,6 +848,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
   ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
   pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
+- **As instruções do MCP `hangar` são um índice por gatilho, com teto de 3.500 caracteres com tudo ligado.**
+  `hangar_help(topic)` na primeira linha, uma linha de "quando usar" por recurso e as assinaturas no fim,
+  para o corte do cliente levar assinatura, nunca gatilho. Detalhe e regra longa vão para um tópico do
+  `hangar_help`; toda tool do catálogo tem gatilho no índice ou tópico (teste em `mcp/mod.rs`). O bloco
+  Sessões-irmãs do `CLAUDE.md` fica só com o protocolo e a tabela tool ↔ `hangar-send`. Medição em
+  [plataforma.md](#instruções-do-mcp-viram-índice-por-gatilho-17122026).
 - **Plugins do Claude são do Rust (`hangar-plugins`), pela CLI oficial na pasta principal.** Vale
   para todas as contas da máquina: ligar e remover gravam no `~/.claude/settings.json` (remover
   grava `false`, porque o espelho não apaga nas contas), e toda subida de processo Claude em conta
@@ -1180,6 +1186,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Instruções do MCP viram índice por gatilho (17/12/2026)
+
+O Claude Code corta as instruções de um servidor MCP em 4.096 caracteres: numa sessão com memória, outras
+máquinas e Connect ligados, o texto de 4.155 caracteres chegava terminando em `remote_l… [truncated]`, sem as
+assinaturas de `remote_list`, `remote_status` e `hangar_help`. Com tudo ligado (WhatsApp junto) eram 4.538. O
+índice novo tem 3.463 com tudo ligado (~960 tokens a 3,6 caracteres por token, contra ~1.260); o parágrafo da
+memória (~1.200 caracteres) virou o tópico `memory`. "Agenda: `scheduled_tasks`" mandava "marca na minha
+agenda" para tarefa agendada em vez do Google Agenda; o índice e o tópico agora dizem "hora marcada", e
+`hangar_help("agenda")` abre o tópico das integrações, que nomeia Gmail, Drive, Google Agenda e Slack. O bloco
+Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para 4.494 caracteres (~2.490
+para ~1.250 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
+do que os agentes sabem das ferramentas.
 
 ## Envelope de leitura da bancada (17/12/2026)
 

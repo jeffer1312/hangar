@@ -16,7 +16,6 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
 }) }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => React.createElement('article', null, markdown) }));
-vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
@@ -135,6 +134,12 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.unstubAllGlobals(); });
 
 describe('folha "Atualizar?"', () => {
+  it('mostra o grupo aberto e o destino da novidade de configurações com movimento reduzido', async () => {
+    await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'settings-groups' }] }));
+    expect(button(m.native_settings_group_projects())).toBeDefined();
+    expect(button(m.native_settings_page_attachments())).toBeDefined();
+  });
+
   it('a novidade da memória mostra as confirmações do destino com movimento reduzido', async () => {
     await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'memory-sync' }] }));
     expect(el.textContent).toContain(m.memory_sync_progress({confirmed: 10, pending: 0}));

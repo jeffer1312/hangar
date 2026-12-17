@@ -47,6 +47,15 @@
       "list_dark": "#D4E45A"
     }
   },
+  "groups": {
+    "preferences": ["general", "appearance", "notifications", "shortcuts", "voice"],
+    "projects": ["sessions", "placement", "worktrees", "attachments"],
+    "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev"],
+    "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
+    "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
+    "machines": ["servers", "connect", "devices", "sync", "shared_config", "guests", "company"],
+    "system": ["status", "diary", "updates", "beta", "advanced", "manual"]
+  },
   "pages": {
     "general": {
       "area": "graphite",
