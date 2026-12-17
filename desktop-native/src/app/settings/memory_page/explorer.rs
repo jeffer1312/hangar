@@ -284,7 +284,7 @@ impl Hangar {
         self.memory_post(&["memory", "place"], body, 30, cx, done);
     }
 
-    pub(super) fn load_memory_places(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn load_memory_places(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
         let ex = &mut self.settings_ui.memory_page.explorer;
         ex.places_for = Some(connection);

@@ -14,13 +14,13 @@ vi.mock('react-native', async (original) => {
       React.createElement(native.View, props),
     Pressable: ({ hitSlop, accessibilityHint, ...props }: React.ComponentProps<typeof native.Pressable>) =>
       React.createElement(native.Pressable, props),
-    ScrollView: ({ stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
-      React.createElement(native.ScrollView, props),
+    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
+      React.createElement(native.ScrollView, { ...props, accessibilityLabel: 'settings-scroll' }),
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: React.ComponentProps<typeof native.TextInput>) =>
       React.createElement('input', { value, placeholder, 'aria-label': accessibilityLabel, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value) }),
   };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: () => {} }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: () => {}, useIsFocused: vi.fn(() => true) }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
@@ -42,6 +42,9 @@ vi.mock('../../stores/aparencia', async () => {
   return { useAparencia: create(() => ({ fundo: 'flat', imagemUri: null, efeito: 'none', efeitoImagem: null, efeitoProcessando: false })) };
 });
 
+import { useIsFocused } from 'expo-router';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { anchorNode } from '../tour/anchors';
 import ConfigIndex from '../../../app/config';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
@@ -111,6 +114,49 @@ afterEach(async () => {
 });
 
 describe('conexão do servidor nas configurações', () => {
+  it('a dica dos grupos não cobre a busca quando o título sai da área visível', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    const list = container.querySelector('[aria-label="settings-scroll"]')!;
+    const scroll = (y: number) => act(async () => {
+      list.dispatchEvent(Object.assign(new Event('scroll'), { contentOffset: { y } }));
+    });
+    expect(anchorNode('settings-groups')).not.toBeNull();
+    await scroll(150);
+    expect(anchorNode('settings-groups')).toBeNull();
+    await scroll(0);
+    expect(anchorNode('settings-groups')).not.toBeNull();
+  });
+
+  it('retira a dica dos grupos ao entrar em outra tela e a registra de novo ao voltar', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    expect(anchorNode('settings-groups')).not.toBeNull();
+    try {
+      vi.mocked(useIsFocused).mockReturnValue(false);
+      await act(async () => root.render(React.createElement(ConfigIndex)));
+      expect(anchorNode('settings-groups')).toBeNull();
+    } finally {
+      vi.mocked(useIsFocused).mockReturnValue(true);
+    }
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    expect(anchorNode('settings-groups')).not.toBeNull();
+  });
+
+  it('abrir um grupo mantém os outros abertos e Sobre continua acessível ao recolher', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label);
+    expect(button(m.native_settings_page_appearance())).toBeDefined();
+    expect(button(m.native_settings_page_attachments())).toBeUndefined();
+
+    await act(async () => button(m.native_settings_group_projects())!.click());
+    expect(button(m.native_settings_page_attachments())).toBeDefined();
+    expect(button(m.native_settings_page_appearance())).toBeDefined();
+
+    await act(async () => button(m.native_settings_group_projects())!.click());
+    expect(button(m.native_settings_page_attachments())).toBeUndefined();
+    expect(button(m.native_settings_page_about())).toBeDefined();
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === active.label)).toBe(true);
+  });
+
   it('Config sozinha publica 25 sessões e compartilha conexão até o último consumidor sair', async () => {
     const sessions = Array.from({ length: 25 }, (_, index) => ({ name: `http-${index}`, state: 'idle', jsonl: `/tmp/${index}.jsonl` } as SessionInfo));
     const respond = fetchMock.getMockImplementation()!;
