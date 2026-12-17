@@ -15,6 +15,9 @@ pub const COALESCE_TAG: &str = "cp-awaiting-coalesced";
 const ASSISTANT_SESSION: &str = "assistant";
 /// Tag própria: o aviso do Assistente troca o anterior dele, nunca o de uma sessão chamada "assistant".
 const ASSISTANT_TAG: &str = "cp-assistant";
+const BENCH_SESSION: &str = "bench";
+/// O fim da rodada seguinte troca o aviso da anterior.
+const BENCH_TAG: &str = "cp-bench";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -109,6 +112,7 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "whatsapp" => "WhatsApp",
         "whatsapp_draft" => if en { "WhatsApp draft awaiting approval" } else { "Rascunho de WhatsApp aguardando aprovação" },
         "assistente" => if en { "Assistant" } else { "Assistente" },
+        "bancada" => if en { "Agent bench" } else { "Bancada" },
         _ => "",
     }
 }
@@ -258,6 +262,13 @@ impl Outgoing {
         Self { session: ASSISTANT_SESSION.to_owned(), body: Box::new(move |l| notice.body(l)),
             title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: Some(ASSISTANT_TAG), url: Some("/".to_owned()),
             opens: Some(Opens::Assistant { server_id, message_id }) }
+    }
+
+    /// Fim da rodada da bancada: a frase pronta do servidor, sem sessão; abre a lista.
+    pub fn bench(text: &str) -> Self {
+        let text = clip(text);
+        Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |_: &str| text.clone()), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
+            tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: None }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -486,6 +497,11 @@ impl Sender {
     pub fn assistant(self: &Arc<Self>, server_id: &str, message_id: &str, text: &str) {
         let out = Outgoing::assistant(server_id.to_owned(), message_id.to_owned(), text.to_owned());
         self.urgent(ASSISTANT_SESSION, out, "preferências incompatíveis; aviso do Assistente segurado");
+    }
+
+    /// Fim da rodada da bancada.
+    pub fn bench(self: &Arc<Self>, text: &str) {
+        self.urgent(BENCH_SESSION, Outgoing::bench(text), "preferências incompatíveis; aviso da bancada segurado");
     }
 
     /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.

@@ -29,6 +29,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
         || crate::assistant::http::matches(path)
+        || hangar_bench::http::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
@@ -316,6 +317,9 @@ mod tests {
             assert!(rust_route(&method, path), "{method} {path}");
         }
         assert!(!rust_route(&Method::GET, "/api/api-keys/ak_1"));
+        // Bancada (`hangar_bench::http`), montada fora do texto lido acima.
+        assert!(rust_route(&Method::GET, "/api/bench/overview") && rust_route(&Method::POST, "/api/bench/runs/x/stop")
+            && rust_route(&Method::GET, "/api/bench/runs/x/execs/y") && !rust_route(&Method::GET, "/api/benchx"));
         assert!(!rust_route(&Method::POST, "/api/api-keys/bindings/memory_semantic"));
     }
 
