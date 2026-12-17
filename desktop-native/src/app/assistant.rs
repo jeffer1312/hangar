@@ -1352,6 +1352,44 @@ impl Hangar {
     }
 }
 
+/// `HANGAR_NATIVE_PREVIEW=assistant-suggestion` (build de debug): a conversa com um cartão de sugestão aberto, um iniciado e
+/// uma pendência com a tarefa dentro, sem servidor; o endereço da dona não responde.
+#[cfg(debug_assertions)]
+impl Hangar {
+    pub(super) fn assistant_suggestion_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant(window, cx);
+        let status = Status { machine: "preview".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
+        let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
+        let a = &mut self.assistant;
+        a.machines = vec![Machine { key: "preview".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
+        (a.owner, a.beta, a.pending) = (Some("preview".into()), true, HashSet::new());
+        a.checked = Some((self.connection, self.servers.len()));
+        let at = chrono::Utc::now().to_rfc3339();
+        let task = |id: &str, title: &str, state: &str| serde_json::json!({ "id": id, "type": "task", "state": state, "title": title,
+            "context": "Spam, promoções e newsletters lotaram a caixa de entrada. Arquivar as promoções, apagar o spam e sair das listas que você não abre há 3 meses.",
+            "cwd": "/home/jefferson", "provider": "claude", "machine": "Notebook", "model": "opus", "effort": "high", "links": [],
+            "reasons": { "machine": "É onde o Gmail já está ligado." } });
+        let mut started = task("k2", "Revisar o PR #1055 do cartão de sugestão", "started");
+        started["session"] = "revisar-pr-1055".into();
+        started["opened"] = serde_json::json!({ "machine": "Notebook", "cwd": "/home/jefferson/pessoal/hangar", "provider": "claude", "model": "opus",
+            "effort": "high", "account": "/home/jefferson/.claude-pessoal", "account_auto": true });
+        let value = serde_json::json!({
+            "messages": [
+                { "id": "m1", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": task("k1", "Limpar o Gmail: spam, promoções e inscrições", "open") },
+                { "id": "m2", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": started },
+                { "id": "m3", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": task("k3", "Gravar o vídeo do Assistente", "open") },
+                { "id": "m4", "at": at, "round": "r2", "kind": "assistant", "summary": true, "text": "**Bom dia**\n1 coisa espera você.", "pendings": ["p1"] },
+            ],
+            "pendings": [{ "id": "p1", "key": "slack:D1", "kind": "waiting", "source": "slack", "who": "Ana", "title": "Ana pediu o vídeo",
+                "why": "DM no Slack", "quote": "consegue fazer o vídeo?", "link": null, "at": at, "state": "open", "session": null, "reply_card": null,
+                "task_card": "k3", "snooze_until": null, "resolved_reason": null, "created_at": at, "updated_at": at }],
+        });
+        self.take_message_pendings(Some(pending::parse_pendings(&value)));
+        self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,

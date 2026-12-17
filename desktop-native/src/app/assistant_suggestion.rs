@@ -660,7 +660,8 @@ impl Hangar {
         let focused = focus.is_focused(window);
         let body = div().id(group.clone()).group(group.clone()).relative().w_full().p(px(16.)).pb(px(14.)).rounded(px(14.))
             .bg(theme::ask_card_bg()).border_1().border_color(theme::border()).shadow(theme::card_shadow())
-            .hover(|s| s.border_color(theme::border_strong()))
+            // O hover vem depois do foco no GPUI: com o foco, ele apagaria o anel.
+            .when(!focused, |el| el.hover(|s| s.border_color(theme::border_strong())))
             .map(|el| {
                 let (id, anchor, mine) = (card.id.clone(), format!("{group}-dismiss"), focus.clone());
                 // Os atalhos ↵ e ⌘⌫ do cartão não entram no cadastro de teclas (keyboard.rs): valem só com o foco no próprio
