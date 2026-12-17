@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming, type EntryExitAnimationFunction } from 'react-native-reanimated';
+import Animated, {
+  Easing, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming, type EntryExitAnimationFunction,
+} from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { alphaDoVidro } from '../../ui/Glass';
@@ -35,9 +37,9 @@ export function UndoToast({ text, restartAt, onUndo, onDone }: { text: string; r
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => {
-    // A barra é informação (o tempo que falta), não enfeite: corre também com movimento reduzido.
+    // A barra é informação (o tempo que falta), não enfeite: corre também com movimento reduzido, que por padrão a zeraria na hora.
     left.value = 1;
-    left.value = withTiming(0, { duration: UNDO_MS, easing: Easing.linear });
+    left.value = withTiming(0, { duration: UNDO_MS, easing: Easing.linear, reduceMotion: ReduceMotion.Never });
     const t = setTimeout(() => done.current(), UNDO_MS);
     return () => clearTimeout(t);
   }, [restartAt, left]);
