@@ -19,6 +19,8 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { effortLabel } from '../pills/pills';
 import { openSession, useLiveSessionState } from '../worktrees/worktreeUi';
 import { AppLogo } from './AssistantApps';
+import { AssistantMark } from './AssistantMark';
+import { useIsFocused } from 'expo-router';
 import { Collapse, EASE_OUT, Tap } from './AssistantPageParts';
 import { useAssistantSnapshot } from './model';
 import { pendingWhen } from './page';
@@ -146,26 +148,28 @@ function Token({ icon, value, sub, edited, onPress, readOnly, label, live }: {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const reduced = useReducedMotion();
-  const look = { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border };
+  // Aberto, um seletor com caixa e seta; depois de iniciado, só o texto do que abriu.
+  const look = readOnly ? styles.tokenPlain : { backgroundColor: withAlpha(theme.tokens.text.primary, 0.055), borderColor: c.borderStrong };
   const body = <View style={[styles.token, look]}>
     <View style={styles.tokenIcon}>{icon}</View>
     <SwapText text={value} sub={sub} style={styles.tokenText} subStyle={styles.tokenSub} />
     {live ? <LiveDot pulse /> : null}
-    {readOnly ? null : <Icon name="ChevronRight" size={14} color={c.faint} />}
+    {readOnly ? null : <Icon name="ChevronDown" size={14} color={c.muted} />}
     {edited ? <Animated.View entering={reduced ? undefined : popIn} style={[styles.edited, { backgroundColor: c.accent, borderColor: theme.tokens.bg.base }]} /> : null}
   </View>;
   if (readOnly) return <View accessible accessibilityLabel={label}>{body}</View>;
-  return <Tap onPress={() => { haptic.selection(); onPress(); }} label={label} hitSlop={6}>{body}</Tap>;
+  return <Tap onPress={() => { haptic.selection(); onPress(); }} label={label} hitSlop={4} scale={0.98}>{body}</Tap>;
 }
 
-/** Uma linha da escolha: o rótulo à esquerda e o valor tocável à direita. */
-const Row = ({ label, children }: { label: string; children: ReactNode }) => <View style={styles.row}>
-  <Text style={styles.rowLabel} numberOfLines={1}>{label}</Text>
-  <View style={styles.rowValue}>{children}</View>
+/** Um campo da escolha: o nome pequeno em cima e o seletor embaixo, em grade de duas colunas. */
+const Field = ({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) => <View style={[styles.field, wide && styles.fieldWide]}>
+  <Text style={styles.fieldLabel} numberOfLines={1}>{label}</Text>
+  {children}
 </View>;
 
 /** A escolha em lista (máquina, pasta, agente, conta; ou a sessão de "Mandar para") com os botões; serve ao cartão solto e ao da pendência. */
-export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
+/** `dismissable`: o cartão solto tem o Dispensar dele; dentro da pendência quem dispensa é a pendência. */
+export function LaunchBlock({ card, handlers, dismissable = false }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers; dismissable?: boolean }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const edit = useSuggestionState((s) => s.edits[card.id]);
@@ -175,6 +179,7 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   // A sessão já nasceu e só falta marcar o cartão: a frase mostra o que abriu e não se troca mais.
   const created = useSuggestionState((s) => s.created[card.id]);
   const reduced = useReducedMotion();
+  const focused = useIsFocused();
   const initial = useMemo(() => launchFromCard(card), [card]);
   const isOpen = card.state === 'open';
   const started = card.state === 'started';
@@ -207,42 +212,52 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const sendTo = (isOpen ? target ?? card.send_to : card.session ?? target ?? card.send_to) ?? '';
   const retargeted = isOpen && !!target && target !== card.send_to;
 
-  const rows = sends ? <Row label={sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}>
-    <Token icon={<Icon name="SquareTerminal" size={13} color={c.muted} />} value={sendTo.split('::').at(-1) ?? sendTo}
+  const automatic = !view.account || (started && !!card.opened?.account_auto);
+  const rows = sends ? <Field wide label={sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}>
+    <Token icon={<Icon name="SquareTerminal" size={14} color={c.muted} />} value={sendTo.split('::').at(-1) ?? sendTo}
       sub={sendTo.includes('::') ? ` · ${sendTo.split('::')[0]}` : undefined} edited={retargeted}
       readOnly={readOnly} onPress={() => open('target')} label={m.assistant_suggest_token_target({ value: sendTo })} />
-  </Row> : <>
-    <Row label={m.assistant_suggest_row_machine()}>
-      <Token icon={<Icon name="Monitor" size={13} color={c.muted} />} value={machineName} edited={is('machine')} readOnly={readOnly}
+  </Field> : <>
+    <Field label={m.assistant_suggest_row_machine()}>
+      <Token icon={<Icon name="Monitor" size={14} color={c.muted} />} value={machineName} edited={is('machine')} readOnly={readOnly}
         onPress={() => open('machine')} label={m.assistant_suggest_token_machine({ value: machineName })} />
-    </Row>
-    <Row label={m.assistant_suggest_row_folder()}>
-      <Token icon={<Icon name="Folder" size={13} color={c.muted} />} value={view.cwd ? folderLabel(view.cwd) : m.assistant_suggest_no_folder()}
+    </Field>
+    <Field label={m.assistant_suggest_row_folder()}>
+      <Token icon={<Icon name="Folder" size={14} color={c.muted} />} value={view.cwd ? folderLabel(view.cwd) : m.assistant_suggest_no_folder()}
         edited={is('cwd')} readOnly={readOnly} onPress={() => open('cwd')} label={m.assistant_suggest_token_folder({ value: view.cwd ?? m.assistant_suggest_no_folder() })} />
-    </Row>
-    <Row label={m.assistant_suggest_row_agent()}>
-      <Token icon={<ProviderGlyph provider={provider} size={13} inline />} value={`${providerName(provider as never)} · ${modelName}`}
-        sub={view.effort ? ` · ${effortLabel(view.effort).toLowerCase()}` : undefined} edited={is('agent')} readOnly={readOnly}
+    </Field>
+    <Field label={m.assistant_suggest_row_agent()}>
+      <Token icon={<ProviderGlyph provider={provider} size={14} inline />} value={providerName(provider as never)}
+        sub={` · ${modelName}${view.effort ? ` · ${effortLabel(view.effort).toLowerCase()}` : ''}`} edited={is('agent')} readOnly={readOnly}
         onPress={() => open('agent')} label={m.assistant_suggest_token_agent({ value: [providerName(provider as never), modelName, view.effort ? effortLabel(view.effort) : ''].filter(Boolean).join(', ') })} />
-    </Row>
-    <Row label={m.assistant_suggest_row_account()}>
-      <Token icon={<Icon name="User" size={13} color={c.muted} />} value={accountValue} sub={accountSub} edited={is('account')} readOnly={readOnly}
+    </Field>
+    <Field label={m.assistant_suggest_row_account()}>
+      {/* A conta automática é a que o Assistente escolhe: a marca dele, girando enquanto a escolha está aberta. */}
+      <Token icon={automatic ? <AssistantMark size={15} color={c.text} running={isOpen && !busy} active={focused} breathe={false} halo={false} />
+        : <Icon name="User" size={14} color={c.muted} />} value={accountValue} sub={accountSub} edited={is('account')} readOnly={readOnly}
         onPress={() => open('account')} label={m.assistant_suggest_token_account({ value: accountValue })} />
-    </Row>
+    </Field>
   </>;
 
   const bornOn = serverId ?? handlers.ownerServerId;
-  const action = started && card.session ? <ActionButton icon="ExternalLink" label={m.assistant_open_session()}
+  const sessionName = splitSessionRef((started ? card.session : sendTo) ?? '').name;
+  const status = started && card.session ? m.assistant_suggest_status_started({ session: sessionName })
+    : sent ? m.assistant_suggest_status_sent({ session: sessionName })
+    : isOpen ? sends ? m.assistant_suggest_status_send() : m.assistant_suggest_status_open() : '';
+  const action = started && card.session ? <OpenButton label={m.assistant_open_session()}
       onPress={() => openRef(card.session!, bornOn, handlers.ownerServerId, identities)} />
-    : sent ? <ActionButton icon="ExternalLink" label={m.assistant_suggest_view_session()} onPress={() => openRef(sendTo, handlers.ownerServerId, handlers.ownerServerId, identities)} />
+    : sent ? <OpenButton label={m.assistant_suggest_view_session()} onPress={() => openRef(sendTo, handlers.ownerServerId, handlers.ownerServerId, identities)} />
     : isOpen ? <>
       {/* Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar. */}
       {!created && (edited.length || retargeted || (!sends && !!card.send_to)) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
         accessibilityRole="button" style={styles.reset} disabled={busy}>
         <Animated.Text entering={reduced ? undefined : fadeIn} style={[styles.resetText, { color: c.accentText }]}>{m.assistant_suggest_reset()}</Animated.Text>
       </Pressable> : null}
-      <LaunchButton label={sends ? m.assistant_suggest_send() : m.assistant_start()} icon={sends ? 'Send' : 'Zap'}
-        phase={phase?.phase === 'busy' || phase?.phase === 'done' ? phase.phase : 'idle'} onPress={go} />
+      <View style={styles.buttons}>
+        {dismissable ? <DismissButton card={card} disabled={busy} /> : null}
+        <LaunchButton label={sends ? m.assistant_suggest_send() : m.assistant_start()} icon={sends ? 'Send' : 'Zap'}
+          phase={phase?.phase === 'busy' || phase?.phase === 'done' ? phase.phase : 'idle'} onPress={go} />
+      </View>
     </> : null;
 
   const tint = started || sent;
@@ -251,11 +266,17 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const cardError = card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain()
     : (isOpen || card.state === 'failed') && card.error ? m.assistant_state_failed({ error: card.error }) : null;
   const failure = phase?.phase === 'error' && phase.error ? phase.error : cardError;
+  const ok = theme.tokens.status.success;
   return <View style={styles.launchWrap}>
-    <View style={[styles.launch, { backgroundColor: tint ? withAlpha(theme.tokens.status.success, 0.06) : withAlpha(theme.tokens.text.primary, 0.035),
-      borderColor: tint ? withAlpha(theme.tokens.status.success, 0.2) : c.border }]}>
+    <View style={[styles.launch, { backgroundColor: tint ? withAlpha(ok, 0.045) : withAlpha(theme.tokens.text.primary, 0.035),
+      borderColor: tint ? withAlpha(ok, 0.2) : c.border }]}>
       <View style={styles.rows}>{rows}</View>
-      {action ? <View style={styles.actions}>{action}</View> : null}
+      {/* A barra de ações: o estado em cima, as ações embaixo; aberta, ela passa a verde. */}
+      {status || action ? <View style={[styles.bar, { borderTopColor: tint ? withAlpha(ok, 0.2) : c.border,
+        backgroundColor: tint ? withAlpha(ok, 0.06) : withAlpha(theme.tokens.text.primary, 0.025) }]}>
+        {status ? <Text style={styles.status} numberOfLines={2}>{status}</Text> : null}
+        {action ? <View style={styles.actions}>{action}</View> : null}
+      </View> : null}
     </View>
     {failure ? <Text selectable accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{failure}</Text> : null}
   </View>;
@@ -298,7 +319,8 @@ function LaunchButton({ label, icon, phase, onPress }: { label: string; icon: Ic
   const [width, setWidth] = useState<number | undefined>();
   const ink = theme.ink.onAccent;
   const enter = reduced ? undefined : fadeIn;
-  return <Tap onPress={onPress} disabled={phase !== 'idle'} label={label} scale={0.97} hitSlop={6}
+  // O Tap põe o estilo dentro do Pressable: quem cresce na barra é esta caixa.
+  return <View style={styles.grow}><Tap onPress={onPress} disabled={phase !== 'idle'} label={label} scale={0.97} hitSlop={6}
     style={[styles.primary, { backgroundColor: theme.tokens.accent.base, minWidth: width === undefined ? undefined : width + theme.base.space[3] * 2 }]}>
     {phase === 'idle' ? <Animated.View key="idle" style={styles.primaryRow}
       onLayout={(e: LayoutChangeEvent) => setWidth((w) => w ?? e.nativeEvent.layout.width)}>
@@ -307,20 +329,34 @@ function LaunchButton({ label, icon, phase, onPress }: { label: string; icon: Ic
     </Animated.View>
       : phase === 'busy' ? <Animated.View key="busy" entering={enter} style={styles.primaryRow}><ActivityIndicator size="small" color={ink} /></Animated.View>
       : <Animated.View key="done" entering={enter} style={styles.primaryRow} accessibilityLiveRegion="polite"><Icon name="Check" size={16} color={ink} /></Animated.View>}
-  </Tap>;
+  </Tap></View>;
 }
 
-/** O botão secundário do cartão aberto ou entregue. */
-function ActionButton({ label, icon, onPress }: { label: string; icon: IconName; onPress: () => void }) {
-  const c = useSettingsColors();
+/** O principal do cartão aberto ou entregue: abre a sessão, cheio no verde. */
+function OpenButton({ label, onPress }: { label: string; onPress: () => void }) {
   const { theme } = useUnistyles();
-  return <Tap onPress={onPress} label={label} scale={0.97} hitSlop={6}
-    style={[styles.primary, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.06), borderColor: c.borderStrong, borderWidth: 1 }]}>
-    <View style={styles.primaryRow}>
-      <Icon name={icon} size={14} color={c.text} />
-      <Text style={[styles.primaryText, styles.softText, { color: c.text }]}>{label}</Text>
-    </View>
-  </Tap>;
+  const reduced = useReducedMotion();
+  return <Animated.View entering={reduced ? undefined : fadeIn} style={styles.grow}>
+    <Tap onPress={onPress} label={label} scale={0.97} hitSlop={6} style={[styles.primary, { backgroundColor: theme.tokens.status.success }]}>
+      <View style={styles.primaryRow}>
+        <Icon name="ExternalLink" size={14} color={theme.ink.onAccent} />
+        <Text style={[styles.primaryText, { color: theme.ink.onAccent }]}>{label}</Text>
+      </View>
+    </Tap>
+  </Animated.View>;
+}
+
+/** O "Dispensar" da barra: sem caixa, abre as opções de descarte. */
+function DismissButton({ card, disabled }: { card: AssistantTaskSuggestion; disabled: boolean }) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  // Descartar no meio do Iniciar (ou logo depois do ✓) esconderia um cartão que está virando sessão.
+  return <Pressable onPress={() => { haptic.selection(); openSuggestionSheet(card, 'dismiss'); }} hitSlop={6} disabled={disabled}
+    accessibilityRole="button" accessibilityLabel={m.assistant_suggest_dismiss_action()} accessibilityHint={m.assistant_suggest_dismiss()} accessibilityState={{ disabled }}
+    style={({ pressed }) => [styles.dismiss, { borderColor: c.border }, pressed && { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) },
+      disabled && styles.closeOff]}>
+    <Text style={[styles.dismissText, { color: c.text }]}>{m.assistant_suggest_dismiss_action()}</Text>
+  </Pressable>;
 }
 
 /** O selo ao lado do título: a sessão que abriu e o estado dela, ou "entregue". */
@@ -344,17 +380,19 @@ function StateBadge({ card, handlers }: { card: AssistantTaskSuggestion; handler
   </Animated.View>;
 }
 
-function SourceTile({ pending, handlers }: { pending?: AssistantPending; handlers: SuggestionHandlers }) {
+function SourceTile({ pending, handlers, running }: { pending?: AssistantPending; handlers: SuggestionHandlers; running: boolean }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
+  const focused = useIsFocused();
   const logo = pending && pending.source !== 'hangar' ? handlers.sourceLogo(pending.source) : null;
   if (logo) return <AppLogo logo={logo} size={34} />;
   return <View style={[styles.tile, { backgroundColor: superficie(theme, 0.8), borderColor: c.borderStrong }]}>
-    {pending?.source === 'hangar' ? <HangarMark size={18} color={c.text} /> : <Icon name="Sparkles" size={16} color={c.accent} />}
+    {/* Sem app de origem, a marca do Assistente: gira enquanto a sugestão espera e assenta quando ela abre. */}
+    {pending?.source === 'hangar' ? <HangarMark size={18} color={c.text} /> : <AssistantMark size={18} color={c.text} running={running} active={focused} breathe={false} halo={false} />}
   </View>;
 }
 
-/** O cartão de sugestão inteiro: de onde veio, o título, o porquê, a citação e a frase de abertura. O X descarta. */
+/** O cartão de sugestão inteiro: de onde veio, o título, o porquê, a citação, a escolha e a barra de ações. */
 export function SuggestionCard({ card, serverId, handlers, why }: {
   card: AssistantTaskSuggestion; serverId: string; handlers: SuggestionHandlers; why?: string;
 }) {
@@ -364,12 +402,10 @@ export function SuggestionCard({ card, serverId, handlers, why }: {
   const when = pending ? pendingWhen(pending.at) : '';
   const meta = pending ? [pending.who, handlers.sourceName(pending.source), when].filter(Boolean) : [];
   const text = why ?? pending?.why ?? card.context;
-  // Descartar no meio do Iniciar (ou logo depois do ✓) esconderia um cartão que está virando sessão.
-  const launching = useSuggestionState((s) => { const p = s.launch[card.id]?.phase; return p === 'busy' || p === 'done'; });
   return <Collapse open={card.state !== 'hidden'} style={styles.fold}>
     <View style={[styles.card, { borderColor: c.border, backgroundColor: superficie(theme) }]}>
       <View style={styles.top}>
-        <SourceTile pending={pending} handlers={handlers} />
+        <SourceTile pending={pending} handlers={handlers} running={card.state === 'open'} />
         <View style={styles.head}>
           <View style={styles.titleRow}>
             <Text style={styles.title}>{card.title}</Text>
@@ -377,17 +413,12 @@ export function SuggestionCard({ card, serverId, handlers, why }: {
           </View>
           {meta.length ? <Text style={styles.meta} numberOfLines={1}>{meta.join(' · ')}</Text> : null}
         </View>
-        {card.state === 'open' ? <Pressable onPress={() => { haptic.selection(); openSuggestionSheet(card, 'dismiss'); }} hitSlop={10}
-          disabled={launching} accessibilityRole="button" accessibilityLabel={m.assistant_suggest_dismiss()} accessibilityState={{ disabled: launching }}
-          style={({ pressed }) => [styles.close, pressed && { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) }, launching && styles.closeOff]}>
-          <Icon name="X" size={16} color={c.faint} />
-        </Pressable> : null}
       </View>
       {text ? <Text selectable style={styles.why} numberOfLines={4}>{text}</Text> : null}
       {pending?.quote ? <View style={[styles.quote, { borderLeftColor: withAlpha(c.accent, 0.4), backgroundColor: withAlpha(theme.tokens.text.primary, 0.03) }]}>
         <Text selectable style={styles.quoteText} numberOfLines={3}>{pending.quote}</Text>
       </View> : null}
-      <LaunchBlock card={card} handlers={handlers} />
+      <LaunchBlock card={card} handlers={handlers} dismissable />
     </View>
   </Collapse>;
 }
@@ -401,24 +432,31 @@ const styles = StyleSheet.create((theme) => ({
   titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[2], rowGap: theme.base.space[1] },
   title: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   meta: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
-  close: { width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center', marginTop: -theme.base.space[1],
-    marginRight: -theme.base.space[1] },
   closeOff: { opacity: 0.35 },
   why: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   quote: { borderLeftWidth: 2, borderTopRightRadius: theme.base.radius.sm, borderBottomRightRadius: theme.base.radius.sm,
     paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   quoteText: { fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
   launchWrap: { gap: theme.base.space[1.5], marginTop: theme.base.space[1] },
-  launch: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[2], gap: theme.base.space[2] },
-  rows: { gap: theme.base.space[1] },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3], minHeight: 36 },
-  rowLabel: { flexShrink: 0, fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
-  rowValue: { flexShrink: 1, minWidth: 0, alignItems: 'flex-end' },
-  token: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 32, maxWidth: '100%', borderWidth: 1,
-    borderRadius: theme.base.radius.sm, paddingLeft: theme.base.space[1.5], paddingRight: theme.base.space[2] },
+  launch: { borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
+  // Grade de duas colunas: cada campo com o nome em cima e o seletor embaixo.
+  rows: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], padding: theme.base.space[3] },
+  field: { flexBasis: '46%', flexGrow: 1, minWidth: 0, gap: theme.base.space[1] },
+  fieldWide: { flexBasis: '100%' },
+  fieldLabel: { paddingLeft: 2, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.muted },
+  token: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 38, borderWidth: 1,
+    borderRadius: theme.base.radius.sm, paddingLeft: theme.base.space[2], paddingRight: theme.base.space[2] },
+  tokenPlain: { backgroundColor: 'transparent', borderColor: 'transparent', paddingLeft: 0 },
   tokenIcon: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
-  tokenText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
-  tokenSub: { color: theme.tokens.text.secondary },
+  tokenText: { flex: 1, minWidth: 0, fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
+  tokenSub: { color: theme.tokens.text.muted },
+  bar: { borderTopWidth: 1, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
+  status: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
+  buttons: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], width: '100%' },
+  dismiss: { minHeight: 40, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.sm, borderWidth: 1, alignItems: 'center',
+    justifyContent: 'center' },
+  dismissText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  grow: { flexGrow: 1 },
   edited: { position: 'absolute', top: -3, right: -3, width: 9, height: 9, borderRadius: theme.base.radius.full, borderWidth: 2 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
   // Linha própria: dividindo a linha com o link, o botão encolhia em vez de ocupar a largura toda.
@@ -427,7 +465,6 @@ const styles = StyleSheet.create((theme) => ({
   primary: { flexGrow: 1, minHeight: 40, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], alignItems: 'center', justifyContent: 'center' },
   primaryRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   primaryText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
-  softText: { fontWeight: theme.base.weight.medium },
   error: { fontSize: theme.base.text.xs },
   badge: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 22, maxWidth: '100%', borderRadius: theme.base.radius.full,
     paddingHorizontal: theme.base.space[2] },

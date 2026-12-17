@@ -1092,7 +1092,7 @@ impl Hangar {
             for entry in entries(&feed.list) {
                 let (key, items) = match entry {
                     Entry::Quiet(run) => (&run[0].id, vec![self.render_assistant_quiet(&run, window, cx)]),
-                    Entry::Message(m) => (&m.id, self.render_assistant_message(m, &feed, cx)),
+                    Entry::Message(m) => (&m.id, self.render_assistant_message(m, &feed, window, cx)),
                 };
                 if items.is_empty() { continue; }
                 let delay = self.assistant.arrival.get(key).copied().unwrap_or(0);
@@ -1128,7 +1128,7 @@ impl Hangar {
 
     /// A mensagem como na conversa da sessão: a do dono na bolha do usuário, a do Assistente (e a de boas-vindas) como
     /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
-    fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
         let attached = user && !m.attachments.is_empty();
@@ -1145,7 +1145,7 @@ impl Hangar {
                 conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 // No resumo só o texto abre espaço para o desenho do canto; as linhas das pendências vão de lado a lado.
-                let body = div().flex().flex_col().child(self.render_assistant_blocks(&m.id, blocks, feed, cx).when(m.summary, |el| el.pr(px(52.))))
+                let body = div().flex().flex_col().child(self.render_assistant_blocks(&m.id, blocks, feed, window, cx).when(m.summary, |el| el.pr(px(52.))))
                     .children(pendings);
                 // O resumo da manhã vai no cartão dele, com o desenho no canto; a mensagem com pendências, no mesmo cartão sem ele.
                 let body = if m.summary { summary_frame(body) } else if framed { pending::pending_frame(body) } else { body };
@@ -1162,7 +1162,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, window, cx)); }
         out
     }
 
@@ -1219,8 +1219,8 @@ impl Hangar {
     }
 
     /// O cartão da conversa: a tarefa vira o cartão de sugestão; a ação, o cartão de pedido com Ocultar e Aprovar ligados.
-    fn render_assistant_card(&self, card: &Card, feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, cx); }
+    fn render_assistant_card(&self, card: &Card, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, window, cx); }
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());

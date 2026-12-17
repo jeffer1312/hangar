@@ -300,7 +300,7 @@ impl Hangar {
     /// "Fazer numa sessão": a mesma frase do cartão de sugestão, com o Iniciar (ou Mandar) direto; aberta, só leitura.
     fn render_pending_task(&self, card: &Card, cx: &mut Context<Self>) -> Div {
         if !matches!(card.body, CardBody::Task { .. }) || self.suggestion_gone(card) { return div() }
-        option_block(tr("assistant_pending_task_title"), self.render_suggestion_launch(&format!("assistant-pending-task-{}", card.id), card, &self.suggestion_machines(), cx))
+        option_block(tr("assistant_pending_task_title"), self.render_suggestion_launch(&format!("assistant-pending-task-{}", card.id), card, &self.suggestion_machines(), false, false, cx))
     }
 
     /// "Deixei de fora …" com Ver/Esconder, que lista os títulos.
