@@ -639,16 +639,20 @@ async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session
 
     let (status, refused) = scene.call(Method::POST, &path("dismiss"), Some(json!({"reason": "talvez"}))).await;
     assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")));
-    let (status, hidden) = scene.call(Method::POST, &path("dismiss"), Some(json!({"reason": "never"}))).await;
-    assert_eq!((status, &hidden["state"], &hidden["dismissed"]), (200, &json!("hidden"), &json!("never")), "{hidden}");
+    let (status, hidden) = scene.call(Method::POST, &path("dismiss"), Some(json!({"reason": "never", "dismissal": "d1"}))).await;
+    assert_eq!((status, &hidden["state"], &hidden["dismissed"], &hidden["dismissal"]), (200, &json!("hidden"), &json!("never"), &json!("d1")), "{hidden}");
     assert_eq!(store.never_suggest_titles(30).unwrap(), ["Revisar"]);
-    let (status, back) = scene.call(Method::POST, &path("restore"), None).await;
+    let (status, stale) = scene.call(Method::POST, &path("restore"), Some(json!({"dismissal": "outro"}))).await;
+    assert_eq!((status, code(&stale)), (409, &json!("assistant_card_not_dismissed")), "o Desfazer de outro descarte: {stale}");
+    let (status, back) = scene.call(Method::POST, &path("restore"), Some(json!({"dismissal": "d1"}))).await;
     assert_eq!((status, &back["state"], back.get("dismissed")), (200, &json!("open"), None), "{back}");
-    let (status, again) = scene.call(Method::POST, &path("restore"), None).await;
+    let (status, again) = scene.call(Method::POST, &path("restore"), Some(json!({"dismissal": "d1"}))).await;
     assert_eq!((status, code(&again)), (409, &json!("assistant_card_not_dismissed")));
 
     let (status, refused) = scene.call(Method::POST, &path("send"), None).await;
-    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "sem send_to nem sessão: {refused}");
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "o Mandar diz a sessão que a tela mostra: {refused}");
+    let (status, refused) = scene.call(Method::POST, &path("send"), Some(json!({"session": ""}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "{refused}");
     assert_eq!(store.card(&card).unwrap().state, CardState::Open, "a recusa não gasta o cartão");
     let (status, failed) = scene.call(Method::POST, &path("send"), Some(json!({"session": "nao-existe"}))).await;
     assert_eq!((status, &failed["state"], &failed["session"]), (200, &json!("open"), &Value::Null), "{failed}");

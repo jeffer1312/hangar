@@ -115,7 +115,7 @@ fn note_browser_verb(verb: &str) {
 fn clear_failure() { let _ = FAILURE.try_with(|failure| failure.set(None)); }
 
 /// `call` com o argumento recusado, o lugar da falha e o verbo fechado do navegador à vista de quem grava a telemetria.
-pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>, Option<&'static str>) {
+pub(crate) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>, Option<&'static str>) {
     use std::cell::Cell;
     ARGUMENTS_REJECTED.scope(Cell::new(false), FAILURE.scope(Cell::new(None), BROWSER_VERB.scope(Cell::new(None), async move {
         let out = call.await;

@@ -76,7 +76,7 @@ async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo
     response
 }
 
-async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
+async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     let st = &routes.st;
     let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
@@ -133,31 +133,44 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             #[serde(deny_unknown_fields)]
             struct Dismiss {
                 reason: DismissReason,
+                /// O id que o cliente dá a este descarte, para achar o próprio descarte quando a resposta se perde.
+                #[serde(default)]
+                dismissal: Option<String>,
             }
-            let Dismiss { reason } = body(req).await?;
+            let Dismiss { reason, dismissal } = body(req).await?;
             let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.dismiss_card(&id, reason, Utc::now())).await?;
+            let card = with_store(st, move |store| store.dismiss_card(&id, reason, dismissal.as_deref(), Utc::now())).await?;
             st.assistant.mark_changed();
             Ok(json!(card))
         }
         ("POST", ["cards", id, "restore"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Restore {
+                /// O descarte que este Desfazer desfaz (`Card::dismissal`).
+                dismissal: String,
+            }
+            let Restore { dismissal } = body(req).await?;
             let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.restore_card(&id, Utc::now())).await?;
+            let card = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await?;
             st.assistant.mark_changed();
             Ok(json!(card))
         }
         ("POST", ["cards", id, "send"]) => {
-            // Corpo opcional: `session` troca o `send_to` sugerido.
-            #[derive(Default, Deserialize)]
+            #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Send {
-                #[serde(default)]
-                session: Option<String>,
+                /// A sessão que a tela mostrava no clique: a entrega vai a ela, nunca a um `send_to` que outra tela trocou.
+                session: String,
             }
-            let send: Send = optional_body(req).await?;
-            send_card(routes, id, send.session).await
+            let Send { session } = body(req).await?;
+            let id = (*id).to_owned();
+            detached(routes, move |routes| async move { send_card(&routes, &id, &session).await }).await
         }
-        ("POST", ["cards", id, "approve"]) => approve(routes, id).await,
+        ("POST", ["cards", id, "approve"]) => {
+            let id = (*id).to_owned();
+            detached(routes, move |routes| async move { approve(&routes, &id).await }).await
+        }
         ("POST", ["cards", id, "edit"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -481,16 +494,25 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     }
 }
 
+/// O Aprovar e o Mandar gravam `approved` e depois rodam o envio: numa tarefa própria, o cliente que desiste entre as duas
+/// coisas não deixa o cartão preso em `approved` até a próxima subida.
+async fn detached<F>(routes: &Arc<Routes>, run: impl FnOnce(Arc<Routes>) -> F) -> Result<Value, Error>
+where
+    F: std::future::Future<Output = Result<Value, Error>> + Send + 'static,
+{
+    tokio::spawn(run(routes.clone())).await.unwrap_or_else(|error| {
+        tracing::warn!(code = "assistant_send_failed", %error, "o Aprovar ou o Mandar do cartão caiu no meio");
+        Err(Error::unavailable())
+    })
+}
+
 /// O Mandar do cartão de tarefa: o pedido (`CardBody::task_prompt`) vai à sessão pela tool `send` do MCP, como o
 /// Assistente; o fluxo é o do Aprovar da ação do Hangar. Quem confere se a sessão está viva é a própria tool.
-async fn send_card(routes: &Routes, id: &str, session: Option<String>) -> Result<Value, Error> {
+async fn send_card(routes: &Routes, id: &str, session: &str) -> Result<Value, Error> {
     let st = &routes.st;
-    let target = match session.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(super::suggest::session_target(st, &raw).await.map_err(Error::invalid)?),
-        None => None,
-    };
+    let target = super::suggest::session_target(st, session).await.map_err(Error::invalid)?;
     let id = id.to_owned();
-    let card = with_store(st, move |store| store.begin_send(&id, target.as_deref())).await?;
+    let card = with_store(st, move |store| store.begin_send(&id, Some(&target))).await?;
     st.assistant.mark_changed();
     let mut raw = serde_json::Map::new();
     raw.insert("alvo".into(), json!(card.session));
@@ -511,19 +533,18 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
 }
 
-/// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim: `sent`, `failed` com a recusa (`refused`
-/// quando a tool não diz o motivo) ou `uncertain` com `dropped` quando a tarefa cai no meio. A tarefa recusada volta a
-/// `open` com o erro: nada chegou à sessão, e o dono troca o destino e manda de novo. Tarefa própria, como no
-/// envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+/// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim (`ended`), com a recusa (`refused` quando a
+/// tool não diz o motivo) ou `dropped` quando a tarefa cai no meio ou a outra máquina não confirma. Tarefa própria, como
+/// no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
 async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_json::Map<String, Value>, refused: &'static str,
     dropped: &str) -> Card {
-    let (st, tools, card) = (routes.st.clone(), routes.tools.clone(), approved.clone());
+    let (st, tools, card, cut) = (routes.st.clone(), routes.tools.clone(), approved.clone(), dropped.to_owned());
     let ran = tokio::spawn(async move {
-        let result = tools.call_as_assistant(&tool, raw).await;
+        let (result, _, failure, _) = crate::mcp::tools::observed(tools.call_as_assistant(&tool, raw)).await;
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
             .map_or_else(|| refused.to_owned(), |t| t.text.clone()));
-        let refused_state = if matches!(card.body, CardBody::Task { .. }) { CardState::Open } else { CardState::Failed };
-        let state = if reason.is_some() { refused_state } else { CardState::Sent };
+        let state = ended(&card.body, reason.is_some(), failure);
+        let reason = if state == CardState::Uncertain { reason.map(|reason| format!("{cut} ({reason})")) } else { reason };
         finish_card(&st, &card, state, reason).await
     })
     .await;
@@ -533,6 +554,18 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
             tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a tool do Hangar do cartão caiu no meio");
             finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
         }
+    }
+}
+
+/// O fim do cartão pela resposta da tool. A rede que cai com a outra máquina (`peer_transport`) pode ter entregado:
+/// incerto, nunca de volta a aberto, que convidaria a mandar de novo. A tarefa recusada volta a `open`: nada chegou à
+/// sessão, e o dono troca o destino e manda de novo.
+fn ended(body: &CardBody, refused: bool, failure: Option<&str>) -> CardState {
+    match (refused, failure) {
+        (false, _) => CardState::Sent,
+        (true, Some("peer_transport")) => CardState::Uncertain,
+        (true, _) if matches!(body, CardBody::Task { .. }) => CardState::Open,
+        (true, _) => CardState::Failed,
     }
 }
 
@@ -743,5 +776,19 @@ mod tests {
             ids(&featured(IntegrationState::NotConnected, |_| true)),
             ["google-gmail-app", "google-calendar-app", "slack"]
         );
+    }
+
+    #[test]
+    fn a_send_cut_on_the_way_to_another_machine_is_uncertain_not_open() {
+        let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new(), machine: None,
+            model: None, effort: None, account: None, send_to: Some("notebook::x".into()), reasons: Default::default() };
+        let action = CardBody::Action { integration: "hangar".into(), tool: "send".into(), arguments: Value::Null, preview: String::new(),
+            config_fingerprint: String::new() };
+        assert_eq!(ended(&task, false, None), CardState::Sent);
+        assert_eq!(ended(&task, true, Some("peer_refused")), CardState::Open, "recusa declarada: nada chegou");
+        assert_eq!(ended(&task, true, None), CardState::Open);
+        assert_eq!(ended(&task, true, Some("peer_transport")), CardState::Uncertain, "a outra máquina pode ter gravado");
+        assert_eq!(ended(&action, true, Some("peer_transport")), CardState::Uncertain);
+        assert_eq!(ended(&action, true, Some("peer_unknown")), CardState::Failed);
     }
 }
