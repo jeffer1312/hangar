@@ -1006,7 +1006,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `fleet_search`, e o áudio que a transcrição não ouviu, `RoundCall::unread`, pelo código do erro; a recusa do caminho
   não) vira a linha do mesmo app com o detalhe "não conseguiu ler", depois das outras: uma linha por
   coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
-  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
+  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. A falha sai quando a mesma
+  leitura dá certo depois: mesma tool e mesmo conteúdo (conversa e janela do WhatsApp, argumentos da integração menos o
+  tamanho da página, o arquivo que o servidor resolveu, `RoundCall::file`). O áudio fica sem ler com qualquer código da
+  transcrição (`transcription::model::ERROR_CODES`, inclusive os do Whisper local). O título é
   texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
   técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
   (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
