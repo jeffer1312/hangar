@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::config::Generator;
-use super::draft;
+use super::draft::{self, DraftInfo};
 use super::interface;
 use super::scan::{self, Range, Verdict};
 use super::review;
@@ -231,10 +231,9 @@ fn the_interface_session_finds_the_request_the_tests_and_the_solution() {
     assert_eq!(std::fs::read_to_string(side.join("prompt.md")).unwrap(), std::fs::read_to_string(case.dir.join("prompt.md")).unwrap());
 }
 
-/// O arquivo de teste antigo passa a ler o que a tarefa cria: na partida ele não carrega (erro de coleta) e o teste
-/// que já existia some junto. Ele vai para os já passando, não para os novos.
-#[test]
-fn an_old_test_lost_to_a_collection_error_is_not_new() {
+/// Repositório em que o arquivo de teste antigo passa a ler o que a tarefa cria: na partida ele não carrega (erro de
+/// coleta) e o teste que já existia some junto. `solution_tests` vem depois da linha que carrega.
+fn collection_error_toy(solution_tests: &str) -> (Toy, String, DraftInfo) {
     let root = tempfile::tempdir().unwrap();
     let clone = root.path().join("app");
     std::fs::create_dir_all(&clone).unwrap();
@@ -242,8 +241,7 @@ fn an_old_test_lost_to_a_collection_error_is_not_new() {
     write(&clone, &[("tests/run.sh", RUN), ("tests/lib.sh", LIB), ("soma.txt", "certo\n"), ("tests/test_conta.sh", SOMA_TEST)]);
     commit(&clone, "base");
     let loads = "[ -f desconto.txt ] || { emit test_conta.sh 1; return 0; }\n";
-    let desconto = "[ \"$(cat desconto.txt)\" = certo ]; emit test_desconto $?\n";
-    write(&clone, &[("desconto.txt", "certo\n"), ("tests/test_conta.sh", &format!("{loads}{SOMA_TEST}{desconto}"))]);
+    write(&clone, &[("desconto.txt", "certo\n"), ("tests/test_conta.sh", &format!("{loads}{solution_tests}"))]);
     commit(&clone, "Desconto (#9)");
     let suite_dir = root.path().join("suite");
     write(&suite_dir, &[
@@ -263,8 +261,26 @@ fn an_old_test_lost_to_a_collection_error_is_not_new() {
     let candidate = scan.candidates().find(|candidate| candidate.id == "9").unwrap();
     let work = tempfile::tempdir().unwrap();
     let (id, info) = runtime().block_on(draft::draft(&toy.suite, "app", &toy.generator.repos["app"], &toy.clone, candidate, work.path())).unwrap();
+    (toy, id, info)
+}
+
+/// O teste antigo que sumiu com o erro de coleta vai para os já passando, não para os novos.
+#[test]
+fn an_old_test_lost_to_a_collection_error_is_not_new() {
+    let desconto = "[ \"$(cat desconto.txt)\" = certo ]; emit test_desconto $?\n";
+    let (toy, id, info) = collection_error_toy(&format!("{SOMA_TEST}{desconto}"));
     let case = Case::load(&toy.suite.dir.join("drafts").join(id), &toy.suite).unwrap();
     assert_eq!(case.tests.new, ["tests.toy::test_desconto"]);
     assert_eq!(case.tests.passing, ["tests.toy::test_soma"]);
     assert!(info.warnings.iter().any(|warning| warning.contains("tests.toy::test_soma")), "{:?}", info.warnings);
+}
+
+/// A tarefa só mudou o que o teste antigo confere: sem outro novo, ele fica como novo para o caso ter nota.
+#[test]
+fn an_old_test_whose_check_changed_stays_new_when_it_is_the_only_one() {
+    let (toy, id, info) = collection_error_toy("[ \"$(cat desconto.txt)\" = certo ]; emit test_soma $?\n");
+    let case = Case::load(&toy.suite.dir.join("drafts").join(id), &toy.suite).unwrap();
+    assert_eq!(case.tests.new, ["tests.toy::test_soma"]);
+    assert!(case.tests.passing.is_empty(), "{:?}", case.tests.passing);
+    assert!(info.warnings.iter().any(|warning| warning.contains("ficaram como novos")), "{:?}", info.warnings);
 }

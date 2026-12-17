@@ -32,6 +32,12 @@ const DECLARATION_WORDS: &[&str] = &[
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\\n]|\\.)*)`"#).expect("regex fixa"));
 /// Nomes de parâmetro separados por vírgula, como no `pytest.mark.parametrize`: repetem a assinatura, não são valor.
 static NAME_LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w+(\s*,\s*\w+)+$").expect("regex fixa"));
+/// Tipos e palavras de declaração que o teste cita entre aspas (`typeof x === 'function'`, `method: 'POST'`) e a
+/// assinatura usa como código.
+const CODE_WORDS: &[&str] = &[
+    "number", "string", "boolean", "function", "object", "undefined", "symbol", "bigint", "null", "true", "false", "int", "float", "str",
+    "bool", "dict", "list", "tuple", "None", "True", "False",
+];
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("regex fixa"));
 
 pub(crate) fn prompt() -> String {
@@ -150,21 +156,21 @@ fn accept<'a>(reply: &'a str, forbidden: &[String], literals: &BTreeSet<String>)
         return Err(format!("a resposta contém {term:?}, proibido por forbidden_in_prompt; {again}"));
     }
     let mut items = Vec::new();
-    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("```")) {
         let item = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
         let trim = |text: &'a str| text.trim_matches(|char: char| char == '`' || char.is_whitespace());
         let parts = item.split_once(": ").map(|(path, signature)| (trim(path), trim(signature)));
-        let Some((path, signature)) = parts.filter(|(path, signature)| !path.is_empty() && !path.contains(char::is_whitespace) && !signature.is_empty()) else {
+        let file_like = |path: &str| path.contains(['/', '.']) && !path.contains(char::is_whitespace);
+        let Some((path, signature)) = parts.filter(|(path, signature)| file_like(path) && signature.contains(char::is_alphabetic)) else {
             return Err(format!("linha fora do formato `arquivo: assinatura`: {line:?}; {again}"));
         };
         if !looks_like_code(signature) {
             return Err(format!("a linha traz prosa no lugar da assinatura: {line:?}; {again}"));
         }
-        let item = format!("{path}: {signature}");
-        if let Some(literal) = leaked(&item, literals) {
+        if let Some(literal) = leaked(signature, literals) {
             return Err(format!("a linha {line:?} contém {literal:?}, texto entre aspas dos testes escondidos; {again}"));
         }
-        items.push(item);
+        items.push(format!("{path}: {signature}"));
     }
     Ok(if items.is_empty() { format!("{HEADING}\n") } else { format!("{HEADING}\n\n{}\n", items.join("\n")) })
 }
@@ -175,9 +181,9 @@ fn looks_like_code(signature: &str) -> bool {
     signature.contains(['(', '<', '{', '[', '=', '|', ':']) || DECLARATION_WORDS.contains(&first) || !signature.contains(char::is_whitespace)
 }
 
-/// Texto entre aspas nos testes escondidos que a interface não pode trazer. Ficam de fora o curto (menos de 3
-/// caracteres), caminho sem espaço (import, rota), lista de nomes de parâmetro e palavra que os testes também usam fora
-/// das aspas, como o nome importado.
+/// Texto entre aspas nos testes escondidos que a assinatura não pode trazer. Ficam de fora o curto (menos de 3
+/// caracteres), caminho sem espaço (import, rota), lista de nomes de parâmetro, tipo ou palavra de declaração e palavra
+/// que os testes também usam fora das aspas, como o nome importado.
 fn test_literals(hidden: &Path, files: &[PathBuf]) -> BTreeSet<String> {
     let mut literals = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -193,12 +199,13 @@ fn test_literals(hidden: &Path, files: &[PathBuf]) -> BTreeSet<String> {
     }
     literals.retain(|literal| {
         let spaced = literal.contains(char::is_whitespace);
-        literal.chars().count() >= 3 && !(literal.contains('/') && !spaced) && !NAME_LIST.is_match(literal) && !names.contains(literal)
+        let code_word = DECLARATION_WORDS.contains(&literal.as_str()) || CODE_WORDS.contains(&literal.as_str());
+        literal.chars().count() >= 3 && !(literal.contains('/') && !spaced) && !NAME_LIST.is_match(literal) && !names.contains(literal) && !code_word
     });
     literals
 }
 
-/// O primeiro literal que aparece na linha: com espaço, em qualquer lugar; sem espaço, como palavra inteira.
+/// O primeiro literal que aparece na assinatura: com espaço, em qualquer lugar; sem espaço, como palavra inteira.
 fn leaked<'a>(line: &str, literals: &'a BTreeSet<String>) -> Option<&'a str> {
     let word_char = |char: char| char.is_alphanumeric() || char == '_';
     let as_word = |literal: &str| {
@@ -239,6 +246,8 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
             "## Interface esperada\n\nsrc/calc.js: export function desconto(preco, cupom)\nsrc/calc.js: export class CupomInvalido extends Error\napi/rotas.py: POST /pedidos\n"
         );
         assert_eq!(accept("## Interface esperada\n", &[], &BTreeSet::new()).unwrap(), "## Interface esperada\n");
+        let fenced = "```markdown\n## Interface esperada\n\nsrc/calc.js: export function desconto(preco, cupom)\n```\n";
+        assert_eq!(accept(fenced, &[], &BTreeSet::new()).unwrap(), "## Interface esperada\n\nsrc/calc.js: export function desconto(preco, cupom)\n");
     }
 
     #[test]
@@ -247,6 +256,8 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
             ("## Interface esperada\n\nsrc/calc.js: passa a devolver o preço com desconto quando o cupom existe\n", "prosa"),
             ("## Interface esperada\n\nA função desconto fica em src/calc.js.\n", "fora do formato"),
             ("## Interface esperada\n\n### Funções\nsrc/calc.js: export function desconto(preco, cupom)\n", "fora do formato"),
+            ("## Interface esperada\n\nNota: o desconto do cupom é de 10% (180 para 200)\n", "fora do formato"),
+            ("## Interface esperada\n\nsrc/calc.js: 180\n", "fora do formato"),
             ("## Interface esperada\n\nsrc/calc.js: export function desconto()\nVeja _interface/tests.\n", "_interface"),
         ] {
             let error = accept(reply, &[], &BTreeSet::new()).unwrap_err();
@@ -276,5 +287,14 @@ test('cupom desconhecido', () => { assert.throws(() => desconto(1, 'XYZ'), { mes
         let literals = test_literals(dir.path(), &files);
         assert_eq!(literals, BTreeSet::from(["FRETE5".to_owned(), "calc.desconto".to_owned()]));
         assert!(accept("## Interface esperada\n\ncalc.py: def desconto(preco, cupom)\n", &[], &literals).is_ok());
+    }
+
+    #[test]
+    fn types_keywords_and_the_file_path_quoted_in_the_tests_do_not_refuse() {
+        let js = "import { desconto } from '../src/calc.js';\nexpect(typeof desconto).toBe('function');\nfetch(url, { method: 'POST' });\nconst file = join(root, 'src', 'calc.js');\n";
+        let (dir, files) = hidden(&[("test/calc.test.js", js)]);
+        let literals = test_literals(dir.path(), &files);
+        let reply = "## Interface esperada\n\nsrc/calc.js: export function desconto(preco: number): number\napi/rotas.js: POST /pedidos\n";
+        assert!(accept(reply, &[], &literals).is_ok(), "{literals:?}");
     }
 }

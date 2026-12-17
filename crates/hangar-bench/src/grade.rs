@@ -290,28 +290,44 @@ pub async fn start_with_tests_before_task(case: &Case, start: &Results, solution
     if solution.keys().all(|id| start.contains_key(id)) {
         return (scored, Vec::new());
     }
-    match run_before_task(case, &paths_under(work, START).copy, &paths_under(work, "antes")).await {
-        Ok(None) => (scored, Vec::new()),
-        Ok(Some(before)) => {
-            let existing: Vec<String> = before.iter().filter(|(id, passed)| **passed && !start.contains_key(*id)).map(|(id, _)| id.clone()).collect();
-            scored.extend(existing.iter().map(|id| (id.clone(), true)));
-            let warnings = (!existing.is_empty()).then(|| {
-                format!(
-                    "{} teste(s) sumiram da partida (erro de coleta?) mas já existiam antes da tarefa e contam como já passando; confira se a tarefa não mudou o que eles conferem: {}",
-                    existing.len(),
-                    existing.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ")
-                )
-            });
-            (scored, warnings.into_iter().collect())
-        }
+    let before = match run_before_task(case, &paths_under(work, START).copy, &paths_under(work, "antes")).await {
+        Ok(before) => before,
         Err(error) => {
             let warning = format!(
                 "ids da solução sumiram da partida (erro de coleta?) e a nota com os testes de antes da tarefa falhou ({}: {error}); testes antigos do arquivo podem ter virado novos",
                 error.status()
             );
-            (scored, vec![warning])
+            return (scored, vec![warning]);
         }
+    };
+    let existing: Vec<&String> = before.iter().flatten().filter(|(id, passed)| **passed && !start.contains_key(*id)).map(|(id, _)| id).collect();
+    if existing.is_empty() {
+        let lost: Vec<&String> = start.keys().filter(|id| !solution.contains_key(*id)).collect();
+        let warning = (!lost.is_empty()).then(|| {
+            format!("a partida tem {} id(s) que a solução não tem (erro de coleta?) e nenhum teste de antes da tarefa passou; testes antigos do arquivo podem ter virado novos: {}", lost.len(), sample(&lost))
+        });
+        return (scored, warning.into_iter().collect());
     }
+    // Sem nenhum novo de fato, a tarefa mudou o que esses testes conferem: tirá-los deixaria o caso sem nota.
+    if solution.iter().filter(|(id, passed)| **passed && start.get(*id) != Some(&true)).all(|(id, _)| existing.contains(&id)) {
+        let warning = format!(
+            "todos os testes novos já existiam antes da tarefa e só sumiram da partida por erro de coleta; ficaram como novos, confira se a tarefa mudou o que eles conferem: {}",
+            sample(&existing)
+        );
+        return (scored, vec![warning]);
+    }
+    scored.extend(existing.iter().map(|id| ((*id).clone(), true)));
+    let warning = format!(
+        "{} teste(s) sumiram da partida (erro de coleta?) mas já existiam antes da tarefa e contam como já passando; confira se a tarefa não mudou o que eles conferem: {}",
+        existing.len(),
+        sample(&existing)
+    );
+    (scored, vec![warning])
+}
+
+/// Os 5 primeiros ids, para o aviso.
+fn sample(ids: &[&String]) -> String {
+    ids.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 /// Nota na cópia da partida com os testes de volta à versão do commit; o arquivo que a tarefa cria fica vazio, para o
