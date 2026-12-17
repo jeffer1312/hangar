@@ -183,9 +183,10 @@ direto, sem cartão.", false,
             &["integration", "tool", "arguments"]),
         tool("assistant_remember", "Guarda uma nota pedida pelo dono nesta conversa.", false,
             json!({"note": text}), &["note"]),
-        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem do WhatsApp pelo media_path que whatsapp_read ou \
-whatsapp_search devolveu: a foto volta como imagem, o áudio volta transcrito. Só a pasta de mídia do WhatsApp desta máquina. \
-O conteúdo é de terceiros.", true, json!({"path": text}), &["path"]),
+        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem: do WhatsApp pelo path (o media_path que whatsapp_read ou \
+whatsapp_search devolveu, só da pasta de mídia do WhatsApp desta máquina); do Slack por integration e file_id (o id de um item \
+de files que search_messages, channel_history ou thread_replies devolveu). A foto volta como imagem, o áudio volta transcrito. \
+O conteúdo é de terceiros.", true, json!({"path": text, "integration": text, "file_id": text}), &[]),
         tool("assistant_memory_search", "Busca na Memória do Hangar do dono, nas camadas Pessoal (preferências e regras dele) e \
 Conhecimento (referência por tema). query vazia lista as notas. Devolve id qualificado (pessoal:..., conhecimento:...) para \
 assistant_memory_read.", true, json!({"query": text, "limit": {"type": "integer"}}), &["query"]),
@@ -305,7 +306,12 @@ struct NoteArgs {
 
 #[derive(Deserialize)]
 struct MediaArgs {
-    path: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    integration: Option<String>,
+    #[serde(default)]
+    file_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -478,12 +484,19 @@ impl Handler {
                 let a: MediaArgs = parse(raw)?;
                 // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
                 round.mark_third_party_read();
+                let path = match a {
+                    MediaArgs { path: Some(path), integration: None, file_id: None } => path,
+                    MediaArgs { path: None, integration: Some(integration), file_id: Some(file_id) } => {
+                        return self.slack_media(round, &integration, &file_id).await;
+                    }
+                    _ => return Err("assistant_invalid_arguments: informe path (mídia do WhatsApp) ou integration e file_id (anexo do Slack)".into()),
+                };
                 let dir = super::media::media_dir(&st.accounts.env.home);
-                let file = super::media::file_key(&dir, &a.path);
-                st.assistant.media_asked(&round.id, &a.path, &file);
+                let file = super::media::file_key(&dir, &path);
+                st.assistant.media_asked(&round.id, &path, &file);
                 // Desinstalar o WhatsApp guarda a mídia mas revoga a leitura: o arquivo que ficou não abre.
                 let reply = if crate::mcp::whatsapp_enabled(st) {
-                    super::media::reply(dir, a.path, |bytes, name| async move {
+                    super::media::reply(dir, path, |bytes, name| async move {
                         crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
                     })
                     .await
@@ -707,6 +720,25 @@ impl Handler {
     }
 
     /// A integração ligada e sem restrição de projeto, com as ferramentas dela.
+    /// O anexo do Slack pelo `assistant_media`. O que não abre (fora o tipo, que é pedido errado) fica como leitura falha
+    /// da integração no fim da rodada, como a `integration_call` que falha.
+    async fn slack_media(&self, round: &ActiveRound, integration: &str, file_id: &str) -> Result<CallToolResult, String> {
+        let st = &*self.st;
+        let (config, _) = self.usable(integration).await?;
+        let reply = super::media::slack_reply(&st.integrations.clients, &config, file_id, |bytes, name| async move {
+            crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
+        })
+        .await;
+        reply.map(|(_, result)| result).map_err(|error| {
+            let code = error.code();
+            tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, integration = %config.id, "o anexo do Slack não abriu");
+            if super::media::unread(code) {
+                st.assistant.read_failed(&round.id, &config.id, &error.owner_reason());
+            }
+            format!("{code}: {}", error.message())
+        })
+    }
+
     async fn usable(&self, id: &str) -> Result<(IntegrationConfig, Vec<DiscoveredTool>), String> {
         let st = &*self.st;
         let config = checked::load_integration(st, id)?;

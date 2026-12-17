@@ -154,6 +154,10 @@ pub fn reading_source(call: &RoundCall, names: &HashMap<String, String>) -> Opti
             let id = text(args, "integration")?;
             names.get(id).cloned().unwrap_or_else(|| id.to_owned())
         }
+        "assistant_media" if text(args, "integration").is_some() => {
+            let id = text(args, "integration")?;
+            names.get(id).cloned().unwrap_or_else(|| id.to_owned())
+        }
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" | "assistant_media" => "WhatsApp".to_owned(),
         "sessions" | "session_read" | "fleet_search" => "suas sessões".to_owned(),
         "scheduled_tasks" if !acts("scheduled_tasks", args) => "suas tarefas agendadas".to_owned(),
@@ -169,6 +173,13 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
     match call.tool.as_str() {
         "integration_call" => integration(seen, args, zone, logos),
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" => seen.slot(Slot::Whatsapp),
+        // O anexo do Slack é leitura da integração dele, não do WhatsApp.
+        "assistant_media" if text(args, "integration").is_some() => {
+            let id = text(args, "integration").unwrap_or_default();
+            let logo = logos.get(id).copied().unwrap_or_else(|| IntegrationLogo::from_integration_id(id));
+            let app = if logo == Some(IntegrationLogo::Slack) { RoundStepApp::Slack } else { RoundStepApp::Other };
+            seen.slot(Slot::Other(step(app, "Anexos no Slack".into(), None)));
+        }
         "assistant_media" => {
             if let Some(file) = media_file(call) {
                 // Com o argumento cortado pelo store, vale a extensão do arquivo resolvido.
@@ -242,6 +253,7 @@ fn read_key(call: &RoundCall) -> Vec<Value> {
         "whatsapp_search" | "fleet_search" => pick(&["query", "chat"]),
         "session_read" => pick(&["alvo"]),
         "remote_read" | "remote_list" | "remote_status" => pick(&["machine", "root", "path"]),
+        "assistant_media" if text(args, "integration").is_some() => pick(&["integration", "file_id"]),
         "assistant_media" => vec![media_file(call).map_or(Value::Null, Value::from)],
         "assistant_web_read" => pick(&["url"]),
         _ => Vec::new(),

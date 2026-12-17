@@ -240,7 +240,7 @@
       "title": "Criar um app do Slack com MCP (uma vez)",
       "steps": [
         "Abra api.slack.com/apps pelo botão abaixo, crie um app no seu workspace e, no manifesto, ligue o MCP (is_mcp_enabled) e o PKCE.",
-        "Em OAuth & Permissions, adicione a URI de redirecionamento http://localhost:<porta>/api/integrations/oauth/callback e, em User Token Scopes, os escopos: search:read.public, search:read.private, search:read.mpim, search:read.im, channels:history, groups:history, im:history, mpim:history, channels:read e users:read.",
+        "Em OAuth & Permissions, adicione a URI de redirecionamento http://localhost:<porta>/api/integrations/oauth/callback e, em User Token Scopes, os escopos: search:read.public, search:read.private, search:read.mpim, search:read.im, channels:history, groups:history, im:history, mpim:history, channels:read, users:read e files:read.",
         "Copie o Client ID (e o Client Secret, se o app tiver) para os campos abaixo e salve: o navegador abre para você autorizar."
       ],
       "docs_hint": "api.slack.com/apps → OAuth & Permissions → Redirect URLs",
@@ -278,7 +278,8 @@
         "channels:read",
         "groups:read",
         "users:read",
-        "chat:write"
+        "chat:write",
+        "files:read"
       ]
     },
     "brand": {

@@ -54,6 +54,36 @@ pub(crate) struct BuiltinAuth {
     pub(crate) refresher: Option<Arc<dyn TokenRefresher>>,
 }
 
+/// O que o `files.info` do Slack diz de um anexo, antes do download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlackFileMeta {
+    pub name: String,
+    pub mimetype: String,
+    /// O tipo curto do Slack (`png`, `m4a`, `webm`), também quando o nome não tem extensão.
+    pub filetype: String,
+    pub size: u64,
+}
+
+/// Um anexo do Slack baixado.
+#[derive(Debug)]
+pub struct SlackFile {
+    pub meta: SlackFileMeta,
+    pub data: Vec<u8>,
+}
+
+/// Por que o anexo não veio.
+#[derive(Debug)]
+pub enum SlackFileError {
+    /// O login caiu ou falta: a pessoa precisa entrar de novo.
+    Login(ClientError),
+    /// O tipo do arquivo não é o que o chamador aceita; nada foi baixado.
+    NotAccepted(SlackFileMeta),
+    /// O tamanho, em bytes, passa do teto que o chamador deu ao tipo; nada (ou só até o teto) foi baixado.
+    TooLarge { size: u64, max: u64 },
+    /// O Slack recusou, a rede falhou ou o endereço não era do Slack; o texto diz qual.
+    Failed(String),
+}
+
 /// Time e usuário donos do token, como o provedor os informa.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinAccount {
@@ -143,6 +173,16 @@ pub(crate) async fn builtin_account(
     match service {
         BuiltinService::Slack => slack_server(api, auth).account().await,
     }
+}
+
+/// Baixa um anexo do Slack até o teto que `cap` dá ao que o `files.info` diz dele; `None` recusa o tipo.
+pub(crate) async fn slack_file(
+    api: &BuiltinApi,
+    auth: BuiltinAuth,
+    file_id: &str,
+    cap: impl FnOnce(&SlackFileMeta) -> Option<u64>,
+) -> Result<SlackFile, SlackFileError> {
+    slack_server(api, auth).file(file_id, cap).await
 }
 
 /// Grava o rótulo só se `access_token` ainda for o do cofre: `auth.test` antigo não sobrescreve a conta de um
