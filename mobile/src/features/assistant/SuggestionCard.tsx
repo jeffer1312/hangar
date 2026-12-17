@@ -174,7 +174,8 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const started = card.state === 'started';
   const sent = card.state === 'sent';
   const view = started ? openedLaunch(card) : created ? openedLaunch(card, created.opened) : edit ?? initial;
-  const edited = isOpen ? editedFields(initial, view) : [];
+  // A frase do que já abriu não é escolha desta tela: nada aparece como editado.
+  const edited = isOpen && !created ? editedFields(initial, view) : [];
   const busy = phase?.phase === 'busy' || phase?.phase === 'done';
   const readOnly = !isOpen || busy || !!created;
   const { serverId, server, identities } = useChoiceServer(view.machine, handlers.ownerServerId);

@@ -63,7 +63,10 @@ export async function loadAccounts(server: Server, provider: string | null): Pro
   const [configs, cotas] = await Promise.all([
     listClaudeConfigsForServer(server),
     // Sem cota lida a lista vem sem o número, como na Nova sessão; o corpo que não vira JSON também.
-    probeServerResponse(server, '/api/cotas').then((r) => (r.ok ? r.json() as Promise<CotaContaResumo[]> : [])).catch((): CotaContaResumo[] => []),
+    probeServerResponse(server, '/api/cotas').then((r) => (r.ok ? r.json() as Promise<CotaContaResumo[]> : [])).catch((error: unknown): CotaContaResumo[] => {
+      console.warn(`[assistente] cota das contas não veio de ${server.id}`, error);
+      return [];
+    }),
   ]);
   return configs.map((c) => {
     const used = accountUsedPct(cotaDaConta(cotas, c.path));
