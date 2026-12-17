@@ -607,10 +607,10 @@ fn ended(body: &CardBody, refused: bool, failure: Option<&str>) -> CardState {
     }
 }
 
-/// As recusas do envio que vêm antes de qualquer linha entrar na fila da sessão. Sem código, a tool recusou antes de chamar
-/// rota: toda rota que responde fora de 2xx marca o dela.
+/// As recusas do envio que vêm antes de qualquer linha entrar na fila da sessão. Recusa sem código fica incerta: nada
+/// prova que a fila não recebeu a linha, e reabrir convidaria a mandar de novo.
 fn nothing_queued(failure: Option<&str>) -> bool {
-    matches!(failure, None | Some("self_target" | "server_id_missing" | "erro_sessao_inexistente" | "erro_aguarde_clear"
+    matches!(failure, Some("self_target" | "server_id_missing" | "erro_sessao_inexistente" | "erro_aguarde_clear"
         | "peer_unknown" | "peer_old_version" | "peer_identity_mismatch"))
 }
 
@@ -831,7 +831,7 @@ mod tests {
             config_fingerprint: String::new() };
         assert_eq!(ended(&task, false, None), CardState::Sent);
         assert_eq!(ended(&task, true, Some("erro_sessao_inexistente")), CardState::Open, "a sessão não existe: nada chegou");
-        assert_eq!(ended(&task, true, None), CardState::Open);
+        assert_eq!(ended(&task, true, None), CardState::Uncertain, "recusa sem código não prova que nada entrou na fila");
         assert_eq!(ended(&task, true, Some("erro_envio_falhou")), CardState::Uncertain, "a escrita pode ter caído com a linha na fila");
         assert_eq!(ended(&task, true, Some("peer_refused")), CardState::Uncertain, "recusa de lá sem código conhecido");
         assert_eq!(ended(&task, true, Some("peer_transport")), CardState::Uncertain, "a outra máquina pode ter gravado");
