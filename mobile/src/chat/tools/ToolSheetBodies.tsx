@@ -170,7 +170,7 @@ function noteMeta(note: MemorySheetNote): string {
   return [noteWhen(note.updatedAt), note.revision ? m.mobile_tool_sheet_version({ n: note.revision }) : ''].filter(Boolean).join(' · ');
 }
 
-function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
+function MemoryBody({ use, model, cwd, onOpenNote }: BodyProps<'memory'>) {
   const { theme } = useUnistyles();
   const { view } = model;
   if (view.verb === 'forget') {
@@ -205,9 +205,12 @@ function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
       {related.length ? (
         <View>
           <SectionLabel>{m.mobile_tool_sheet_linked()}</SectionLabel>
-          {related.map((r) => (
-            <LinkRow key={r.id} title={r.title} subtitle={layerName(r.layer)} onPress={onOpenNote ? () => onOpenNote({ id: r.id, layer: r.layer, project: r.layer === 'projeto' ? view.project : null }) : undefined} />
-          ))}
+          {related.map((r) => {
+            // Nota de projeto sem o projeto no resultado nem pasta da sessão abriria no projeto errado: fica parada.
+            const unknownProject = r.layer === 'projeto' && !view.project && !cwd;
+            const open = onOpenNote && !unknownProject ? () => onOpenNote({ id: r.id, layer: r.layer, project: r.layer === 'projeto' ? view.project : null }) : undefined;
+            return <LinkRow key={r.id} title={r.title} subtitle={layerName(r.layer)} onPress={open} />;
+          })}
         </View>
       ) : null}
       {note.evidence ? (

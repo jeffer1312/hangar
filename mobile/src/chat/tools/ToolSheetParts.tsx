@@ -98,15 +98,23 @@ export function Signature({ text }: { text: string }) {
   return <Text style={[styles.sig, { color: theme.tokens.text.muted, borderTopColor: theme.tokens.border.subtle }]}>{text}</Text>;
 }
 
-/** Linha que se toca: título e, embaixo, um detalhe curto. */
+/** Linha que se toca: título e, embaixo, um detalhe curto. Sem `onPress`, fica parada e sem papel de botão. */
 export function LinkRow({ title, subtitle, onPress, preview }: { title: string; subtitle?: string; onPress?: () => void; preview?: string }) {
   const { theme } = useUnistyles();
-  return (
-    <Pressable onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={title}
-      style={({ pressed }) => [styles.linkRow, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
+  // O leitor de tela lê a linha inteira como um item: só o título escondia o detalhe e a prévia.
+  const label = [title, subtitle, preview].filter(Boolean).join(', ');
+  const content = (
+    <>
       <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={2}>{title}</Text>
       {subtitle ? <Text style={[styles.caption, { color: theme.tokens.text.muted }]} numberOfLines={1}>{subtitle}</Text> : null}
       {preview ? <Text style={[styles.preview, { color: theme.tokens.text.secondary }]} numberOfLines={2}>{preview}</Text> : null}
+    </>
+  );
+  if (!onPress) return <View accessible accessibilityLabel={label} style={styles.linkRow}>{content}</View>;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+      style={({ pressed }) => [styles.linkRow, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
+      {content}
     </Pressable>
   );
 }

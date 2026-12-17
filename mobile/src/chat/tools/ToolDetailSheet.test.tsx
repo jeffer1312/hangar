@@ -8,16 +8,18 @@ import type { ChatEvent } from '@hangar/core';
 
 const env = vi.hoisted(() => ({
   servers: [] as { id: string }[], memoryServer: null as { id: string } | null, push: (..._a: unknown[]) => {}, bash: null as string | null,
+  projects: [] as { id: string; label: string; path?: string; dir: string }[],
 }));
 vi.mock('../../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: env.servers }) }));
 vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => env.memoryServer }));
-vi.mock('@hangar/core', async (original) => ({ ...(await original<object>()), getBashOutput: async () => env.bash }));
+vi.mock('@hangar/core', async (original) => ({ ...(await original<object>()), getBashOutput: async () => env.bash,
+  memoryPlaces: async () => ({ projects: env.projects }) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children }: { ref: Ref<unknown>; children: ReactNode }) => {
   useImperativeHandle(ref, () => ({ present: async () => {}, dismiss: async () => {} }));
   return createElement('div', null, children);
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn(), ok: vi.fn() } }));
+vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn(), ok: vi.fn(), aviso: vi.fn() } }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: (...a: unknown[]) => env.push(...a) }) }));
 vi.mock('../AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {}, list: {} }) }));
@@ -25,6 +27,8 @@ vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('span', { 'data-md': '1' }, markdown),
 }));
 
+import * as Clipboard from 'expo-clipboard';
+import { toast } from '../../ui/Toast';
 import { ToolDetailSheet, type ToolDetailHandle } from './ToolDetailSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -32,10 +36,11 @@ let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => {
   if (root) act(() => root!.unmount());
   root = null;
-  Object.assign(env, { servers: [], memoryServer: null, push: () => {}, bash: null });
+  Object.assign(env, { servers: [], memoryServer: null, push: () => {}, bash: null, projects: [] });
+  vi.clearAllMocks();
 });
 
-async function open(use: ChatEvent, result: ChatEvent | null, props: { sessionName?: string; serverId?: string } = {}) {
+async function open(use: ChatEvent, result: ChatEvent | null, props: { sessionName?: string; serverId?: string; cwd?: string } = {}) {
   const ref = createRef<ToolDetailHandle>();
   const container = document.createElement('div');
   root = createRoot(container);
@@ -101,6 +106,57 @@ it('memória guardada mostra título, frase e corpo, sem o JSON', async () => {
   expect(text).toContain(m.mobile_tool_sheet_version({ n: 2 }));
   expect(text).not.toContain('"note"');
   expect(button(container, m.mobile_tool_sheet_open_memory())).not.toBeNull();
+});
+
+it('sem servidor, Abrir na Memória fica desligado e não fala de outro servidor', async () => {
+  const container = await open(memoryUse, memoryResult);
+  const open_ = button(container, m.mobile_tool_sheet_open_memory())!;
+  expect(open_.disabled).toBe(true);
+  await act(async () => open_.click());
+  expect(toast.erro).not.toHaveBeenCalled();
+  expect(container.querySelector('button[aria-label^="Estilo das telas"]')).toBeNull();
+});
+
+it('linha da nota ligada lê título e detalhe juntos', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.memoryServer = { id: 'srv' };
+  const container = await open(memoryUse, memoryResult, { serverId: 'srv' });
+  expect(container.querySelector('button[aria-label^="Estilo das telas, "]')).not.toBeNull();
+});
+
+it('cópia recusada mostra o erro e deixa o aviso no log', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error('sem área de transferência'));
+  const container = await open(memoryUse, memoryResult);
+  await act(async () => button(container, m.mobile_tool_sheet_copy())!.click());
+  expect(toast.erro).toHaveBeenCalledWith('sem área de transferência');
+  expect(warn).toHaveBeenCalledWith('ToolDetailSheet: copiar falhou', expect.any(Error));
+  warn.mockRestore();
+});
+
+it('nota sem projeto conhecido avisa antes de ir para a Memória', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.memoryServer = { id: 'srv' };
+  env.projects = [{ id: 'p-1', label: 'outro', path: '/outro', dir: '/mem/p-1' }];
+  const pushes: unknown[] = [];
+  env.push = (arg) => { pushes.push(arg); };
+  const project = JSON.stringify({ ...JSON.parse(saved), note: { ...JSON.parse(saved).note, layer: 'projeto' } });
+  const container = await open({ ...memoryUse, tool_name: 'mcp__hangar__memory_read' }, { id: 'r', kind: 'tool_result', result: project },
+    { serverId: 'srv', cwd: '/repo' });
+  await act(async () => button(container, m.mobile_tool_sheet_open_memory())!.click());
+  expect(toast.aviso).toHaveBeenCalledWith(m.mobile_tool_sheet_project_not_found());
+  expect(pushes).toEqual(['/config/memoria']);
+});
+
+it('nota ligada de projeto sem projeto nem pasta da sessão fica sem toque', async () => {
+  env.servers = [{ id: 'srv' }];
+  env.memoryServer = { id: 'srv' };
+  const result = JSON.stringify({ ...JSON.parse(saved), related: [{ id: 'proj-x', title: 'Nota do projeto', layer: 'projeto', link: '../y.md' }] });
+  const container = await open(memoryUse, { id: 'r', kind: 'tool_result', result }, { serverId: 'srv' });
+  const row = container.querySelector('[aria-label^="Nota do projeto"]');
+  expect(row).not.toBeNull();
+  expect(row!.tagName).not.toBe('BUTTON');
+  expect(row!.getAttribute('role')).not.toBe('button');
 });
 
 it('Bruto mostra a entrada e a saída cruas', async () => {
@@ -173,9 +229,10 @@ it('nota com o projeto no resultado mostra o nome dele e abre esse projeto na Me
   env.memoryServer = { id: 'srv' };
   const pushes: unknown[] = [];
   env.push = (arg) => { pushes.push(arg); };
+  env.projects = [{ id: 'p-9', label: 'hangar', dir: '/mem/p-9' }];
   const result = JSON.stringify({ ...JSON.parse(saved), project: { id: 'p-9', label: 'hangar' } });
   const container = await open({ ...memoryUse, tool_name: 'mcp__hangar__memory_read' }, { id: 'r', kind: 'tool_result', result }, { serverId: 'srv' });
   expect(container.textContent).toContain(m.native_tool_memory_layer_project({ projeto: 'hangar' }));
   await act(async () => button(container, m.mobile_tool_sheet_open_memory())!.click());
-  expect(pushes).toEqual([{ pathname: '/config/memoria-note', params: { place: 'projeto:p-9', id: 'decisoes/cartao', name: 'hangar' } }]);
+  expect(pushes).toEqual([{ pathname: '/config/memoria-note', params: { place: 'projeto:p-9', id: 'decisoes/cartao', name: 'hangar', dir: '/mem/p-9' } }]);
 });

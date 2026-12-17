@@ -170,11 +170,20 @@ impl Explorer {
     }
 
     /// A nota aberta pela conversa entra no topo quando a página do lugar não a trouxe: sem estar na lista, ela não abre.
+    /// Lista filtrada não a recebe: a nota pedida não passou pelo filtro.
     fn keep_listed(&mut self) {
         let Some(id) = self.keep_open.as_deref() else { return };
+        if !self.query.is_empty() || self.kind.is_some() { return; }
         if !self.list.loaded || self.list.notes.iter().any(|n| n.note.id == id) { return; }
         let Some(read) = self.read.ok().filter(|r| r.note.id == id) else { return };
         self.list.notes.insert(0, ListedNote { note: read.note.clone(), uses: read.uses.uses.clone() });
+    }
+
+    /// A nota pedida pela conversa não abriu: o motivo fica no detalhe e a lista volta a ser só a do lugar.
+    fn wanted_read_failed(&mut self, id: &str) {
+        if self.keep_open.as_deref() != Some(id) { return; }
+        let Some(Err(error)) = &self.read.value else { return };
+        (self.failure, self.selected, self.keep_open) = (Some(error.clone()), None, None);
     }
 
     /// A nota aberta: a da lista, com o que a leitura trouxe por cima quando já chegou.
@@ -363,12 +372,22 @@ impl Hangar {
             // Lugares que falharam também gastam o pedido: senão a nota abriria num recarregar qualquer, mais tarde.
             let wanted = ex.wanted.take();
             let Some(places) = ex.places.ok() else { cx.notify(); return };
-            if let Some((wanted, id)) = wanted && let Some(key) = wanted_place(places, wanted) {
-                this.memory_start_place(key, cx);
-                let ex = &mut this.settings_ui.memory_page.explorer;
-                (ex.keep_open, ex.clear_search) = (Some(id.clone()), true);
-                this.load_memory_note(id, cx);
-                return;
+            if let Some((wanted, id)) = wanted {
+                match wanted_place(places, wanted.clone()) {
+                    Some(key) => {
+                        // A nota pedida abre com a lista inteira do lugar: sem o tipo filtrado nem a busca.
+                        this.settings_ui.memory_page.explorer.kind = None;
+                        this.memory_start_place(key, cx);
+                        let ex = &mut this.settings_ui.memory_page.explorer;
+                        (ex.keep_open, ex.clear_search) = (Some(id.clone()), true);
+                        this.load_memory_note(id, cx);
+                        return;
+                    }
+                    None => {
+                        eprintln!("memória: a nota {id} pedida pela conversa não está nos lugares desta máquina ({wanted:?})");
+                        this.memory_page_toast(tr("tool_memory_note_elsewhere"), cx);
+                    }
+                }
             }
             let ex = &mut this.settings_ui.memory_page.explorer;
             let Some(places) = ex.places.ok() else { cx.notify(); return };
@@ -410,8 +429,9 @@ impl Hangar {
     /// A busca relê a lista um instante depois da última tecla.
     fn memory_search_changed(&mut self, text: String, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
+        // A limpeza que abre a nota pedida já chega com a busca vazia e para aqui, sem soltar a nota.
         if ex.query == text { return; }
-        ex.query = text;
+        (ex.query, ex.keep_open) = (text, None);
         ex.query_seq += 1;
         let seq = ex.query_seq;
         if ex.place == Some(PlaceKey::Team) { cx.notify(); return; }
@@ -424,14 +444,14 @@ impl Hangar {
     pub(super) fn memory_set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         if ex.sort == sort { return; }
-        ex.sort = sort;
+        (ex.sort, ex.keep_open) = (sort, None);
         self.load_memory_list(false, cx);
     }
 
     pub(super) fn memory_set_kind(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         if ex.kind == kind { return; }
-        ex.kind = kind;
+        (ex.kind, ex.keep_open) = (kind, None);
         self.load_memory_list(false, cx);
     }
 
@@ -454,7 +474,8 @@ impl Hangar {
             match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<PlaceList>(v).map_err(|_| tr("invalid_response"))) {
                 Ok(page) => {
                     ex.list_page(page, more);
-                    if ex.selected.is_none() && let Some(first) = ex.list.notes.first().map(|n| n.note.id.clone()) {
+                    // Sem nota aberta por falha da pedida, o erro fica à vista até o dono escolher outra.
+                    if ex.selected.is_none() && ex.failure.is_none() && let Some(first) = ex.list.notes.first().map(|n| n.note.id.clone()) {
                         this.load_memory_note(first, cx);
                     }
                 }
@@ -475,13 +496,13 @@ impl Hangar {
         let seq = ex.read.start();
         cx.notify();
         self.memory_place_post(json!({"action": "read", "id": id}), cx, move |this, result, cx| {
-            let result = result.map_err(|e| Hangar::fetch_failure(&e))
+            let result = result.map_err(|e| if e.code.as_deref() == Some("memory_not_found") { tr("tool_memory_note_missing") } else { Hangar::fetch_failure(&e) })
                 .and_then(|v| serde_json::from_value::<PlaceRead>(v).map_err(|_| tr("invalid_response")));
             let ex = &mut this.settings_ui.memory_page.explorer;
             if let Ok(read) = &result && let Some(listed) = ex.list.notes.iter_mut().find(|n| n.note.id == read.note.id) {
                 listed.note = read.note.clone();
             }
-            ex.read.finish(seq, result);
+            if ex.read.finish(seq, result) { ex.wanted_read_failed(&id); }
             ex.keep_listed();
             cx.notify();
         });
@@ -704,6 +725,33 @@ mod tests {
         let ids: Vec<&str> = ex.list.notes.iter().map(|n| n.note.id.as_str()).collect();
         assert_eq!(ids, ["n9", "n1"], "a página sem a nota pedida a recebe no topo");
         assert!(ex.list.loaded);
+    }
+
+    #[test]
+    fn a_filtered_list_does_not_get_the_note_opened_from_the_chat() {
+        let read: PlaceRead = serde_json::from_value(serde_json::json!({"note": note_json("n9"), "file": "/x.md", "uses": {"reads": 0}})).unwrap();
+        for (query, kind) in [("rota", None), ("", Some("decision"))] {
+            let mut ex = Explorer { keep_open: Some("n9".into()), query: query.into(), kind, ..Default::default() };
+            let seq = ex.read.start();
+            ex.read.finish(seq, Ok(read.clone()));
+            let page: PlaceList = serde_json::from_value(serde_json::json!({"notes": [note_json("n1")], "total": 1})).unwrap();
+            ex.list_page(page, false);
+            let ids: Vec<&str> = ex.list.notes.iter().map(|n| n.note.id.as_str()).collect();
+            assert_eq!(ids, ["n1"], "query {query:?}, kind {kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_note_from_the_chat_shows_why_and_frees_the_list() {
+        let mut ex = Explorer { keep_open: Some("n9".into()), selected: Some("n9".into()), ..Default::default() };
+        // Outra nota que falhou não mexe na pedida.
+        let seq = ex.read.start();
+        ex.read.finish(seq, Err("x".into()));
+        ex.wanted_read_failed("n1");
+        assert_eq!((ex.selected.as_deref(), ex.keep_open.as_deref(), ex.failure.as_deref()), (Some("n9"), Some("n9"), None));
+
+        ex.wanted_read_failed("n9");
+        assert_eq!((ex.selected, ex.keep_open, ex.failure.as_deref()), (None, None, Some("x")));
     }
 
     #[test]
