@@ -12,17 +12,22 @@ export type SettingsGlyphName = IconName | CustomGlyph;
 export const isCustomGlyph = (g: string): g is CustomGlyph => (CUSTOM_GLYPHS as readonly string[]).includes(g);
 
 // Só o celular tem o histórico da orquestração como página própria; fica na área da orquestração.
-const MOBILE_ONLY_PAGES = { orchestration_history: { area: 'violet', icon: 'history' } };
+export const MOBILE_ONLY_PAGES = { orchestration_history: { area: 'violet', icon: 'history' } };
 
 export type SettingsPageId = keyof typeof settingsJson.pages | keyof typeof MOBILE_ONLY_PAGES;
 export type SettingsPage = { area: SettingsArea; glyph: SettingsGlyphName };
 
 // O JSON usa o nome do Lucide em kebab-case ("building-2") ou "custom:<nome>"; o pacote do RN usa PascalCase.
-function glyphOf(icon: string): SettingsGlyphName {
+export function resolveGlyph(icon: string): SettingsGlyphName | null {
   const custom = icon.startsWith('custom:') ? icon.slice('custom:'.length) : null;
-  if (custom !== null && isCustomGlyph(custom)) return custom;
+  if (custom !== null) return isCustomGlyph(custom) ? custom : null;
   const lucide = icon.split('-').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
-  if (custom === null && isIconName(lucide)) return lucide;
+  return isIconName(lucide) ? lucide : null;
+}
+
+function glyphOf(icon: string): SettingsGlyphName {
+  const glyph = resolveGlyph(icon);
+  if (glyph !== null) return glyph;
   console.warn('settings-pages.json: símbolo desconhecido', icon);
   return 'CircleAlert';
 }
