@@ -466,6 +466,7 @@ export const CAUSES: Record<string, string> = {
   erro_envio_falhou: "o envio falhou",
   erro_interacao_desatualizada: "a pergunta já tinha mudado",
   erro_sessao_inexistente: "a sessão não existe mais",
+  erro_sessao_recado_nao_enfileirado: "a sessão não existe mais; o recado não entrou na fila",
   runtime_unhealthy: "o processo da sessão não aceitava comandos",
   erro_corpo_invalido: "o pedido veio fora do formato",
   locate_timeout: "achar a sessão demorou demais",

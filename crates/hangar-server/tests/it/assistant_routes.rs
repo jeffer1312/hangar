@@ -121,6 +121,16 @@ impl Scene {
 
     /// `json`: o MCP de fora responde JSON sem sessão (ver `serve_upstream`).
     async fn with_upstream(upstream: Upstream, json: bool) -> Self {
+        Self::build(upstream, json, false).await
+    }
+
+    /// Com o registro de sessões no ar e a lista sem pane (as pastas dos agentes ficam no teste): a escrita a um nome sem
+    /// sessão recebe a recusa real do `/input`.
+    async fn with_sessions() -> Self {
+        Self::build(Upstream::default(), false, true).await
+    }
+
+    async fn build(upstream: Upstream, json: bool, sessions: bool) -> Self {
         let calls = upstream.calls.clone();
         let (upstream_addr, upstream_task) = serve_upstream(upstream, json).await;
         let dir = crate::physical_tempdir();
@@ -134,6 +144,16 @@ impl Scene {
         state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
         state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
         state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        if sessions {
+            use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
+            let dirs = parse_dirs(&crate::fake::dirs_json(&root.join("home")));
+            // O `true` responde vazio ao `list-panes`: nenhuma sessão com pane.
+            state.list = Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program("true", std::time::Duration::from_secs(5)),
+                capture_program: "true".into(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
+                hangar_server::list::facts::FactsClient::new()));
+            state.state = Arc::new(hangar_server::state::live::StateEnv::new(state.terminal.clone(), state.list.clone(), state.diag.clone()));
+            assert!(state.state.runtime.set(Arc::new(hangar_server::runtime::gateway::RuntimeRegistry::new("instance-test".into()))).is_ok());
+        }
         let state = Arc::new(state);
         let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -655,12 +675,29 @@ async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session
     assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "{refused}");
     assert_eq!(store.card(&card).unwrap().state, CardState::Open, "a recusa não gasta o cartão");
     // Sem o registro de sessões a rota da sessão responde 503, recusa sem a prova de que nada entrou na fila: o cartão
-    // fica incerto e não aceita outro Mandar (a sessão inexistente de verdade reabre, coberto em `assistant::http`).
+    // fica incerto e não aceita outro Mandar (a sessão inexistente de verdade reabre: `assistant_routes_send_to_a_name_without_session_reopens_the_card`).
     let (status, failed) = scene.call(Method::POST, &path("send"), Some(json!({"session": "nao-existe"}))).await;
     assert_eq!((status, &failed["state"]), (200, &json!("uncertain")), "{failed}");
     assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
     let (status, again) = scene.call(Method::POST, &path("send"), Some(json!({"session": "outra-que-nao-existe"}))).await;
     assert_eq!(status, 409, "o incerto não manda de novo: {again}");
+    scene.shutdown().await;
+}
+
+/// Com o registro de sessões no ar, o Mandar a um nome sem sessão volta a aberto: o `/input` prova que nada entrou na fila
+/// (`erro_sessao_recado_nao_enfileirado`), e o Mandar pode ser repetido.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_send_to_a_name_without_session_reopens_the_card() {
+    let scene = Scene::with_sessions().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let task = CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
+    let path = format!("/api/assistant/cards/{card}/send");
+    let (status, failed) = scene.call(Method::POST, &path, Some(json!({"session": "ghost"}))).await;
+    assert_eq!((status, &failed["state"]), (200, &json!("open")), "{failed}");
+    assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
+    let (status, again) = scene.call(Method::POST, &path, Some(json!({"session": "ghost"}))).await;
+    assert_eq!((status, &again["state"]), (200, &json!("open")), "o Mandar recusado pode ser repetido: {again}");
     scene.shutdown().await;
 }
 
