@@ -1,16 +1,15 @@
-import { useContext, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  folderLabel, launchEffortLevels, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason, type AssistantTaskSuggestion,
-  type Provider,
+  errorText, folderLabel, launchEffortLevels, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason,
+  type AssistantTaskSuggestion, type Provider, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
 import { StateDot } from '../../ui/StateDot';
-import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -22,7 +21,8 @@ import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
 import { AssistantMark } from './AssistantMark';
 import { effortFor, folderChoices, machineChange, machineForServer } from './suggestion';
-import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
+import { accountsKey, checkTypedFolder, loadAccounts, loadModels, loadProjects, loadProviders, modelsKey, projectsKey, providersKey, typedFolder, useLoaded,
+  type Loaded, type TypedFolder } from './suggestionData';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
 import {
   chooseNewSession, closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
@@ -98,7 +98,7 @@ function PartList({ card, part, hint, handlers }: {
 
 /** A linha de opção: ícone, nome (e a explicação embaixo), o que está à direita e o ✓ da escolhida. */
 function Option({ icon, label, desc, meta, selected, disabled, danger, role = 'radio', onPress }: {
-  icon: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean;
+  icon?: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean;
   /** `button`: a linha faz uma ação (o descarte), não escolhe um valor. */
   role?: 'radio' | 'button'; onPress: () => void;
 }) {
@@ -109,7 +109,7 @@ function Option({ icon, label, desc, meta, selected, disabled, danger, role = 'r
     accessibilityState={role === 'radio' ? { selected: !!selected, checked: !!selected, disabled: !!disabled } : { disabled: !!disabled }}
     style={({ pressed }) => [styles.option, { backgroundColor: selected ? c.accentDim : pressed ? withAlpha(theme.tokens.text.primary, 0.06) : 'transparent' },
       disabled && styles.off]}>
-    <View style={[styles.optionIcon, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border }]}>{icon}</View>
+    {icon ? <View style={[styles.optionIcon, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border }]}>{icon}</View> : null}
     <View style={styles.optionText}>
       <Text style={[styles.optionLabel, danger && { color: theme.tokens.status.error }]} numberOfLines={1}>{label}</Text>
       {desc ? <Text style={styles.optionDesc} numberOfLines={2}>{desc}</Text> : null}
@@ -189,6 +189,7 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
 
 function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
   const c = useSettingsColors();
+  const { theme } = useUnistyles();
   const choice = useChosen(card);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
@@ -197,22 +198,69 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const sessions = useSessions((s) => (serverId ? s.byServerRecord?.[serverId] : undefined));
   const recent = useMemo(() => recentCwds(sessions, RECENT_FOLDERS), [sessions]);
   const { suggested, recent: others } = folderChoices(launchFromCard(card).cwd, choice.cwd, recent);
+  // As pastas de projeto da máquina, como na Nova sessão: o que não é sugerido nem recente. Sem busca, as primeiras.
+  const projects = useLoaded(projectsKey(server), () => loadProjects(server!));
+  const known = new Set([...suggested, ...others]);
+  const shownProjects = (projects.status === 'ok' ? projects.data.folders : []).filter((p) => !known.has(p) && matches(q, p)).slice(0, q ? PROJECTS_SHOWN : 30);
   const row = (path: string) => matches(q, path) ? <Option key={path} label={folderLabel(path)} desc={path} selected={choice.cwd === path}
     icon={<Icon name="Folder" size={14} color={c.muted} />} onPress={() => choose(() => editLaunch(card, { cwd: path }))} /> : null;
-  // O caminho digitado vale como pasta: a sessão nasce nele, como na Nova sessão.
-  const typed = /^(~|\/|[A-Za-z]:[\\/])/.test(query.trim()) && ![...suggested, ...others].includes(query.trim()) ? query.trim() : null;
+  const typedPath = typedFolder(query);
+  const typed = typedPath && ![...suggested, ...others, ...shownProjects].includes(typedPath) ? typedPath : null;
   const shownSuggested = suggested.filter((p) => matches(q, p));
   const shownRecent = others.filter((p) => matches(q, p));
+  // A leitura das raízes que falhou ou veio pela metade fica à vista, com o tentar de novo.
+  const projectsError = projects.status === 'error' ? projects.error : projects.status === 'ok' ? projects.data.error : null;
+  const projectsLoading = !!server && projects.status === 'loading';
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_folder()} />
-    {typed ? <Option label={m.assistant_suggest_use_path({ path: typed })} icon={<Icon name="FolderPlus" size={14} color={c.muted} />}
-      onPress={() => choose(() => editLaunch(card, { cwd: typed }))} /> : null}
+    {typed ? <TypedFolderRow typed={typed} server={server} roots={projects.status === 'ok' ? projects.data.roots : projects.status === 'error' ? null : undefined}
+      onPick={(path) => choose(() => editLaunch(card, { cwd: path }))} /> : null}
+    {projectsLoading ? <View style={styles.state}><ActivityIndicator /><Text style={styles.empty}>{m.assistant_loading()}</Text></View> : null}
+    {projectsError ? <View style={styles.state}>
+      <Text style={[styles.empty, { color: theme.tokens.status.error }]}>{m.assistant_suggest_load_failed({ error: projectsError })}</Text>
+      <Button label={m.assistant_retry()} onPress={projects.retry} />
+    </View> : null}
     {shownSuggested.length ? <><Section>{m.assistant_suggest_suggested()}</Section>{shownSuggested.map(row)}</> : null}
     {shownRecent.length ? <><Section>{m.assistant_suggest_recent_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
       {shownRecent.map(row)}</> : null}
-    {!shownSuggested.length && !shownRecent.length && !typed ? <Text style={styles.empty}>
+    {shownProjects.length ? <><Section>{m.assistant_suggest_projects_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
+      {shownProjects.map(row)}</> : null}
+    {!shownSuggested.length && !shownRecent.length && !shownProjects.length && !typed && !projectsLoading ? <Text style={styles.empty}>
       {q ? m.assistant_suggest_no_match({ query }) : m.assistant_suggest_no_recent()}</Text> : null}
   </>;
+}
+
+/** Teto das pastas de projeto que a busca mostra: a máquina pode ter centenas. */
+const PROJECTS_SHOWN = 50;
+/** A espera depois da última tecla antes de conferir o caminho digitado na máquina. */
+const TYPED_WAIT_MS = 300;
+
+/** A linha do caminho digitado: escolhível quando a máquina o tem; senão diz por que não. Confere 300 ms depois da última
+ * tecla, sem guardar cada prefixo. Sem a máquina ou sem as raízes dela (`roots` nulo: a leitura falhou) não há como conferir:
+ * vale como foi digitado. `roots` indefinido: ainda lendo. */
+function TypedFolderRow({ typed, server, roots, onPick }: { typed: string; server: Server | undefined; roots: string[] | null | undefined;
+  onPick: (path: string) => void }) {
+  const c = useSettingsColors();
+  const [found, setFound] = useState<{ typed: string; result: TypedFolder } | null>(null);
+  const unchecked = !server || roots === null;
+  useEffect(() => {
+    if (unchecked || !roots) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void checkTypedFolder(server, typed, roots, abort.signal)
+        .catch((e: unknown) => ({ state: 'failed', error: errorText(e) }) as TypedFolder)
+        .then((result) => { if (!abort.signal.aborted) setFound({ typed, result }); });
+    }, TYPED_WAIT_MS);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [server, typed, roots, unchecked]);
+  const icon = <Icon name="FolderPlus" size={14} color={c.muted} />;
+  if (unchecked) return <Option label={m.assistant_suggest_use_path({ path: typed })} icon={icon} onPress={() => onPick(typed)} />;
+  const result = found?.typed === typed ? found.result : null;
+  if (!result) return <Option label={m.assistant_suggest_checking_path({ path: typed })} icon={icon} disabled onPress={() => {}} />;
+  if (result.state === 'use') return <Option label={m.assistant_suggest_use_path({ path: result.path })} icon={icon} onPress={() => onPick(result.path)} />;
+  const label = result.state === 'failed' ? m.assistant_suggest_load_failed({ error: result.error })
+    : result.state === 'outside' ? m.assistant_suggest_path_outside({ path: typed }) : m.assistant_suggest_path_missing({ path: typed });
+  return <Option label={label} icon={icon} disabled onPress={() => {}} />;
 }
 
 function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers: SuggestionHandlers }) {
@@ -232,7 +280,6 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
   const efforts = launchEffortLevels(tab, list, model ?? '');
   // No mesmo agente o esforço escolhido segue com o modelo novo só se ele o aceita; trocar de agente já o zera.
   const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, launchEffortLevels(tab, list, next)) } : {});
-  const glyph = () => <ProviderGlyph provider={tab} size={14} inline />;
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   // A busca é dos modelos de um agente: trocar de aba começa do zero.
@@ -242,14 +289,16 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_model()} />
     <ProviderTrack value={tab} onChange={pickTab} probe={probe.status === 'ok' ? probe.data : null} />
     <Section>{m.assistant_suggest_model()}</Section>
-    {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
+    {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })}
+      selected={sameAgent && (!choice.model || choice.model.toLowerCase() === 'default')}
+      onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
     <Loading value={models}>{(data) => {
-      const shown = data.filter((x) => matches(q, x.name, x.id));
+      // O "Default" do catálogo é o mesmo "padrão" acima: uma linha só.
+      const shown = data.filter((x) => x.id.toLowerCase() !== 'default' && !(x.name ?? '').toLowerCase().startsWith('default (') && matches(q, x.name, x.id));
       if (!shown.length && !showDefault) return <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>;
       return shown.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
         desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}
-        icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />);
+        onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />);
     }}</Loading>
     {efforts.length ? <>
       <Section>{m.assistant_suggest_effort()}</Section>

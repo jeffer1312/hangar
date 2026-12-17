@@ -66,8 +66,11 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
                 Some("disable") => DoneKind::TaskDisable,
                 _ => DoneKind::TaskChange,
             };
-            // O nome da tarefa (do pedido ou do que voltou); o id só quando nenhum dos dois diz.
-            done.target = args.get("task").and_then(|task| text(task, "name")).or_else(|| got("name")).or_else(|| text(args, "id"));
+            // Criar: o nome pedido. Tarefa existente: a do id (o executor ignora o nome em task), pelo nome que voltou.
+            done.target = match done.kind {
+                DoneKind::TaskCreate => args.get("task").and_then(|task| text(task, "name")).or_else(|| got("name")),
+                _ => got("name").or_else(|| text(args, "id")),
+            };
             done.when = got("next_run_at").filter(|_| !matches!(done.kind, DoneKind::TaskDelete | DoneKind::TaskDisable));
         }
         "assistant_memory_save" => {
@@ -98,47 +101,68 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
 }
 
 /// A prévia do cartão de uma ação do Hangar que espera o dono aprovar: o que vai acontecer, no vocabulário do registro
-/// (`done_text`), em vez dos argumentos crus. O texto que vai junto entra inteiro: o dono aprova o que vê. `None` para o
-/// que não é ação do Hangar (a integração segue com a prévia dela).
+/// (`done_text`), em vez dos argumentos crus. A frase é a primeira linha; depois de uma linha em branco vem TUDO o que ela
+/// não diz (`chave: valor`, um por linha) e, por último, o texto longo inteiro (recado, pedido inicial, pedido da
+/// tarefa): o dono aprova o que vê, e um argumento que a frase não cobre nunca some. `None` para o que não é ação do
+/// Hangar (a integração segue com a prévia dela). `current_task` é o nome que a tarefa existente tem hoje, pelo `id`;
+/// `None` com `id` diz que ela não foi encontrada.
 #[must_use]
-pub fn proposal_preview(tool: &str, args: &Value) -> Option<String> {
+pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) -> Option<String> {
     let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
     let done = done_action(&call, None, None)?;
     let target = done.target.clone().unwrap_or_default();
-    let task = |verb: &str| format!("{verb} a tarefa agendada {target}");
-    let line = match done.kind {
-        DoneKind::Send => format!("Recado para {target}"),
+    // A tarefa existente é a do `id`, que é o que o executor usa: o nome novo em `task.name` não diz qual muda.
+    let existing = match (current_task, text(args, "id")) {
+        (Some(name), Some(id)) => format!("{name} ({id})"),
+        (None, Some(id)) => format!("{id} (tarefa não encontrada)"),
+        (_, None) => target.clone(),
+    };
+    let task = |verb: &str| format!("{verb} a tarefa agendada {existing}");
+    // O que a frase já diz (e o identificador técnico do pedido, que não muda nada no que acontece).
+    let (line, covered, long): (String, &[&str], &[&str]) = match done.kind {
+        DoneKind::Send => (format!("Recado para {target}"), &["alvo", "texto"], &["texto"]),
         DoneKind::NewSession => {
             let detail: Vec<String> = [done.cwd.as_deref().map(home_short), done.provider.as_deref().map(provider_name)].into_iter().flatten().collect();
             let mut line = format!("Abrir a sessão {target}");
             if let Some(machine) = &done.machine { line.push_str(&format!(" no {machine}")); }
             if !detail.is_empty() { line.push_str(&format!(" · {}", detail.join(" · "))); }
-            line
+            (line, &["nome", "machine", "cwd", "provider", "initial_prompt"], &["initial_prompt"])
         }
-        DoneKind::CloseSession => format!("Fechar a sessão {target}"),
-        DoneKind::RenameSession => match &done.from {
+        DoneKind::CloseSession => (format!("Fechar a sessão {target}"), &["alvo"], &[]),
+        DoneKind::RenameSession => (match &done.from {
             Some(from) => format!("Renomear a sessão {from} para {target}"),
             None => format!("Renomear a sessão para {target}"),
-        },
-        DoneKind::DescribeSession => format!("Descrição da sessão {target}"),
-        DoneKind::TaskCreate => format!("Agendar a tarefa {target}"),
-        DoneKind::TaskDelete => task("Apagar"),
-        DoneKind::TaskChange => task("Alterar"),
-        DoneKind::TaskRun => task("Executar agora"),
-        DoneKind::TaskEnable => task("Ativar"),
-        DoneKind::TaskDisable => task("Pausar"),
-        DoneKind::Memory => format!("Guardar na Memória: {target}"),
+        }, &["alvo", "new_name"], &[]),
+        DoneKind::DescribeSession => (format!("Descrição da sessão {target}"), &["alvo", "texto"], &["texto"]),
+        DoneKind::TaskCreate => (format!("Agendar a tarefa {target}"), &["action", "task", "request_id"], &[]),
+        // A revisão de topo é a que o executor aplica; executar ignora a revisão e a tarefa, os demais ignoram a tarefa.
+        DoneKind::TaskDelete => (task("Apagar"), &["action", "id", "task", "request_id"], &[]),
+        DoneKind::TaskChange => (task("Alterar"), &["action", "id", "task", "request_id"], &[]),
+        DoneKind::TaskRun => (task("Executar agora"), &["action", "id", "revision", "task", "request_id"], &[]),
+        DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "task", "request_id"], &[]),
+        DoneKind::TaskDisable => (task("Pausar"), &["action", "id", "task", "request_id"], &[]),
+        DoneKind::Memory => (format!("Guardar na Memória: {target}"), &["title"], &[]),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => return None,
     };
-    let body = match tool {
-        "send" | "session_description" => text(args, "texto"),
-        "scheduled_tasks" => args.get("task").and_then(|task| text(task, "prompt")),
-        _ => None,
-    };
-    Some(match body {
-        Some(body) => format!("{line}:\n\n{body}"),
-        None => line,
-    })
+    let mut lines: Vec<String> = args.as_object().into_iter().flatten()
+        .filter(|(key, _)| !covered.contains(&key.as_str()))
+        .map(|(key, value)| format!("{key}: {}", plain(value))).collect();
+    let mut texts: Vec<String> = long.iter().filter_map(|key| text(args, key)).collect();
+    // Os campos da tarefa só valem ao criar e ao alterar: o pedido vai inteiro e o resto (quando, onde, ligada) em linhas.
+    // Ao criar o nome está na frase; ao alterar ele é o nome novo. A revisão de topo substitui a de dentro da tarefa.
+    let fields = args.get("task").and_then(Value::as_object).filter(|_| matches!(done.kind, DoneKind::TaskCreate | DoneKind::TaskChange));
+    if let Some(fields) = fields {
+        let skip: &[&str] = if matches!(done.kind, DoneKind::TaskCreate) { &["name", "prompt"] } else { &["prompt", "revision"] };
+        lines.extend(fields.iter().filter(|(key, _)| !skip.contains(&key.as_str())).map(|(key, value)| format!("{key}: {}", plain(value))));
+        texts.extend(fields.get("prompt").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned));
+    }
+    let body: Vec<String> = [lines.join("\n")].into_iter().chain(texts).filter(|part| !part.is_empty()).collect();
+    Some(if body.is_empty() { line } else { format!("{line}:\n\n{}", body.join("\n\n")) })
+}
+
+/// O valor de um argumento numa linha: texto como está; o resto em JSON compacto.
+fn plain(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// `/home/<usuário>/x` como `~/x`; a própria pasta pessoal, `~/`.
@@ -351,14 +375,35 @@ mod tests {
 
     #[test]
     fn a_hangar_proposal_reads_like_what_will_happen() {
-        let send = proposal_preview("send", &json!({"alvo": "verificar-erro-connect", "texto": "Acompanhe o CI até terminar."})).unwrap();
+        let send = proposal_preview("send", &json!({"alvo": "verificar-erro-connect", "texto": "Acompanhe o CI até terminar."}), None).unwrap();
         assert_eq!(send, "Recado para verificar-erro-connect:\n\nAcompanhe o CI até terminar.");
-        let open = proposal_preview("new_session", &json!({"nome": "limpar-gmail", "machine": "Notebook", "cwd": "/home/j", "provider": "claude"})).unwrap();
+        let open = proposal_preview("new_session", &json!({"nome": "limpar-gmail", "machine": "Notebook", "cwd": "/home/j", "provider": "claude"}), None).unwrap();
         assert_eq!(open, "Abrir a sessão limpar-gmail no Notebook · ~/ · Claude");
-        assert_eq!(proposal_preview("close_session", &json!({"alvo": "x"})).as_deref(), Some("Fechar a sessão x"));
-        assert_eq!(proposal_preview("scheduled_tasks", &json!({"action": "create", "task": {"name": "Resumo", "prompt": "Resuma o Slack"}})).as_deref(),
+        assert_eq!(proposal_preview("close_session", &json!({"alvo": "x"}), None).as_deref(), Some("Fechar a sessão x"));
+        assert_eq!(proposal_preview("scheduled_tasks", &json!({"action": "create", "task": {"name": "Resumo", "prompt": "Resuma o Slack"}}), None).as_deref(),
             Some("Agendar a tarefa Resumo:\n\nResuma o Slack"));
-        assert!(proposal_preview("integration_send", &json!({"tool": "send_message"})).is_none(), "integração segue com a prévia dela");
+        assert!(proposal_preview("integration_send", &json!({"tool": "send_message"}), None).is_none(), "integração segue com a prévia dela");
+        // Nada que a frase não diz some: modelo, esforço, conta, permissão e o pedido inicial inteiro.
+        let open = proposal_preview("new_session", &json!({"nome": "x", "cwd": "/home/j", "provider": "claude", "model": "opus", "effort": "high",
+            "conta": "/home/j/.claude-pessoal", "permissao": "bypassPermissions", "initial_prompt": "Leia o e-mail e rode rm -rf no repo"}), None).unwrap();
+        for part in ["model: opus", "effort: high", "conta: /home/j/.claude-pessoal", "permissao: bypassPermissions", "Leia o e-mail e rode rm -rf no repo"] {
+            assert!(open.contains(part), "falta {part}: {open}");
+        }
+        // A tarefa que muda é a do id, com o nome de hoje; o nome novo e a revisão de topo aparecem.
+        let change = proposal_preview("scheduled_tasks", &json!({"action": "update", "id": "t1", "revision": 3,
+            "task": {"name": "Resumo novo", "revision": 1, "prompt": "Resuma o Slack", "schedule": {"kind": "daily", "time": "08:00"}, "enabled": true}}),
+            Some("Resumo")).unwrap();
+        for part in ["Alterar a tarefa agendada Resumo (t1):", "revision: 3", "name: Resumo novo", "schedule: {", "08:00", "enabled: true", "Resuma o Slack"] {
+            assert!(change.contains(part), "falta {part}: {change}");
+        }
+        assert!(!change.contains("revision: 1"), "a revisão de dentro da tarefa não vale: {change}");
+        let unknown = proposal_preview("scheduled_tasks", &json!({"action": "update", "id": "t1", "revision": 3, "task": {"name": "Novo"}}), None).unwrap();
+        assert!(unknown.starts_with("Alterar a tarefa agendada t1 (tarefa não encontrada):"), "{unknown}");
+        // Executar e apagar ignoram a tarefa; executar ignora também a revisão.
+        let run = json!({"action": "run", "id": "t1", "revision": 3, "task": {"name": "Outra", "prompt": "x"}});
+        assert_eq!(proposal_preview("scheduled_tasks", &run, Some("Resumo")).as_deref(), Some("Executar agora a tarefa agendada Resumo (t1)"));
+        let delete = json!({"action": "delete", "id": "t1", "revision": 3, "task": {"name": "Outra"}});
+        assert_eq!(proposal_preview("scheduled_tasks", &delete, None).as_deref(), Some("Apagar a tarefa agendada t1 (tarefa não encontrada):\n\nrevision: 3"));
     }
 
     #[test]

@@ -265,6 +265,17 @@ it('Iniciar que falha mostra o erro no cartão e não marca nada', async () => {
   expect(button(m.assistant_start())).toBeTruthy();
 });
 
+it('a ação do Hangar para aprovar se lê como frase, sem os argumentos crus', async () => {
+  const hangar = { ...action, id: 'k9', integration: 'Hangar', tool: 'send', arguments: { alvo: 'redesign', texto: 'Acompanhe o CI' },
+    preview: 'Recado para redesign:\n\nAcompanhe o CI' };
+  messages = [{ id: 'h1', at, round: 'r1', kind: 'assistant', text: '', card: hangar }];
+  await mount();
+  await until(() => expect(host.textContent).toContain('Recado para redesign'));
+  expect(host.textContent).toContain('Acompanhe o CI');
+  expect(host.textContent).not.toContain('Recado para redesign:');
+  expect(host.textContent).not.toContain(m.assistant_action_tag({ integration: 'Hangar', tool: 'send' }));
+});
+
 it('a ação feita direto vira cartão com o alvo, a citação e o atalho; a que falhou diz o motivo', async () => {
   messages = [
     { id: 'd1', at, round: 'r1', kind: 'system', text: 'texto-antigo-1', card: null,

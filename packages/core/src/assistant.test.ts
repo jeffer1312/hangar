@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
   assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
-  dismissAssistantCard, getClientApiForServer, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
+  dismissAssistantCard, getClientApiForServer, hangarPreviewParts, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
@@ -215,4 +215,11 @@ it('as pendências pedidas por id vêm em lotes de 200, juntas na ordem', async 
   const { pendings } = await getAssistantPendings(server('casa'), ids);
   expect(asked.map((a) => a.length)).toEqual([200, 200, 50]);
   expect(pendings.map((p) => p.id)).toEqual(ids);
+});
+
+it('a prévia do Hangar em frase vira título e citação; a crua segue como código', () => {
+  expect(hangarPreviewParts('Recado para x:\n\nAcompanhe o CI.')).toEqual(['Recado para x', 'Acompanhe o CI.']);
+  expect(hangarPreviewParts('Fechar a sessão x')).toEqual(['Fechar a sessão x', '']);
+  expect(hangarPreviewParts('alvo: x\nmodo: rápido')).toBeNull();
+  expect(hangarPreviewParts('Alvo: x\nTexto: oi')).toBeNull();
 });
