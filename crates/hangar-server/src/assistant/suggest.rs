@@ -75,9 +75,11 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
     if let Some(effort) = effort.as_deref() {
         check_effort(agent, effort).map_err(|error| format!("assistant_invalid_effort: {}", error.msg))?;
     }
-    let account = match blank(a.account) {
-        Some(account) if here => Some(local_account(st, agent, &account).await?),
-        other => other,
+    let account = match (blank(a.account), &machine) {
+        (Some(account), None) => Some(local_account(st, agent, &account).await?),
+        // A conta vai à criação como identificador da máquina de lá: o rótulo que a lista mostra não abre.
+        (Some(account), Some(peer)) => Some(peer_account(st, peer, agent, &account).await?),
+        (None, _) => None,
     };
     let send_to = match blank(a.send_to) {
         Some(raw) => {
@@ -174,11 +176,35 @@ async fn local_account(st: &Arc<AppState>, agent: AgentProvider, asked: &str) ->
         other => return Err(format!("assistant_invalid_account: o {} não escolhe conta; omita account", other.name())),
     };
     let list = list.map_err(|reason| format!("assistant_unavailable: a lista de contas do {} não abriu ({reason}); omita account", agent.name()))?;
-    find_account(&list, "path", "label", asked)
+    account_in(&list, ("path", "label"), agent, asked, "desta máquina")
+}
+
+/// A conta do peer `peer` pela lista de contas de lá, com as regras da desta máquina. Sem a lista, recusa: o rótulo gravado
+/// sem conferir faria o Iniciar falhar na abertura.
+async fn peer_account(st: &Arc<AppState>, peer: &str, agent: AgentProvider, asked: &str) -> Result<String, String> {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let (path, fields) = match agent {
+        AgentProvider::Claude => ("/api/claude-configs", ("path", "label")),
+        AgentProvider::Codex => ("/api/codex-contas", ("id", "name")),
+        other => return Err(format!("assistant_invalid_account: o {} não escolhe conta; omita account", other.name())),
+    };
+    let list = match tokio::time::timeout(WAIT, st.peers.call(peer, reqwest::Method::GET, path, None)).await {
+        Ok(Ok(Some(list @ Value::Array(_)))) => list,
+        Ok(Ok(_)) => return Err(format!("assistant_unavailable: {peer} respondeu sem a lista de contas; omita account")),
+        Ok(Err(error)) => return Err(format!("assistant_unavailable: {peer} não respondeu ({}); omita account", error.text(peer))),
+        Err(_) => return Err(format!("assistant_unavailable: {peer} não respondeu em {} ms; omita account", WAIT.as_millis())),
+    };
+    account_in(&list, fields, agent, asked, &format!("de {peer}"))
+}
+
+/// O identificador de `asked` na lista de contas (`fields`: o campo do identificador e o do nome), ou a recusa que diz ao
+/// modelo o que corrigir; `place` diz de que máquina é a lista.
+fn account_in(list: &Value, (id, label): (&str, &str), agent: AgentProvider, asked: &str, place: &str) -> Result<String, String> {
+    find_account(list, id, label, asked)
         .map_err(|ids| format!("assistant_invalid_account: o nome '{asked}' é de mais de uma conta; use o identificador ({})", ids.join(", ")))?
         .ok_or_else(|| {
-            let names: Vec<&str> = rows(&list).filter_map(|row| row["label"].as_str()).collect();
-            format!("assistant_invalid_account: a conta '{asked}' não existe no {} desta máquina (há: {})", agent.name(), names.join(", "))
+            let names: Vec<&str> = rows(list).filter_map(|row| row[label].as_str()).collect();
+            format!("assistant_invalid_account: a conta '{asked}' não existe no {} {place} (há: {})", agent.name(), names.join(", "))
         })
 }
 
@@ -242,6 +268,14 @@ mod tests {
         assert_eq!(find_account(&claude, "path", "label", "/h/.claude-b"), Ok(Some("/h/.claude-b".into())));
         assert_eq!(find_account(&claude, "path", "label", "outra"), Ok(None));
         assert_eq!(find_account(&json!({"x": 1}), "path", "label", "felizardo"), Ok(None));
+    }
+
+    #[test]
+    fn a_peer_codex_account_is_found_by_name_and_stored_by_id() {
+        let codex = json!([{"id": "default", "name": "default"}, {"id": "work", "name": "Work"}]);
+        assert_eq!(account_in(&codex, ("id", "name"), AgentProvider::Codex, "work", "de notebook"), Ok("work".into()));
+        let missing = account_in(&codex, ("id", "name"), AgentProvider::Codex, "casa", "de notebook").unwrap_err();
+        assert!(missing.starts_with("assistant_invalid_account:") && missing.contains("de notebook") && missing.contains("Work"), "{missing}");
     }
 
     #[test]
