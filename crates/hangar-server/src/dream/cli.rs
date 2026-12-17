@@ -141,7 +141,6 @@ pub async fn run(
     spec: Spec<'_>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<crate::claude_p::Output, Failure> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     let Some(mut command) = accounts.claude_command() else { return Err(Failure::Start("claude CLI não encontrado".into())) };
     // `stream-json` (que exige `--verbose`) solta cada passo na hora; a última linha é a mesma do `json`.
     command
@@ -167,12 +166,7 @@ pub async fn run(
     if let Some(mode) = spec.permission_mode {
         command.args(["--permission-mode", mode]);
     }
-    command
-        .current_dir(spec.workdir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    command.current_dir(spec.workdir);
     // Nada da autoridade do servidor nem de outra conta: só o que esta chamada escolheu.
     for key in crate::terminal_process::PRIVATE_ENV_KEYS {
         command.env_remove(key);
@@ -199,7 +193,31 @@ pub async fn run(
             }
         }
     }
-    let failed = |e: std::io::Error| Failure::Start(format!("claude -p falhou ao iniciar: {}", e.kind()));
+    stream(command, stdin_text, spec.timeout, spec.on_line, &|line| !conversation(line), stop, "claude -p").await
+}
+
+/// Roda o comando já montado: escreve `stdin_text`, passa cada linha do stdout a `on_line` e guarda as que `keep`
+/// aceita; o prazo e `stop` matam a árvore inteira. `what` nomeia o programa nas falhas.
+///
+/// # Errors
+///
+/// `Failure` quando o processo não sobe, passa do prazo, é parado ou a saída não se lê.
+pub async fn stream(
+    mut command: tokio::process::Command,
+    stdin_text: &str,
+    timeout: Duration,
+    on_line: &(dyn Fn(&str) + Sync),
+    keep: &(dyn Fn(&str) -> bool + Sync),
+    stop: impl std::future::Future<Output = ()>,
+    what: &str,
+) -> Result<crate::claude_p::Output, Failure> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let failed = |e: std::io::Error| Failure::Start(format!("{what} falhou ao iniciar: {}", e.kind()));
     let mut tree = crate::terminal_process::CommandTree::configure(&mut command).map_err(failed)?;
     let mut child = command.spawn().map_err(failed)?;
     if let Err(e) = tree.attach(&child) {
@@ -210,7 +228,7 @@ pub async fn run(
     let (mut stdin, mut out, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
     // Rodada cancelada no meio não mata o Claude no meio da renovação do token.
     let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
-    let work = tokio::time::timeout(spec.timeout, async {
+    let work = tokio::time::timeout(timeout, async {
         let write = async {
             let r = stdin.write_all(stdin_text.as_bytes()).await;
             drop(stdin);
@@ -224,8 +242,8 @@ pub async fn run(
             while reader.read_until(b'\n', &mut raw).await? > 0 {
                 let line = String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r']).to_string();
                 raw.clear();
-                (spec.on_line)(&line);
-                if !conversation(&line) {
+                on_line(&line);
+                if keep(&line) {
                     o.extend_from_slice(line.as_bytes());
                     o.push(b'\n');
                 }
@@ -252,7 +270,7 @@ pub async fn run(
             stdout: String::from_utf8_lossy(&o).into_owned(),
             stderr: String::from_utf8_lossy(&e).into_owned(),
         }),
-        Ok((Err(e), _, _)) => Err(Failure::Start(format!("claude -p falhou ao ler a saída: {}", e.kind()))),
+        Ok((Err(e), _, _)) => Err(Failure::Start(format!("{what} falhou ao ler a saída: {}", e.kind()))),
         Err(_) => Err(Failure::Timeout),
     }
 }

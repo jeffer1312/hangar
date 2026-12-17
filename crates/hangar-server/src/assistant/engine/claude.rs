@@ -73,14 +73,12 @@ pub(super) fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// O código antes do primeiro `:` do texto do erro; vazio quando o texto não abre com um.
+/// O código do texto do erro, em texto ou nos blocos dele.
 fn error_code(content: &Value) -> String {
     let text = match content {
         Value::String(text) => text.as_str(),
         Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str()).unwrap_or_default(),
         _ => "",
     };
-    let code = text.split_once(':').map_or("", |(code, _)| code);
-    let is_code = code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if is_code { code.to_owned() } else { String::new() }
+    super::error_code(text)
 }

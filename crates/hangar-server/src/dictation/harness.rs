@@ -372,79 +372,89 @@ pub fn build_command_with_prompt(
             json!(directory.path().join("state").to_string_lossy())
         ));
         command.args(["-c", r#"history.persistence="none""#]);
-        let stored = catalog::codex_configuration(&context.home)?;
-        catalog::codex_auth_override(&mut command, &state.accounts, context, &stored)?;
-        {
-            if let Some(provider) = stored
-                .get("model_provider")
-                .and_then(toml::Value::as_str)
-                .filter(|p| *p != "openai")
-            {
-                // O nome entra como chave TOML no `-c`; fora deste alfabeto mudaria a chave.
-                if provider.is_empty()
-                    || !provider
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                {
-                    return Err("dictation_harness_unsupported");
-                }
-                let settings = stored
-                    .get("model_providers")
-                    .and_then(|providers| providers.get(provider))
-                    .ok_or("dictation_harness_unsupported")?;
-                command
-                    .arg("-c")
-                    .arg(format!("model_provider={}", json!(provider)));
-                let settings = settings.as_table().ok_or("dictation_harness_unsupported")?;
-                // Cabeçalhos e parâmetros não são repassados; sem eles o provedor recusaria calado.
-                if ["query_params", "http_headers", "env_http_headers"]
-                    .iter()
-                    .any(|key| settings.contains_key(*key))
-                {
-                    return Err("dictation_harness_unsupported");
-                }
-                for (key, value) in settings {
-                    // Credenciais literais permanecem em memória, nunca no argv.
-                    if key == "experimental_bearer_token" {
-                        let token = value.as_str().ok_or("dictation_harness_unsupported")?;
-                        environment.insert("HANGAR_DICTATION_PROVIDER_TOKEN".into(), token.into());
-                        command.arg("-c").arg(format!(
-                            "model_providers.{provider}.env_key=\"HANGAR_DICTATION_PROVIDER_TOKEN\""
-                        ));
-                    } else if key == "env_key" {
-                        let name = value.as_str().ok_or("dictation_harness_unsupported")?;
-                        let secret = state
-                            .accounts
-                            .env
-                            .base
-                            .get(name)
-                            .ok_or("dictation_organization_failed")?;
-                        environment.insert(name.into(), secret.clone());
-                        provider_config(
-                            &mut command,
-                            &format!("model_providers.{provider}.{key}"),
-                            value,
-                        )?;
-                    } else if matches!(
-                        key.as_str(),
-                        "name" | "base_url" | "wire_api" | "requires_openai_auth" | "auth"
-                    ) {
-                        provider_config(
-                            &mut command,
-                            &format!("model_providers.{provider}.{key}"),
-                            value,
-                        )?;
-                    }
-                }
-            }
-            if stored.get("chatgpt_base_url").is_some() {
-                return Err("dictation_harness_unsupported");
-            }
-        }
+        codex_account_overrides(&mut command, state, context, &mut environment)?;
         command.arg("-");
     }
     command.env_clear().envs(environment);
     Ok((command, directory))
+}
+
+/// O login e o provedor da conta Codex que o `--ignore-user-config` deixaria de fora: o armazenamento da credencial e
+/// o `model_provider` com as chaves dele. Credencial literal vai em `environment`, nunca no argv.
+pub(crate) fn codex_account_overrides(
+    command: &mut tokio::process::Command,
+    state: &AppState,
+    context: &Context,
+    environment: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), &'static str> {
+    let stored = catalog::codex_configuration(&context.home)?;
+    catalog::codex_auth_override(command, &state.accounts, context, &stored)?;
+    if let Some(provider) = stored
+        .get("model_provider")
+        .and_then(toml::Value::as_str)
+        .filter(|p| *p != "openai")
+    {
+        // O nome entra como chave TOML no `-c`; fora deste alfabeto mudaria a chave.
+        if provider.is_empty()
+            || !provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err("dictation_harness_unsupported");
+        }
+        let settings = stored
+            .get("model_providers")
+            .and_then(|providers| providers.get(provider))
+            .ok_or("dictation_harness_unsupported")?;
+        command
+            .arg("-c")
+            .arg(format!("model_provider={}", json!(provider)));
+        let settings = settings.as_table().ok_or("dictation_harness_unsupported")?;
+        // Cabeçalhos e parâmetros não são repassados; sem eles o provedor recusaria calado.
+        if ["query_params", "http_headers", "env_http_headers"]
+            .iter()
+            .any(|key| settings.contains_key(*key))
+        {
+            return Err("dictation_harness_unsupported");
+        }
+        for (key, value) in settings {
+            // Credenciais literais permanecem em memória, nunca no argv.
+            if key == "experimental_bearer_token" {
+                let token = value.as_str().ok_or("dictation_harness_unsupported")?;
+                environment.insert("HANGAR_DICTATION_PROVIDER_TOKEN".into(), token.into());
+                command.arg("-c").arg(format!(
+                    "model_providers.{provider}.env_key=\"HANGAR_DICTATION_PROVIDER_TOKEN\""
+                ));
+            } else if key == "env_key" {
+                let name = value.as_str().ok_or("dictation_harness_unsupported")?;
+                let secret = state
+                    .accounts
+                    .env
+                    .base
+                    .get(name)
+                    .ok_or("dictation_organization_failed")?;
+                environment.insert(name.into(), secret.clone());
+                provider_config(
+                    command,
+                    &format!("model_providers.{provider}.{key}"),
+                    value,
+                )?;
+            } else if matches!(
+                key.as_str(),
+                "name" | "base_url" | "wire_api" | "requires_openai_auth" | "auth"
+            ) {
+                provider_config(
+                    command,
+                    &format!("model_providers.{provider}.{key}"),
+                    value,
+                )?;
+            }
+        }
+    }
+    if stored.get("chatgpt_base_url").is_some() {
+        return Err("dictation_harness_unsupported");
+    }
+    Ok(())
 }
 
 fn parse_output(bytes: &[u8], claude: bool) -> Result<String, &'static str> {

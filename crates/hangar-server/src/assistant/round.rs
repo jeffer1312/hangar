@@ -87,6 +87,7 @@ impl Executor for Cli {
         Box::pin(async move {
             match attempt.engine.provider {
                 EngineProvider::Claude => self.claude(attempt).await,
+                EngineProvider::Codex => self.codex(attempt).await,
                 provider => Err(Failure::Start(format!("o motor {} ainda não roda a rodada.", engine::name(provider)))),
             }
         })
@@ -158,6 +159,71 @@ fn account_ids(st: &AppState) -> HashMap<String, Option<String>> {
         (format!("antigravity:{}", dir.to_string_lossy()), (!agy.is_default()).then(|| crate::accounts::antigravity::id_of(&agy)))
     }));
     ids
+}
+
+impl Cli {
+    async fn codex(&self, attempt: Attempt<'_>) -> Result<Output, Failure> {
+        let st = &self.st;
+        let start = |why: String| Failure::Start(why);
+        let wanted = attempt.engine.account.as_deref();
+        let accounts = st.accounts.visible_codex_accounts().map_err(|error| start(format!("contas Codex ilegíveis ({})", error.code)))?;
+        let account = accounts
+            .into_iter()
+            .find(|account| match wanted {
+                None => account.is_default,
+                Some(id) => account.id == id,
+            })
+            .ok_or_else(|| start(format!("a conta Codex {} não existe nesta máquina", wanted.unwrap_or("padrão"))))?;
+        let context = crate::dictation::context::account("codex", &account.home, &st.accounts.env).map_err(|code| start(code.to_owned()))?;
+        // A conta em login ou troca (trava exclusiva) não roda agora; a rodada segue para o próximo motor.
+        let _guard = crate::dictation::harness::account_guard(st, &context).map_err(|code| start(code.to_owned()))?;
+        let mut command = st.accounts.codex_command().ok_or_else(|| start("codex CLI não encontrado".to_owned()))?;
+        let images = image_files(attempt.mcp.dir, attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
+        command.args(engine::codex::args(attempt.engine.model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
+        let mut environment = context.env.clone();
+        crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(code.to_owned()))?;
+        command.arg("-");
+        environment.insert(engine::codex::TOKEN_ENV.to_owned(), attempt.mcp.token.to_owned());
+        command.current_dir(attempt.mcp.dir).env_clear().envs(environment);
+        let mut stop = attempt.stop;
+        cli::stream(command, attempt.prompt.text, ROUND_TIMEOUT, attempt.on_line, &|_| true, async move {
+            let _ = stop.changed().await;
+        }, "codex exec")
+        .await
+    }
+}
+
+/// As imagens do dono (blocos `image` em base64) como arquivos 0600 na pasta da rodada, que some com ela.
+fn image_files(dir: &Path, images: &[Value]) -> std::io::Result<Vec<std::path::PathBuf>> {
+    use base64::Engine as _;
+    let mut paths = Vec::new();
+    for (index, block) in images.iter().enumerate() {
+        let source = &block["source"];
+        let Some(data) = source["data"].as_str() else { continue };
+        let ext = match source["media_type"].as_str() {
+            Some("image/jpeg") => "jpg",
+            Some("image/gif") => "gif",
+            Some("image/webp") => "webp",
+            _ => "png",
+        };
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        let path = dir.join(format!("imagem-{index}.{ext}"));
+        private_write(&path, &bytes)?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(bytes)
 }
 
 /// As pastas recentes, os agentes instalados e o nome do dono. Lê o disco: fora do executor.
@@ -585,21 +651,13 @@ fn load_attachments(vault: &crate::uploads::store::UploadStore, names: &[String]
 
 /// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.
 fn mcp_config(dir: &Path, port: u16, token: &str) -> std::io::Result<std::path::PathBuf> {
-    use std::io::Write;
     let path = dir.join("mcp.json");
     let body = json!({"mcpServers": {"assistant": {
         "type": "http",
         "url": format!("http://127.0.0.1:{port}/mcp/assistant/"),
         "headers": {"Authorization": format!("Bearer {token}")},
     }}});
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(&path)?.write_all(body.to_string().as_bytes())?;
+    private_write(&path, body.to_string().as_bytes())?;
     Ok(path)
 }
 

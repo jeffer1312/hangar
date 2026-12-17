@@ -1,6 +1,7 @@
 //! Os motores em que a rodada do Assistente roda: a lista do dono (ou a ordem automática), as linhas que cada um
 //! escreve e como cada desfecho se lê.
 pub mod claude;
+pub mod codex;
 
 use hangar_api::assistant::{EngineProvider, RoundCall, Settings};
 use serde_json::Value;
@@ -126,7 +127,8 @@ fn row_of<'a>(rows: &'a [Value], engine: &Engine) -> Option<&'a Value> {
 pub fn tool_calls(provider: EngineProvider, line: &str) -> Vec<(String, RoundCall)> {
     match provider {
         EngineProvider::Claude => claude::tool_calls(line),
-        EngineProvider::Codex | EngineProvider::Antigravity => Vec::new(),
+        EngineProvider::Codex => codex::tool_calls(line),
+        EngineProvider::Antigravity => Vec::new(),
     }
 }
 
@@ -134,7 +136,8 @@ pub fn tool_calls(provider: EngineProvider, line: &str) -> Vec<(String, RoundCal
 pub fn tool_results(provider: EngineProvider, line: &str) -> Vec<(String, Option<String>)> {
     match provider {
         EngineProvider::Claude => claude::tool_results(line),
-        EngineProvider::Codex | EngineProvider::Antigravity => Vec::new(),
+        EngineProvider::Codex => codex::tool_results(line),
+        EngineProvider::Antigravity => Vec::new(),
     }
 }
 
@@ -149,8 +152,17 @@ pub fn cost(provider: EngineProvider, line: &str) -> Option<f64> {
 pub fn classify(provider: EngineProvider, out: &Output) -> Classified {
     match provider {
         EngineProvider::Claude => claude::classify(out),
-        EngineProvider::Codex | EngineProvider::Antigravity => Classified::Failed(format!("o motor {} ainda não roda a rodada.", name(provider))),
+        EngineProvider::Codex => codex::classify(out),
+        EngineProvider::Antigravity => Classified::Failed(format!("o motor {} ainda não roda a rodada.", name(provider))),
     }
+}
+
+/// O código antes do primeiro `:` do texto do erro (`código: frase`, como o MCP do Assistente responde); vazio quando
+/// o texto não abre com um.
+pub(super) fn error_code(text: &str) -> String {
+    let code = text.split_once(':').map_or("", |(code, _)| code);
+    let is_code = code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if is_code { code.to_owned() } else { String::new() }
 }
 
 #[cfg(test)]

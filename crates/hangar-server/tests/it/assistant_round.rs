@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
+use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::Failure;
@@ -221,6 +221,29 @@ async fn assistant_round_without_login_anywhere_says_so() {
     assert_eq!(last.kind, MessageKind::System);
     assert!(last.text.contains("login") && last.text.contains("padrão") && last.text.contains(OTHER_ACCOUNT), "{}", last.text);
     assert!(!last.text.contains("null"), "{}", last.text);
+}
+
+#[tokio::test]
+async fn assistant_round_moves_from_claude_without_login_to_codex() {
+    const CODEX_CALL: &str = r#"{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"assistant","tool":"integrations_list","arguments":{},"result":null,"error":null,"status":"in_progress"}}"#;
+    const CODEX_RESULT: &str = r#"{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"assistant","tool":"integrations_list","arguments":{},"result":{"content":[{"type":"text","text":"[]"}],"structured_content":null},"error":null,"status":"completed"}}"#;
+    const CODEX_DONE: &str = r#"{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":1}}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.engines = vec![
+        EngineSlot { provider: EngineProvider::Claude, account: None, model: "sonnet".into() },
+        EngineSlot { provider: EngineProvider::Codex, account: None, model: "gpt-6".into() },
+    ];
+    store.save_settings(settings, now()).unwrap();
+    let fake = Fake::new(two_accounts(), vec![(vec![LOGGED_OUT], 1, ""), (vec![CODEX_CALL, CODEX_RESULT, CODEX_DONE], 0, "")]);
+
+    let (round, _) = round(&state, &fake).await;
+    assert_eq!(fake.accounts(), [None, None], "a Claude padrão e depois a Codex padrão");
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(round.account.as_deref(), Some("codex:padrão"));
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false, file: None }]);
 }
 
 /// Pede a parada como o desligar faria e só sai quando ela chega à tentativa.
