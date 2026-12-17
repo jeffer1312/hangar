@@ -1,15 +1,13 @@
 //! As linhas de "O que ele conferiu" (`Round::steps`): o que a rodada leu e fez, em frases do dia a dia, no
 //! lugar das chamadas cruas. Título e detalhe são texto pronto (pt-BR): o app só desenha.
-use hangar_api::assistant::{RoundCall, RoundStep, RoundStepApp};
+use hangar_api::assistant::{IntegrationLogo, RoundCall, RoundStep, RoundStepApp};
 use serde_json::Value;
 
 use crate::media::{MediaKind, media_kind};
+use crate::tools::{HangarToolKind, hangar_tool_kind};
 
-/// As tools do Hangar que agem: na lista de chamadas elas não viram linha (as que agiram vêm de `actions`, as
-/// outras viraram cartão).
-const HANGAR_ACTS: [&str; 6] = ["new_session", "send", "close_session", "session_rename", "session_description", "scheduled_tasks"];
 /// Preparação da rodada, sem nada a contar ao dono.
-const SILENT: [&str; 4] = ["integrations_list", "integration_tools", "hangar_help", "assistant_post"];
+const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
 #[derive(Default)]
 struct Slack {
@@ -78,18 +76,19 @@ impl Seen {
     }
 }
 
-/// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). Argumento que o
-/// store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe.
+/// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). A chamada que falhou
+/// não conta. Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe.
 #[must_use]
 pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep> {
+    let calls: Vec<&RoundCall> = calls.iter().filter(|call| !call.failed).collect();
     let mut seen = Seen::default();
     let mut proposed_hangar = 0usize;
-    for call in calls {
+    for call in &calls {
         read_call(&mut seen, call, &mut proposed_hangar);
     }
     let mut steps: Vec<RoundStep> = seen.order.iter().map(|slot| line(&seen, slot)).collect();
     // A tool do Hangar que não agiu direto virou cartão para o dono aprovar.
-    proposed_hangar = proposed_hangar.saturating_sub(actions.iter().filter(|a| HANGAR_ACTS.contains(&a.tool.as_str())).count());
+    proposed_hangar = proposed_hangar.saturating_sub(actions.iter().filter(|a| acts(&a.tool, &a.arguments)).count());
     steps.extend(actions.iter().filter_map(action_step));
     let count = |tool: &str| calls.iter().filter(|call| call.tool == tool).count();
     let results = [
@@ -148,10 +147,16 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize) {
             }
             seen.slot(Slot::Remote);
         }
-        tool if HANGAR_ACTS.contains(&tool) => *proposed_hangar += 1,
+        tool if acts(tool, args) => *proposed_hangar += 1,
         tool if SILENT.contains(&tool) || tool.starts_with("assistant_") => {}
         tool => seen.slot(Slot::Other(step(RoundStepApp::Other, humanize(tool), None))),
     }
+}
+
+/// Tool do Hangar que age (`HangarToolKind::Act`): na lista de chamadas ela não vira linha (a que agiu vem de
+/// `actions`, a outra virou cartão).
+fn acts(tool: &str, args: &Value) -> bool {
+    hangar_tool_kind(tool, text(args, "action")) == Some(HangarToolKind::Act)
 }
 
 fn integration(seen: &mut Seen, args: &Value) {
@@ -162,14 +167,14 @@ fn integration(seen: &mut Seen, args: &Value) {
     let tool = text(args, "tool").unwrap_or_default();
     let inner = args.get("arguments").unwrap_or(&Value::Null);
     let query = text(inner, "query").or_else(|| text(inner, "q")).unwrap_or_default();
-    let id_lower = id.to_ascii_lowercase();
-    if id_lower.contains("slack") && tool == "search_messages" {
+    let logo = IntegrationLogo::from_integration_id(id);
+    if logo == Some(IntegrationLogo::Slack) && tool == "search_messages" {
         let slack = &mut seen.slack;
         slack.to_me |= query.contains("to:me");
         slack.from_me |= query.contains("from:me");
         slack.after = earliest(slack.after.take(), after(query));
         seen.slot(Slot::Slack);
-    } else if id_lower.contains("gmail") {
+    } else if logo == Some(IntegrationLogo::Gmail) {
         let gmail = &mut seen.gmail;
         if tool.starts_with("search") || tool.starts_with("list") {
             gmail.primary |= query.contains("category:primary");
@@ -179,14 +184,14 @@ fn integration(seen: &mut Seen, args: &Value) {
             gmail.opened += 1;
         }
         seen.slot(Slot::Gmail);
-    } else if id_lower.contains("calendar") {
+    } else if logo == Some(IntegrationLogo::GoogleCalendar) {
         let pick = |keys: [&str; 4]| keys.iter().find_map(|key| text(inner, key)).and_then(day);
         let calendar = &mut seen.calendar;
         calendar.from = earliest(calendar.from.take(), pick(["timeMin", "time_min", "startTime", "start_time"]));
         calendar.to = latest(calendar.to.take(), pick(["timeMax", "time_max", "endTime", "end_time"]));
         seen.slot(Slot::Calendar);
     } else {
-        let app = if id_lower.contains("slack") { RoundStepApp::Slack } else { RoundStepApp::Other };
+        let app = if logo == Some(IntegrationLogo::Slack) { RoundStepApp::Slack } else { RoundStepApp::Other };
         let title = if tool.is_empty() { humanize(id) } else { humanize(tool) };
         seen.slot(Slot::Other(step(app, title, Some(id.to_owned()))));
     }
@@ -336,15 +341,9 @@ fn short(day: &str) -> String {
 }
 
 fn earliest(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
+    a.into_iter().chain(b).min()
 }
 
 fn latest(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
-    }
+    a.into_iter().chain(b).max()
 }

@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn raw_call_keeps_tool_and_arguments() {
-        let call = hangar_api::assistant::RoundCall { tool: "machines".into(), arguments: json!({}) };
+        let call = hangar_api::assistant::RoundCall { tool: "machines".into(), arguments: json!({}), failed: false };
         assert_eq!(call_text(&call), "machines({})");
     }
 }

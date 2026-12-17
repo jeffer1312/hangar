@@ -205,7 +205,7 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
-    let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|(_, call)| call).collect();
     let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
@@ -259,7 +259,8 @@ struct Run<'a> {
     store: &'a Arc<Store>,
     round: &'a Round,
     token: &'a str,
-    calls: &'a Mutex<Vec<RoundCall>>,
+    /// Cada chamada com o `id` do `tool_use` dela.
+    calls: &'a Mutex<Vec<(String, RoundCall)>>,
     /// O gasto somado das tentativas, pela linha `result` de cada `claude -p`.
     cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
@@ -363,8 +364,15 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     };
     let on_line = |line: &str| {
         let found = tool_calls(line);
-        if !found.is_empty() {
-            calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        let failed = failed_results(line);
+        if !found.is_empty() || !failed.is_empty() {
+            let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.extend(found);
+            for id in failed {
+                if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
+                    call.failed = true;
+                }
+            }
         }
         if let Some(spent) = result_cost(line) {
             let mut total = cost.lock().unwrap_or_else(PoisonError::into_inner);
@@ -441,8 +449,9 @@ fn result_cost(line: &str) -> Option<f64> {
     serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
 }
 
-/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.
-fn tool_calls(line: &str) -> Vec<RoundCall> {
+/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
+/// `tool_use`, que o resultado com erro cita.
+fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     if !line.starts_with("{\"type\":\"assistant\"") {
         return Vec::new();
     }
@@ -454,8 +463,24 @@ fn tool_calls(line: &str) -> Vec<RoundCall> {
         .filter(|block| block["type"] == "tool_use")
         .filter_map(|block| {
             let name = block["name"].as_str()?;
-            Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
+            let id = block["id"].as_str().unwrap_or_default().to_owned();
+            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: false }))
         })
+        .collect()
+}
+
+/// O `tool_use_id` dos resultados que voltaram com erro (`is_error`), sem ler o que eles trazem.
+fn failed_results(line: &str) -> Vec<String> {
+    if !line.starts_with("{\"type\":\"user\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_result" && block["is_error"] == true)
+        .filter_map(|block| block["tool_use_id"].as_str().map(str::to_owned))
         .collect()
 }
 

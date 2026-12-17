@@ -533,7 +533,7 @@ impl Store {
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
-            let body = serde_json::to_string(&round)?;
+            let body = round_body(&round)?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
                 params![round.id, now.timestamp(), body],
@@ -602,7 +602,6 @@ impl Store {
             round.status = status;
             round.finished_at = Some(stamp(now));
             round.account = account.map(str::to_owned);
-            round.steps = crate::round_steps(&calls, &actions);
             round.calls = calls;
             round.actions = actions;
             round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
@@ -613,7 +612,7 @@ impl Store {
             {
                 advance_mark(tx, ANSWERED_MARK, message)?;
             }
-            Ok(round)
+            read_round(tx, id)
         })
     }
 
@@ -626,7 +625,7 @@ impl Store {
         let connection = self.lock()?;
         let mut statement = connection.prepare("SELECT body FROM rounds WHERE started >= ?1 ORDER BY seq")?;
         let rows = statement.query_map([since.timestamp()], |row| row.get::<_, String>(0))?;
-        rows.map(|body| parse(&body?)).collect()
+        rows.map(|body| parse_round(&body?)).collect()
     }
 
     /// As mensagens gravadas desde `since`, da mais velha para a mais nova, até `OVERVIEW_MESSAGES_MAX`.
@@ -736,7 +735,8 @@ impl Store {
             "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
             [],
         )?
-        .pop())
+        .pop()
+        .map(with_steps))
     }
 
     /// O último resumo da manhã gravado, para saber se o de hoje já saiu.
@@ -766,7 +766,8 @@ impl Store {
             "SELECT body FROM rounds WHERE json_extract(body, '$.trigger') IN ('schedule', 'catchup') ORDER BY seq DESC LIMIT 1",
             [],
         )?
-        .pop())
+        .pop()
+        .map(with_steps))
     }
 
     /// Depois de o servidor parar no meio (`open` chama na primeira abertura): a ação aprovada vira
@@ -1228,7 +1229,26 @@ fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
         })
         .optional()?
         .ok_or_else(|| Error::missing("A rodada"))?;
-    parse(&body)
+    parse_round(&body)
+}
+
+/// A rodada gravada com as linhas de "O que ele conferiu" montadas agora: a regra nova vale também para a antiga.
+fn parse_round(body: &str) -> Result<Round, Error> {
+    parse(body).map(with_steps)
+}
+
+fn with_steps(mut round: Round) -> Round {
+    round.steps = crate::round_steps(&round.calls, &round.actions);
+    round
+}
+
+/// O corpo gravado da rodada, sem `steps`: elas se montam na leitura (`parse_round`).
+fn round_body(round: &Round) -> Result<String, Error> {
+    let mut body = serde_json::to_value(round)?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("steps");
+    }
+    Ok(body.to_string())
 }
 
 fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
@@ -1247,7 +1267,7 @@ fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Er
 }
 
 fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {
-    let body = serde_json::to_string(round)?;
+    let body = round_body(round)?;
     tx.execute(
         "UPDATE rounds SET body=?2 WHERE id=?1",
         params![round.id, body],

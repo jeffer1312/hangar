@@ -334,12 +334,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             Transport::RemoteHttp { url, .. } => Some(url.as_str()),
             Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
         };
-        let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| match brand.icon.as_str() {
-            "gmail" => Some(IntegrationLogo::Gmail),
-            "googlecalendar" => Some(IntegrationLogo::GoogleCalendar),
-            "slack" => Some(IntegrationLogo::Slack),
-            _ => None,
-        });
+        let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| IntegrationLogo::from_icon(&brand.icon));
         // O ✓ é o mesmo teste do liga-sozinho: a integração que a rodada lê.
         let (status, reads) = checked::assistant_reads(st, &config, false).await;
         let status = match status {

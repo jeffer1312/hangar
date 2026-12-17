@@ -364,6 +364,9 @@ pub enum RoundStatus {
 pub struct RoundCall {
     pub tool: String,
     pub arguments: Value,
+    /// O resultado voltou com erro (`is_error`): a linha da rodada não conta esta chamada.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -434,6 +437,28 @@ pub enum IntegrationLogo {
     Gmail,
     GoogleCalendar,
     Slack,
+}
+
+/// Cada logo com o ícone da marca no catálogo de integrações (`Brand::icon`) e os presets dela.
+const LOGO_BRANDS: [(IntegrationLogo, &str, &[&str]); 3] = [
+    (IntegrationLogo::Gmail, "gmail", &["google-gmail", "google-gmail-app"]),
+    (IntegrationLogo::GoogleCalendar, "googlecalendar", &["google-calendar", "google-calendar-app"]),
+    (IntegrationLogo::Slack, "slack", &["slack", "slack-app"]),
+];
+
+impl IntegrationLogo {
+    /// O logo pelo ícone da marca no catálogo (`Brand::icon`).
+    #[must_use]
+    pub fn from_icon(icon: &str) -> Option<Self> {
+        LOGO_BRANDS.iter().find(|(_, brand, _)| *brand == icon).map(|(logo, ..)| *logo)
+    }
+
+    /// O logo pelo id da integração: o do preset, ou ele com o sufixo que os apps põem na segunda (`slack-app-2`).
+    #[must_use]
+    pub fn from_integration_id(id: &str) -> Option<Self> {
+        let of_preset = |preset: &&str| id.strip_prefix(preset).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+        LOGO_BRANDS.iter().find(|(_, _, presets)| presets.iter().any(of_preset)).map(|(logo, ..)| *logo)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

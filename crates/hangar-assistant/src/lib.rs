@@ -9,6 +9,7 @@ pub mod prompt;
 mod schedule;
 mod steps;
 mod store;
+mod tools;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
@@ -18,6 +19,7 @@ pub use schedule::{Next, next_round};
 pub use overview::overview;
 pub use steps::round_steps;
 pub use store::{Change, RoundOutcome, Store, Track, store_path, validate_card};
+pub use tools::{HangarToolKind, hangar_tool_kind};
 
 /// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.
 #[must_use]

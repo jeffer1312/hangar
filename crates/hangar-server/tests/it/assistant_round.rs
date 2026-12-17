@@ -100,10 +100,24 @@ async fn assistant_round_without_a_post_is_quiet() {
     let (round, last) = round(&state, &fake).await;
     assert_eq!(round.status, RoundStatus::Done);
     assert_eq!(last.kind, MessageKind::Quiet);
-    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}) }],
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false }],
         "só a chamada do modelo, nunca o que a ferramenta devolveu");
     assert!(changed.has_changed().unwrap(), "o fim da rodada avisa quem segue o Assistente");
     assert_eq!(fake.accounts(), [None]);
+}
+
+#[tokio::test]
+async fn assistant_round_marks_the_call_whose_result_was_an_error() {
+    const MEDIA_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__assistant__assistant_media","input":{"path":"a.ogg"}}]}}"#;
+    const MEDIA_FAILED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"transcription_not_configured: x"}]}}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, MEDIA_CALL, MEDIA_FAILED, SUCCESS], 0, "")]);
+
+    let (round, _) = round(&state, &fake).await;
+    let failed: Vec<(&str, bool)> = round.calls.iter().map(|call| (call.tool.as_str(), call.failed)).collect();
+    assert_eq!(failed, [("integrations_list", false), ("assistant_media", true)], "só o resultado com is_error marca a chamada dele");
+    assert!(round.steps.is_empty(), "o áudio que não foi ouvido não vira \"ouviu 1 áudio\": {:?}", round.steps);
 }
 
 #[tokio::test]

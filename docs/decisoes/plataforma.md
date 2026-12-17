@@ -986,15 +986,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `media_path` que `whatsapp_read`/`whatsapp_search` devolveram e só abre arquivo que, resolvido (symlink e `..`), fica
   em `~/.hangar/whatsapp/media/` desta máquina, com extensão da lista fechada (`hangar_assistant::media`) e até 25 MB;
   nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
-  bloco de imagem reduzido como os anexos do dono (`local_policy::image_block`, 5 MB); o áudio passa pela transcrição
+  bloco de imagem reduzido como os anexos do dono (`local_policy::image_bytes`, recusada ao abrir acima de 5 MB), com a
+  leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
   da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. A chamada
   marca leitura de terceiros antes de abrir, como as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
-  detail }`) sai de `calls` e `actions` ao gravar o fim da rodada (`hangar_assistant::round_steps`): uma linha por
+  detail }`) sai de `calls` e `actions` ao ler a rodada do banco, sem ser gravado (`hangar_assistant::round_steps`), e
+  a chamada cujo resultado voltou com erro (`RoundCall::failed`) não conta: uma linha por
   coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
   ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
   texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
-  técnicos". Rodada gravada antes do campo fica com `steps` vazio e mostra só as chamadas (`CLIENT_API` 52).
+  técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
+  (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
+  e o app da integração, do mesmo id → logo da tela do Assistente (`IntegrationLogo::from_integration_id`).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag

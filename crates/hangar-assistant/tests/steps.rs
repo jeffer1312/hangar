@@ -5,7 +5,11 @@ use hangar_assistant::{Store, round_steps};
 use serde_json::{Value, json};
 
 fn call(tool: &str, arguments: Value) -> RoundCall {
-    RoundCall { tool: tool.into(), arguments }
+    RoundCall { tool: tool.into(), arguments, failed: false }
+}
+
+fn failed(tool: &str, arguments: Value) -> RoundCall {
+    RoundCall { failed: true, ..call(tool, arguments) }
 }
 
 fn integration(id: &str, tool: &str, arguments: Value) -> RoundCall {
@@ -116,11 +120,49 @@ fn the_step_json_is_the_contract_the_apps_read() {
 }
 
 #[test]
-fn finishing_a_round_saves_its_steps() {
+fn a_call_that_failed_is_not_told_as_done() {
+    let calls = vec![
+        call("whatsapp_read", json!({"chat": "Sandy"})),
+        // Transcrição não configurada: não ouviu.
+        failed("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"})),
+        failed("send", json!({"alvo": "x", "texto": "y"})),
+        failed("assistant_propose_action", json!({"integration": "slack-app"})),
+        failed("machines", json!({})),
+    ];
+    assert_eq!(round_steps(&calls, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None)]);
+}
+
+#[test]
+fn the_integration_app_comes_from_its_preset_id() {
+    let calls = vec![
+        integration("slack-app-2", "search_messages", json!({"query": "to:me"})),
+        integration("google-gmail", "get_thread", json!({})),
+        // Um id que só contém o nome do serviço não é o preset dele.
+        integration("meu-slack", "search_messages", json!({"query": "to:me"})),
+    ];
+    assert_eq!(round_steps(&calls, &[]), vec![
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", None),
+        line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("abriu 1 conversa")),
+        line(RoundStepApp::Other, "Search messages", Some("meu-slack")),
+    ]);
+}
+
+#[test]
+fn steps_are_built_when_the_round_is_read_not_stored() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("assistant.sqlite3")).unwrap();
+    let path = dir.path().join("assistant.sqlite3");
+    let store = Store::open(&path).unwrap();
     let start = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z").unwrap().to_utc();
     let round = store.start_round(RoundTrigger::Schedule, None, start).unwrap();
-    store.finish_round(&round.id, RoundStatus::Done, None, vec![call("machines", json!({}))], start).unwrap();
-    assert_eq!(store.round(&round.id).unwrap().steps, vec![line(RoundStepApp::Hangar, "Máquinas", None)]);
+    let done = store.finish_round(&round.id, RoundStatus::Done, None, vec![call("machines", json!({}))], start).unwrap();
+    let machines = vec![line(RoundStepApp::Hangar, "Máquinas", None)];
+    assert_eq!(done.steps, machines);
+    assert_eq!(store.round(&round.id).unwrap().steps, machines);
+    assert_eq!(store.last_round().unwrap().unwrap().steps, machines);
+    assert_eq!(store.rounds_since(start).unwrap()[0].steps, machines);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let stored: Option<String> = connection
+        .query_row("SELECT json_extract(body, '$.steps') FROM rounds WHERE id = ?1", [&round.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, None, "o banco guarda só as chamadas: a regra de hoje vale para a rodada antiga");
 }
