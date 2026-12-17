@@ -1,4 +1,4 @@
-import { familiaTool, nomeFerramenta, toolPhase, type ChatEvent } from '@hangar/core';
+import { familiaTool, isMemorySaved, nomeFerramenta, toolPhase, type ChatEvent } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type DesktopFamily = 'web' | 'ferramentas' | 'rodou' | 'leu' | 'editou' | 'criou' | 'buscou' | 'outra';
@@ -44,6 +44,11 @@ export function desktopSummary(calls: ChatEvent[], resultOf: (call: ChatEvent) =
   });
   if (running) parts.push(writing ? m.ferr_desktop_escrevendo({ n: running }) : m.ferr_desktop_executando({ n: running }));
   return parts.join(', ');
+}
+
+/** Quantos `memory_save` da sequência deram certo: o resumo acrescenta "· N memórias guardadas". */
+export function savedMemories(calls: ChatEvent[], resultOf: (call: ChatEvent) => ChatEvent | null): number {
+  return calls.reduce((n, call) => n + Number(isMemorySaved(call, resultOf(call))), 0);
 }
 
 /** `Exit code N` na primeira linha não vazia do resultado; qualquer outra forma, nada. */

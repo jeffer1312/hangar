@@ -110,6 +110,14 @@ pub fn is_page_call(name: Option<&str>) -> bool {
     server.strip_prefix("mcp__").unwrap_or(server) == "hangar"
 }
 
+/// Nome da ferramenta do MCP do Hangar sem o servidor (`memory_save` de `mcp__hangar__memory_save`, `hangar.memory_save`
+/// ou `hangar/memory_save`); a mesma regra do `is_page_call`. Outra ferramenta, `None`.
+pub fn hangar_tool(name: Option<&str>) -> Option<&str> {
+    let name = name?;
+    let rest = name.strip_prefix("mcp__").unwrap_or(name).strip_prefix("hangar")?;
+    rest.strip_prefix("__").or_else(|| rest.strip_prefix('.')).or_else(|| rest.strip_prefix('/')).filter(|tool| !tool.is_empty())
+}
+
 // Como no web: as chamadas de tarefa nunca entram no pensamento, nem no "Tudo"; o bloco de tarefas as substitui.
 // A página publicada também não: ela existe para ser vista.
 fn joins_thinking(mode: ThinkingTools, name: Option<&str>) -> bool {
@@ -914,6 +922,17 @@ mod tests {
             assert!(!super::is_page_call(Some(n)), "{n}");
         }
         assert!(!super::is_page_call(None));
+    }
+
+    #[test]
+    fn hangar_tool_strips_the_server_with_any_separator() {
+        for n in ["mcp__hangar__memory_save", "hangar__memory_save", "hangar.memory_save", "hangar/memory_save", "mcp__hangar.memory_save"] {
+            assert_eq!(super::hangar_tool(Some(n)), Some("memory_save"), "{n}");
+        }
+        for n in ["mcp__hangar-computer-control__objetivo", "mcp__xhangar__memory_save", "hangar_memory_save", "mcp__hangar__", "memory_save", "Read"] {
+            assert_eq!(super::hangar_tool(Some(n)), None, "{n}");
+        }
+        assert_eq!(super::hangar_tool(None), None);
     }
 
     #[test]

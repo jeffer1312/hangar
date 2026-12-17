@@ -68,6 +68,8 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     AppWindow, PanelsTopLeft, SquareX, BookMarked]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
+/// Marca das ferramentas de memória; trocar o desenho é trocar o arquivo.
+pub const MEMORY_MARK: &str = "brand/memory-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
 pub const HANGAR_ICON: &str = "brand/icon.svg";
 /// Os três arcos da marca da página (`assets/brand/mark.svg`), um arquivo cada: a abertura do Connect acende um depois do outro.
@@ -114,6 +116,7 @@ struct AppAssets;
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == HANGAR_MARK { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/hangar-mark.svg")))); }
+        if path == MEMORY_MARK { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-mark.svg")))); }
         if path == HANGAR_ICON { return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/brand/icon.svg")))); }
         if path == CONNECT_MARK_ARCS[0] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-outer.svg")))); }
         if path == CONNECT_MARK_ARCS[1] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-middle.svg")))); }

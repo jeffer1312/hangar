@@ -1,41 +1,55 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import * as Clipboard from 'expo-clipboard';
+import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { extractEdits, extractEditPaths, getBashOutput, summarizeToolInput, summarizeToolResult, toolPhase, type ChatEvent } from '@hangar/core';
+import {
+  errorText, getBashOutput, memoryPlaces, memoryProjectFor, projectPlace, qualifiedMemoryId, toolPhase, type ChatEvent,
+} from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useMemoryServer } from '../../features/privateMemory/useMemoryPage';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
-import { Icon } from '../../ui/Icon';
+import { Icon, type IconName } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { useServers } from '../../stores/servers';
-import { EditDiff } from './EditDiff';
-import { toolIcon } from './toolIcon';
-import { ExitCodeLine } from './ExitCodeLine';
-import * as m from '@hangar/core/src/paraglide/messages';
+import { ToolGlyph } from './ToolGlyph';
+import { Kicker } from './ToolSheetParts';
+import { layerName, RawBody, SheetBody, sheetModel } from './ToolSheetBodies';
 
 export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 
-// Detalhe de UMA chamada: comando/diff em cima, saída embaixo.
+// Folha de leitura de UMA chamada (mock leitura-v7): o rótulo da família, um cartão na forma da
+// ferramenta e a barra fixa embaixo (ação principal, Copiar, Bruto). "Bruto" volta à entrada e à
+// saída cruas.
 //
 // Guarda só o `use`: o resultado é lido de `resultOf` a cada render, senão uma chamada aberta
-// enquanto rodava ficava presa em "1 rodando" mesmo depois de o resultado chegar pelo SSE.
+// enquanto rodava ficava presa em "rodando" mesmo depois de o resultado chegar pelo SSE.
 //
 // A ScrollView é a DONA da rolagem, e o `scrollable` da sheet a adota: no Android o true-sheet
 // PROCURA uma ScrollView descendente pra fixar (TrueSheetContentView.findScrollView) — sem ela o
-// flag não faz nada e o conteúdo longo não rola. Não é rolagem aninhada: não há outra no caminho.
+// flag não faz nada e o conteúdo longo não rola. A barra fica fora dela, presa embaixo.
 // `sessionName` liga a saída ao vivo do comando que ainda roda (sem ele, só o comando).
-export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: ChatEvent) => ChatEvent | null; sessionName?: string; serverId?: string }>(
-  function ToolDetailSheet({ resultOf, sessionName, serverId }, ref) {
+export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: ChatEvent) => ChatEvent | null; sessionName?: string; serverId?: string; cwd?: string }>(
+  function ToolDetailSheet({ resultOf, sessionName, serverId, cwd }, ref) {
     const { theme } = useUnistyles();
+    const router = useRouter();
     const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
+    const memoryServer = useMemoryServer();
     const sheet = useRef<SheetRef>(null);
     const [use, setUse] = useState<ChatEvent | null>(null);
     const [aberto, setAberto] = useState(false);
     const [saidaViva, setSaidaViva] = useState<string | null>(null);
     const [erroVivo, setErroVivo] = useState<string | null>(null);
+    const [raw, setRaw] = useState(false);
+    const [full, setFull] = useState(false);
     useImperativeHandle(ref, () => ({
       abrir: (ev) => {
         setUse(ev);
         setSaidaViva(null);
         setErroVivo(null);
+        setRaw(false);
+        setFull(false);
         setAberto(true);
         // present() rejeita quando a view nunca montou; sem o catch o toque no card não faz nada e
         // não diz por quê.
@@ -47,13 +61,8 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
       },
     }), []);
     const result = use ? resultOf(use) : null;
-    const edits = use ? extractEdits(use.tool_name, use.tool_input) : null;
-    const paths = use ? extractEditPaths(use.tool_name, use.tool_input) : null;
     const fase = toolPhase(result);
-    const corFase = fase === 'error' ? theme.tokens.status.error : fase === 'pending' ? theme.tokens.accent.base : theme.tokens.text.muted;
-    // Resultado vazio ainda precisa dizer o desfecho: um erro sem texto é indistinguível de sucesso,
-    // e num Edit o diff sozinho parece que a edição entrou.
-    const desfecho = fase === 'pending' ? m.formato_rodando({ n: 1 }) : summarizeToolResult(result, use?.tool_name);
+    const model = useMemo(() => (use ? sheetModel(use, result, fase) : null), [use, result, fase]);
     const comando = use && typeof use.tool_input?.['command'] === 'string' ? String(use.tool_input['command']) : null;
     // Saída parcial do Bash que ainda roda, lida a cada 2 s só com a folha aberta. A próxima leitura
     // espera a anterior voltar: backend lento não empilha pedidos.
@@ -80,36 +89,53 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
       void ler();
       return () => { vivo = false; clearTimeout(timer); };
     }, [aberto, pendente, comando, sessionName, serverId, server]);
+
+    // A Memória do app lê o servidor ativo: nota de outro servidor abriria a errada.
+    const openNote = useCallback(async ({ id, layer }: { id: string; layer: string }) => {
+      if (!server || memoryServer?.id !== server.id) { toast.erro(m.mobile_tool_sheet_memory_other_server()); return; }
+      let params: Record<string, string>;
+      if (layer === 'pessoal' || layer === 'conhecimento') params = { place: layer, id: qualifiedMemoryId(id, layer), name: layerName(layer) };
+      else {
+        try {
+          const project = memoryProjectFor((await memoryPlaces(server)).projects, cwd);
+          if (!project) { await sheet.current?.dismiss().catch(() => {}); router.push('/config/memoria' as never); return; }
+          params = { place: projectPlace(project.id), id, name: project.label, dir: project.dir };
+        } catch (e) {
+          toast.erro(errorText(e));
+          return;
+        }
+      }
+      await sheet.current?.dismiss().catch(() => {});
+      router.push({ pathname: '/config/memoria-note', params } as never);
+    }, [server, memoryServer, cwd, router]);
+
+    const copy = () => {
+      if (!use || !model) return;
+      const text = raw ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result ?? ''].filter(Boolean).join('\n\n') : model.copyText;
+      // O toast.ok já dá o toque leve de sucesso no iOS.
+      Clipboard.setStringAsync(text).then(() => toast.ok(m.mobile_tool_sheet_copied()), () => toast.erro(m.erro_desconhecido()));
+    };
+    const primary = !model || raw ? null
+      : model.note ? { label: m.mobile_tool_sheet_open_memory(), icon: 'SquareArrowOutUpRight' as IconName, onPress: () => void openNote(model.note!) }
+        : model.longOutput && !full ? { label: m.mobile_tool_sheet_full_output(), icon: 'ChevronsDown' as IconName, onPress: () => setFull(true) }
+          : null;
+    const input = use && model ? {
+      use, result, phase: fase, cwd, live: { text: saidaViva, error: erroVivo }, full, onFull: () => setFull(true),
+      onOpenNote: (note: { id: string; layer: string }) => void openNote(note),
+    } : null;
     return (
       <Sheet ref={sheet} sizes={['medium', 'large']} scrollable onDismiss={() => setAberto(false)}>
-        {use ? (
+        {use && model && input ? (
           <View style={styles.body}>
-            <View style={styles.head}>
-              <Icon name={toolIcon(use.tool_name)} size={18} color={corFase} />
-              <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} numberOfLines={2}>{use.tool_name} · {summarizeToolInput(use.tool_name, use.tool_input)}</Text>
-            </View>
-            <ScrollView style={styles.scroll}>
-              {edits ? edits.map((e, i) => (
-                <View key={i}>
-                  <Text style={[styles.arquivo, { color: theme.tokens.text.secondary }]}>{paths?.[i]}</Text>
-                  <EditDiff oldText={e.oldText} newText={e.newText} />
-                </View>
-              )) : null}
-              {!edits && comando !== null ? <Text style={[styles.mono, { color: theme.tokens.accent.base }]} selectable>$ {comando}</Text> : null}
-              {pendente && saidaViva ? (
-                <>
-                  <Text style={[styles.arquivo, { color: theme.tokens.text.muted }]}>{m.tool_saida()} · {m.tool_saida_ao_vivo()}</Text>
-                  <Text style={[styles.mono, { color: theme.tokens.text.primary }]} selectable>{saidaViva}</Text>
-                </>
-              ) : null}
-              {pendente && erroVivo ? (
-                <Text style={[styles.arquivo, { color: theme.tokens.text.muted }]}>{m.tool_saida_ao_vivo()} · {m.quiet_erro_carregar()}: {erroVivo}</Text>
-              ) : null}
-              <ExitCodeLine output={result?.result} />
-              {result?.result
-                ? <Text style={[styles.mono, { color: fase === 'error' ? theme.tokens.status.error : theme.tokens.text.primary }]} selectable>{result.result}</Text>
-                : <Text style={[styles.mono, { color: fase === 'error' ? theme.tokens.status.error : theme.tokens.text.muted }]}>{desfecho}</Text>}
+            <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+              <Kicker glyph={<ToolGlyph name={use.tool_name} size={15} color={theme.tokens.accent.base} />} label={model.label} detail={model.detail} />
+              {raw ? <RawBody {...input} /> : <SheetBody model={model} {...input} />}
             </ScrollView>
+            <View style={styles.bar}>
+              {primary ? <BarButton primary label={primary.label} icon={primary.icon} onPress={primary.onPress} /> : null}
+              <BarButton label={m.mobile_tool_sheet_copy()} icon="Copy" onPress={copy} />
+              <BarButton label={raw ? m.mobile_tool_sheet_formatted() : m.mobile_tool_sheet_raw()} icon="Code" selected={raw} onPress={() => setRaw((v) => !v)} />
+            </View>
           </View>
         ) : null}
       </Sheet>
@@ -117,13 +143,35 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
   },
 );
 
+/** Botão da barra: encolhe a 0,96 ao apertar; com movimento reduzido, não mexe. */
+function BarButton({ label, icon, onPress, primary, selected }: { label: string; icon: IconName; onPress: () => void; primary?: boolean; selected?: boolean }) {
+  const { theme } = useUnistyles();
+  const reduced = useReducedMotion();
+  const scale = useSharedValue(1);
+  const anim = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const ink = theme.tokens.text.primary;
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!selected }}
+      onPressIn={() => { if (!reduced) scale.value = withTiming(0.96, { duration: 90 }); }}
+      onPressOut={() => { scale.value = withTiming(1, { duration: reduced ? 0 : 160 }); }}
+      style={[styles.slot, primary && styles.primary]}>
+      <Animated.View style={[styles.button, { backgroundColor: primary || selected ? theme.tokens.border.default : theme.tokens.fillSubtle }, anim]}>
+        <Icon name={icon} size={15} color={primary ? ink : theme.tokens.text.secondary} />
+        <Text style={[styles.buttonText, { color: primary ? ink : theme.tokens.text.secondary }]} numberOfLines={1}>{label}</Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   // A altura vem do detent da sheet; sem o flex a ScrollView cresce com o conteúdo e a saída de um
   // comando longo escorre pra fora da sheet em vez de rolar dentro dela.
-  body: { flex: 1, padding: theme.base.space[4], gap: theme.base.space[3] },
-  head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  titulo: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  body: { flex: 1 },
   scroll: { flex: 1 },
-  arquivo: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, marginBottom: theme.base.space[1] },
-  mono: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs, lineHeight: 18 },
+  content: { paddingHorizontal: theme.base.space[5], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[4], gap: theme.base.space[3] },
+  bar: { flexDirection: 'row', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2], paddingBottom: theme.base.space[5] },
+  slot: { flex: 1 },
+  button: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[1.5], minHeight: 44, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[2] },
+  primary: { flex: 1.6 },
+  buttonText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium, flexShrink: 1 },
 }));

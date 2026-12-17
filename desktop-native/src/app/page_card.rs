@@ -62,7 +62,7 @@ fn site(url: Option<String>) -> Option<String> {
     url.filter(|u| u.starts_with("http://") || u.starts_with("https://"))
 }
 
-fn result_value(result: &str) -> Option<Value> {
+pub(super) fn result_value(result: &str) -> Option<Value> {
     // O rascunho com print chega com um bloco `[Image: source: …]` antes do JSON: sem ler bloco a bloco, ele vira falha.
     let join = |blocks: &[Value]| {
         let texts: Vec<&str> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();

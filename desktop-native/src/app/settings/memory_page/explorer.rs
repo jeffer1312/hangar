@@ -113,7 +113,15 @@ pub(super) struct Explorer {
     /// Limpar a caixa "Ensinar algo" no próximo desenho (a resposta chega sem janela).
     clear_teach: bool,
     pub(super) team: TeamView,
+    /// A nota que a conversa pediu para abrir, esperando os lugares chegarem.
+    wanted: Option<(Wanted, String)>,
+    /// Essa nota fica na lista mesmo fora da primeira página do lugar.
+    keep_open: Option<String>,
 }
+
+/// O lugar da nota pedida pela conversa: o projeto sai da pasta da sessão.
+#[derive(Clone, Debug, PartialEq)]
+enum Wanted { Place(PlaceKey), Project(Option<String>) }
 
 impl Explorer {
     pub(super) fn clear_teach_later(&mut self) { self.clear_teach = true; }
@@ -148,12 +156,33 @@ impl Explorer {
         id
     }
 
+    /// A nota aberta pela conversa entra no topo quando a página do lugar não a trouxe: sem estar na lista, ela não abre.
+    fn keep_listed(&mut self) {
+        let Some(id) = self.keep_open.as_deref() else { return };
+        if !self.list.loaded || self.list.notes.iter().any(|n| n.note.id == id) { return; }
+        let Some(read) = self.read.ok().filter(|r| r.note.id == id) else { return };
+        self.list.notes.insert(0, ListedNote { note: read.note.clone(), uses: read.uses.uses.clone() });
+    }
+
     /// A nota aberta: a da lista, com o que a leitura trouxe por cima quando já chegou.
     pub(super) fn current(&self) -> Option<(&ListedNote, Option<&PlaceRead>)> {
         let id = self.selected.as_deref()?;
         let listed = self.list.notes.iter().find(|n| n.note.id == id)?;
         Some((listed, self.read.ok().filter(|r| r.note.id == id)))
     }
+}
+
+/// O projeto da pasta da sessão: o de caminho igual ou que a contém (o mais fundo); sem caminho que bata, o de mesmo nome
+/// da pasta.
+fn project_of(places: &Places, cwd: &str) -> Option<PlaceKey> {
+    let clean = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_owned();
+    let cwd = clean(cwd);
+    let base = cwd.rsplit('/').next().unwrap_or_default();
+    places.projects.iter()
+        .filter_map(|p| p.path.as_deref().map(clean).filter(|path| !path.is_empty() && (cwd == *path || cwd.starts_with(&format!("{path}/")))).map(|path| (path.len(), p)))
+        .max_by_key(|(len, _)| *len).map(|(_, p)| p)
+        .or_else(|| places.projects.iter().find(|p| !base.is_empty() && p.label == base))
+        .map(|p| PlaceKey::Project(p.id.clone()))
 }
 
 /// O lugar padrão: o projeto mexido por último; sem projeto, Pessoal.
@@ -174,6 +203,14 @@ impl Hangar {
     /// Abrir a página relê os lugares; o lugar e a nota escolhidos ficam.
     pub(super) fn memory_explorer_opened(&mut self) {
         self.settings_ui.memory_page.explorer.places_for = None;
+    }
+
+    /// Abre a página na nota que a conversa mostrou. `layer` é a camada como o servidor a escreve (`projeto`,
+    /// `pessoal`, `conhecimento`); o projeto sai de `cwd`, a pasta da sessão.
+    pub(in crate::app) fn memory_open_note(&mut self, layer: &str, id: String, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = match layer { "pessoal" => Wanted::Place(PlaceKey::Personal), "conhecimento" => Wanted::Place(PlaceKey::Knowledge), _ => Wanted::Project(cwd) };
+        self.settings_ui.memory_page.explorer.wanted = Some((wanted, id));
+        self.open_settings(Page::Memory, window, cx);
     }
 
     pub(super) fn render_memory_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -295,6 +332,18 @@ impl Hangar {
             let ex = &mut this.settings_ui.memory_page.explorer;
             if !ex.places.finish(seq, result) { return; }
             let Some(places) = ex.places.ok() else { cx.notify(); return };
+            if let Some((wanted, id)) = ex.wanted.take() {
+                let key = match wanted { Wanted::Place(key) => Some(key), Wanted::Project(cwd) => cwd.and_then(|cwd| project_of(places, &cwd)) };
+                // Projeto que a página não conhece: fica no lugar de antes, sem abrir nota de outro lugar.
+                if let Some(key) = key.filter(|key| place_exists(places, key)) {
+                    this.memory_start_place(key, cx);
+                    this.settings_ui.memory_page.explorer.keep_open = Some(id.clone());
+                    this.load_memory_note(id, cx);
+                    return;
+                }
+            }
+            let ex = &mut this.settings_ui.memory_page.explorer;
+            let Some(places) = ex.places.ok() else { cx.notify(); return };
             let keep = ex.place.as_ref().filter(|key| place_exists(places, key)).cloned();
             if keep.is_none() {
                 let key = default_place(places);
@@ -317,6 +366,7 @@ impl Hangar {
     fn memory_start_place(&mut self, key: PlaceKey, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         ex.place = Some(key);
+        ex.keep_open = None;
         ex.query.clear();
         ex.list = Listing { seq: ex.list.seq + 1, ..Default::default() };
         ex.selected = None;
@@ -376,6 +426,7 @@ impl Hangar {
             match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<PlaceList>(v).map_err(|_| tr("invalid_response"))) {
                 Ok(page) => {
                     if more { ex.list.notes.extend(page.notes); } else { ex.list.notes = page.notes; }
+                    ex.keep_listed();
                     (ex.list.total, ex.list.capped, ex.list.next, ex.list.loaded, ex.list.error) = (page.total, page.total_capped, page.next_offset, true, None);
                     if page.paused.is_some() { ex.list.paused = page.paused; }
                     if ex.selected.is_none() && let Some(first) = ex.list.notes.first().map(|n| n.note.id.clone()) {
@@ -406,6 +457,7 @@ impl Hangar {
                 listed.note = read.note.clone();
             }
             ex.read.finish(seq, result);
+            ex.keep_listed();
             cx.notify();
         });
     }

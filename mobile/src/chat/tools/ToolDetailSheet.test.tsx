@@ -1,21 +1,42 @@
 // @vitest-environment happy-dom
 import { act, createElement, createRef, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('../../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [] }) }));
+vi.mock('../../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ ref, children }: { ref: Ref<unknown>; children: ReactNode }) => {
-  useImperativeHandle(ref, () => ({ present: async () => {} }));
+  useImperativeHandle(ref, () => ({ present: async () => {}, dismiss: async () => {} }));
   return createElement('div', null, children);
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
+vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn(), ok: vi.fn() } }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('../AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {}, list: {} }) }));
+vi.mock('react-native-enriched-markdown', () => ({
+  EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('span', { 'data-md': '1' }, markdown),
+}));
 
 import { ToolDetailSheet, type ToolDetailHandle } from './ToolDetailSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+let root: ReturnType<typeof createRoot> | null = null;
+afterEach(() => { if (root) act(() => root!.unmount()); root = null; });
+
+async function open(use: ChatEvent, result: ChatEvent | null) {
+  const ref = createRef<ToolDetailHandle>();
+  const container = document.createElement('div');
+  root = createRoot(container);
+  await act(async () => root!.render(createElement(ToolDetailSheet, { ref, resultOf: () => result })));
+  await act(async () => ref.current!.abrir(use));
+  return container;
+}
+
+const button = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
 it('cada trecho do patch recebe seu arquivo, inclusive vários trechos do mesmo arquivo', async () => {
   const patch = `*** Begin Patch
@@ -32,29 +53,66 @@ it('cada trecho do patch recebe seu arquivo, inclusive vários trechos do mesmo 
   const use: ChatEvent = { id: 'patch', kind: 'tool_use', tool_name: 'apply_patch', tool_input: {
     patch, file_path: ['/repo/first.ts', '/repo/second.ts'],
   } };
-  const result: ChatEvent = { id: 'result', kind: 'tool_result', result: 'ok' };
-  const ref = createRef<ToolDetailHandle>();
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  await act(async () => root.render(createElement(ToolDetailSheet, { ref, resultOf: () => result })));
-  await act(async () => ref.current!.abrir(use));
+  const container = await open(use, { id: 'result', kind: 'tool_result', result: 'ok' });
   const paths = [...container.querySelectorAll('span')].filter((el) => el.textContent?.startsWith('/repo/'));
   expect(paths.map((el) => el.textContent)).toEqual(['/repo/first.ts', '/repo/second.ts']);
   expect(paths[0].parentElement!.textContent).toContain('newFirst');
   expect(paths[0].parentElement!.textContent).toContain('newAgain');
   expect(paths[1].parentElement!.textContent).toContain('newSecond');
-  act(() => root.unmount());
 });
 
-it('mostra o código de saída acima da saída', async () => {
-  const use: ChatEvent = { id: 'shell', kind: 'tool_use', tool_name: 'Bash', tool_input: { command: 'false' } };
-  const result: ChatEvent = { id: 'result', kind: 'tool_result', result: 'Exit code 2\nboom', is_error: true };
-  const ref = createRef<ToolDetailHandle>();
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  await act(async () => root.render(createElement(ToolDetailSheet, { ref, resultOf: () => result })));
-  await act(async () => ref.current!.abrir(use));
-  // Em inglês a etiqueta repete a primeira linha da saída: a prova é ela logo antes do texto cru.
-  expect(container.textContent).toContain(`${m.ferr_desktop_codigo_saida({ n: 2 })}${result.result}`);
-  act(() => root.unmount());
+it('Bash mostra o código de saída na etiqueta e a saída sem a linha do código', async () => {
+  const use: ChatEvent = { id: 'shell', kind: 'tool_use', tool_name: 'Bash', tool_input: { command: 'false', description: 'Testa o falso' } };
+  const container = await open(use, { id: 'result', kind: 'tool_result', result: 'Exit code 2\nboom', is_error: true });
+  const text = container.textContent ?? '';
+  expect(text).toContain(m.mobile_tool_sheet_exit_failed({ n: 2 }));
+  expect(text).toContain('Testa o falso');
+  expect(text).toContain('$ false');
+  expect(text).toContain('boom');
+  expect(text).not.toContain('Exit code 2');
+});
+
+const saved = JSON.stringify({
+  note: { id: 'decisoes/cartao', revision: 2, title: 'Cartão discreto no chat', body: 'Chamadas de memória aparecem amigáveis. O resto **fica** aqui.',
+    kind: 'decision', evidence: 'Conversa de hoje', pinned: false, validity: 'current', updated_at: '2026-12-17T16:21:00Z', links: [], backlinks: [] },
+  related: [{ id: 'pessoal:estilo', title: 'Estilo das telas', layer: 'pessoal', link: '../x.md' }],
+});
+const memoryUse: ChatEvent = { id: 'mem', kind: 'tool_use', tool_name: 'mcp__hangar__memory_save', tool_input: { title: 'Cartão discreto no chat', body: 'x' } };
+const memoryResult: ChatEvent = { id: 'r', kind: 'tool_result', result: saved };
+
+it('memória guardada mostra título, frase e corpo, sem o JSON', async () => {
+  const container = await open(memoryUse, memoryResult);
+  const text = container.textContent ?? '';
+  expect(text).toContain(m.mobile_tool_sheet_kind_memory().toLocaleUpperCase());
+  expect(text).toContain(m.mobile_tool_sheet_saved());
+  expect(text).toContain('Cartão discreto no chat');
+  expect(text).toContain('Chamadas de memória aparecem amigáveis.');
+  expect(container.querySelector('[data-md]')?.textContent).toBe('Chamadas de memória aparecem amigáveis. O resto **fica** aqui.');
+  expect(text).toContain(m.mobile_tool_sheet_linked());
+  expect(text).toContain('Estilo das telas');
+  expect(text).toContain(m.mobile_tool_sheet_version({ n: 2 }));
+  expect(text).not.toContain('"note"');
+  expect(button(container, m.mobile_tool_sheet_open_memory())).not.toBeNull();
+});
+
+it('Bruto mostra a entrada e a saída cruas', async () => {
+  const container = await open(memoryUse, memoryResult);
+  await act(async () => button(container, m.mobile_tool_sheet_raw())!.click());
+  const text = container.textContent ?? '';
+  expect(text).toContain(saved);
+  expect(text).toContain('"title": "Cartão discreto no chat"');
+  expect(button(container, m.mobile_tool_sheet_formatted())).not.toBeNull();
+});
+
+it('JSON de outra ferramenta sai organizado em campo e valor e em linhas', async () => {
+  const use: ChatEvent = { id: 's', kind: 'tool_use', tool_name: 'mcp__hangar__sessions', tool_input: { grupo: 'todos' } };
+  const data = { total: 2, sessions: [{ name: 'hangar-assistente', state: 'parada', provider: 'Claude' }] };
+  const container = await open(use, { id: 'r', kind: 'tool_result', result: JSON.stringify([{ type: 'text', text: JSON.stringify(data) }]) });
+  const spans = [...container.querySelectorAll('span')].map((s) => s.textContent);
+  expect(spans).toContain('total');
+  expect(spans).toContain('2');
+  expect(spans).toContain('hangar-assistente');
+  expect(spans).toContain('parada · Claude');
+  expect(container.textContent).not.toContain('{"total"');
+  expect(container.textContent).toContain(m.mobile_tool_sheet_kind_hangar().toLocaleUpperCase());
 });

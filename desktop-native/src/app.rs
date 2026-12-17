@@ -43,6 +43,7 @@ mod edits;
 mod terminal_look;
 mod desktop_look;
 mod capsule_look;
+mod memory_card;
 mod footer_bar;
 mod git;
 mod grouping;
@@ -7257,8 +7258,13 @@ impl Hangar {
     }
 
     pub(super) fn tool_body_inner(&mut self, tool: Tool, row: &str, refs_shown_outside: bool, cx: &mut Context<Self>) -> Div {
+        let key = self.chat.events[tool.call].id.clone();
+        // Ferramenta de memória que se lê vira cartão; a vista crua fica a um clique, com a volta para o cartão.
+        let memory = self.memory_reading(tool);
+        let raw_memory = self.expanded.contains(&memory_card::raw_key(row, &key));
+        if let Some((action, view)) = memory.clone().filter(|_| !raw_memory) { return self.render_memory_card(tool, row, action, view, cx); }
+        let back_to_card = memory.is_some().then(|| self.memory_card_link(row, &key, cx));
         let call = &self.chat.events[tool.call];
-        let key = call.id.clone();
         let error = tool.result.is_some_and(|i| self.chat.events[i].is_error == Some(true));
         let input_key = format!("{key}:input");
         let input = self.prepared_detail(&input_key, || conversation::pretty_input(call.tool_input.as_ref()));
@@ -7266,7 +7272,7 @@ impl Hangar {
         let result = tool.result.map(|i| &self.chat.events[i]);
         let diff = edits::card(call, result, cx);
         let has_diff = diff.is_some();
-        let mut body = div().flex().flex_col().gap_2().pt_1().pb_2();
+        let mut body = div().flex().flex_col().gap_2().pt_1().pb_2().children(back_to_card);
         // O arquivo que a ferramenta leu ou mandou: omite aqui quando o bloco pai já o mostrou fora do corpo.
         let refs = if refs_shown_outside { Vec::new() } else { tool_file_refs(call) };
         let look = appearance::get().tool_look;

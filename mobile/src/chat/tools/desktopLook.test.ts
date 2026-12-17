@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '@hangar/core';
-import { desktopSummary, exitCode } from './desktopLook';
+import { desktopSummary, exitCode, savedMemories } from './desktopLook';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const call = (id: string, name: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: {} });
@@ -40,6 +40,14 @@ describe('desktopSummary', () => {
   it('ferramenta de fora usa o nome de exibição', () => {
     expect(summary([call('a', 'mcp__hangar__sessions'), call('b', 'mcp__hangar__sessions')], [done('a'), done('b')]))
       .toBe(m.ferr_desktop_outra({ nome: 'hangar · sessions', n: 2 }));
+  });
+});
+
+describe('savedMemories', () => {
+  it('conta só o memory_save com resultado sem erro', () => {
+    const calls = [call('a', 'mcp__hangar__memory_save'), call('b', 'hangar.memory_save'), call('c', 'mcp__hangar__memory_save'), call('d', 'Bash')];
+    const byId = new Map([done('a'), done('b', true), done('d')].map((r) => [r.tool_use_id, r]));
+    expect(savedMemories(calls, (c) => byId.get(c.tool_use_id) ?? null)).toBe(1);
   });
 });
 

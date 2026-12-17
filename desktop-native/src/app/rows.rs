@@ -14,6 +14,13 @@ pub(super) fn family_icon(family: Family) -> IconName {
     }
 }
 
+/// Ícone da chamada: a marca da memória nas ferramentas dela, a do Hangar nas outras do MCP dele, a da família nas demais.
+pub(super) fn tool_icon(name: Option<&str>, size: f32, color: Hsla) -> AnyElement {
+    if super::memory_card::memory_action(name).is_some() { return chrome::MemoryMark::icon(size, color).into_any_element(); }
+    if conversation::hangar_tool(name).is_some() { return chrome::hangar_mark(size, color).into_any_element(); }
+    chrome::small_icon(family_icon(conversation::family(name)), size, color).into_any_element()
+}
+
 pub(super) fn verb(name: Option<&str>) -> String {
     match conversation::family(name) {
         Family::Read => tr("chip_read"), Family::Search => tr("chip_search"), Family::Edit => tr("chip_edit"),
@@ -166,10 +173,10 @@ pub(super) fn failed_count(n: usize) -> String { counted("tools_failed", n) }
 pub(super) fn chip_group_header(button: Button, events: &[ChatEvent], tools: &[Tool], running: bool, failed: impl Fn(usize) -> bool) -> Button {
     let title = family_title(events, tools);
     let errors = tools.iter().filter(|t| t.result.is_some_and(|i| events[i].is_error == Some(true)) || failed(t.call)).count();
-    let last = tools.last().map(|t| conversation::family(events[t.call].tool_name.as_deref())).unwrap_or(Family::Other);
+    let last = tools.last().and_then(|t| events[t.call].tool_name.as_deref());
     let calls = counted("chip_calls", tools.len());
     button.accessibility_label(format!("{title} · {calls}"))
-        .child(chrome::small_icon(family_icon(last), 14., if errors > 0 { theme::warning() } else { theme::muted() }))
+        .child(tool_icon(last, 14., if errors > 0 { theme::warning() } else { theme::muted() }))
         .child(div().min_w_0().truncate().text_color(if errors > 0 { theme::warning() } else { theme::text() }).child(title))
         .child(div().flex_shrink_0().text_color(theme::faint()).child(format!("· {calls}")))
         .child(div().flex_1())
@@ -223,7 +230,7 @@ pub(super) fn tree_header(button: Button, title: String, failed: usize, running:
 
 /// Uma linha da árvore: ícone, rótulo e detalhe, tudo apagado; o hover só acende o rótulo e a falha pinta a linha.
 /// O fim fica para o tamanho da edição. Quem chama liga o clique.
-fn tree_line(id: String, icon: IconName, label: String, detail: String, ending: Option<AnyElement>, failed: bool, cx: &App) -> Button {
+fn tree_line(id: String, icon: impl FnOnce(f32, Hsla) -> AnyElement, label: String, detail: String, ending: Option<AnyElement>, failed: bool, cx: &App) -> Button {
     let color = if failed { theme::warning() } else { theme::muted() };
     let id = SharedString::from(id);
     Button::new(id.clone())
@@ -231,7 +238,7 @@ fn tree_line(id: String, icon: IconName, label: String, detail: String, ending: 
         .w_full().h(px(TREE_LINE)).px(px(4.))
         .accessibility_label(format!("{label} {detail}"))
         .child(div().group(TREE_HOVER).w_full().h_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
-            .child(chrome::small_icon(icon, TREE_ICON, color))
+            .child(icon(TREE_ICON, color))
             // Com id: a cor do texto é resolvida no layout, e o hover do grupo precisa de estado estável.
             .child(div().id(SharedString::from(format!("{id}-label"))).flex_shrink_0().text_color(color)
                 .when(!failed, |el| el.group_hover(TREE_HOVER, |s| s.text_color(theme::text()))).child(label))
@@ -242,12 +249,12 @@ fn tree_line(id: String, icon: IconName, label: String, detail: String, ending: 
 /// Linha de chamada da árvore: ícone da família, verbo e o resumo do chip.
 pub(super) fn tree_call_line(id: String, call: &ChatEvent, ending: Option<AnyElement>, failed: bool, cx: &App) -> Button {
     let name = call.tool_name.as_deref();
-    tree_line(id, family_icon(conversation::family(name)), verb(name), chip_text(call), ending, failed, cx)
+    tree_line(id, |size, color| tool_icon(name, size, color), verb(name), chip_text(call), ending, failed, cx)
 }
 
 /// Linha de raciocínio da árvore; o texto vai embaixo, pelo `tree_row`.
 pub(super) fn tree_thought_line(id: String, cx: &App) -> Button {
-    tree_line(id, IconName::Brain, tr("thinking"), String::new(), None, false, cx)
+    tree_line(id, |size, color| chrome::small_icon(IconName::Brain, size, color).into_any_element(), tr("thinking"), String::new(), None, false, cx)
 }
 
 /// Raciocínio ainda chegando, fechado sob a linha: texto corrido cortado em três linhas.

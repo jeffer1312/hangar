@@ -1,4 +1,4 @@
-import { toolGroupTitulo, toolPhase, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
+import { isMemorySaved, memoryToolVerb, toolGroupTitulo, toolPhase, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Linha da lista do chat no layout do nativo: mensagem, ou um trecho de trabalho (raciocínios e
@@ -55,6 +55,8 @@ export interface FoldSummary {
   thoughts: number;
   counts: number[];
   failures: number;
+  /** `memory_save` que deu certo: vira "· 1 memória guardada" no título. */
+  memories: number;
   live: Set<ChatEvent>;
 }
 
@@ -71,7 +73,7 @@ function family(name: string | null | undefined): number {
 
 export function appendFoldSummary(before: FoldSummary | undefined, parts: ChatEvent[], resultOf: (ev: ChatEvent) => ChatEvent | null): FoldSummary {
   const out: FoldSummary = before ? { ...before, lines: before.lines.slice(), counts: before.counts.slice(), live: new Set(before.live) }
-    : { lines: [], calls: 0, thoughts: 0, counts: [0, 0, 0, 0, 0, 0], failures: 0, live: new Set() };
+    : { lines: [], calls: 0, thoughts: 0, counts: [0, 0, 0, 0, 0, 0], failures: 0, memories: 0, live: new Set() };
   return accumulateFoldSummary(out, parts, resultOf);
 }
 
@@ -81,9 +83,11 @@ export function accumulateFoldSummary(out: FoldSummary, parts: ChatEvent[], resu
     if (ev.kind === 'thinking') { out.thoughts++; out.lines.push(ev); }
     else if (ev.kind === 'tool_use' && ev.tool_name !== 'ToolSearch') {
       out.lines.push(ev); out.calls++; out.counts[family(ev.tool_name)]++;
-      const phase = toolPhase(resultOf(ev));
+      const result = resultOf(ev);
+      const phase = toolPhase(result);
       if (phase === 'pending') out.live.add(ev);
       if (phase === 'error') out.failures++;
+      if (isMemorySaved(ev, result)) out.memories++;
     }
   }
   return out;
@@ -97,6 +101,7 @@ export function updateFoldSummary(before: FoldSummary, uses: ChatEvent[], oldRes
     if (ev.tool_name === 'ToolSearch') continue;
     if (phase === 'pending') out.live.add(ev); else out.live.delete(ev);
     out.failures += Number(phase === 'error') - Number(oldPhase === 'error');
+    if (memoryToolVerb(ev.tool_name) === 'save') out.memories += Number(phase === 'done') - Number(oldPhase === 'done');
   }
   return out;
 }
@@ -131,6 +136,11 @@ export function foldTitle(parts: ChatEvent[]): string {
   const counts = calls.length ? toolGroupTitulo(calls.map((c) => ({ tool_name: c.tool_name }))) : '';
   if (thought && counts) return `${thought} · ${counts.charAt(0).toLowerCase()}${counts.slice(1)}`;
   return thought || counts;
+}
+
+/** "1 memória guardada" / "N memórias guardadas"; vazio sem nenhuma. */
+export function memoriesLabel(n: number): string {
+  return n === 0 ? '' : n === 1 ? m.mobile_tool_sheet_memory_saved_1() : m.mobile_tool_sheet_memory_saved({ n });
 }
 
 /** "1 falhou" / "N falharam"; vazio sem falha. */
