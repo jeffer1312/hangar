@@ -21,6 +21,12 @@ fn task() -> CardBody {
         cwd: Some("/project".into()),
         provider: Some("claude".into()),
         links: vec!["https://example.com/pr/12".into()],
+        machine: None,
+        model: None,
+        effort: None,
+        account: None,
+        send_to: None,
+        reasons: Default::default(),
     }
 }
 
@@ -371,9 +377,9 @@ fn store_keeps_the_folder_and_the_wal_private() {
 fn store_start_task_records_the_session_once() {
     let (_dir, store) = open();
     let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
-    let card = store.start_task(&id, Some("revisar")).unwrap();
+    let card = store.start_task(&id, Some("revisar"), None).unwrap();
     assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
-    assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.start_task(&id, Some("outra"), None).unwrap_err().code, "assistant_card_not_open");
     assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
 }
 

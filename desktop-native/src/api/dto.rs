@@ -180,6 +180,10 @@ pub struct SessionInfo {
     pub then_target: Option<String>,
     /// Conta que a sessão usa ("claude:<pasta>", "codex:<pasta>"): selo da linha e id da lista de contas.
     pub conta: Option<String>,
+    /// Id da conta Codex da sessão, o mesmo das listas de contas; ausente na conta padrão.
+    #[serde(default)] pub codex_account: Option<String>,
+    /// Pasta da conta Claude com que a sessão abriu; só a resposta da criação traz.
+    #[serde(default)] pub config_dir: Option<String>,
     pub last_reply: Option<String>,
     pub last_reply_at: Option<f64>,
     pub worktree: Option<bool>,

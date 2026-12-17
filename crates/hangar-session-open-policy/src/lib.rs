@@ -17,7 +17,7 @@ pub use names::{sanitize_session_name, scheduled_base};
 pub use quota::{FULL_PCT, LOGIN_SPENT_S, SpentAccounts, SpentMark};
 pub use resolve::{
     CodexCatalogError, CodexLogin, CreatorFacts, GUEST_MODE_REFUSED, OpenCaller, OpenFacts, ProviderCatalog, Resolved,
-    ServerDefaults, antigravity_default, choose_provider, creator_codex_mode, creator_mode, fit_name, folder_base,
+    ServerDefaults, antigravity_default, check_effort, choose_provider, creator_codex_mode, creator_mode, fit_name, folder_base,
     folder_pattern, known_config_dir, resolve_open, valid_model,
 };
 

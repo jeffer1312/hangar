@@ -1349,7 +1349,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = hangar_assistant::Store::open(&hangar_assistant::store_path(dir.path())).unwrap();
         let now = chrono::Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
-        let task = CardBody::Task { title: "Revisar".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };
+        let task = CardBody::Task { title: "Revisar".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
         store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
         // Ligado, mas fora do Beta.
         store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();

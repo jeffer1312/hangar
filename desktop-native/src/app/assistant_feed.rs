@@ -190,14 +190,17 @@ impl Hangar {
                     let view = self.assistant_text_view(&format!("{message}#{n}"), text, cx);
                     column.child(chat_text(&view, cx))
                 }
-                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), card, title, why, feed.card(card), cx)),
+                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), card, title, why, feed, cx)),
             };
         }
         column
     }
 
     /// Um cartão citado: o título é o link (abre o cartão inteiro embaixo) e a ação aparece ao passar o mouse.
-    fn render_cited(&self, key: &str, id: &str, title: &str, why: &[String], card: Option<&Card>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cited(&self, key: &str, id: &str, title: &str, why: &[String], feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
+        let card = feed.card(id);
+        // A tarefa vira o cartão de sugestão inteiro, pronto para abrir.
+        if let Some(card) = card.filter(|c| matches!(c.body, CardBody::Task { .. })) { return self.render_suggestion_card(key, card, why, feed, cx); }
         let expanded = self.assistant.cited_open.contains(key);
         let busy = self.assistant.busy.contains(id);
         let toggle = key.to_owned();
@@ -209,9 +212,8 @@ impl Hangar {
             })));
         let action = card.filter(|c| card_open(c)).map(|c| {
             let go = c.id.clone();
-            let label = match c.body { CardBody::Task { .. } => tr("assistant_start"), CardBody::Action { .. } => tr("assistant_approve") };
             div().flex_shrink_0().opacity(0.).group_hover(CITE_GROUP, |s| s.opacity(1.)).when(busy, |el| el.opacity(1.))
-                .child(Button::new(SharedString::from(format!("assistant-cite-go-{key}"))).xsmall().outline().rounded(px(10.)).label(label)
+                .child(Button::new(SharedString::from(format!("assistant-cite-go-{key}"))).xsmall().outline().rounded(px(10.)).label(tr("assistant_approve"))
                     .loading(busy).disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go, window, cx))))
         });
@@ -224,7 +226,7 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(link).children(action).children(state))
                 .children(why.iter().map(|line| div().text_sm().text_color(theme::muted()).whitespace_normal().child(line.clone())))
                 .children(error)
-                .children(card.filter(|_| expanded).map(|card| div().pt(px(6.)).child(self.render_assistant_card(card, cx)))))
+                .children(card.filter(|_| expanded).map(|card| div().pt(px(6.)).child(self.render_assistant_card(card, feed, cx)))))
             .into_any_element()
     }
 

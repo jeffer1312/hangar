@@ -66,10 +66,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
   Exceções, no desenho aprovado pelo dono: Configurações › Assistente e › Memória não têm cabeçalho fixo
-  (`SettingsPage::bare`, o topo mora no corpo) e usam as peças de `settings/page_kit.rs`; o Assistente fica
-  centralizado em 1040 px (`centered_column`) e a Memória ocupa a largura toda, com 40 px nas laterais (`full_column`).
+  (`SettingsPage::bare`, o topo mora no corpo), usam as peças de `settings/page_kit.rs` e ocupam a largura
+  toda do painel, com 40 px nas laterais (`full_column`); no Assistente os cartões vão a três colunas quando
+  cabem. Painel, navegação e cartões das Configurações ficam quase opacos (`theme::settings_nav`,
+  `settings_panel`, `settings_card`) com qualquer Solidez; a conversa e a lista seguem com o vidro.
   [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026),
-  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026).
+  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026),
+  [quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
   embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
@@ -721,9 +724,9 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Coluna encostada à esquerda com teto: 960 px (`page_column`), 1240 px nas grades de cartões
   (`wide_column`: Status, Servidores, Connect e Contas larga) e `READING_WIDTH` no artigo do Manual
   (960 com o "Nesta página"). O painel em si ocupa toda a largura ao lado da navegação.
-- Cartão (`settings_box`): `theme::settings_card()`. Sobre o vidro é um degrau fixo acima do painel
-  (escuro: tinta clara a 5 %, borda a 12 %; claro: branco a 55 %), nunca cheio, para a Solidez continuar
-  valendo; opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
+- Cartão (`settings_box`): `theme::settings_card()`. Superado em 16/12/2026: sobre o vidro o cartão é o
+  `boxed` da paleta a 94 %, como o painel ([quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026));
+  opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
   topo; as linhas ganham realce de passagem.
 - Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
   `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
@@ -731,6 +734,15 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
 - A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
   página (`SettingsPage::into_body`).
+
+## Configurações quase opacas e Assistente na largura toda (16/12/2026)
+
+Pedido do dono junto do cartão de sugestão do Assistente (mock `assistente-sugestao/v3.html`): com papel de parede e
+Solidez baixa, os cartões das Configurações (tinta clara a 5 % sobre o vidro) deixavam formulário e texto miúdo
+ilegíveis. Navegação, painel e cartões das Configurações passam a 94 % de opacidade com o fundo à mostra
+(`SETTINGS_ALPHA` em `theme.rs`), sem depender da Solidez; a conversa e a lista continuam com o vidro. A página
+Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o painel inteiro (`full_column`); a partir de
+1240 px úteis a coluna da esquerda se divide em duas.
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 

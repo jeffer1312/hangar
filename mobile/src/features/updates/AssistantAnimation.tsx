@@ -20,7 +20,7 @@ const STEPS = [ARRIVE, START];
 // Parada: o cartão esperando o Iniciar, que é o que a novidade promete.
 const STILL = 3;
 const noop = () => {};
-const HANDLERS: CardHandlers = { busy: new Set(), onHide: noop, onApprove: noop, onStart: noop, onOpenSession: noop };
+const HANDLERS: CardHandlers = { busy: new Set(), onHide: noop, onApprove: noop, onOpenSession: noop };
 
 /** A rodada lendo, o cartão chegado e a sessão aberta no instante `t`. */
 export function frameAt(t: number) {
@@ -67,7 +67,7 @@ export function AssistantAnimation({ width }: { width: number }) {
       </View>
       {frame.card ? (
         <Animated.View entering={still ? undefined : FadeIn.duration(280)} exiting={still ? undefined : FadeOut.duration(160)} style={styles.card}>
-          <CardView card={card} busy={false} handlers={HANDLERS} />
+          <CardView card={card} busy={false} handlers={HANDLERS} serverId="news-assistant" />
         </Animated.View>
       ) : null}
     </View>

@@ -650,6 +650,8 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
     ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
     ("/api/assistant/cards/{}/start", "assistant.cards.start"), ("/api/assistant/cards/{}/edit", "assistant.cards.edit"),
+    ("/api/assistant/cards/{}/dismiss", "assistant.cards.dismiss"), ("/api/assistant/cards/{}/restore", "assistant.cards.restore"),
+    ("/api/assistant/cards/{}/send", "assistant.cards.send"), ("/api/client-api", "client_api"),
     ("/api/assistant/pendings", "assistant.pendings"), ("/api/assistant/pendings/{}/resolve", "assistant.pendings.resolve"),
     ("/api/assistant/pendings/{}/snooze", "assistant.pendings.snooze"), ("/api/assistant/pendings/{}/mute", "assistant.pendings.mute"),
     ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),

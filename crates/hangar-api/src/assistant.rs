@@ -72,6 +72,12 @@ pub struct Pending {
     /// Por que fechou, escrito pelo modelo ("Você respondeu na DM às 11:20"); fechada pelo dono ou pelo envio, vazio.
     #[serde(default)]
     pub resolved_reason: Option<String>,
+    /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by_card: Option<String>,
+    /// Como ela estava antes do "Já resolvi" de `resolved_by_card`: o Desfazer dele a devolve assim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from: Option<PendingBefore>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -85,6 +91,14 @@ pub enum PendingKind {
     Promised,
     /// Sessão, tarefa agendada ou máquina do Hangar que precisa dele.
     Hangar,
+}
+
+/// O estado e o adiamento de uma pendência antes do "Já resolvi" de um cartão.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBefore {
+    pub state: PendingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_until: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +151,72 @@ pub struct Card {
     pub state: CardState,
     #[serde(default)]
     pub error: Option<String>,
-    /// A sessão que o Iniciar do cartão de tarefa abriu.
+    /// A sessão que o Iniciar do cartão de tarefa abriu, ou a que recebeu o pedido pelo Mandar (`CardBody::Task::send_to`).
     #[serde(default)]
     pub session: Option<String>,
+    /// O que o Iniciar abriu de fato, contado pelo cliente: a conta real (também a automática), a máquina e o agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Opened>,
+    /// Por que o dono descartou o cartão (`CardState::Hidden`); o Desfazer limpa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<DismissReason>,
+    /// O id deste descarte, dado pelo cliente ou pelo servidor: o Desfazer o cita, e o de um descarte já desfeito não
+    /// reabre um descarte posterior do mesmo cartão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissal: Option<String>,
 }
+
+/// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opened {
+    pub machine: Option<String>,
+    pub cwd: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account: Option<String>,
+    /// A conta foi a automática (a de mais folga na hora de abrir): os clientes mostram "· automática" ao lado dela.
+    pub account_auto: bool,
+}
+
+/// O descarte do dono: "Já resolvi" resolve a pendência ligada, "Não me sugira isso" entra na lista que a rodada não
+/// sugere de novo, "Agora não" só esconde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DismissReason {
+    Done,
+    Later,
+    Never,
+}
+
+/// Por que o Assistente escolheu cada parte da frase de abertura; cada uma até `TASK_REASON_MAX` caracteres.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskReasons {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl TaskReasons {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.machine.is_none() && self.cwd.is_none() && self.agent.is_none() && self.account.is_none()
+    }
+}
+
+/// Teto de cada motivo de `TaskReasons`.
+pub const TASK_REASON_MAX: usize = 200;
+/// Teto do modelo do cartão de tarefa e do que o Iniciar abriu.
+pub const TASK_MODEL_MAX: usize = 80;
+/// Teto da sessão do cartão (`nome` ou `servidor::nome`): a que o Iniciar abriu e a que recebe o Mandar.
+pub const CARD_SESSION_MAX: usize = 256;
 
 /// O conteúdo do cartão, pelo campo `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,6 +232,23 @@ pub enum CardBody {
         provider: Option<String>,
         #[serde(default)]
         links: Vec<String>,
+        /// A máquina (peer) onde abrir; `None` = a dona do Assistente.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Um nível que a criação de sessão aceita para o agente.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        /// A conta como a lista do agente a identifica (Claude: o config dir; Codex: o id); `None` = automática, a de mais
+        /// folga na hora de abrir.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        /// Sessão viva (`nome` ou `servidor::nome`) que já cuida do assunto: o cartão manda o pedido a ela em vez de abrir outra.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_to: Option<String>,
+        #[serde(default, skip_serializing_if = "TaskReasons::is_empty")]
+        reasons: TaskReasons,
     },
     Action {
         integration: String,
@@ -166,6 +259,22 @@ pub enum CardBody {
         /// A configuração da integração quando a ação foi proposta: mudou, o Aprovar recusa.
         config_fingerprint: String,
     },
+}
+
+impl CardBody {
+    /// O pedido que a sessão recebe do cartão de tarefa: título, contexto e os links, um por linha. `None` no de ação.
+    #[must_use]
+    pub fn task_prompt(&self) -> Option<String> {
+        let Self::Task { title, context, links, .. } = self else {
+            return None;
+        };
+        let mut prompt = format!("{title}\n\n{context}");
+        if !links.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&links.join("\n"));
+        }
+        Some(prompt)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

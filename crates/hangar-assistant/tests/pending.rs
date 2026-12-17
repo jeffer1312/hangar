@@ -1,6 +1,8 @@
 //! As pendências gravadas entre as rodadas: uma por assunto, avisada uma vez, fechada só com prova.
 use chrono::{DateTime, Duration, Utc};
-use hangar_api::assistant::{CardBody, CardState, Filtered, FilteredReason, MessageKind, PendingKind, PendingState, Settings};
+use hangar_api::assistant::{
+    CardBody, CardState, DismissReason, Filtered, FilteredReason, MessageKind, Opened, PendingKind, PendingState, Settings,
+};
 use hangar_assistant::{Change, Store, Track};
 
 fn at(s: &str) -> DateTime<Utc> {
@@ -41,7 +43,7 @@ fn reply() -> CardBody {
 }
 
 fn task() -> CardBody {
-    CardBody::Task { title: "Revisar o PR".into(), context: "O PR #12".into(), cwd: None, provider: None, links: Vec::new() }
+    CardBody::Task { title: "Revisar o PR".into(), context: "O PR #12".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() }
 }
 
 #[test]
@@ -140,9 +142,10 @@ fn starting_the_task_puts_the_pending_to_work_and_sending_the_reply_closes_it() 
     both.task_card = Some(task_card.clone());
     let (pending, _) = store.track_pending(both, now).unwrap();
 
-    store.start_task(&task_card, Some("revisar-pr")).unwrap();
+    // Aberta noutra máquina: a sessão é `servidor::nome`, como o send_to.
+    store.start_task(&task_card, Some("notebook::revisar-pr"), None).unwrap();
     let working = &store.pendings(std::slice::from_ref(&pending.id), now).unwrap()[0];
-    assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("revisar-pr")));
+    assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("notebook::revisar-pr")));
     assert_eq!(store.open_pending_count(now).unwrap(), 0, "em andamento não pede nada ao dono");
 
     store.set_card_state(&reply_card, CardState::Approved, None).unwrap();
@@ -220,4 +223,227 @@ fn reopened_pending_drops_the_old_cards_and_a_hangar_session_keeps_it_open() {
     assert_eq!((hangar.state, hangar.session.as_deref()), (PendingState::Open, Some("barra")), "a sessão do Hangar espera o dono");
     waiting.why = "parada há 2 h".into();
     assert_eq!(store.track_pending(waiting, now).unwrap().0.state, PendingState::Open);
+}
+
+#[test]
+fn dismissing_as_done_resolves_the_linked_pending_and_undo_reopens_it() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let mut linked = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+    let read = |id: &str| store.pendings(&[id.to_owned()], now).unwrap().remove(0);
+
+    let hidden = store.dismiss_card(&card, DismissReason::Done, Some("d1"), now).unwrap();
+    assert_eq!((hidden.state, hidden.dismissed, hidden.dismissal.as_deref()), (CardState::Hidden, Some(DismissReason::Done), Some("d1")));
+    let closed = read(&pending.id);
+    assert_eq!((closed.state, closed.resolved_reason.as_deref()), (PendingState::Resolved, Some("Você marcou como resolvida")));
+    assert_eq!(store.dismiss_card(&card, DismissReason::Later, None, now).unwrap_err().code, "assistant_card_not_open");
+
+    let back = store.restore_card(&card, "d1", now).unwrap();
+    assert_eq!((back.state, back.dismissed, back.dismissal), (CardState::Open, None, None));
+    let reopened = read(&pending.id);
+    assert_eq!((reopened.state, reopened.resolved_reason), (PendingState::Open, None));
+    assert_eq!(store.restore_card(&card, "d1", now).unwrap_err().code, "assistant_card_not_dismissed");
+
+    // "Agora não" só esconde: a pendência segue aberta. Sem id do cliente, o servidor dá um.
+    let later = store.dismiss_card(&card, DismissReason::Later, None, now).unwrap().dismissal.unwrap();
+    assert_eq!(read(&pending.id).state, PendingState::Open);
+    // A resolvida pela rodada não reabre no Desfazer.
+    store.restore_card(&card, &later, now).unwrap();
+    store.resolve_pending_key("slack:C1:1", "Você respondeu na DM", now).unwrap();
+    store.dismiss_card(&card, DismissReason::Done, Some("d2"), now).unwrap();
+    store.restore_card(&card, "d2", now).unwrap();
+    assert_eq!(read(&pending.id).state, PendingState::Resolved);
+    for bad in ["", "a b", "x/y", &"a".repeat(65)] {
+        assert_eq!(store.dismiss_card(&card, DismissReason::Later, Some(bad), now).unwrap_err().status, 400, "{bad:?}");
+    }
+}
+
+#[test]
+fn undo_reopens_only_what_this_dismissal_resolved() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    let mut linked = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    (linked.task_card, linked.reply_card) = (Some(task_card.clone()), Some(reply_card.clone()));
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+    let read = || store.pendings(std::slice::from_ref(&pending.id), now).unwrap().remove(0);
+
+    // O Desfazer de um descarte já desfeito não desfaz o descarte seguinte do mesmo cartão.
+    store.dismiss_card(&task_card, DismissReason::Later, Some("first"), now).unwrap();
+    store.restore_card(&task_card, "first", now).unwrap();
+    store.dismiss_card(&task_card, DismissReason::Never, Some("second"), now).unwrap();
+    assert_eq!(store.restore_card(&task_card, "first", now).unwrap_err().code, "assistant_card_not_dismissed");
+    store.restore_card(&task_card, "second", now).unwrap();
+
+    // "Já resolvi" na tarefa; o Desfazer de outro descarte da resposta não reabre a pendência.
+    store.dismiss_card(&task_card, DismissReason::Done, Some("done"), now).unwrap();
+    store.dismiss_card(&reply_card, DismissReason::Later, Some("later"), now).unwrap();
+    store.restore_card(&reply_card, "later", now).unwrap();
+    assert_eq!(read().state, PendingState::Resolved, "resolvida pela tarefa, não pela resposta");
+
+    // A resposta enviada depois do "Já resolvi" confirma a resolução: o Desfazer da tarefa não a reabre.
+    store.set_card_state(&reply_card, CardState::Approved, None).unwrap();
+    store.set_card_state(&reply_card, CardState::Sent, None).unwrap();
+    store.restore_card(&task_card, "done", now).unwrap();
+    let kept = read();
+    assert_eq!((kept.state, kept.resolved_by_card), (PendingState::Resolved, None));
+}
+
+#[test]
+fn undo_of_done_brings_a_snoozed_pending_back_snoozed_until_the_same_time() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let mut linked = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+    let until = now + Duration::hours(20);
+    store.snooze_pending(&pending.id, until, now).unwrap();
+    let read = || store.pendings(std::slice::from_ref(&pending.id), now).unwrap().remove(0);
+
+    store.dismiss_card(&card, DismissReason::Done, Some("d1"), now).unwrap();
+    let closed = read();
+    assert_eq!((closed.state, closed.snooze_until), (PendingState::Resolved, None));
+    store.restore_card(&card, "d1", now).unwrap();
+    let back = read();
+    assert_eq!((back.state, back.snooze_until.as_deref(), back.resolved_from), (PendingState::Snoozed, Some("2026-12-17T08:00:00Z"), None),
+        "volta adiada até a mesma hora, não aberta");
+    assert_eq!(store.open_pending_count(now).unwrap(), 0);
+}
+
+#[test]
+fn dismiss_drops_the_old_error_so_undo_brings_the_card_back_clean() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    store.begin_send(&card, Some("outra")).unwrap();
+    let refused = store.set_card_state(&card, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!(refused.error.as_deref(), Some("sessão 'outra' não existe"));
+    let hidden = store.dismiss_card(&card, DismissReason::Later, Some("d1"), now).unwrap();
+    assert_eq!(hidden.error, None);
+    let back = store.restore_card(&card, "d1", now).unwrap();
+    assert_eq!((back.state, back.error), (CardState::Open, None));
+}
+
+#[test]
+fn send_keeps_the_suggested_target_and_a_card_with_one_can_still_be_started() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let CardBody::Task { title, context, .. } = task() else { unreachable!() };
+    let body = CardBody::Task { title, context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None,
+        account: None, send_to: Some("hangar-memoria".into()), reasons: Default::default() };
+    let suggested = |card: &hangar_api::assistant::Card| match &card.body { CardBody::Task { send_to, .. } => send_to.clone(), CardBody::Action { .. } => None };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(body.clone()), now).unwrap().card.unwrap().id;
+    let mut linked = track("gmail:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+
+    // Mandado a outra sessão: ela vai em `session` e na pendência; a sugestão fica para o "voltar à sugestão".
+    let sending = store.begin_send(&card, Some("casa::outra")).unwrap();
+    assert_eq!((sending.session.as_deref(), suggested(&sending).as_deref()), (Some("casa::outra"), Some("hangar-memoria")));
+    let back = store.set_card_state(&card, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!((back.session.as_deref(), suggested(&back).as_deref()), (None, Some("hangar-memoria")));
+    store.begin_send(&card, Some("casa::certa")).unwrap();
+    let sent = store.set_card_state(&card, CardState::Sent, None).unwrap();
+    assert_eq!((sent.session.as_deref(), suggested(&sent).as_deref()), (Some("casa::certa"), Some("hangar-memoria")));
+    assert_eq!(store.pendings(&[pending.id], now).unwrap().remove(0).session.as_deref(), Some("casa::certa"));
+
+    // A sessão sugerida morreu: o dono abre uma nova pelo mesmo cartão.
+    let other = store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id;
+    let started = store.start_task(&other, Some("nova"), None).unwrap();
+    assert_eq!((started.state, started.session.as_deref()), (CardState::Started, Some("nova")));
+}
+
+#[test]
+fn never_and_later_list_the_titles_the_owner_refused_or_postponed_newest_first() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let titled = |title: &str| {
+        let CardBody::Task { context, .. } = task() else { unreachable!() };
+        let body = CardBody::Task { title: title.into(), context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None,
+            effort: None, account: None, send_to: None, reasons: Default::default() };
+        store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id
+    };
+    let (a, b, c) = (titled("Medir os hooks"), titled("Gravar o vídeo"), titled("Revisar o PR"));
+    store.dismiss_card(&a, DismissReason::Never, None, now).unwrap();
+    store.dismiss_card(&b, DismissReason::Later, None, now).unwrap();
+    store.dismiss_card(&c, DismissReason::Never, Some("c"), now).unwrap();
+    assert_eq!(store.never_suggest_titles(30).unwrap(), ["Revisar o PR", "Medir os hooks"]);
+    assert_eq!(store.later_suggest_titles(30).unwrap(), ["Gravar o vídeo"]);
+    store.restore_card(&c, "c", now).unwrap();
+    assert_eq!(store.never_suggest_titles(30).unwrap(), ["Medir os hooks"], "o Desfazer tira da lista");
+}
+
+#[test]
+fn sending_to_a_live_session_marks_the_card_sent_and_puts_the_pending_to_work() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let to = |send_to: Option<&str>| {
+        let CardBody::Task { title, context, .. } = task() else { unreachable!() };
+        let body = CardBody::Task { title, context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None,
+            account: None, send_to: send_to.map(str::to_owned), reasons: Default::default() };
+        store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id
+    };
+    let card = to(Some("hangar-memoria"));
+    let mut linked = track("gmail:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+
+    let sending = store.begin_send(&card, None).unwrap();
+    assert_eq!((sending.state, sending.session.as_deref()), (CardState::Approved, Some("hangar-memoria")));
+    assert_eq!(store.begin_send(&card, None).unwrap_err().code, "assistant_card_not_open", "o segundo clique não manda de novo");
+    let sent = store.set_card_state(&card, CardState::Sent, None).unwrap();
+    assert_eq!((sent.state, sent.session.as_deref()), (CardState::Sent, Some("hangar-memoria")));
+    let working = store.pendings(&[pending.id], now).unwrap().remove(0);
+    assert_eq!((working.state, working.session.as_deref()), (PendingState::Working, Some("hangar-memoria")));
+
+    // Sem send_to, só com a sessão escolhida pelo dono; a recusa volta a open com o erro, sem sessão, e manda de novo.
+    let bare = to(None);
+    assert_eq!(store.begin_send(&bare, None).unwrap_err().status, 400);
+    assert_eq!(store.begin_send(&bare, Some("casa::outra")).unwrap().session.as_deref(), Some("casa::outra"));
+    let back = store.set_card_state(&bare, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!((back.state, back.session, back.error.as_deref()), (CardState::Open, None, Some("sessão 'outra' não existe")));
+    assert_eq!(store.restore_card(&bare, "x", now).unwrap_err().code, "assistant_card_not_dismissed", "não é o Desfazer");
+    let again = store.begin_send(&bare, Some("casa::certa")).unwrap();
+    assert_eq!((again.state, again.session.as_deref(), again.error), (CardState::Approved, Some("casa::certa"), None));
+    let failed = store.set_card_state(&bare, CardState::Failed, Some("caiu")).unwrap();
+    assert_eq!((failed.state, failed.session), (CardState::Failed, None));
+    assert_eq!(store.set_card_state(&bare, CardState::Sent, None).unwrap_err().code, "assistant_card_state");
+    assert_eq!(store.set_card_state(&card, CardState::Open, None).unwrap_err().code, "assistant_card_not_dismissed", "a enviada não volta");
+}
+
+#[test]
+fn start_keeps_what_opened_clipped_and_the_card_refuses_an_oversized_effort() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let opened = Opened { machine: Some("notebook".into()), account: Some("/h/.claude".into()), ..Opened::default() };
+    let started = store.start_task(&card, Some("pmedico"), Some(opened.clone())).unwrap();
+    assert_eq!(started.opened, Some(opened));
+    for bad in ["::pmedico", "notebook::", "note book::pmedico", "notebook::pm medico", "a::b::c"] {
+        let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+        assert_eq!(store.start_task(&other, Some(bad), None).unwrap_err().status, 400, "{bad}");
+    }
+    // A sessão já abriu: o campo grande demais é cortado no teto, e o vazio some, sem recusar o Iniciar.
+    let long = Opened { model: Some("x".repeat(81)), effort: Some("  ".into()), cwd: Some("/a\nb".into()), ..Opened::default() };
+    let other = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let clipped = store.start_task(&other, None, Some(long)).unwrap().opened.unwrap();
+    assert_eq!((clipped.model, clipped.effort, clipped.cwd), (Some("x".repeat(80)), None, Some("/a b".into())));
+
+    let CardBody::Task { title, context, .. } = task() else { unreachable!() };
+    let body = CardBody::Task { title, context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None,
+        effort: Some("x".repeat(33)), account: None, send_to: None, reasons: Default::default() };
+    assert_eq!(store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap_err().status, 400);
+}
+
+#[test]
+fn the_task_prompt_is_title_context_and_links() {
+    let body = |links: Vec<String>| CardBody::Task { title: "Revisar".into(), context: "PR 12".into(), cwd: None, provider: None, links,
+        machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
+    assert_eq!(body(Vec::new()).task_prompt().as_deref(), Some("Revisar\n\nPR 12"));
+    assert_eq!(body(vec!["https://a".into(), "https://b".into()]).task_prompt().as_deref(), Some("Revisar\n\nPR 12\n\nhttps://a\nhttps://b"));
 }
