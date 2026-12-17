@@ -265,6 +265,25 @@ it('Iniciar que falha mostra o erro no cartão e não marca nada', async () => {
   expect(button(m.assistant_start())).toBeTruthy();
 });
 
+it('a ação feita direto vira cartão com o alvo, a citação e o atalho; a que falhou diz o motivo', async () => {
+  messages = [
+    { id: 'd1', at, round: 'r1', kind: 'system', text: 'texto-antigo-1', card: null,
+      done: { kind: 'send', target: 'revisar-pr', text: 'Pode revisar o cartão?', session: 'revisar-pr' } },
+    { id: 'd2', at, round: 'r1', kind: 'system', text: 'texto-antigo-2', card: null,
+      done: { kind: 'close_session', target: 'velha', failed: 'a sessão velha não existe' } },
+  ];
+  await mount();
+  await until(() => expect(host.textContent).toContain(m.assistant_done_send({ target: 'revisar-pr' })));
+  expect(host.textContent).toContain('Pode revisar o cartão?');
+  expect(host.textContent).toContain(m.assistant_done_close_session_failed({ target: 'velha' }));
+  expect(host.textContent).toContain('a sessão velha não existe');
+  expect(host.textContent).not.toContain('texto-antigo');
+  // Só a feita tem atalho: a que falhou não leva a uma sessão que não abriu.
+  expect(buttons(m.assistant_open_session())).toHaveLength(1);
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
+});
+
 it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () => {
   routes['POST /api/assistant/cards/k1/dismiss'] = () => json({ ...task, state: 'hidden', dismissed: 'later' });
   routes['POST /api/assistant/cards/k1/restore'] = () => json(task);

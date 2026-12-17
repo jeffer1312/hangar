@@ -1876,6 +1876,7 @@ impl Hangar {
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
+                        "assistant-done" => this.assistant_done_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });

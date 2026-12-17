@@ -554,7 +554,7 @@ impl Hangar {
         self.remote.get(key).map(|list| list.sessions.as_slice()).unwrap_or_default()
     }
 
-    fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
+    pub(super) fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
         match machines.key(machine) {
             Some(key) => self.machine_label(&key, cx),
             None => machine.unwrap_or_default().to_owned(),
@@ -1834,7 +1834,7 @@ impl Hangar {
 
     /// "Abrir sessão" / "Ver na sessão": `máquina::nome` abre naquela máquina; só o nome, na `machine` do cartão (id de
     /// peer) ou, sem ela, na dona.
-    fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (machine, name) = session_place(session, machine);
         match self.suggestion_machines().key(machine) {
             Some(key) => self.open_assistant_session_on(key, name.to_owned(), window, cx),
@@ -2023,7 +2023,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None };
+            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");

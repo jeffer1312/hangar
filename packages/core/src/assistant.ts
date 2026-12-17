@@ -47,6 +47,17 @@ export interface AssistantMessage {
   filtered?: AssistantFiltered[];
   /** Na rodada "nada novo": pendências abertas quando ela terminou. */
   open_pendings?: number;
+  /** A ação que o Assistente fez (ou tentou) direto; servidor antigo manda só o `text`. */
+  done?: AssistantDoneAction;
+}
+/** O que a ação fez; o tipo que este cliente ainda não conhece chega como `other`. Espelha `hangar_api::assistant::DoneKind`. */
+export type AssistantDoneKind = 'send' | 'new_session' | 'close_session' | 'rename_session' | 'describe_session' | 'task_create'
+  | 'task_delete' | 'task_change' | 'memory' | 'message' | 'integration' | 'other';
+/** Espelha `hangar_api::assistant::DoneAction`: o título sai do `kind` no idioma da tela; o resto é dado. */
+export interface AssistantDoneAction {
+  kind: AssistantDoneKind; target?: string; text?: string; session?: string; machine?: string; cwd?: string; provider?: string;
+  effort?: string; when?: string; from?: string; app?: string; integration?: string; logo?: AssistantIntegrationLogo; tool?: string;
+  failed?: string;
 }
 export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
 export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';

@@ -26,6 +26,7 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ASSISTANT_GLOW } from './AssistantMark';
 import { AppLogo } from './AssistantApps';
+import { DoneCard } from './DoneCard';
 import { Button, Disclosure } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
@@ -87,6 +88,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
 }) {
   const { theme } = useUnistyles();
   const ts = Date.parse(message.at) / 1000;
+  if (message.done) return <View style={styles.item}><DoneCard message={message} done={message.done} onOpenSession={handlers.pending?.onOpenSession} /></View>;
   if (message.kind === 'quiet') {
     const id = message.round;
     return <View style={styles.quietWrap}>

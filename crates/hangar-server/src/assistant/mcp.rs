@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{CardBody, Filtered, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_api::assistant::{CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
 use hangar_assistant::{Change, HangarToolKind as Kind, Store, Track, hangar_tool_kind};
 use hangar_integrations::{
     DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, config_fingerprint,
@@ -536,9 +536,15 @@ impl Handler {
                     return Err(MEMORY_OWNER_ONLY.into());
                 }
                 let call = RoundCall { tool: name.to_owned(), arguments: json!({"title": a.title}), failed: false, unread: false, file: None };
-                let saved = super::memory::save(st.hangar_dir.clone(), a.title, a.body).await?;
+                let saved = match super::memory::save(st.hangar_dir.clone(), a.title, a.body).await {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        self.record_done(round, call, None, Some(&error), None).await;
+                        return Err(error);
+                    }
+                };
                 self.st.assistant.mark_acting(&round.id);
-                self.record_done(round, call, "Guardei na Memória").await;
+                self.record_done(round, call, Some(&saved), None, None).await;
                 Ok(dict(saved))
             }
             "assistant_remember" => {
@@ -586,9 +592,10 @@ impl Handler {
                 }
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 let result = self.tools.call_as_assistant(name, raw).await;
-                if result.is_error != Some(true) {
-                    self.record_done(round, call, "Fiz pelo Hangar").await;
-                }
+                let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+                let value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
+                let failed = (result.is_error == Some(true)).then_some(text);
+                self.record_done(round, call, value.as_ref(), failed.as_deref(), None).await;
                 return Ok(result);
             }
         }
@@ -634,7 +641,7 @@ impl Handler {
 
     /// A escrita na integração que o dono mandou fazer: sai sem cartão, pela mesma admissão do Aprovar.
     async fn send_direct(&self, round: &ActiveRound, config: IntegrationConfig, tool: DiscoveredTool, arguments: JsonObject) -> Result<CallToolResult, String> {
-        let place = format!("Fiz em {}", config.name);
+        let logo = super::http::logo_of(&config);
         let call = RoundCall {
             tool: "integration_send".to_owned(),
             arguments: json!({"app": config.name, "integration": config.id, "tool": tool.name, "arguments": arguments}),
@@ -649,18 +656,26 @@ impl Handler {
         let sent = checked::admit_and_send(&self.st, &self.api, None, config, &tool, Value::Object(arguments), fingerprint, true, false, started.clone()).await;
         match sent {
             Ok(output) if !output.is_error => {
-                self.record_done(round, call, &place).await;
+                self.record_done(round, call, None, None, logo).await;
                 Ok(dict(json!({"sent": true, "result": output.text})))
             }
-            Ok(output) => Err(format!("integration_refused: o servidor da integração recusou: {}", output.text)),
+            Ok(output) => {
+                let error = format!("integration_refused: o servidor da integração recusou: {}", output.text);
+                self.record_done(round, call, None, Some(&error), logo).await;
+                Err(error)
+            }
             Err(error) if started.load(Ordering::SeqCst) => {
                 let reason: String = error.into();
                 tracing::warn!(code = "assistant_send_uncertain", round = %round.id, %reason, "o envio direto do Assistente ficou sem resposta");
-                Err(format!("assistant_send_uncertain: o pedido saiu e a resposta não veio ({reason}); confira na integração antes de repetir"))
+                let error = format!("assistant_send_uncertain: o pedido saiu e a resposta não veio ({reason}); confira na integração antes de repetir");
+                self.record_done(round, call, None, Some(&error), logo).await;
+                Err(error)
             }
             Err(error) => {
                 let reason: String = error.into();
-                Err(format!("assistant_send_failed: nada saiu ({reason})"))
+                let error = format!("assistant_send_failed: nada saiu ({reason})");
+                self.record_done(round, call, None, Some(&error), logo).await;
+                Err(error)
             }
         }
     }
@@ -695,15 +710,18 @@ impl Handler {
         Ok((config, tools))
     }
 
-    /// A ação direta que deu certo: entra no registro da rodada e numa linha da conversa, que a próxima rodada lê e não
-    /// repete (a rodada parada não marca a mensagem do dono como respondida).
-    async fn record_done(&self, round: &ActiveRound, call: RoundCall, place: &str) {
-        let text = format!("{place}: {} {}", call.tool, format_arguments_preview(&call.arguments).chars().take(300).collect::<String>());
-        self.st.assistant.record_action(&round.id, call);
+    /// A ação direta, feita ou que falhou (`failed`): vira o cartão da conversa, que a próxima rodada lê e não repete (a
+    /// rodada parada não marca a mensagem do dono como respondida). Só a feita entra no registro da rodada. `result` é o que
+    /// a tool devolveu; `logo`, o da integração, quando ela tem.
+    async fn record_done(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>) {
+        let mut done = hangar_assistant::done_action(&call, result, failed)
+            .unwrap_or_else(|| DoneAction { target: Some(call.tool.clone()), failed: failed.map(str::to_owned), ..DoneAction::default() });
+        if logo.is_some() { done.logo = logo; }
+        if failed.is_none() { self.st.assistant.record_action(&round.id, call); }
         let (st, round_id) = (self.st.clone(), round.id.clone());
         let saved = off_thread(move || {
             let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
-            store.add_message(MessageKind::System, &text, Some(&round_id), None, Utc::now()).map_err(store_error)
+            store.add_done(Some(&round_id), done, Utc::now()).map_err(store_error)
         })
         .await;
         if let Err(error) = saved {

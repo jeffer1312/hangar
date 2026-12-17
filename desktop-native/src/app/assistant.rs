@@ -5,6 +5,8 @@
 //! `assistant` da lista de cada máquina.
 use super::*;
 use super::costs::page_frame;
+#[path = "assistant_done.rs"]
+mod done;
 #[path = "assistant_feed.rs"]
 mod feed;
 #[path = "assistant_mark.rs"]
@@ -1130,6 +1132,10 @@ impl Hangar {
     /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
     fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
+        if let Some(done) = &m.done {
+            out.push(row_frame(self.render_done_action(m, done, cx), true, None).into_any_element());
+            return out;
+        }
         let user = m.kind == MessageKind::Owner;
         let attached = user && !m.attachments.is_empty();
         let pendings = if user { None } else { self.render_assistant_pendings(m, feed, cx) };
@@ -1390,6 +1396,39 @@ impl Hangar {
     }
 }
 
+/// `HANGAR_NATIVE_PREVIEW=assistant-done` (build de debug): a conversa com um cartão de cada ação direta do Assistente e
+/// dois que falharam, sem servidor.
+#[cfg(debug_assertions)]
+impl Hangar {
+    pub(super) fn assistant_done_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_suggestion_preview(window, cx);
+        let at = chrono::Utc::now().to_rfc3339();
+        let next = (chrono::Utc::now() + chrono::Duration::hours(16)).to_rfc3339();
+        let done = |id: &str, done: Value| serde_json::json!({ "id": id, "at": at, "round": "r1", "kind": "system", "text": "texto antigo", "done": done });
+        let value = serde_json::json!({ "messages": [
+            done("d1", serde_json::json!({ "kind": "send", "target": "revisar-pr-1055", "session": "revisar-pr-1055",
+                "text": "Pode revisar o cartão de sugestão? O CI passou e falta só a sua leitura antes de mesclar." })),
+            done("d2", serde_json::json!({ "kind": "new_session", "target": "limpar-gmail", "session": "limpar-gmail", "cwd": "/home/jefferson",
+                "provider": "claude", "effort": "high" })),
+            done("d3", serde_json::json!({ "kind": "close_session", "target": "teste-antigo" })),
+            done("d4", serde_json::json!({ "kind": "rename_session", "target": "cartao-de-acao", "from": "x-tmp", "session": "cartao-de-acao" })),
+            done("d5", serde_json::json!({ "kind": "describe_session", "target": "cartao-de-acao", "session": "cartao-de-acao",
+                "text": "Registro de ação do Assistente como cartão" })),
+            done("d6", serde_json::json!({ "kind": "task_create", "target": "Resumo do Slack", "when": next })),
+            done("d7", serde_json::json!({ "kind": "memory", "target": "Prefiro respostas curtas" })),
+            done("d8", serde_json::json!({ "kind": "message", "app": "Slack", "integration": "slack", "logo": "slack", "tool": "send_message",
+                "target": "Rafael", "text": "Mando o vídeo na quinta, antes do almoço." })),
+            done("d9", serde_json::json!({ "kind": "integration", "app": "Linear", "integration": "linear", "tool": "create_issue", "target": "Create issue" })),
+            done("d10", serde_json::json!({ "kind": "new_session", "target": "deploy-prod", "failed": "a máquina Notebook não respondeu" })),
+            done("d11", serde_json::json!({ "kind": "message", "app": "Slack", "integration": "slack", "logo": "slack", "target": "#geral",
+                "failed": "o Slack recusou: not_in_channel" })),
+        ] });
+        self.take_message_pendings(Some(Ok(Vec::new())));
+        self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
@@ -1459,7 +1498,7 @@ mod tests {
 
     fn msg(id: &str, kind: MessageKind) -> Message {
         Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new(),
-            pendings: Vec::new(), filtered: Vec::new(), open_pendings: None }
+            pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
