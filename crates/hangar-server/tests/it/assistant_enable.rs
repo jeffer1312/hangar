@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::fake::config;
 
-/// Esta máquina tem `claude` e conta lida; a integração de leitura e os peers respondem o que o teste manda.
+/// Esta máquina tem um motor com programa e conta lida; a integração de leitura e os peers respondem o que o teste manda.
 struct Fake {
     peers: Vec<(String, Result<Status, String>)>,
     now: DateTime<Utc>,
@@ -34,7 +34,7 @@ struct Fake {
 }
 
 impl Probe for Fake {
-    fn claude_ready(&self) -> BoxFuture<'_, bool> {
+    fn engine_ready(&self) -> BoxFuture<'_, bool> {
         Box::pin(async { true })
     }
 
