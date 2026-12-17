@@ -4,6 +4,7 @@ pub mod agent_files;
 pub mod calls;
 pub mod http;
 pub mod keyring;
+pub(crate) mod remote;
 
 use std::collections::HashMap;
 use std::path::Path;

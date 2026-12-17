@@ -335,6 +335,40 @@ async fn integrations_remote_assistant_never_writes_even_when_always_allowed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn integrations_remote_voice_write_needs_the_spoken_yes_or_the_card() {
+    tokio::time::timeout(LIMIT, async {
+        let scene = Scene::start().await;
+        scene.register("gmail", everyone(), Vec::new());
+        let voice = |call_id: &str, confirmed: bool| {
+            json!({
+                "call_id": call_id,
+                "tool": "write_action",
+                "arguments": {"payload": call_id},
+                "caller": {"server_id": "notebook", "session": "voz", "origin": "voice", "voice_confirmed": confirmed},
+            })
+        };
+
+        let (status, body) = scene.send(reqwest::Method::POST, "/api/integrations/gmail/calls", Some(voice("v-yes", true)), &[]).await;
+        let done = scene.finished(&request_id(status, &body)).await;
+        assert_eq!(done["status"], "ok", "{done}");
+        assert_eq!((scene.executed("write_action"), scene.state.integrations.approvals.open_count()), (1, 0));
+
+        // Sem o sim falado de lá, a escrita da voz vai para o cartão daqui.
+        let mut feed = scene.state.integrations.approvals.feed();
+        let (status, body) = scene.send(reqwest::Method::POST, "/api/integrations/gmail/calls", Some(voice("v-no", false)), &[]).await;
+        let id = request_id(status, &body);
+        feed.wait_for(|feed| !feed.requests.is_empty()).await.unwrap();
+        assert_eq!(scene.executed("write_action"), 1, "nada roda antes do cartão");
+        let card = feed.borrow().requests[0].clone();
+        let answer = json!({"interaction_id": card.interaction_id, "decision": "deny"});
+        scene.send(reqwest::Method::POST, &format!("/api/integrations/approvals/{}", card.id), Some(answer), &[]).await;
+        assert_eq!(scene.finished(&id).await["status"], "denied");
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn integrations_remote_old_integration_named_shared_stays_editable() {
     tokio::time::timeout(LIMIT, async {
         let scene = Scene::start().await;

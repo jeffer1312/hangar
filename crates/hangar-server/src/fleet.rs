@@ -650,6 +650,7 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
 
     let peers = st.peers.clone();
     let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
+    let shared_keys: Vec<String> = keys.iter().filter(|key| local_id.is_empty() || **key != local_id).cloned().collect();
     let remote_futures = keys
         .into_iter()
         .filter(|key| local_id.is_empty() || key != &local_id)
@@ -658,8 +659,9 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
             let st = st.clone();
             async move { probe_peer(&st, key, prev).await }
         });
-    let mut remotes: Vec<FleetMachine> = join_all(remote_futures)
-        .await
+    // A lista de integrações de cada máquina vem junto com a sonda, sem somar tempo à volta.
+    let (probed, shared) = tokio::join!(join_all(remote_futures), crate::integrations::remote::fetch_shared(st, &shared_keys));
+    let mut remotes: Vec<FleetMachine> = probed
         .into_iter()
         .filter(|m| local_id.is_empty() || m.server_id.as_deref() != Some(local_id.as_str()))
         .collect();
@@ -668,6 +670,7 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
     let mut machines = Vec::with_capacity(1 + remotes.len());
     machines.push(local_entry);
     machines.extend(remotes);
+    crate::integrations::remote::record(st, &machines, shared);
     FleetSnapshot { updated_at: now_secs(), local_id, machines }
 }
 

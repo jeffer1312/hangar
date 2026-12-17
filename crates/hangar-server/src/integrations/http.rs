@@ -54,6 +54,10 @@ enum Route {
     CallWait(String),
     /// Integrações repassadas a uma máquina (C2).
     Shared,
+    /// Integrações das outras máquinas do dono, para os apps (C7).
+    Remote,
+    /// "Usar daqui" de uma integração remota (C3b).
+    RemoteHidden,
 }
 
 impl Route {
@@ -65,7 +69,9 @@ impl Route {
             | Self::OAuthCallback
             | Self::Tools(_)
             | Self::CallWait(_)
-            | Self::Shared => *method == Method::GET,
+            | Self::Shared
+            | Self::Remote => *method == Method::GET,
+            Self::RemoteHidden => *method == Method::PUT,
             Self::Approval(_) => matches!(*method, Method::POST | Method::DELETE),
             Self::Item(_) => matches!(*method, Method::PATCH | Method::DELETE),
             Self::OAuthStart(_) | Self::OAuthOpenOnDesktop(_) | Self::Test(_) | Self::Calls(_) => {
@@ -95,6 +101,8 @@ fn classify_path(method: &Method, path: &str) -> Option<Route> {
         ["api", "integrations"] => Some(Route::Collection),
         ["api", "integrations", "catalog"] => Some(Route::Catalog),
         ["api", "integrations", "shared"] if *method == Method::GET => Some(Route::Shared),
+        ["api", "integrations", "remote"] if *method == Method::GET => Some(Route::Remote),
+        ["api", "integrations", "remote", "hidden"] => Some(Route::RemoteHidden),
         ["api", "integrations", "calls", id, "wait"] if !id.is_empty() => {
             Some(Route::CallWait((*id).to_owned()))
         }
@@ -150,7 +158,7 @@ async fn public(
     }
     let headers = request.headers().clone();
     // A chamada repassada não muda integração nenhuma: não acorda o liga-sozinho do Assistente.
-    let changed = (request.method() != Method::GET && !matches!(classify_path(request.method(), request.uri().path()), Some(Route::Calls(_))))
+    let changed = (request.method() != Method::GET && !matches!(classify_path(request.method(), request.uri().path()), Some(Route::Calls(_) | Route::RemoteHidden)))
         || request.uri().path().ends_with("/oauth/callback");
     if changed {
         crate::assistant::enable::integrations_changing();
@@ -244,6 +252,8 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
             Err(resp) => resp,
         },
         (Method::GET, Route::CallWait(request_id)) => super::calls::wait(state, &request_id).await,
+        (Method::GET, Route::Remote) => json_response(StatusCode::OK, super::remote::view(state).await),
+        (Method::PUT, Route::RemoteHidden) => set_remote_hidden(state, request).await,
         (Method::POST, Route::Approval(request_id)) => {
             answer_approval(state, &request_id, request).await
         }
@@ -1505,6 +1515,7 @@ async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, pat
         session: String::new(),
         project_paths: paths,
         origin: Default::default(),
+        voice_confirmed: false,
     };
     if let Err(error) = crate::mcp::integrations::ensure_peer_allowed(&config, &caller) {
         return super::calls::refusal(error.message());
@@ -1558,6 +1569,30 @@ async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response 
         }));
     }
     json_response(StatusCode::OK, json!({"integrations": out}))
+}
+
+#[derive(Deserialize)]
+struct RemoteHiddenBody {
+    key: String,
+    hidden: bool,
+}
+
+/// C3b: `{"key": "<id>@<server_id>", "hidden": bool}` → `{"remote_hidden": [...]}`.
+async fn set_remote_hidden(state: &AppState, request: Request) -> Response {
+    let body: RemoteHiddenBody = match read_json_body(request).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    match super::remote::set_hidden(&state.hangar_dir, &body.key, body.hidden) {
+        None => invalid_body(),
+        Some(Ok(hidden)) => json_response(StatusCode::OK, json!({"remote_hidden": hidden})),
+        Some(Err(error)) => detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "integration_remote_hidden_io",
+            &format!("não gravou o ajuste: {error}"),
+            json!({}),
+        ),
+    }
 }
 
 fn query_values(request: &Request, key: &str) -> Vec<String> {

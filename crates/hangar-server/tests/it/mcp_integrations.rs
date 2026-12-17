@@ -148,7 +148,7 @@ impl Tailscale for DummyTs {
 }
 
 #[derive(Clone, Default)]
-struct MockMcpHooks {
+pub(crate) struct MockMcpHooks {
     list_calls: Arc<AtomicUsize>,
     tool_calls: Arc<StdMutex<Vec<(String, Option<JsonObject>)>>>,
     list_tools_gate: Option<Arc<Notify>>,
@@ -259,14 +259,14 @@ impl ServerHandler for MockMcpHandler {
     }
 }
 
-struct MockMcpServer {
+pub(crate) struct MockMcpServer {
     addr: SocketAddr,
     hooks: MockMcpHooks,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl MockMcpServer {
-    async fn start(hooks: MockMcpHooks) -> Self {
+    pub(crate) async fn start(hooks: MockMcpHooks) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handler = MockMcpHandler {
@@ -284,7 +284,7 @@ impl MockMcpServer {
         Self { addr, hooks, task }
     }
 
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("http://{}/mcp", self.addr)
     }
 
@@ -292,7 +292,7 @@ impl MockMcpServer {
         self.hooks.list_calls.load(Ordering::SeqCst)
     }
 
-    fn tool_calls(&self) -> Vec<(String, Option<JsonObject>)> {
+    pub(crate) fn tool_calls(&self) -> Vec<(String, Option<JsonObject>)> {
         self.hooks.tool_calls.lock().unwrap().clone()
     }
 }
@@ -453,7 +453,7 @@ fn write_json(path: &Path, value: Value) {
     std::fs::write(path, value.to_string()).unwrap();
 }
 
-fn pane_key(name: &str) -> String {
+pub(crate) fn pane_key(name: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, format!("key-{name}").as_bytes());
     digest.as_ref()[..16]
         .iter()
@@ -509,7 +509,7 @@ enum ShareMode {
     BadShares,
 }
 
-struct SceneBuilder {
+pub(crate) struct SceneBuilder {
     dir: Option<TempDir>,
     panes: Vec<(String, PathBuf, String, String)>,
     headless_no_cwd: Vec<(String, String)>,
@@ -517,6 +517,7 @@ struct SceneBuilder {
     groups: bool,
     secret_keys: Arc<dyn SecretKeyStore>,
     slack_api_base: Option<String>,
+    peers: Option<PathBuf>,
 }
 
 impl SceneBuilder {
@@ -534,10 +535,11 @@ impl SceneBuilder {
             groups: false,
             secret_keys: Arc::new(MemoryKeyStore::new()),
             slack_api_base: None,
+            peers: None,
         }
     }
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_dir(crate::physical_tempdir())
     }
 
@@ -571,7 +573,13 @@ impl SceneBuilder {
         self
     }
 
-    async fn build(self) -> TestScene {
+    /// `peers.json` próprio do teste: sem ele, a frota leria o do usuário.
+    pub(crate) fn peers(mut self, path: PathBuf) -> Self {
+        self.peers = Some(path);
+        self
+    }
+
+    pub(crate) async fn build(self) -> TestScene {
         let dir = self.dir.unwrap();
         let root = dir.path().to_path_buf();
         let home = root.join("home");
@@ -642,6 +650,11 @@ impl SceneBuilder {
         ));
         state.chromium = || None;
         state.mission = Arc::new(hangar_mission::Store::new(root.join("mission")));
+        if let Some(peers) = &self.peers {
+            state.peers = Arc::new(hangar_server::groups::peers::PeerClient::new(
+                hangar_server::groups::peers::PeerBook::new(Some(peers.clone())),
+            ));
+        }
         assert!(
             state
                 .whatsapp
@@ -739,16 +752,16 @@ impl SceneBuilder {
     }
 }
 
-struct TestScene {
+pub(crate) struct TestScene {
     dir: Option<TempDir>,
     home: PathBuf,
-    addr: SocketAddr,
-    state: Arc<AppState>,
+    pub(crate) addr: SocketAddr,
+    pub(crate) state: Arc<AppState>,
     server_task: tokio::task::JoinHandle<()>,
 }
 
 impl TestScene {
-    fn register_http(&self, id: &str, url: &str) -> IntegrationConfig {
+    pub(crate) fn register_http(&self, id: &str, url: &str) -> IntegrationConfig {
         self.register_http_with_pin(id, url, false)
     }
 
@@ -782,7 +795,7 @@ impl TestScene {
         self.state.integrations.registry.create(cfg).unwrap()
     }
 
-    async fn answer_approval(&self, card_id: &str, interaction_id: &str, decision: &str) {
+    pub(crate) async fn answer_approval(&self, card_id: &str, interaction_id: &str, decision: &str) {
         let resp = client()
             .post(format!(
                 "http://{}/api/integrations/approvals/{card_id}",
@@ -820,7 +833,7 @@ impl Drop for TestScene {
     }
 }
 
-struct McpClient {
+pub(crate) struct McpClient {
     addr: SocketAddr,
     headers: Vec<(String, String)>,
     session: Option<String>,
@@ -828,7 +841,7 @@ struct McpClient {
 }
 
 impl McpClient {
-    async fn open(addr: SocketAddr, headers: &[(&str, &str)]) -> Self {
+    pub(crate) async fn open(addr: SocketAddr, headers: &[(&str, &str)]) -> Self {
         let mut mcp = Self {
             addr,
             headers: headers
@@ -908,7 +921,7 @@ impl McpClient {
             .clone()
     }
 
-    async fn call(&mut self, tool: &str, args: Value) -> Value {
+    pub(crate) async fn call(&mut self, tool: &str, args: Value) -> Value {
         let answer = self
             .request("tools/call", json!({"name": tool, "arguments": args}))
             .await;
@@ -917,18 +930,18 @@ impl McpClient {
     }
 }
 
-fn is_error(result: &Value) -> bool {
+pub(crate) fn is_error(result: &Value) -> bool {
     result["isError"] == true
 }
 
-fn first_text(result: &Value) -> String {
+pub(crate) fn first_text(result: &Value) -> String {
     result["content"][0]["text"]
         .as_str()
         .unwrap_or_default()
         .to_owned()
 }
 
-fn structured(result: &Value) -> Value {
+pub(crate) fn structured(result: &Value) -> Value {
     assert!(!is_error(result), "esperava sucesso, veio erro: {result}");
     if !result["structuredContent"].is_null() {
         result["structuredContent"].clone()
@@ -939,7 +952,7 @@ fn structured(result: &Value) -> Value {
     }
 }
 
-fn spawn_call(mcp: &McpClient, id: u64, tool: &str, args: Value) -> tokio::task::JoinHandle<Value> {
+pub(crate) fn spawn_call(mcp: &McpClient, id: u64, tool: &str, args: Value) -> tokio::task::JoinHandle<Value> {
     let builder = mcp.post(json!({
         "jsonrpc": "2.0",
         "id": id,

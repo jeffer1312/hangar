@@ -375,6 +375,8 @@ mod tests {
             (Method::POST, "/api/integrations/github/calls"),
             (Method::GET, "/api/integrations/calls/req-1/wait"),
             (Method::GET, "/api/integrations/shared"),
+            (Method::GET, "/api/integrations/remote"),
+            (Method::PUT, "/api/integrations/remote/hidden"),
         ] {
             assert!(rust_route(&method, path), "rota de integrações fora do Rust: {method} {path}");
         }

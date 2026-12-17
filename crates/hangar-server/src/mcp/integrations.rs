@@ -18,11 +18,12 @@ use hangar_integrations::{
     truncate_preview_chars,
 };
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::identity::{self, Local, Origin};
 use super::shared_guard;
+use crate::integrations::remote::{self, Owner};
 use crate::routes::AppState;
 
 const MAX_MCP_TOOL_NAME_BYTES: usize = 64;
@@ -283,10 +284,14 @@ pub(crate) struct PeerCaller {
     pub project_paths: Vec<String>,
     #[serde(default)]
     pub origin: PeerOrigin,
+    /// A voz de lá já ouviu o sim falado do dono para esta chamada: a escrita dispensa o cartão daqui.
+    #[serde(default)]
+    pub voice_confirmed: bool,
 }
 
-/// Quem pediu na outra máquina. O Assistente segue só lendo; a voz de lá escreve pelo cartão daqui.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+/// Quem pediu na outra máquina. O Assistente segue só lendo; a voz de lá escreve com o sim falado de lá ou pelo
+/// cartão daqui.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PeerOrigin {
     #[default]
@@ -544,6 +549,7 @@ pub(super) async fn integrations_list(
         }
         out.push(item);
     }
+    out.extend(remote::agent_entries(st).await);
     // Revalida o compartilhamento antes de retornar metadados caso um convite tenha aberto durante as leituras.
     if let Some(session_name) = target_session {
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
@@ -582,6 +588,20 @@ pub(super) async fn integration_tools(
     let target_session = resolve_target_session(origin, &caller_name, args.session.as_deref());
     if let Some(session_name) = target_session {
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+    }
+
+    if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let me = st.current_server_id();
+        if me.trim().is_empty() {
+            return Err(remote::no_server_id());
+        }
+        let paths = remote_paths(st, target_session).await?;
+        let owner = Owner { peers: &st.peers, key: machine };
+        let tools = owner.tools(id, &me, &paths).await.map_err(|e| e.message(machine))?;
+        if let Some(session_name) = target_session {
+            shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+        }
+        return Ok(json!({ "tools": tools }));
     }
 
     let config = load_integration(st, &args.integration)?;
@@ -629,6 +649,11 @@ pub(super) async fn integration_call(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
+    if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let call = RemoteCall { headers, caller_name: &caller_name, origin, target_session, id, machine };
+        return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, args.confirmed, external_started)).await;
+    }
+
     let config = load_integration(st, &args.integration)?;
     ensure_project_allowed(st, &config, target_session).await?;
     if !config.enabled {
@@ -655,6 +680,129 @@ pub(super) async fn integration_call(
         external_started,
     )
     .await
+}
+
+/// Caminhos da sessão que vão à dona, que confere o filtro por projeto; voz sem sessão manda nenhum.
+async fn remote_paths(st: &AppState, target_session: Option<&str>) -> Result<Vec<String>, String> {
+    match target_session {
+        Some(session_name) => resolve_session_paths(st, session_name).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Quem pede uma chamada a uma integração de outra máquina (`id@machine`).
+struct RemoteCall<'a> {
+    headers: &'a HeaderMap,
+    caller_name: &'a str,
+    origin: Origin,
+    target_session: Option<&'a str>,
+    id: &'a str,
+    machine: &'a str,
+}
+
+/// Chamada repassada à dona (C1). Aqui ficam só a trava de sessão compartilhada e o sim falado da voz; repasse,
+/// projeto, política e cartão são da dona. O C1 não cancela na dona: quem desiste depois do envio não sabe o efeito.
+#[allow(clippy::too_many_arguments)]
+async fn remote_call(
+    st: &AppState,
+    api: &Router,
+    call: RemoteCall<'_>,
+    tool: &str,
+    args_value: Value,
+    reason: Option<String>,
+    confirmed: Option<bool>,
+    external_started: Arc<AtomicBool>,
+) -> Result<CallToolResult, String> {
+    let RemoteCall { headers, caller_name, origin, target_session, id, machine } = call;
+    let owner = Owner { peers: &st.peers, key: machine };
+    let me = st.current_server_id();
+    if me.trim().is_empty() {
+        return Err(remote::no_server_id());
+    }
+    let paths = remote_paths(st, target_session).await?;
+    let mut voice_confirmed = false;
+    if origin == Origin::Voice {
+        let integration = format!("{id}@{machine}");
+        let tools = owner.tools(id, &me, &paths).await.map_err(|e| e.message(machine))?;
+        let found = tools.iter().find(|t| t.name == tool).ok_or_else(|| {
+            format!("integration_tool_not_found: ferramenta '{tool}' não encontrada na integração '{integration}'")
+        })?;
+        if found.effective_access == ToolAccess::AskWrite {
+            let voice = VoiceWrite { headers, target_session, integration: &integration, tool };
+            if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
+                return Ok(challenge);
+            }
+            voice_confirmed = true;
+        }
+    }
+    let peer_origin = match origin {
+        Origin::Assistant => PeerOrigin::Assistant,
+        Origin::Voice => PeerOrigin::Voice,
+        Origin::Key | Origin::Pane | Origin::Name => PeerOrigin::Session,
+    };
+    let body = json!({
+        "call_id": hangar_core::ids::random_hex(16),
+        "tool": tool,
+        "arguments": args_value,
+        "reason": reason,
+        "caller": {
+            "server_id": me,
+            "session": target_session.unwrap_or(caller_name),
+            "project_paths": paths,
+            "origin": peer_origin,
+            "voice_confirmed": voice_confirmed,
+        },
+    });
+    // A partir do POST a dona pode executar: cancelar daqui em diante tem efeito remoto desconhecido.
+    external_started.store(true, Ordering::SeqCst);
+    let request_id = owner.open(id, &body).await.map_err(|e| e.message(machine))?;
+    let mut reply = remote::finish(&owner, &request_id).await.map_err(|e| e.message(machine))?;
+    // Se convite/par abriu enquanto a dona rodava a chamada, nunca devolve a resposta.
+    if let Some(session_name) = target_session {
+        shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+    }
+    if reply["status"] == "ok" {
+        return serde_json::from_value(reply["result"].take()).map_err(|_| {
+            format!("integration_owner_offline: a máquina '{machine}' respondeu fora do contrato das integrações")
+        });
+    }
+    let code = reply["code"].as_str().unwrap_or("integration_error");
+    Err(reply["message"].as_str().map_or_else(|| format!("{code}: a máquina '{machine}' recusou a chamada"), str::to_owned))
+}
+
+/// Uma escrita pedida pela voz.
+#[derive(Clone, Copy)]
+struct VoiceWrite<'a> {
+    headers: &'a HeaderMap,
+    target_session: Option<&'a str>,
+    integration: &'a str,
+    tool: &'a str,
+}
+
+/// A escrita pela voz só segue com o sim falado do dono: sem ele, arma a confirmação e devolve o pedido dela.
+/// `None` = confirmada agora.
+fn voice_challenge(st: &AppState, voice: VoiceWrite<'_>, args_value: &Value, confirmed: Option<bool>) -> Option<CallToolResult> {
+    let VoiceWrite { headers, target_session, integration, tool } = voice;
+    let voice_token = headers.get("x-hangar-voice").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let args_hash = canonical_args_hash(args_value);
+    if confirmed == Some(true)
+        && st.integrations.consume_voice_confirmation(voice_token, target_session, integration, tool, &args_hash)
+    {
+        return None;
+    }
+    // Chamada `confirmed: true` sem desafio prévio nunca arma nova confirmação reutilizável.
+    if confirmed != Some(true) {
+        st.integrations.record_voice_confirmation(voice_token, target_session, integration, tool, args_hash);
+    }
+    Some(dict_result(json!({
+        "status": "voice_confirmation_required",
+        "integration": integration,
+        "tool": tool,
+        "arguments_preview": format_arguments_preview(args_value),
+        "message": format!(
+            "A ferramenta '{tool}' da integração '{integration}' pode alterar dados externos. Resuma em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e só depois chame integration_call novamente com confirmed: true."
+        ),
+    })))
 }
 
 pub(super) async fn call_pinned_tool(
@@ -905,42 +1053,13 @@ pub(crate) async fn checked_call(
         ToolAccess::Read | ToolAccess::AllowedAlways => {}
         ToolAccess::AskWrite => {
             if let Caller::Local { origin: Origin::Voice, headers, session: target_session, .. } = caller {
-                let voice_token = headers
-                    .get("x-hangar-voice")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
-                let args_hash = canonical_args_hash(&args_value);
-                if confirmed != Some(true)
-                    || !st.integrations.consume_voice_confirmation(
-                        voice_token,
-                        target_session,
-                        &config.id,
-                        &discovered.name,
-                        &args_hash,
-                    )
-                {
-                    // Chamada `confirmed: true` sem desafio prévio nunca arma nova confirmação reutilizável.
-                    if confirmed != Some(true) {
-                        st.integrations.record_voice_confirmation(
-                            voice_token,
-                            target_session,
-                            &config.id,
-                            &discovered.name,
-                            args_hash,
-                        );
-                    }
-                    let preview = format_arguments_preview(&args_value);
-                    return Ok(dict_result(json!({
-                        "status": "voice_confirmation_required",
-                        "integration": config.id,
-                        "tool": discovered.name,
-                        "arguments_preview": preview,
-                        "message": format!(
-                            "A ferramenta '{}' da integração '{}' pode alterar dados externos. Resuma em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e só depois chame integration_call novamente com confirmed: true.",
-                            discovered.name, config.id
-                        ),
-                    })));
+                let voice = VoiceWrite { headers, target_session, integration: &config.id, tool: &discovered.name };
+                if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
+                    return Ok(challenge);
                 }
+                waited_for_approval = true;
+            } else if let Caller::Peer { caller: PeerCaller { origin: PeerOrigin::Voice, voice_confirmed: true, .. }, .. } = caller {
+                // O sim falado da outra máquina vale como o da voz daqui: uma confirmação só.
                 waited_for_approval = true;
             } else {
                 check_local_auth_state(st, &config).await?;
