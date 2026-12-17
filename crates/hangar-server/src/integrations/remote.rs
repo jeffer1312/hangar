@@ -26,7 +26,8 @@ const SHARED_TIMEOUT: Duration = Duration::from_secs(3);
 const WAIT_NETWORK_RETRIES: u32 = 3;
 const WAIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
 /// Campos do C2 que ficam guardados aqui; o resto que a dona mande fica de fora.
-const SHARED_FIELDS: [&str; 9] = ["id", "name", "preset", "brand", "status", "policy", "account_label", "login_group", "project_bound"];
+const SHARED_FIELDS: [&str; 10] =
+    ["id", "name", "preset", "brand", "status", "policy", "account_label", "login_group", "project_bound", "projects"];
 const MAX_HIDDEN_KEY_BYTES: usize = 256;
 
 /// Por que a dona não atendeu. Nenhuma variante leva segredo: o texto vem da rede ou da recusa da dona.
@@ -96,7 +97,8 @@ impl Owner<'_> {
         Ok(list.iter().filter(|item| item.get("id").and_then(Value::as_str).is_some()).map(keep_shared_fields).collect())
     }
 
-    /// C1b: as ferramentas, conferidas na dona contra o repasse e o projeto (`paths`).
+    /// C1b: as ferramentas, conferidas na dona contra o repasse e o projeto (`paths`). Pelo caminho longo: com o
+    /// cache frio a dona conecta ao serviço antes de responder, e isso passa dos 16 s do `call`.
     pub(crate) async fn tools(&self, id: &str, me: &str, paths: &[String]) -> Result<Vec<ToolSummary>, RemoteError> {
         let query = {
             let mut query = form_urlencoded::Serializer::new(String::new());
@@ -107,9 +109,16 @@ impl Owner<'_> {
             query.finish()
         };
         let path = format!("/api/integrations/{}/tools?{query}", encode(id));
-        let answer = self.peers.call(self.key, Method::GET, &path, None).await.map_err(|e| self.fail(e))?;
-        let tools = answer.and_then(|mut v| v.get_mut("tools").map(Value::take)).ok_or_else(|| self.unreadable())?;
-        serde_json::from_value(tools).map_err(|_| self.unreadable())
+        let (_, raw) = self
+            .peers
+            .send_secret(true, self.key, Method::GET, &path, json_body(None), MAX_BODY)
+            .await
+            .map_err(|e| self.fail(e))?;
+        #[derive(Deserialize)]
+        struct Reply {
+            tools: Vec<ToolSummary>,
+        }
+        serde_json::from_slice::<Reply>(&raw).map(|reply| reply.tools).map_err(|_| self.unreadable())
     }
 
     /// C1: abre a chamada na dona e devolve o `request_id`. O mesmo `call_id` nunca executa duas vezes, então
@@ -226,6 +235,11 @@ struct Seen {
 
 fn cache_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("integrations").join("remote-cache.json")
+}
+
+/// A volta da frota já viu `server_id` responder por um apelido do `peers.json` daqui.
+pub(super) fn seen_here(hangar_dir: &Path, server_id: &str) -> bool {
+    read_json::<BTreeMap<String, Seen>>(&cache_path(hangar_dir)).is_ok_and(|cache| cache.contains_key(server_id))
 }
 
 fn hidden_path(hangar_dir: &Path) -> PathBuf {
@@ -371,6 +385,25 @@ pub(crate) fn hidden(hangar_dir: &Path) -> BTreeSet<String> {
     read_json::<Hidden>(&hidden_path(hangar_dir)).unwrap_or_default().remote_hidden
 }
 
+/// C3b na chamada: com "Usar daqui" desligado, a integração de `machine` (apelido) não é chamada daqui. Máquina que
+/// a frota ainda não identificou passa: a dona confere o resto.
+pub(crate) async fn ensure_usable_here(st: &AppState, id: &str, machine: &str) -> Result<(), String> {
+    let hidden = hidden(&st.hangar_dir);
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    let others = super::sync::others(st).await;
+    let Some(server_id) = others.iter().find(|m| m.id == machine).and_then(|m| m.server_id.as_deref()) else {
+        return Ok(());
+    };
+    if hidden.contains(&hidden_key(id, server_id)) {
+        return Err(format!(
+            "integration_hidden_here: a integração '{id}@{machine}' está com \"Usar daqui\" desligado nesta máquina; ligue-o em Integrações para chamá-la"
+        ));
+    }
+    Ok(())
+}
+
 /// Liga ou desliga "Usar daqui" para `key` (`<id>@<server_id>`); `None` = chave inválida.
 pub(crate) fn set_hidden(hangar_dir: &Path, key: &str, hide: bool) -> Option<std::io::Result<BTreeSet<String>>> {
     let valid = key.len() <= MAX_HIDDEN_KEY_BYTES
@@ -436,6 +469,7 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
                 "policy": item["policy"],
                 "where": machine.name,
                 "project_bound": item["project_bound"].as_bool().unwrap_or(false),
+                "projects": item["projects"],
             }));
         }
     }

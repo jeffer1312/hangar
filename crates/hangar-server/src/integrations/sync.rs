@@ -15,7 +15,7 @@ use futures_util::future::{BoxFuture, join_all};
 use hangar_core::http::{detail, json_response};
 use hangar_integrations::{
     IntegrationConfig, IntegrationSecrets, LoginSync, OAuthTokens, RegistryError, SecretStoreError, TokenGeneration,
-    Transport, config_fingerprint, validate_config_and_secrets,
+    Transport, ValidationError, config_fingerprint, validate_config_and_secrets,
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -209,7 +209,7 @@ pub(crate) struct CopyBody {
 }
 
 /// `POST /api/integrations/{id}/copy {"to": [server_id]}` → `{"results": [{"server_id", "status", "message"?}]}`.
-pub(crate) async fn copy(st: &AppState, id: &str, body: CopyBody) -> Response {
+pub(crate) async fn copy(st: &Arc<AppState>, id: &str, body: CopyBody) -> Response {
     let targets: BTreeSet<String> = body.to.into_iter().collect();
     if targets.is_empty() || targets.len() > MAX_TARGETS || targets.iter().any(|t| t.trim().is_empty()) {
         return invalid_body();
@@ -252,7 +252,7 @@ pub(crate) async fn copy(st: &AppState, id: &str, body: CopyBody) -> Response {
         let copied: Vec<String> =
             results.iter().filter(|(_, status, _)| *status == CopyStatus::Copied).map(|(target, _, _)| target.clone()).collect();
         if !copied.is_empty() {
-            joined(st, id, &copied).await;
+            joined(st, id, &copied);
         }
         results
     };
@@ -309,8 +309,9 @@ async fn send_copy(st: &AppState, key: &str, id: &str, target: &str) -> Delivery
     }
 }
 
-/// Membros novos no grupo: grava aqui e manda a lista final a todos os outros pelo próprio `token-sync`.
-async fn joined(st: &AppState, id: &str, copied: &[String]) {
+/// Membros novos no grupo: grava aqui na hora e manda a lista final aos outros pelo próprio `token-sync`, numa tarefa
+/// à parte: quem pediu a cópia (`copy_here` de outra máquina) não espera o envio a cada membro.
+fn joined(st: &Arc<AppState>, id: &str, copied: &[String]) {
     let mut members = copied.to_vec();
     members.push(st.current_server_id());
     let config = match st.integrations.registry.add_login_members(id, &members) {
@@ -320,21 +321,46 @@ async fn joined(st: &AppState, id: &str, copied: &[String]) {
             return;
         }
     };
-    send_to_members(st, &config).await;
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _busy = st.integrations.sync.busy.lock().await;
+        send_to_members(&st, &config).await;
+        st.integrations.sync.round_done();
+    });
+}
+
+/// A máquina `server_id` saiu do `peers.json` daqui, com certeza: a frota identificou cada máquina dele, nenhuma é
+/// ela, e ela já respondeu antes por um apelido daqui (a que só outro membro conhece não conta). Na dúvida (retrato
+/// vazio no boot, apelido novo ainda sem sonda, máquina com `enabled: false`), ela fica.
+async fn left_peers(st: &AppState, machines: &[FleetMachine], server_id: &str) -> bool {
+    let keys = st.peers.addressable().await;
+    let me = st.current_server_id();
+    let mut known = BTreeSet::new();
+    for key in keys.iter().filter(|key| **key != me) {
+        match machines.iter().find(|m| m.id == *key).and_then(|m| m.server_id.as_deref()) {
+            Some(id) => known.insert(id),
+            None => return false,
+        };
+    }
+    !keys.is_empty() && !known.contains(server_id) && super::remote::seen_here(&st.hangar_dir, server_id)
 }
 
 /// Leva o token de `config` aos outros membros do grupo; o desligado vai para a fila. Membro que saiu do
-/// `peers.json` sai também do grupo.
+/// `peers.json` daqui (`left_peers`) sai também do grupo; o que a frota não alcança agora fica e espera na fila.
 async fn send_to_members(st: &AppState, config: &IntegrationConfig) {
     let me = st.current_server_id();
     let machines = others(st).await;
     let mut gone = Vec::new();
     for member in config.login_members.iter().filter(|m| **m != me) {
-        let Some(machine) = machines.iter().find(|m| server_id(m) == member) else {
-            gone.push(member.clone());
-            continue;
+        let sent = match machines.iter().find(|m| server_id(m) == member) {
+            Some(machine) if machine.online => send_token(st, &machine.id, &config.id).await,
+            Some(_) => Delivery::Retry,
+            None if left_peers(st, &machines, member).await => {
+                gone.push(member.clone());
+                continue;
+            }
+            None => Delivery::Retry,
         };
-        let sent = if machine.online { send_token(st, &machine.id, &config.id).await } else { Delivery::Retry };
         if matches!(sent, Delivery::Retry) {
             enqueue(st, member, &config.id, Kind::Token);
         }
@@ -365,7 +391,13 @@ fn refused(error: &PeerError, key: &str) -> Delivery {
         "integration_preset_unavailable" => CopyStatus::PresetUnavailable,
         // O roteador de integrações de antes da cópia: `import` vira id de integração e a rota não existe.
         "integration_old_version" | "not_found" | "method_not_allowed" => CopyStatus::OldVersion,
-        _ => return Delivery::Done(CopyStatus::Failed, Some(error.text(key))),
+        _ => {
+            let msg = match error {
+                PeerError::Refused { detail, .. } => detail.get("msg").and_then(Value::as_str).map(str::to_owned),
+                _ => None,
+            };
+            return Delivery::Done(CopyStatus::Failed, Some(msg.unwrap_or_else(|| error.text(key))));
+        }
     };
     Delivery::Done(status, None)
 }
@@ -389,6 +421,10 @@ fn old_version() -> Response {
         "esta versão do Hangar não conhece o tipo desta integração; atualize-a",
         json!({}),
     )
+}
+
+fn import_invalid(msg: &str) -> Response {
+    detail(StatusCode::UNPROCESSABLE_ENTITY, "integration_import_invalid", msg, json!({}))
 }
 
 fn conflict(id: &str) -> Response {
@@ -416,6 +452,15 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
             json!({}),
         );
     }
+    // O projeto gravado como caminho é da casa da origem: aqui fica o nome da pasta, que `path_matches_project` casa
+    // com a pasta de mesmo nome. O caminho inteiro não casaria sessão nenhuma, e tirar o filtro abriria a integração.
+    for project in &mut config.projects {
+        if project.contains(['/', '\\'])
+            && let Some(name) = project.split(['/', '\\']).filter(|part| !part.trim().is_empty()).last()
+        {
+            *project = name.trim().to_owned();
+        }
+    }
     config.normalize();
     if !config.preset.as_deref().is_none_or(|preset| st.integrations.oauth.offers_preset(preset)) {
         return detail(
@@ -425,8 +470,14 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
             json!({}),
         );
     }
-    if config.validate_for_write(None).is_err() || validate_config_and_secrets(&config, &body.secrets).is_err() {
-        return old_version();
+    // Preset que este catálogo não conhece é versão antiga; o resto da validação diz o motivo.
+    match config.validate_for_write(None) {
+        Err(ValidationError::InvalidPreset) => return old_version(),
+        Err(error) => return import_invalid(&error.to_string()),
+        Ok(()) => {}
+    }
+    if let Err(msg) = validate_config_and_secrets(&config, &body.secrets) {
+        return import_invalid(&msg);
     }
     let id = config.id.clone();
     let me = st.current_server_id();
@@ -638,8 +689,11 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
     let known: BTreeSet<&str> = machines.iter().filter_map(|m| m.server_id.as_deref()).collect();
     let mut delivered = Vec::new();
     for item in &queue {
-        // Máquina que saiu do peers.json não volta: o envio sai da fila.
+        // Máquina que saiu do peers.json daqui não volta: o envio sai da fila. Sem essa certeza, espera.
         if !known.contains(item.server_id.as_str()) {
+            if !left_peers(&st, &machines, &item.server_id).await {
+                continue;
+            }
             tracing::warn!(code = "integrations_sync_peer_gone", machine = %item.server_id, integration = %item.id, kind = ?item.kind, "envio descartado: a máquina saiu do peers.json");
             if item.kind == Kind::Copy {
                 record_copy(&st, &item.id, &item.server_id, CopyStatus::Failed, Some("a máquina saiu do peers.json".into()));
@@ -661,7 +715,7 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
                 if item.kind == Kind::Copy {
                     record_copy(&st, &item.id, &item.server_id, status, message);
                     if status == CopyStatus::Copied {
-                        joined(&st, &item.id, std::slice::from_ref(&item.server_id)).await;
+                        joined(&st, &item.id, std::slice::from_ref(&item.server_id));
                     }
                 }
                 delivered.push(item.clone());
@@ -767,9 +821,13 @@ pub(crate) async fn copy_here(st: &AppState, body: CopyHereBody) -> Response {
         return unknown_machine(&body.server_id);
     };
     let path = format!("/api/integrations/{}/copy", encode(&body.id));
-    match st.peers.call(&owner.id, Method::POST, &path, Some(&json!({"to": [me]}))).await {
-        Ok(answer) => {
-            let mine = answer
+    // A dona responde depois de levar a cópia até aqui pelo canal de segredo, que sozinho pode levar 16 s: o caminho
+    // longo, como o `wait`, para a resposta não estourar o prazo do `call`.
+    let request = json_body(Some(&json!({"to": [me]})));
+    match st.peers.send_secret(true, &owner.id, Method::POST, &path, request, MAX_BODY).await {
+        Ok((_, raw)) => {
+            let mine = serde_json::from_slice::<Value>(&raw)
+                .ok()
                 .as_ref()
                 .and_then(|v| v.get("results"))
                 .and_then(Value::as_array)

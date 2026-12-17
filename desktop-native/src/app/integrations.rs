@@ -250,6 +250,9 @@ pub(super) struct IntegrationItem {
     /// Último resultado da cópia para cada máquina (C4).
     #[serde(default)]
     pub copies: Vec<CopyRecord>,
+    /// Máquinas (`server_id`) com cópia do mesmo login, esta inclusa.
+    #[serde(default)]
+    pub login_members: Vec<String>,
 }
 
 impl IntegrationItem {
@@ -4271,6 +4274,7 @@ mod tests {
             account_label: None,
             share: Share::default(),
             copies: Vec::new(),
+            login_members: Vec::new(),
         };
         let initial = InitialFormValues::from_mode(FormMode::Edit(item, None), &[]);
         let base_draft = FormDraft {
@@ -4382,6 +4386,7 @@ mod tests {
             account_label: None,
             share: Share::default(),
             copies: Vec::new(),
+            login_members: Vec::new(),
         };
         assert_eq!(suggest_preset_id("google-gmail", &[]), "google-gmail");
         assert_eq!(suggest_preset_id("google-gmail", &[item("google-gmail")]), "google-gmail-2");
@@ -4447,6 +4452,7 @@ mod tests {
             account_label: None,
             share: Share::default(),
             copies: Vec::new(),
+            login_members: Vec::new(),
         };
         let remote = Transport::RemoteHttp {
             url: "https://mcp.figma.com/mcp".into(),

@@ -356,10 +356,7 @@ impl IntegrationsPage {
                 if seq != this.remote_seq {
                     return;
                 }
-                let parsed = result
-                    .map_err(|e| integrations_failure(&e))
-                    .and_then(|v| serde_json::from_value::<Vec<RemoteMachine>>(v).map_err(|_| tr("invalid_response")));
-                match parsed {
+                match remote_list(result) {
                     Ok(list) => this.remote = Some(Ok(list)),
                     Err(msg) if !matches!(this.remote, Some(Ok(_))) => this.remote = Some(Err(msg)),
                     Err(_) => {}
@@ -611,13 +608,28 @@ impl IntegrationsPage {
                 name: m.name.clone(),
                 online: m.online,
                 outdated: m.outdated,
-                has_copy: item.copies.iter().any(|c| c.server_id == m.server_id && c.status == CopyStatus::Copied),
+                has_copy: has_copy(&item, &m.server_id),
             })
             .collect();
         let title = tr_shared("integrations_copy_to_title", &[("name", &item.name)]);
         let (api, runtime, page) = (self.api.clone(), self.runtime.clone(), cx.entity().downgrade());
         let dialog = cx.new(|_| CopyDialog::new(api, runtime, page, &item, targets));
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).w(px(520.)).title(title.clone()).child(dialog.clone()));
+    }
+}
+
+/// A máquina já tem cópia do mesmo login: está no grupo, ou a última cópia para ela deu certo (a regra do celular).
+fn has_copy(item: &IntegrationItem, server_id: &str) -> bool {
+    item.login_members.iter().any(|member| member == server_id)
+        || item.copies.iter().any(|copy| copy.server_id == server_id && copy.status == CopyStatus::Copied)
+}
+
+/// C7 em lista. Servidor de antes da rota (404/405) não tem outras máquinas a mostrar: lista vazia, não erro.
+fn remote_list(result: Result<Value, Failure>) -> Result<Vec<RemoteMachine>, String> {
+    match result {
+        Err(error) if matches!(error.status, Some(404 | 405)) => Ok(Vec::new()),
+        Err(error) => Err(integrations_failure(&error)),
+        Ok(value) => serde_json::from_value(value).map_err(|_| tr("invalid_response")),
     }
 }
 
@@ -882,5 +894,28 @@ mod tests {
         assert_eq!(item.share, Share::default());
         assert_eq!(item.copies[1].status, CopyStatus::Other);
         assert!(rotating(&item) && !local_only(&item));
+    }
+
+    #[test]
+    fn has_copy_counts_the_login_group_and_a_copy_that_went_through() {
+        let item = |extra: Value| -> IntegrationItem {
+            let mut body = json!({"id": "slack", "name": "Slack", "transport": {"kind": "builtin", "service": "slack"},
+                "auth": {"kind": "oauth_hangar_app"}, "status": "ready"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(body).expect("item")
+        };
+        assert!(has_copy(&item(json!({"login_members": ["me", "srv-a"]})), "srv-a"));
+        assert!(has_copy(&item(json!({"copies": [{"server_id": "srv-a", "status": "copied", "at": "2026-12-17T18:00:00Z"}]})), "srv-a"));
+        assert!(!has_copy(&item(json!({"copies": [{"server_id": "srv-a", "status": "queued", "at": "2026-12-17T18:00:00Z"}]})), "srv-a"));
+        assert!(!has_copy(&item(json!({})), "srv-a"));
+    }
+
+    #[test]
+    fn remote_list_is_empty_on_a_server_without_the_route() {
+        let refused = |status| Failure { status: Some(status), detail: "x".into(), retry_after: None, uncertain: false, code: None };
+        for status in [404, 405] {
+            assert_eq!(remote_list(Err(refused(status))).map(|list| list.len()), Ok(0), "{status}");
+        }
+        assert!(remote_list(Err(refused(500))).is_err());
     }
 }

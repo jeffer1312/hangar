@@ -160,6 +160,10 @@ pub(super) fn path_matches_project(raw_session_path: &str, project_entry: &str) 
     if hangar_projects::slug(session_trimmed) == project_trimmed {
         return true;
     }
+    // Só o nome da pasta (o projeto da cópia vinda de outra máquina, `sync::import`): casa a pasta de mesmo nome.
+    if !project_trimmed.contains(['/', '\\']) && folders(session_trimmed).any(|folder| folder == project_trimmed) {
+        return true;
+    }
     let norm_session = normalize_path(Path::new(session_trimmed));
     if norm_session
         .ancestors()
@@ -180,6 +184,20 @@ pub(super) fn paths_match_projects(session_paths: &[String], projects: &[String]
     session_paths
         .iter()
         .any(|path| projects.iter().any(|project| path_matches_project(path, project)))
+}
+
+/// Pastas de um caminho de qualquer sistema (`/` ou `\`).
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".")
+}
+
+/// Caminhos de uma máquina contra projetos de outra: a casa muda (`/home/a/hangar` e `C:\code\hangar`), então o
+/// projeto gravado como caminho casa também pelo nome da pasta dele.
+pub(crate) fn peer_paths_match_projects(paths: &[String], projects: &[String]) -> bool {
+    paths_match_projects(paths, projects)
+        || projects.iter().filter_map(|project| folders(project.trim()).last()).any(|name| {
+            paths.iter().any(|path| folders(path.trim()).any(|folder| folder == name))
+        })
 }
 
 async fn resolve_session_paths(st: &AppState, session_name: &str) -> Result<Vec<String>, String> {
@@ -360,7 +378,7 @@ pub(crate) fn ensure_peer_allowed(config: &IntegrationConfig, caller: &PeerCalle
             config.id, caller.server_id
         )));
     }
-    if !config.projects.is_empty() && !paths_match_projects(&caller.project_paths, &config.projects) {
+    if !config.projects.is_empty() && !peer_paths_match_projects(&caller.project_paths, &config.projects) {
         return Err(SendError::Stale(format!(
             "integration_project_denied: a sessão '{}' de '{}' não pertence aos projetos permitidos pela integração '{}'",
             caller.session, caller.server_id, config.id
@@ -505,8 +523,10 @@ pub(super) async fn integrations_list(
 
     let configs = st.integrations.registry.list().map_err(map_registry_error)?;
     let enabled: Vec<IntegrationConfig> = configs.into_iter().filter(|c| c.enabled).collect();
+    let remote_items = remote::agent_entries(st).await;
+    let project_bound = enabled.iter().any(|c| !c.projects.is_empty()) || remote_items.iter().any(|item| item["project_bound"] == true);
     let session_paths = match target_session {
-        Some(session_name) if enabled.iter().any(|c| !c.projects.is_empty()) => {
+        Some(session_name) if project_bound => {
             resolve_session_paths(st, session_name).await.unwrap_or_default()
         }
         _ => Vec::new(),
@@ -549,7 +569,15 @@ pub(super) async fn integrations_list(
         }
         out.push(item);
     }
-    out.extend(remote::agent_entries(st).await);
+    // A de outra máquina presa a projeto segue a regra das daqui, com os projetos que a dona mandou.
+    for mut item in remote_items {
+        let projects = item.as_object_mut().and_then(|item| item.remove("projects"));
+        let projects: Vec<String> = projects.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        if item["project_bound"] == true && (target_session.is_none() || !peer_paths_match_projects(&session_paths, &projects)) {
+            continue;
+        }
+        out.push(item);
+    }
     // Revalida o compartilhamento antes de retornar metadados caso um convite tenha aberto durante as leituras.
     if let Some(session_name) = target_session {
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
@@ -591,6 +619,7 @@ pub(super) async fn integration_tools(
     }
 
     if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        remote::ensure_usable_here(st, id, machine).await?;
         let me = st.current_server_id();
         if me.trim().is_empty() {
             return Err(remote::no_server_id());
@@ -650,6 +679,7 @@ pub(super) async fn integration_call(
     }
 
     if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        remote::ensure_usable_here(st, id, machine).await?;
         let call = RemoteCall { headers, caller_name: &caller_name, origin, target_session, id, machine };
         return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, args.confirmed, external_started)).await;
     }

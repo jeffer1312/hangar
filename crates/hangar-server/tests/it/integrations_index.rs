@@ -74,7 +74,7 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
         assert_eq!(hide(&pair.caller, "gmail@dona", false).await.0, 200);
         index_until(&pair.caller, &mut rounds, |items| entry(items, "gmail@notebook").is_some()).await;
 
-        // Presa a um projeto na dona: fora da linha de toda sessão, mas no integrations_list (a dona confere na chamada).
+        // Presa a um projeto na dona: fora da linha de toda sessão e do integrations_list de sessão fora do projeto.
         pair.owner.register_http("projeto", &pair.mock.url());
         let resp = client()
             .patch(format!("http://{}/api/integrations/projeto", pair.owner.addr))
@@ -89,7 +89,7 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
         let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
         let listed = structured(&mcp.call("integrations_list", json!({})).await);
         let listed = listed["integrations"].as_array().unwrap();
-        assert_eq!(entry(listed, "projeto@notebook").map(|e| &e["project_bound"]), Some(&json!(true)), "{listed:?}");
+        assert!(entry(listed, "projeto@notebook").is_none(), "{listed:?}");
 
         // Dona fora do ar: segue na lista, marcada.
         write_peers(&pair.peers, &[("notebook", closed_port().await)]);

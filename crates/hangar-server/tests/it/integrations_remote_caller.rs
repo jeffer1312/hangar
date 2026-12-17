@@ -258,6 +258,12 @@ async fn integrations_remote_caller_hidden_here_leaves_the_agent_list() {
         let (status, body) = hide(&pair.caller, "gmail@dona", true).await;
         assert_eq!((status, &body["remote_hidden"]), (200, &json!(["gmail@dona"])), "{body}");
         assert!(find(&listed(&mut mcp).await, "gmail@notebook").is_none());
+        // Escondida também não se chama: nem pelo id que o agente já tinha.
+        let call = mcp.call("integration_tools", json!({"integration": "gmail@notebook"})).await;
+        assert!(is_error(&call) && first_text(&call).starts_with("integration_hidden_here"), "{call}");
+        let call = mcp.call("integration_call", json!({"integration": "gmail@notebook", "tool": "read_info"})).await;
+        assert!(is_error(&call) && first_text(&call).starts_with("integration_hidden_here"), "{call}");
+        assert!(pair.mock.tool_calls().is_empty());
         let (_, body) = get_json(&pair.caller, "/api/integrations/remote").await;
         assert_eq!(body[0]["integrations"][0]["hidden_here"], true, "{body}");
 
@@ -266,6 +272,41 @@ async fn integrations_remote_caller_hidden_here_leaves_the_agent_list() {
         let (status, body) = hide(&pair.caller, "gmail@dona", false).await;
         assert_eq!((status, &body["remote_hidden"]), (200, &json!([])), "{body}");
         assert!(find(&listed(&mut mcp).await, "gmail@notebook").is_some());
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_remote_caller_project_bound_follows_the_session_folder() {
+    tokio::time::timeout(LIMIT, async {
+        let pair = pair().await;
+        pair.owner.register_http("docs", &pair.mock.url());
+        pair.owner.register_http("fora", &pair.mock.url());
+        // Projeto gravado com o caminho da dona; a sessão daqui (`s1`) fica numa pasta de mesmo nome noutra casa.
+        for (id, project) in [("docs", "/home/outro/proj-default"), ("fora", "/home/outro/outra-coisa")] {
+            let resp = client()
+                .patch(format!("http://{}/api/integrations/{id}", pair.owner.addr))
+                .bearer_auth(OWNER)
+                .json(&json!({"projects": [project]}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
+        }
+        pair.caller.state.fleet.refresh(&pair.caller.state).await;
+        let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
+
+        let items = listed(&mut mcp).await;
+        assert!(find(&items, "docs@notebook").is_some(), "{items:?}");
+        assert!(find(&items, "fora@notebook").is_none(), "{items:?}");
+
+        let read = mcp
+            .call("integration_call", json!({"integration": "docs@notebook", "tool": "read_info", "arguments": {"payload": "p1"}}))
+            .await;
+        assert!(!is_error(&read) && first_text(&read).contains("read:p1"), "{read}");
+        let denied = mcp.call("integration_call", json!({"integration": "fora@notebook", "tool": "read_info"})).await;
+        assert!(is_error(&denied) && first_text(&denied).starts_with("integration_project_denied"), "{denied}");
     })
     .await
     .expect("prazo do teste");

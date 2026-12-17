@@ -843,6 +843,12 @@ describe('integrações entre máquinas', () => {
     await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
   });
 
+  it.each([404, 405])('servidor antigo responde %i à lista das outras máquinas: lista vazia', async (status) => {
+    const detail = { detail: { code: 'method_not_allowed', params: {}, msg: 'método não aceito nesta rota' } };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(detail), { status }));
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
+  });
+
   it('erros das máquinas viram frase', () => {
     expect(integrationFailureText({ code: 'integration_owner_offline' })).toBe(m.integrations_err_owner_offline());
     expect(integrationFailureText({ code: 'integration_owner_outdated' })).toBe(m.integrations_err_owner_outdated());
@@ -910,8 +916,10 @@ describe('integrações entre máquinas', () => {
       .toBe(m.integrations_copy_result_preset_unavailable({ machine: 'pc' }));
   });
 
-  it('a cópia existe quando a máquina está entre os membros do login', () => {
+  it('a cópia existe quando a máquina está entre os membros do login ou a última cópia para ela deu certo', () => {
     expect(hasLoginCopy({ ...sampleView(), login_members: ['me', 'srv-nb'] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'copied', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'queued', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(false);
     expect(hasLoginCopy(sampleView(), 'srv-nb')).toBe(false);
   });
 

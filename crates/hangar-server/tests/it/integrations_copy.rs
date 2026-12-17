@@ -26,6 +26,7 @@ struct Machines {
     destino_peers: PathBuf,
     /// Caminhos que a terceira máquina do dono, fora do grupo de login, recebeu.
     outsider: Seen,
+    outsider_url: String,
     _outsider_task: tokio::task::JoinHandle<()>,
     _peers_dir: tempfile::TempDir,
 }
@@ -66,10 +67,20 @@ async fn machines() -> Machines {
     destino.state.set_server_id("destino".into());
     let (outsider_url, outsider, outsider_task) = outsider().await;
     write_peers(&dona_peers, &[("desk", format!("http://{}", destino.addr)), ("outra", outsider_url.clone())]);
-    write_peers(&destino_peers, &[("notebook", format!("http://{}", dona.addr)), ("outra", outsider_url)]);
+    write_peers(&destino_peers, &[("notebook", format!("http://{}", dona.addr)), ("outra", outsider_url.clone())]);
     dona.state.fleet.refresh(&dona.state).await;
     destino.state.fleet.refresh(&destino.state).await;
-    Machines { dona, destino, slack, dona_peers, destino_peers, outsider, _outsider_task: outsider_task, _peers_dir: peers_dir }
+    Machines {
+        dona,
+        destino,
+        slack,
+        dona_peers,
+        destino_peers,
+        outsider,
+        outsider_url,
+        _outsider_task: outsider_task,
+        _peers_dir: peers_dir,
+    }
 }
 
 async fn send(scene: &TestScene, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
@@ -291,6 +302,10 @@ async fn integrations_copy_refuses_what_the_other_machine_cannot_take() {
         assert_eq!(statuses, [("antiga", "old_version"), ("destino", "conflict")], "{copies}");
         let kept = m.destino.state.integrations.registry.get("mail").unwrap().unwrap();
         assert!(kept.login_group.is_none(), "a integração do destino fica como estava");
+        // A edição devolve a integração com as cópias, como a lista.
+        let (status, body) = send(&m.dona, reqwest::Method::PATCH, "/api/integrations/mail", Some(json!({"pinned": true}))).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["integration"]["copies"], copies, "{body}");
 
         let (status, body) = copy(&m.dona, "local", &["destino"]).await;
         assert_eq!((status, outcome(&body, "destino").as_str()), (200, "local_only"), "{body}");
@@ -419,6 +434,71 @@ async fn integrations_copy_new_login_on_a_lagging_machine_wins() {
         m.slack.fail_refresh("invalid_refresh_token");
         assert_eq!(m.destino.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap(), "xoxp-1");
         assert_eq!(token(&m.destino, SLACK).await, Some(("xoxp-1".into(), Some((52, "dona".into())))));
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_keeps_a_member_until_peers_json_surely_drops_it() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        login_slack_app(m.dona.addr).await;
+        let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+        let in_group = |scene: &TestScene| {
+            scene.state.integrations.registry.get(SLACK).unwrap().unwrap().login_members.contains(&"destino".to_owned())
+        };
+        let pending = m.dona.state.hangar_dir.join("integrations/pending-sync.json");
+        let destino_url = format!("http://{}", m.destino.addr);
+
+        // Apelido trocado com a máquina desligada: a frota não sabe quem é "desk2". O membro fica e o token espera.
+        write_peers(&m.dona_peers, &[("desk2", closed_port().await)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        assert_eq!(m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap(), "xoxp-2");
+        eventually(&m.dona, "o token espera ou o membro sai", || async {
+            !in_group(&m.dona) || std::fs::read_to_string(&pending).is_ok_and(|text| text.contains("\"destino\""))
+        })
+        .await;
+        assert!(in_group(&m.dona), "membro vivo saiu do grupo só porque a frota não o identificou");
+
+        // Volta com o apelido novo e recebe o que esperava.
+        write_peers(&m.dona_peers, &[("desk2", destino_url)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        eventually(&m.dona, "o token chega pelo apelido novo", || async {
+            token(&m.destino, SLACK).await.is_some_and(|(token, _)| token == "xoxp-2")
+        })
+        .await;
+
+        // Fora do peers.json daqui, com a outra máquina dele identificada: sai do grupo.
+        write_peers(&m.dona_peers, &[("outra", m.outsider_url.clone())]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap();
+        eventually(&m.dona, "o membro que saiu do peers.json sai do grupo", || async { !in_group(&m.dona) }).await;
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_import_keeps_the_project_folder_and_says_why_it_refuses() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        register(&m.dona, "mail", "https://mcp.example.com/mcp");
+        let projects = Some(json!({"projects": ["/home/dono/hangar"]}));
+        let (status, body) = send(&m.dona, reqwest::Method::PATCH, "/api/integrations/mail", projects).await;
+        assert_eq!(status, 200, "{body}");
+        let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+        let copied = m.destino.state.integrations.registry.get("mail").unwrap().unwrap();
+        assert_eq!(copied.projects, ["hangar"], "o caminho da origem vira o nome da pasta");
+
+        // Recusa que não é tipo nem preset desconhecido chega com o motivo, não como versão antiga.
+        let mut config = serde_json::to_value(m.dona.state.integrations.registry.get("mail").unwrap().unwrap()).unwrap();
+        config["id"] = json!("shared");
+        let (status, body) = send(&m.destino, reqwest::Method::PUT, "/api/integrations/import", Some(json!({"config": config}))).await;
+        assert_eq!((status, &body["detail"]["code"]), (422, &json!("integration_import_invalid")), "{body}");
+        assert!(body["detail"]["msg"].as_str().is_some_and(|msg| !msg.is_empty()), "{body}");
     })
     .await
     .expect("prazo do teste");

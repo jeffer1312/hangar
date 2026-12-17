@@ -1277,7 +1277,8 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         state.integrations.clear_cancel_warning(id);
     }
 
-    let view = build_view(updated, secrets_after.as_ref(), None);
+    let mut view = build_view(updated, secrets_after.as_ref(), None);
+    view.copies = super::sync::copy_records(&state.hangar_dir).remove(id).unwrap_or_default();
     json_response(StatusCode::OK, json!({"integration": view}))
 }
 
@@ -1622,6 +1623,7 @@ async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response 
             "account_label": view.config.account_label,
             "login_group": view.config.login_group,
             "project_bound": !view.config.projects.is_empty(),
+            "projects": view.config.projects,
         }));
     }
     json_response(StatusCode::OK, json!({"integrations": out}))

@@ -1,6 +1,7 @@
 // Integrações MCP externas (`/api/integrations/*`) e aprovações SSE (`integrations_approvals`).
 // Segredos viajam somente na escrita (POST/PATCH) e nunca retornam em listagens.
 import { integrationsFetchForServer } from './api';
+import { isMissingRoute } from './pluginUi';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
 import { providerName, relativeTime } from './format';
@@ -847,10 +848,15 @@ export function cancelIntegrationApproval(s: Server, requestId: string): Promise
   return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
 }
 
-/** C7: as outras máquinas do dono com o que cada uma repassa a esta. Servidor sem a rota: lista vazia. */
+/** C7: as outras máquinas do dono com o que cada uma repassa a esta. Servidor sem a rota (404/405): lista vazia. */
 export async function listRemoteIntegrations(s: Server): Promise<RemoteMachine[]> {
-  const res = await integrationsFetchForServer<unknown>(s, '/api/integrations/remote', undefined, READ_MS);
-  return Array.isArray(res) ? (res as RemoteMachine[]) : [];
+  try {
+    const res = await integrationsFetchForServer<unknown>(s, '/api/integrations/remote', undefined, READ_MS);
+    return Array.isArray(res) ? (res as RemoteMachine[]) : [];
+  } catch (e) {
+    if (isMissingRoute(e)) return [];
+    throw e;
+  }
 }
 
 /** C3b: liga ou desliga "Usar daqui" (`<id>@<server_id>`); devolve as escondidas. */
@@ -923,9 +929,12 @@ export function integrationRotatesToken(view: Pick<IntegrationView, 'transport'>
   return view.transport.kind === 'builtin' && view.transport.service === 'slack';
 }
 
-/** A máquina `serverId` já tem uma cópia com o mesmo login. */
-export function hasLoginCopy(view: Pick<IntegrationView, 'login_members'>, serverId: string): boolean {
-  return view.login_members?.includes(serverId) ?? false;
+/** A máquina `serverId` já tem uma cópia com o mesmo login: está no grupo, ou a última cópia para ela deu certo. */
+export function hasLoginCopy(view: Pick<IntegrationView, 'login_members' | 'copies'>, serverId: string): boolean {
+  return (
+    (view.login_members?.includes(serverId) ?? false) ||
+    (view.copies?.some((copy) => copy.server_id === serverId && copy.status === 'copied') ?? false)
+  );
 }
 
 /** Linha de estado da máquina: desligada (com o visto por último), antiga ou online. */
