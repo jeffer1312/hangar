@@ -167,6 +167,8 @@ impl Fleet {
         }
         let snap = collect_snapshot(st, previous.as_ref()).await;
         *self.cache.write().unwrap_or_else(|e| e.into_inner()) = CacheState::Loaded(snap.clone());
+        // Com o retrato novo no cache: quem está fora do ar e o que cada máquina repassa.
+        crate::integrations::agent_index::write(st).await;
         let dir = st.hangar_dir.clone();
         let to_save = snap.clone();
         let _ = tokio::task::spawn_blocking(move || save_snapshot(&dir, &to_save)).await;

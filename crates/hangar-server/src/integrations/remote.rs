@@ -26,7 +26,7 @@ const SHARED_TIMEOUT: Duration = Duration::from_secs(3);
 const WAIT_NETWORK_RETRIES: u32 = 3;
 const WAIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
 /// Campos do C2 que ficam guardados aqui; o resto que a dona mande fica de fora.
-const SHARED_FIELDS: [&str; 8] = ["id", "name", "preset", "brand", "status", "policy", "account_label", "login_group"];
+const SHARED_FIELDS: [&str; 9] = ["id", "name", "preset", "brand", "status", "policy", "account_label", "login_group", "project_bound"];
 const MAX_HIDDEN_KEY_BYTES: usize = 256;
 
 /// Por que a dona não atendeu. Nenhuma variante leva segredo: o texto vem da rede ou da recusa da dona.
@@ -439,6 +439,7 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
                 "status": status,
                 "policy": item["policy"],
                 "where": machine.name,
+                "project_bound": item["project_bound"].as_bool().unwrap_or(false),
             }));
         }
     }

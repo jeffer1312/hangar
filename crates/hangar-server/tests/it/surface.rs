@@ -49,6 +49,7 @@ mod guest_push;
 mod install_root;
 mod integrations;
 mod integrations_copy;
+mod integrations_index;
 mod integrations_remote_caller;
 mod jev_aux_proxy;
 mod jev_page;

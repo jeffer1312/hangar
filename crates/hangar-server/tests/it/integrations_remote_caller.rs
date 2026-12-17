@@ -16,15 +16,15 @@ use crate::mcp_integrations::{
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-struct Pair {
-    owner: TestScene,
-    caller: TestScene,
-    mock: MockMcpServer,
-    peers: PathBuf,
+pub(crate) struct Pair {
+    pub(crate) owner: TestScene,
+    pub(crate) caller: TestScene,
+    pub(crate) mock: MockMcpServer,
+    pub(crate) peers: PathBuf,
     _peers_dir: tempfile::TempDir,
 }
 
-fn write_peers(path: &Path, entries: &[(&str, String)]) {
+pub(crate) fn write_peers(path: &Path, entries: &[(&str, String)]) {
     let map: serde_json::Map<String, Value> = entries
         .iter()
         .map(|(key, url)| ((*key).to_owned(), json!({"base_url": url, "token": OWNER})))
@@ -33,7 +33,7 @@ fn write_peers(path: &Path, entries: &[(&str, String)]) {
 }
 
 /// A dona ("dona", apelido `notebook` no `peers.json` de quem chama) tem o Gmail; quem chama não tem nada.
-async fn pair() -> Pair {
+pub(crate) async fn pair() -> Pair {
     let mock = MockMcpServer::start(MockMcpHooks::default()).await;
     let owner = SceneBuilder::new().build().await;
     owner.state.set_server_id("dona".into());
@@ -52,7 +52,7 @@ async fn get_json(scene: &TestScene, path: &str) -> (u16, Value) {
     (status, serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null))
 }
 
-async fn hide(scene: &TestScene, key: &str, hidden: bool) -> (u16, Value) {
+pub(crate) async fn hide(scene: &TestScene, key: &str, hidden: bool) -> (u16, Value) {
     let resp = client()
         .put(format!("http://{}/api/integrations/remote/hidden", scene.addr))
         .bearer_auth(OWNER)
@@ -73,7 +73,7 @@ fn find<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
 }
 
 /// Porta que ninguém escuta: conexão recusada na hora.
-async fn closed_port() -> String {
+pub(crate) async fn closed_port() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);

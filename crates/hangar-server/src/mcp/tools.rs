@@ -1188,6 +1188,9 @@ impl Tools {
             if let Some(summary) = self.st.fleet.cached(&self.st.hangar_dir).await.as_ref().and_then(crate::fleet::render_context_summary) {
                 out.insert("fleet".into(), json!(summary));
             }
+            if let Some(line) = hangar_agent_hooks::integrations_line(&self.st.hangar_dir) {
+                out.insert("integrations".into(), json!(line));
+            }
             if out.contains_key("server_id")
                 || out.contains_key("label")
                 || out.contains_key("notes")

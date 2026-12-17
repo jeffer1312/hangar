@@ -181,8 +181,11 @@ async fn public(
     }
     let headers = request.headers().clone();
     // A chamada repassada não muda integração nenhuma: não acorda o liga-sozinho do Assistente.
-    let changed = (request.method() != Method::GET && !matches!(classify_path(request.method(), request.uri().path()), Some(Route::Calls(_) | Route::RemoteHidden)))
+    let route = classify_path(request.method(), request.uri().path());
+    let changed = (request.method() != Method::GET && !matches!(route, Some(Route::Calls(_) | Route::RemoteHidden)))
         || request.uri().path().ends_with("/oauth/callback");
+    // "Usar daqui" não muda integração, mas tira a remota da linha dos agentes.
+    let index_changed = changed || matches!(route, Some(Route::RemoteHidden));
     if changed {
         crate::assistant::enable::integrations_changing();
     }
@@ -190,6 +193,10 @@ async fn public(
     // A integração mudou (pronta ou não mais): o Assistente pode ligar ou se desligar sozinho.
     if changed && response.status().is_success() {
         crate::assistant::enable::integrations_changed(state.clone());
+    }
+    if index_changed && response.status().is_success() {
+        let state = state.clone();
+        tokio::spawn(async move { super::agent_index::write(&state).await });
     }
     hangar_core::http_cors::apply(&headers, &mut response);
     response
@@ -1619,6 +1626,7 @@ async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response 
             "policy": view.config.policy,
             "account_label": view.config.account_label,
             "login_group": view.config.login_group,
+            "project_bound": !view.config.projects.is_empty(),
         }));
     }
     json_response(StatusCode::OK, json!({"integrations": out}))

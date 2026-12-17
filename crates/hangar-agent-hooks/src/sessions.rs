@@ -41,35 +41,45 @@ pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option
         let line = format!("- {name}{you}{cwd}");
         (name, line)
     }).collect();
-    unsent(stdin, context, &lines)
+    unsent(stdin, context, crate::ROSTER, &lines, full, changes)
 }
 
-fn full(lines: &BTreeMap<String, String>) -> String {
+fn full(lines: &Lines) -> String {
     format!("{HEADER}\n{}", lines.values().map(String::as_str).collect::<Vec<_>>().join("\n"))
 }
 
-/// O que esta conversa ainda não recebeu. Só no Claude, que avisa a compactação (`forget`): nos outros a lista
-/// inteira vai sempre, senão sumiria com o resumo.
-fn unsent(stdin: &[u8], context: &Context, lines: &BTreeMap<String, String>) -> Option<String> {
+type Lines = BTreeMap<String, String>;
+
+/// O que esta conversa ainda não recebeu de `lines`, com a marca em `~/.hangar/<folder>/`. Só no Claude, que avisa a
+/// compactação (`forget`): nos outros o texto inteiro vai sempre, senão sumiria com o resumo. Lista vazia sem nada
+/// enviado antes não diz nada.
+pub(crate) fn unsent(
+    stdin: &[u8], context: &Context, folder: &str, lines: &Lines, full: fn(&Lines) -> String, changes: fn(&Lines, &Lines) -> String,
+) -> Option<String> {
+    let whole = (!lines.is_empty()).then(|| full(lines));
     let event = input::parse(&input::decode(stdin))?;
     let sid = event.get("session_id").filter(|_| context.var("CP_PROVIDER") == Some("claude"));
-    let (Some(sid), Some(base)) = (sid, roster_base(context)) else { return Some(full(lines)) };
-    let Some(key) = input::file_key(sid) else { return Some(full(lines)) };
-    let sent: Option<BTreeMap<String, String>> = hangar_core::fs::read_replaced(&base.join(crate::ROSTER).join(format!("{key}.json"))).ok()
+    let (Some(sid), Some(base)) = (sid, roster_base(context)) else { return whole };
+    let Some(key) = input::file_key(sid) else { return whole };
+    let sent: Option<Lines> = hangar_core::fs::read_replaced(&base.join(folder).join(format!("{key}.json"))).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    if sent.as_ref() == Some(lines) {
+    if sent.as_ref().map_or(lines.is_empty(), |sent| sent == lines) {
         return None;
     }
-    // Sem a marca nova, a velha sai junto: a próxima diferença sairia contra uma lista que a conversa já não tem.
-    if crate::state::marker(context, &base, crate::ROSTER, sid, &serde_json::json!(lines)).is_none() {
-        forget(context, sid);
-        return Some(full(lines));
+    // Sem a marca nova, a velha sai junto: a próxima diferença sairia contra uma lista que a conversa já não tem. Só a
+    // desta linha: a outra segue valendo.
+    if crate::state::marker(context, &base, folder, sid, &serde_json::json!(lines)).is_none() {
+        remove_marker(context, &base, folder, key);
+        return whole;
     }
-    let all = full(lines);
-    Some(sent.map(|sent| changes(&sent, lines)).filter(|text| text.len() < all.len()).unwrap_or(all))
+    match (sent.filter(|sent| !sent.is_empty()), whole) {
+        (Some(sent), Some(all)) => Some(Some(changes(&sent, lines)).filter(|text| text.len() < all.len()).unwrap_or(all)),
+        (Some(sent), None) => Some(changes(&sent, lines)),
+        (None, whole) => whole,
+    }
 }
 
-fn changes(sent: &BTreeMap<String, String>, lines: &BTreeMap<String, String>) -> String {
+fn changes(sent: &Lines, lines: &Lines) -> String {
     let mut text = "[hangar] Mudou na lista de sessões vivas (o resto dela segue igual):".to_owned();
     for (_, line) in lines.iter().filter(|(name, line)| sent.get(*name) != Some(*line)) {
         text.push('\n');
@@ -82,13 +92,20 @@ fn changes(sent: &BTreeMap<String, String>, lines: &BTreeMap<String, String>) ->
     text
 }
 
-/// O contexto da conversa recomeçou (compactação, `/clear`, abertura): o próximo prompt leva a lista inteira.
+/// O contexto da conversa recomeçou (compactação, `/clear`, abertura): o próximo prompt leva a lista de sessões e a
+/// linha de integrações inteiras.
 pub(crate) fn forget(context: &Context, sid: &Value) {
     let (Some(base), Some(key)) = (roster_base(context), input::file_key(sid)) else { return };
-    if let Err(error) = std::fs::remove_file(base.join(crate::ROSTER).join(format!("{key}.json")))
+    for folder in [crate::ROSTER, crate::INTEGRATIONS_SENT] {
+        remove_marker(context, &base, folder, key);
+    }
+}
+
+fn remove_marker(context: &Context, base: &std::path::Path, folder: &str, key: &str) {
+    if let Err(error) = std::fs::remove_file(base.join(folder).join(format!("{key}.json")))
         && error.kind() != ErrorKind::NotFound
     {
-        crate::log::record(context, crate::state::LOG, &format!("{} não apagado ({error})", crate::ROSTER));
+        crate::log::record(context, crate::state::LOG, &format!("{folder} não apagado ({error})"));
     }
 }
 
