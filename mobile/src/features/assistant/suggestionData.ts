@@ -62,8 +62,8 @@ export async function loadAccounts(server: Server, provider: string | null): Pro
   }
   const [configs, cotas] = await Promise.all([
     listClaudeConfigsForServer(server),
-    // Sem cota lida a lista vem sem o número, como na Nova sessão.
-    probeServerResponse(server, '/api/cotas').then((r) => (r.ok ? r.json() as Promise<CotaContaResumo[]> : []), () => []),
+    // Sem cota lida a lista vem sem o número, como na Nova sessão; o corpo que não vira JSON também.
+    probeServerResponse(server, '/api/cotas').then((r) => (r.ok ? r.json() as Promise<CotaContaResumo[]> : [])).catch((): CotaContaResumo[] => []),
   ]);
   return configs.map((c) => {
     const used = accountUsedPct(cotaDaConta(cotas, c.path));
@@ -75,6 +75,8 @@ export type ProviderProbe = Record<string, { disponivel: boolean; motivo: string
 export const providersKey = (server: Server | undefined) => (server ? `providers\n${serverKey(server)}` : null);
 export const loadProviders = (server: Server): Promise<ProviderProbe> => getProvidersForServer(server);
 
-export const modelsKey = (server: Server | undefined, provider: string) => (server ? `models\n${provider}\n${serverKey(server)}` : null);
-export const loadModels = async (server: Server, provider: string): Promise<ModelOption[]> =>
-  (await modelOptionsForServer(server, provider)).models;
+/** Os modelos do agente na conta da frase (Claude: o config dir; Codex: o id); sem conta, os da conta padrão da máquina. */
+export const modelsKey = (server: Server | undefined, provider: string, account: string | null) =>
+  (server ? `models\n${provider}\n${account ?? ''}\n${serverKey(server)}` : null);
+export const loadModels = async (server: Server, provider: string, account: string | null): Promise<ModelOption[]> =>
+  (await modelOptionsForServer(server, provider, null, provider === 'claude' ? account : null, provider === 'codex' ? account : null)).models;

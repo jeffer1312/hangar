@@ -8,6 +8,7 @@ import {
   approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
   createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, getAssistant, openCountKind, ownUpdatableServers,
   restoreAssistantCard, sendAssistantCard, startAssistantCard, type AssistantDismissReason, type AssistantTaskSuggestion,
+  assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
   resolveAssistantPending, runAssistant, snoozeAssistantPending, uploadAssistantFile,
   type AssistantCard, type AssistantMessage, type AssistantPending, type AssistantStatus, type Server,
@@ -533,18 +534,20 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     onLaunch: (card, choice, created) => {
       const bornOn = serverForMachine(choice.machine, server.id, identitiesRef.current) ?? server.id;
       const taken = new Set((useSessions.getState().byServerRecord?.[bornOn] ?? []).map((s) => s.name));
+      // Lida junto com a criação: o dono anterior ao `opened` recusa o start que o traz, com a sessão já aberta.
+      const api = getClientApiForServer(server);
       return launchSuggestion(card, choice, {
         ownMachine: statusRef.current.machine || null, taken,
         create: (body) => createSessionForServer(server, body),
-        start: (session, opened) => startAssistantCard(server, card.id, session, opened),
+        start: async (session, opened) => startAssistantCard(server, card.id, session, assistantTakesOpened(await api) ? opened : undefined),
         startFailed: (error, session) => m.assistant_suggest_start_failed({ session, error }),
         created,
       });
     },
     onSend: async (card, session) => {
       try {
-        const next = await sendAssistantCard(server, card.id, session ?? undefined);
-        // Não entregue: o cartão volta aberto com o erro dele (servidor antigo: "failed"), e a frase o mostra.
+        const next = await sendAssistantCard(server, card.id, session);
+        // Não entregue: o cartão volta aberto com o erro dele (servidor antigo: "failed") ou incerto, e a frase o mostra.
         if (next.state !== 'sent') { applyCard(next); return { ok: false, error: '' }; }
         return { ok: true, card: next };
       } catch (e) {
@@ -563,9 +566,10 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const dismiss = useCallback((card: AssistantTaskSuggestion, reason: AssistantDismissReason) => {
     setNotice('');
     dismissedHere.current.add(card.id);
-    applyCard({ ...card, state: 'hidden', dismissed: reason });
-    setUndo((u) => ({ id: u?.id ?? Date.now(), at: Date.now(), items: [...(u?.items ?? []).filter((x) => x.card.id !== card.id), { card, reason }] }));
-    const run = dismissAssistantCard(server, card.id, reason).then((next) => { applyCard(next); return true; }, (e: unknown) => {
+    const dismissal = newDismissal();
+    applyCard({ ...card, state: 'hidden', dismissed: reason, dismissal });
+    setUndo((u) => ({ id: u?.id ?? Date.now(), at: Date.now(), items: [...(u?.items ?? []).filter((x) => x.card.id !== card.id), { card, reason, dismissal }] }));
+    const run = dismissAssistantCard(server, card.id, reason, dismissal).then((next) => { applyCard(next); return true; }, (e: unknown) => {
       applyCard(card);
       setUndo((u) => {
         const items = u?.items.filter((x) => x.card.id !== card.id) ?? [];
@@ -581,11 +585,11 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const u = undo;
     if (!u) return;
     setUndo(null);
-    const failures = await Promise.all(u.items.map(async ({ card, reason }) => {
+    // O cartão só volta acionável com a volta confirmada: antes disso um Iniciar correria contra um cartão ainda oculto.
+    const failures = await Promise.all(u.items.map(async ({ card, dismissal }) => {
       if (!(await dismissing.current.get(card.id))) return null;
-      applyCard(card);
-      try { applyCard(await restoreAssistantCard(server, card.id)); return null; }
-      catch (e) { applyCard({ ...card, state: 'hidden', dismissed: reason }); return errorText(e); }
+      try { applyCard(await restoreAssistantCard(server, card.id, dismissal)); return null; }
+      catch (e) { return errorText(e); }
     }));
     const failed = failures.filter((x): x is string => x !== null);
     if (failed.length) { haptic.error(); setNotice(failed[0]); } else haptic.success();
@@ -738,7 +742,9 @@ const DISMISSED: Record<AssistantDismissReason, () => string> = {
   done: m.assistant_suggest_toast_done, later: m.assistant_suggest_toast_later, never: m.assistant_suggest_toast_never,
 };
 /** `id`: o aviso na tela (nasce no primeiro descarte); `at`: o último descarte, de onde o prazo do Desfazer conta. */
-type UndoState = { id: number; at: number; items: { card: AssistantTaskSuggestion; reason: AssistantDismissReason }[] };
+type UndoState = { id: number; at: number; items: { card: AssistantTaskSuggestion; reason: AssistantDismissReason; dismissal: string }[] };
+/** O id de um descarte, que o Desfazer cita (`[A-Za-z0-9_-]`, até 64). */
+const newDismissal = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 const undoText = (u: UndoState) =>
   (u.items.length === 1 ? DISMISSED[u.items[0].reason]() : m.assistant_suggest_toast_many({ n: u.items.length }));
 type PendingRows = Map<string, { list: AssistantPending[]; cards: Map<string, AssistantCard> }>;

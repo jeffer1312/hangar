@@ -444,6 +444,7 @@ function PendingCard({ pending: p, reply, task, handlers }: {
     </View> : null}
     {task?.type === 'task' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
       <Text style={styles.optTitle}>{m.assistant_pending_task_title()}</Text>
+      <Text selectable style={styles.cardBody}>{task.context}</Text>
       {handlers.suggestion ? <LaunchBlock card={task} handlers={handlers.suggestion} /> : <CardStatus card={task} handlers={handlers} />}
     </View> : null}
     {p.state === 'open' && actions ? <>

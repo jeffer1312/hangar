@@ -132,6 +132,7 @@ beforeEach(() => {
     'GET /api/model-options': () => json({ kind: 'picker', reduced: false, models: [] }),
     'GET /api/claude-configs': () => json([{ path: '/h/.claude-x', label: 'Felizardo', active: true }]),
     'GET /api/cotas': () => json([]),
+    'GET /api/client-api': () => json({ api: 51 }),
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     // `MÉTODO host/caminho` responde só por aquela máquina; sem host, por todas.
@@ -242,11 +243,20 @@ it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () =
   expect(later!.getAttribute('role')).toBe('button');
   await act(async () => later!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
-  expect(JSON.parse(String(calls('/api/assistant/cards/k1/dismiss', 'POST')[0][1]?.body))).toEqual({ reason: 'later' });
+  const dismissed = JSON.parse(String(calls('/api/assistant/cards/k1/dismiss', 'POST')[0][1]?.body));
+  expect(dismissed).toEqual({ reason: 'later', dismissal: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/) });
   expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  // Até a volta confirmar, o cartão segue oculto: nada de Iniciar contra um cartão que o servidor ainda tem descartado.
+  let release!: () => void;
+  routes['POST /api/assistant/cards/k1/restore'] = () => new Promise<Response>((resolve) => { release = () => resolve(json(task)); });
   await act(async () => button(m.assistant_suggest_undo())!.click());
   await until(() => expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/restore', 'POST')[0][1]?.body))).toEqual({ dismissal: dismissed.dismissal });
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  expect(button(m.assistant_start())).toBeUndefined();
+  await act(async () => release());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_one()));
+  expect(button(m.assistant_start())).toBeTruthy();
   expect(host.textContent).not.toContain(m.assistant_suggest_toast_later());
 });
 
@@ -258,6 +268,10 @@ it('Iniciar cuja marcação falha diz qual sessão abriu, e o próximo Iniciar s
   await act(async () => button(m.assistant_start())!.click());
   const prefix = m.assistant_suggest_start_failed({ session: 'hangar', error: '@@' }).split('@@')[0];
   await until(() => expect(host.querySelector('[role="alert"]')?.textContent?.startsWith(prefix)).toBe(true));
+  // A sessão já nasceu: a frase mostra o que abriu e não se troca, porque o próximo Iniciar só marca.
+  expect(button(m.assistant_suggest_token_folder({ value: '/p/hangar' }))).toBeUndefined();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_folder({ value: '/p/hangar' })}"]`)).toBeTruthy();
+  expect(button(m.assistant_suggest_reset())).toBeUndefined();
   fail = false;
   await act(async () => button(m.assistant_start())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
@@ -328,7 +342,8 @@ it('Mandar entrega o pedido à sessão sugerida e o cartão mostra entregue', as
   expect(host.textContent).toContain(m.assistant_suggest_send_to());
   await act(async () => button(m.assistant_suggest_send())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_delivered()));
-  expect(calls('/api/assistant/cards/k1/send', 'POST')[0][1]?.body).toBeUndefined();
+  // O destino que a frase mostra vai sempre no corpo.
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/send', 'POST')[0][1]?.body))).toEqual({ session: 'hangar-memoria' });
   await act(async () => button(m.assistant_suggest_view_session())!.click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/hangar-memoria');
 });
@@ -360,6 +375,51 @@ it('cartão já aberto com erro de um Mandar anterior mostra o erro e deixa tent
   await mount(); await opened_();
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_state_failed({ error: 'sessão ocupada' }));
   expect(button(m.assistant_suggest_send())).toBeTruthy();
+});
+
+it('Mandar que pode ter chegado fica incerto: o erro aparece e o Mandar some', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/assistant/cards/k1/send'] = () => json({ ...send, state: 'uncertain', session: 'hangar-memoria', error: 'O envio caiu no meio.' });
+  await mount(); await opened_();
+  const cardSend = () => [...host.querySelectorAll('button')].find((b) => b.textContent === m.assistant_suggest_send());
+  expect(cardSend()).toBeTruthy();
+  await act(async () => cardSend()!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe('O envio caiu no meio.'));
+  // O Mandar do cartão (o rótulo à vista); o do campo de mensagem tem o mesmo nome acessível.
+  expect(cardSend()).toBeUndefined();
+  expect(host.textContent).not.toContain(m.assistant_suggest_delivered());
+});
+
+it('depois do envio vale quem recebeu, não a troca que esta tela guardou', async () => {
+  useSuggestionState.setState({ targets: { k1: 'foo' } });
+  messages = [{ ...base[3], card: { ...task, send_to: 'hangar-memoria', state: 'sent', session: 'bar' } }];
+  await mount(); await opened_();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_target({ value: 'bar' })}"]`)).toBeTruthy();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_target({ value: 'foo' })}"]`)).toBeNull();
+  await act(async () => button(m.assistant_suggest_view_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/bar');
+});
+
+it('tarefa aberta na máquina dona (machine null) mostra e abre a dona, mesmo com outra máquina sugerida', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  messages = [{ ...base[3], card: { ...task, machine: 'notebook', state: 'started', session: 'revisar-pr', opened: { machine: null, cwd: '/p/hangar' } } }];
+  await mount();
+  await until(() => expect(button(m.assistant_open_session())).toBeTruthy());
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_machine({ value: 'Casa' })}"]`)).toBeTruthy();
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
+});
+
+it('dono anterior à API 51 recebe o start sem opened', async () => {
+  routes['GET /api/client-api'] = () => json({ api: 50 });
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', config_dir: '/h/.claude-x', state: 'working' });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'hangar' });
 });
 
 it('Abrir sessão de tarefa aberta noutra máquina ("máquina::nome") vai para o servidor daquela máquina', async () => {
@@ -771,7 +831,8 @@ it('o cartão da pendência lembra amanhã e dispensa como resolvida, relendo as
   expect(host.textContent).toContain('consegue fazer o vídeo?');
   expect(host.textContent).toContain(m.assistant_pending_last_not_yours());
   expect(host.textContent).toContain('para Ana: Opa Ana');
-  // A tarefa da pendência traz a mesma frase de abertura do cartão solto.
+  // A tarefa da pendência traz o contexto e a mesma frase de abertura do cartão solto.
+  expect(host.textContent).toContain('Gravar o vídeo do Assistente');
   expect(host.textContent).toContain(`${m.assistant_suggest_open_in()}`);
   expect(host.textContent).toContain('Codex · ');
   await act(async () => button(m.assistant_pending_remind())!.click());

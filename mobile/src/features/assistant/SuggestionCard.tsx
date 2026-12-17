@@ -6,7 +6,7 @@ import Animated, {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   editedFields, folderLabel, launchFromCard, machineLabel, providerName, rotuloEstado, type AssistantCard, type AssistantIntegrationLogo,
-  type AssistantLaunch, type AssistantLaunchToken, type AssistantPending, type AssistantTaskSuggestion,
+  type AssistantLaunch, type AssistantOpened, type AssistantLaunchToken, type AssistantPending, type AssistantTaskSuggestion,
 } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { HangarMark } from '../../ui/HangarMark';
@@ -35,7 +35,8 @@ export interface SuggestionHandlers {
   /** Cria a sessão e marca o cartão; não troca o cartão na conversa: quem troca é `commit`, depois do ✓. */
   /** `created`: a sessão que um Iniciar anterior já abriu; só falta marcar o cartão. */
   onLaunch: (card: AssistantTaskSuggestion, choice: AssistantLaunch, created: CreatedSession | null) => Promise<LaunchOutcome>;
-  onSend: (card: AssistantTaskSuggestion, session: string | null) => Promise<LaunchOutcome>;
+  /** `session`: o destino que a frase mostra (o trocado aqui ou o sugerido). */
+  onSend: (card: AssistantTaskSuggestion, session: string) => Promise<LaunchOutcome>;
   commit: (card: AssistantCard) => void;
   sourceLogo: (source: string) => AssistantIntegrationLogo | null;
   sourceName: (source: string) => string;
@@ -80,14 +81,15 @@ const fadeIn: EntryExitAnimationFunction = () => {
     animations: { opacity: withTiming(1, { duration: 180 }), transform: [{ scale: withTiming(1, { duration: 220, easing: EASE_OUT }) }] } };
 };
 
-/** O que o cartão aberto mostra de fato: o que abriu, com a sugestão onde a resposta não disse. */
-function openedLaunch(card: AssistantTaskSuggestion): AssistantLaunch {
+/** O que abriu de fato, com a sugestão onde a resposta não disse. `machine` `null` é a máquina dona: só o campo ausente
+ * (servidor antigo) volta à sugerida. */
+function openedLaunch(card: AssistantTaskSuggestion, o: AssistantOpened | null | undefined = card.opened): AssistantLaunch {
   const base = launchFromCard(card);
-  const o = card.opened;
   if (!o) return base;
-  return { machine: o.machine ?? base.machine, cwd: o.cwd ?? base.cwd, provider: o.provider ?? base.provider, model: o.model ?? base.model,
+  return { machine: openedMachine(o, base.machine), cwd: o.cwd ?? base.cwd, provider: o.provider ?? base.provider, model: o.model ?? base.model,
     effort: o.effort ?? base.effort, account: o.account ?? base.account };
 }
+const openedMachine = (o: AssistantOpened, fallback: string | null) => (o.machine !== undefined ? o.machine : fallback);
 
 // `task_card` → pendência, montado uma vez por conjunto de pendências do servidor (que troca inteiro a cada mudança).
 const byTaskCard = new WeakMap<Readonly<Record<string, AssistantPending>>, Map<string, AssistantPending>>();
@@ -164,22 +166,24 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const edit = useSuggestionState((s) => s.edits[card.id]);
   const target = useSuggestionState((s) => s.targets[card.id]);
   const phase = useSuggestionState((s) => s.launch[card.id]);
+  // A sessão já nasceu e só falta marcar o cartão: a frase mostra o que abriu e não se troca mais.
+  const created = useSuggestionState((s) => s.created[card.id]);
   const reduced = useReducedMotion();
   const initial = useMemo(() => launchFromCard(card), [card]);
   const isOpen = card.state === 'open';
   const started = card.state === 'started';
   const sent = card.state === 'sent';
-  const view = started ? openedLaunch(card) : edit ?? initial;
+  const view = started ? openedLaunch(card) : created ? openedLaunch(card, created.opened) : edit ?? initial;
   const edited = isOpen ? editedFields(initial, view) : [];
   const busy = phase?.phase === 'busy' || phase?.phase === 'done';
-  const readOnly = !isOpen || busy;
+  const readOnly = !isOpen || busy || !!created;
   const { serverId, server, identities } = useChoiceServer(view.machine, handlers.ownerServerId);
   const tags = useSessions((s) => (serverId ? s.tags?.[serverId] ?? null : null));
   // O nome da máquina como a lista mostra; desconhecida, o identificador.
   const machineName = server ? machineLabel(server, tags) : view.machine ?? '—';
   const provider = view.provider ?? 'claude';
   // Só lê a lista quando há um valor para dar nome: o cartão no padrão não pergunta nada à máquina.
-  const models = useLoaded(view.model ? modelsKey(server, provider) : null, () => loadModels(server!, provider));
+  const models = useLoaded(view.model ? modelsKey(server, provider, view.account) : null, () => loadModels(server!, provider, view.account));
   const accounts = useLoaded(view.account ? accountsKey(server, view.provider) : null, () => loadAccounts(server!, view.provider));
   const open = (part: SuggestionSheetPart) => openSuggestionSheet(card, part);
   const is = (k: AssistantLaunchToken) => edited.includes(k);
@@ -192,12 +196,14 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   // A conta automática que abriu aparece com o nome real e a marca de que foi automática.
   const accountValue = accountName ?? m.assistant_suggest_auto();
   const accountSub = started && accountName && card.opened?.account_auto ? ` · ${m.assistant_suggest_auto()}` : undefined;
-  const sendTo = target ?? card.send_to ?? '';
+  // A troca desta tela vale só enquanto o cartão está aberto; depois, quem recebeu é o que o servidor diz.
+  const sendTo = (isOpen ? target ?? card.send_to : card.session ?? target ?? card.send_to) ?? '';
+  const retargeted = isOpen && !!target && target !== card.send_to;
 
   const sentence = card.send_to ? <>
     <Word>{sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}</Word>
     <Token icon={<Icon name="SquareTerminal" size={13} color={c.muted} />} value={sendTo.split('::').at(-1) ?? sendTo}
-      sub={sendTo.includes('::') ? ` · ${sendTo.split('::')[0]}` : undefined} edited={!!target && target !== card.send_to}
+      sub={sendTo.includes('::') ? ` · ${sendTo.split('::')[0]}` : undefined} edited={retargeted}
       readOnly={readOnly} onPress={() => open('target')} label={m.assistant_suggest_token_target({ value: sendTo })} />
   </> : <>
     <Word>{started ? m.assistant_suggest_opened_in() : m.assistant_suggest_open_in()}</Word>
@@ -220,7 +226,7 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
       onPress={() => openRef(card.session!, bornOn, handlers.ownerServerId, identities)} />
     : sent ? <ActionButton icon="ExternalLink" label={m.assistant_suggest_view_session()} onPress={() => openRef(sendTo, handlers.ownerServerId, handlers.ownerServerId, identities)} />
     : isOpen ? <>
-      {edited.length || (target && target !== card.send_to) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
+      {!created && (edited.length || retargeted) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
         accessibilityRole="button" style={styles.reset} disabled={busy}>
         <Animated.Text entering={reduced ? undefined : fadeIn} style={[styles.resetText, { color: c.accentText }]}>{m.assistant_suggest_reset()}</Animated.Text>
       </Pressable> : null}
@@ -229,8 +235,10 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
     </> : null;
 
   const tint = started || sent;
-  // O Mandar que falha volta a "open" com o erro no cartão (antigo: "failed"); o erro do Iniciar desta tela vem antes.
-  const cardError = (isOpen || card.state === 'failed') && card.error ? m.assistant_state_failed({ error: card.error }) : null;
+  // O Mandar recusado volta a "open" com o erro no cartão (antigo: "failed"); o que pode ter chegado fica "uncertain", sem
+  // Mandar de novo. O erro do Iniciar desta tela vem antes.
+  const cardError = card.state === 'uncertain' ? card.error ?? m.assistant_state_uncertain()
+    : (isOpen || card.state === 'failed') && card.error ? m.assistant_state_failed({ error: card.error }) : null;
   const failure = phase?.phase === 'error' && phase.error ? phase.error : cardError;
   return <View style={styles.launchWrap}>
     <View style={[styles.launch, { backgroundColor: tint ? withAlpha(theme.tokens.status.success, 0.06) : withAlpha(theme.tokens.text.primary, 0.035),
@@ -251,7 +259,7 @@ export async function launchCard(card: AssistantTaskSuggestion, handlers: Sugges
   // Sem pasta a sessão nasceria na home: o menu da pasta abre para escolher.
   if (!card.send_to && !created && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd', 'pick-folder'); return; }
   setLaunchPhase(card.id, { phase: 'busy' });
-  const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? null)
+  const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? card.send_to)
     : await handlers.onLaunch(card, currentLaunch(card), created);
   if (!out.ok) {
     haptic.error();
@@ -308,7 +316,8 @@ function StateBadge({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   const ref = splitSessionRef(card.session ?? '');
-  const { serverId } = useChoiceServer(ref.machine ?? card.opened?.machine ?? card.machine ?? null, handlers.ownerServerId);
+  const machine = card.opened ? openedMachine(card.opened, card.machine ?? null) : card.machine ?? null;
+  const { serverId } = useChoiceServer(ref.machine ?? machine, handlers.ownerServerId);
   const state = useLiveSessionState(serverId ?? handlers.ownerServerId, ref.name);
   const ok = theme.tokens.status.success;
   if (card.state === 'sent') return <Animated.View entering={reduced ? undefined : popIn} style={[styles.badge, { backgroundColor: withAlpha(ok, 0.12) }]}>

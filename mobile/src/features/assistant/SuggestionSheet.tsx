@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  effortLevels, folderLabel, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason, type AssistantTaskSuggestion,
+  folderLabel, launchEffortLevels, launchFromCard, machineLabel, ownUpdatableServers, providerName, type AssistantDismissReason, type AssistantTaskSuggestion,
   type Provider,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
@@ -220,15 +220,17 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
   const { server } = useChoiceServer(choice.machine, handlers.ownerServerId);
   const [tab, setTab] = useState<Provider>((choice.provider as Provider | null) ?? 'claude');
   const probe = useLoaded(providersKey(server), () => loadProviders(server!));
-  const models = useLoaded(modelsKey(server, tab), () => loadModels(server!, tab));
   const sameAgent = tab === (choice.provider ?? 'claude');
+  // Trocar de agente volta a conta à automática: a lista do outro agente é a da conta padrão.
+  const account = sameAgent ? choice.account : null;
+  const models = useLoaded(modelsKey(server, tab, account), () => loadModels(server!, tab, account));
   // Trocar de agente leva a escolha para o novo e volta conta, modelo e esforço ao padrão dele.
   const switchTo = sameAgent ? {} : { provider: tab, model: null, effort: null, account: null };
   const model = sameAgent ? choice.model : null;
   const list = models.status === 'ok' ? models.data : [];
-  const efforts = effortLevels(tab, list, model ?? '');
+  const efforts = launchEffortLevels(tab, list, model ?? '');
   // No mesmo agente o esforço escolhido segue com o modelo novo só se ele o aceita; trocar de agente já o zera.
-  const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, effortLevels(tab, list, next)) } : {});
+  const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, launchEffortLevels(tab, list, next)) } : {});
   const glyph = () => <ProviderGlyph provider={tab} size={14} inline />;
   return <>
     <ProviderTrack value={tab} onChange={setTab} probe={probe.status === 'ok' ? probe.data : null} />
