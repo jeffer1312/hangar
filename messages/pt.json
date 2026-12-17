@@ -16121,5 +16121,6 @@
   "assistant_suggest_pick_folder_first": "Escolha a pasta para iniciar",
   "assistant_suggest_toast_many": "{n} sugestões descartadas",
   "assistant_suggest_start_failed": "A sessão {session} já abriu, mas o cartão não foi marcado: {error}. Iniciar de novo só marca o cartão.",
-  "assistant_suggest_machine_unavailable": "indisponível"
+  "assistant_suggest_machine_unavailable": "indisponível",
+  "native_assistant_sug_unavailable": "A sessão de destino não está disponível. Escolha outra para mandar."
 }

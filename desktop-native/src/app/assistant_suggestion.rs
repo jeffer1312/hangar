@@ -223,14 +223,19 @@ fn drop_restored(undo: Option<Undo>, card: &str, dismissal: &str) -> Option<Undo
     (!undo.cards.is_empty()).then_some(undo)
 }
 
-/// Um id para o descarte, que o cliente dá para achar o próprio descarte quando a resposta se perde.
+/// Um id para o descarte, que o cliente dá para achar o próprio descarte quando a resposta se perde. Sem o sorteio, o
+/// tempo com um contador: dois descartes no mesmo instante não dividem o id.
 fn new_dismissal() -> String {
+    static FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut raw = [0u8; 8];
-    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).is_err() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        raw = (nanos as u64).to_be_bytes();
+    match ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw) {
+        Ok(()) => raw.iter().map(|b| format!("{b:02x}")).collect(),
+        Err(error) => {
+            eprintln!("[assistente] sorteio do id do descarte falhou ({error}); vai o tempo com um contador");
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            format!("{nanos:x}{:x}", FALLBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        }
     }
-    raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// O `start` leva `opened` só ao servidor que se sabe novo.
@@ -243,7 +248,8 @@ enum Reread { Mine, Open, Elsewhere, Missing }
 fn reread_dismissal(card: Option<&Card>, mine: &str) -> Reread {
     match card {
         None => Reread::Missing,
-        Some(card) if card.state == CardState::Hidden && card.dismissal.as_deref() == Some(mine) => Reread::Mine,
+        // Sem id gravado, o servidor é anterior a ele: o escondido é este descarte, só que sem Desfazer.
+        Some(card) if card.state == CardState::Hidden && card.dismissal.as_deref().is_none_or(|d| d == mine) => Reread::Mine,
         Some(card) if card.state == CardState::Open => Reread::Open,
         Some(_) => Reread::Elsewhere,
     }
@@ -1219,7 +1225,7 @@ impl Hangar {
         let machines = self.suggestion_machines();
         let launch = self.suggestion_launch(&card, &machines);
         let Some(cwd) = launch.cwd.clone() else { return };
-        let Some(api) = self.assistant_api() else { return };
+        let Some(api) = self.assistant_api() else { return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx) };
         if !self.assistant.busy.insert(card.id.clone()) { return; }
         self.assistant.card_errors.remove(&card.id);
         let key = machines.key(launch.machine.as_deref());
@@ -1299,7 +1305,7 @@ impl Hangar {
 
     /// O Iniciar de novo de um cartão cuja sessão já nasceu: só o `start`, com a sessão e o que abriu.
     fn mark_suggestion_started(&mut self, id: &str, created: Created, cx: &mut Context<Self>) {
-        let Some(api) = self.assistant_api() else { return };
+        let Some(api) = self.assistant_api() else { return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx) };
         if !self.assistant.busy.insert(id.to_owned()) { return; }
         self.assistant.card_errors.remove(id);
         let with_opened = self.suggestion_sends_opened();
@@ -1352,9 +1358,17 @@ impl Hangar {
     /// o cartão entregue ou falho.
     fn send_suggestion(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(card) = self.assistant_card(id) else { return };
-        let Some(session) = send_target(self.assistant.suggest.targets.get(id).map(String::as_str), card) else { return };
-        let Some(api) = self.assistant_api() else { return };
+        let Some(session) = send_target(self.assistant.suggest.targets.get(id).map(String::as_str), card) else {
+            return self.suggestion_blocked(id, tr("assistant_sug_unavailable"), cx);
+        };
+        let Some(api) = self.assistant_api() else { return self.suggestion_blocked(id, tr("assistant_err_unavailable"), cx) };
         self.assistant_card_action_on(api, id.to_owned(), "send", Some(json!({ "session": session })), cx);
+    }
+
+    /// O Iniciar ou o Mandar que não tem como sair diz o porquê no cartão, em vez de não fazer nada.
+    fn suggestion_blocked(&mut self, id: &str, error: String, cx: &mut Context<Self>) {
+        self.assistant.card_errors.insert(id.to_owned(), error);
+        cx.notify();
     }
 
     /// Descarta: o cartão começa a sair na hora; a resposta confirma e abre o aviso com o Desfazer. Sem resposta clara, o
@@ -1391,8 +1405,23 @@ impl Hangar {
                     Ok(Err(error)) => eprintln!("[assistente] resposta ilegível ao descartar o cartão {id}: {error}"),
                     Err(_) => {}
                 }
-                let found = reread.and_then(Result::ok).and_then(|value| parse_messages(&value).ok())
-                    .and_then(|list| list.into_iter().rev().find_map(|m| m.card.filter(|c| c.id == id)));
+                let list = match reread {
+                    Some(Ok(value)) => parse_messages(&value),
+                    Some(Err(error)) => Err(error.detail),
+                    None => Err("sem releitura".to_owned()),
+                };
+                let list = match list {
+                    Ok(list) => list,
+                    // A releitura falhou: não se sabe se gravou, e não é o cartão fora da página (que manda reler a conversa).
+                    Err(error) => {
+                        eprintln!("[assistente] releitura do descarte do cartão {id} falhou: {error}");
+                        this.assistant.suggest.leaving.remove(&id);
+                        this.assistant.card_errors.insert(id.clone(), tr("assistant_err_uncertain"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                let found = list.into_iter().rev().find_map(|m| m.card.filter(|c| c.id == id));
                 match reread_dismissal(found.as_ref(), &mine) {
                     Reread::Mine => if let Some(card) = found { this.suggestion_dismissed(&owner, dismissed, card, cx) },
                     // O descarte não gravou: o cartão volta e pode ser descartado de novo.
@@ -1418,19 +1447,23 @@ impl Hangar {
     }
 
     /// O descarte confirmado: o cartão escondido e o aviso com o Desfazer, que vai ao servidor que o gravou.
+    /// O servidor anterior ao id do descarte não o grava nem desfaz: o cartão sai sem o aviso.
     fn suggestion_dismissed(&mut self, owner: &str, mut dismissed: Dismissed, card: Card, cx: &mut Context<Self>) {
-        if let Some(dismissal) = card.dismissal.clone() { dismissed.dismissal = dismissal; }
+        let recorded = card.dismissal.clone();
         let id = dismissed.card.clone();
         self.assistant_replace_card(card);
-        self.assistant.suggest.undo_seq += 1;
-        let seq = self.assistant.suggest.undo_seq;
-        self.assistant.suggest.undo = Some(stack_undo(self.assistant.suggest.undo.take(), owner, dismissed, seq));
+        if let Some(dismissal) = recorded {
+            dismissed.dismissal = dismissal;
+            self.assistant.suggest.undo_seq += 1;
+            let seq = self.assistant.suggest.undo_seq;
+            self.assistant.suggest.undo = Some(stack_undo(self.assistant.suggest.undo.take(), owner, dismissed, seq));
+            self.arm_suggestion_undo(seq, cx);
+        }
         // Terminada a saída, o cartão escondido some de vez (sem a margem da animação).
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LEAVE).await;
             let _ = this.update(cx, |this, cx| { this.assistant.suggest.leaving.remove(&id); cx.notify(); });
         }).detach();
-        self.arm_suggestion_undo(seq, cx);
         cx.notify();
     }
 
@@ -1743,6 +1776,8 @@ mod tests {
         assert_eq!(reread_dismissal(Some(&hidden), "outro"), Reread::Elsewhere, "descarte de outra tela não é deste Desfazer");
         assert_eq!(reread_dismissal(Some(&card("t", task(None, None), CardState::Open, None)), &id), Reread::Open, "não gravou: descarta de novo");
         assert_eq!(reread_dismissal(None, &id), Reread::Missing);
+        hidden.dismissal = None;
+        assert_eq!(reread_dismissal(Some(&hidden), &id), Reread::Mine, "servidor sem o id: escondido por este descarte, não incerto");
     }
 
     #[test]
