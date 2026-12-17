@@ -470,7 +470,7 @@ mod tests {
     fn pending(id: &str, kind: PendingKind, state: PendingState) -> Pending {
         Pending { id: id.into(), key: format!("k-{id}"), kind, source: "slack".into(), who: None, title: id.into(), why: String::new(), quote: None,
             link: None, at: "2026-12-15T14:00:00Z".into(), state, session: None, reply_card: None, task_card: None, snooze_until: None,
-            resolved_reason: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
+            resolved_reason: None, resolved_by_card: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
     }
 
     #[test]

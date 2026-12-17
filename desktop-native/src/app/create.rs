@@ -363,6 +363,15 @@ pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate:
 #[derive(Clone)]
 pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String }
 
+/// A frase do cartão que o diálogo do Iniciar já abre posta: agente, conta, modelo, esforço e a pasta, quando há.
+pub(in crate::app) struct TaskChoices {
+    pub(in crate::app) provider: Option<&'static str>,
+    pub(in crate::app) account: Option<String>,
+    pub(in crate::app) model: Option<String>,
+    pub(in crate::app) effort: Option<String>,
+    pub(in crate::app) cwd: Option<String>,
+}
+
 /// Nome de quem continua: `pm18368-t24` → `pm18368-t24b`, e a próxima letra livre. Letra, não `-2`: o `-2` é o desempate de
 /// duas sessões na mesma pasta.
 fn successor(origin: &str, taken: &HashSet<String>) -> String {
@@ -3798,18 +3807,17 @@ impl Hangar {
         self.open_new_session_on(baton.as_ref().map(|b| b.server.clone()), baton, window, cx);
     }
 
-    /// Iniciar de um cartão do Assistente: o diálogo na máquina dona, com pasta, agente e o pedido já postos.
-    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, cwd: Option<String>, provider: Option<&'static str>,
-        window: &mut Window, cx: &mut Context<Self>) {
+    /// Iniciar de um cartão do Assistente: o diálogo na máquina `place` (a da frase), com a frase e o pedido já postos. O
+    /// cartão é marcado em `task.server`, a dona.
+    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, place: String, choices: TaskChoices, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.new_session.as_ref().map(|d| d.entity_id());
-        self.open_new_session_on(Some(task.server.clone()), None, window, cx);
+        self.open_new_session_on(Some(place), None, window, cx);
         let Some(dialog) = self.new_session.clone().filter(|d| Some(d.entity_id()) != before) else { return };
         dialog.update(cx, |d, cx| {
             d.assistant = Some(task);
-            // A pasta do cartão é desta máquina: a sugestão do balanceamento não a leva para outra.
+            // A máquina veio da frase: a sugestão do balanceamento não a troca.
             d.machine_touched = true;
-            if let Some(provider) = provider { d.set_provider(provider, window, cx); }
-            if let Some(cwd) = cwd.filter(|c| !c.is_empty()) { d.pick(cwd, window, cx); }
+            d.apply_task_choices(choices, window, cx);
             cx.notify();
         });
     }

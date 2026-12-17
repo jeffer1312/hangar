@@ -839,14 +839,6 @@ impl Hangar {
         }
     }
 
-    /// O diálogo de nova sessão na máquina dona, com pasta, agente e o pedido do cartão: o Iniciar sem pasta escolhida.
-    fn start_assistant_card_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(server), Some(body)) = (self.assistant.owner.clone(), self.assistant_card(id).map(|c| &c.body)) else { return };
-        let (Some(prompt), CardBody::Task { cwd, provider, .. }) = (body.task_prompt(), body) else { return };
-        let (cwd, provider) = (cwd.clone(), provider.as_deref().and_then(known_provider));
-        self.open_assistant_task(super::create::AssistantTask { server, card: id.to_owned(), prompt }, cwd, provider, window, cx);
-    }
-
     /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
     /// dela para o "Abrir sessão" do cartão.
     pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: Option<String>, cx: &mut Context<Self>) {
@@ -1453,7 +1445,7 @@ mod tests {
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
         let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None };
+                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None, dismissal: None };
         assert!(card_open(&card(CardState::Open)));
         assert!(!card_open(&card(CardState::Uncertain)));
         assert!(state_text(&card(CardState::Open)).is_none());

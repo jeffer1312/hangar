@@ -13,6 +13,8 @@ pub(super) struct Wish {
     effort: Option<String>,
     /// Alguma parte não existe mais aqui: o aviso sai quando o resto assentar.
     missed: bool,
+    /// A chave do aviso de parte que faltou: a do atalho ou a do cartão do Assistente.
+    partial: &'static str,
 }
 
 fn filled(value: &str) -> Option<String> { Some(value.trim().to_owned()).filter(|v| !v.is_empty()) }
@@ -70,24 +72,9 @@ impl NewSession {
             // A troca recusou (criação em voo, endereço inválido): o erro dela já está na tela.
             if key != self.here_key() { cx.notify(); return; }
         }
-        let mut wish = Wish { model: shortcut.model.clone(), effort: shortcut.effort.clone(), ..Default::default() };
+        let mut wish = Wish { model: shortcut.model.clone(), effort: shortcut.effort.clone(), partial: "central_shortcut_partial", ..Default::default() };
         match PROVIDERS.iter().copied().find(|p| *p == shortcut.provider) {
-            Some(provider) => {
-                self.set_provider(provider, window, cx);
-                // O atalho guarda a conta própria do Claude: sai do motor, como "Conta própria" no menu dele.
-                if provider == "claude" && !self.engine.is_empty() {
-                    self.engine.clear();
-                    self.model.clear();
-                    self.effort.clear();
-                    self.build_engine_pick(window, cx);
-                    self.build_engine_account_pick(window, cx);
-                    self.load_models(window, cx);
-                }
-                if matches!(provider, "claude" | "codex" | "antigravity") {
-                    wish.account = shortcut.account.clone();
-                    wish.default_account = shortcut.account.is_none() && provider != "claude";
-                }
-            }
+            Some(provider) => self.wish_agent(&mut wish, provider, shortcut.account.clone(), true, window, cx),
             None => wish.missed = true,
         }
         if let Some(surface) = shortcut.surface.as_deref().filter(|_| has_surfaces(self.provider)) {
@@ -101,6 +88,35 @@ impl NewSession {
         self.wish = Some(wish);
         self.settle_wish(window, cx);
         cx.notify();
+    }
+
+    /// A frase do cartão do Assistente no diálogo do Iniciar, pelos mesmos caminhos do atalho. Conta automática fica na
+    /// que o diálogo escolhe.
+    pub(in crate::app) fn apply_task_choices(&mut self, choices: TaskChoices, window: &mut Window, cx: &mut Context<Self>) {
+        let mut wish = Wish { model: choices.model, effort: choices.effort, partial: "assistant_sug_partial", ..Default::default() };
+        if let Some(provider) = choices.provider { self.wish_agent(&mut wish, provider, choices.account, false, window, cx); }
+        if let Some(cwd) = choices.cwd.filter(|c| !c.is_empty()) { self.pick(cwd, window, cx); }
+        self.wish = Some(wish);
+        self.settle_wish(window, cx);
+    }
+
+    /// Troca o agente e deixa a conta à espera da lista. `agent_default`: sem conta, a padrão do agente (Codex,
+    /// Antigravity), não a que estava escolhida.
+    fn wish_agent(&mut self, wish: &mut Wish, provider: &'static str, account: Option<String>, agent_default: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_provider(provider, window, cx);
+        // A conta própria do Claude: sai do motor, como "Conta própria" no menu dele.
+        if provider == "claude" && !self.engine.is_empty() {
+            self.engine.clear();
+            self.model.clear();
+            self.effort.clear();
+            self.build_engine_pick(window, cx);
+            self.build_engine_account_pick(window, cx);
+            self.load_models(window, cx);
+        }
+        if matches!(provider, "claude" | "codex" | "antigravity") {
+            wish.default_account = agent_default && account.is_none() && provider != "claude";
+            wish.account = account;
+        }
     }
 
     /// Chamado a cada lista que chega (contas, catálogo): aplica o que já dá e guarda o resto para a próxima.
@@ -150,7 +166,7 @@ impl NewSession {
             }
             if !self.apply_wished_model(wish.model.as_deref(), wish.effort.as_deref(), window, cx) { wish.missed = true; }
         }
-        if wish.missed { self.error = Some(tr("central_shortcut_partial")); }
+        if wish.missed { self.error = Some(tr(wish.partial)); }
         cx.notify();
     }
 }

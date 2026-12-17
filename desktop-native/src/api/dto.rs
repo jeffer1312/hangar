@@ -182,6 +182,8 @@ pub struct SessionInfo {
     pub conta: Option<String>,
     /// Id da conta Codex da sessão, o mesmo das listas de contas; ausente na conta padrão.
     #[serde(default)] pub codex_account: Option<String>,
+    /// Pasta da conta Claude com que a sessão abriu; só a resposta da criação traz.
+    #[serde(default)] pub config_dir: Option<String>,
     pub last_reply: Option<String>,
     pub last_reply_at: Option<f64>,
     pub worktree: Option<bool>,
