@@ -1,4 +1,4 @@
-//! O topo da página (marca, contagens e ações), a faixa "Como funciona", os avisos de integração parada e a ordem das
+//! O topo da página (selo, contagens e ações), a faixa "Como funciona", os avisos de integração parada e a ordem das
 //! seções: Suas integrações, Adicionar serviço e Encontradas nos seus agentes.
 use super::*;
 
@@ -111,8 +111,7 @@ impl IntegrationsPage {
     /// O topo: a marca, o título, as contagens (conectadas, pedindo atenção) e as ações da página.
     fn render_head(&self, items: &[IntegrationItem], attention: usize, cx: &mut Context<Self>) -> Div {
         let connected = items.iter().filter(|item| item.status == IntegrationStatus::Ready).count();
-        // A marca acende (com o anel) quando há serviço conectado, como o "● N conectadas" ao lado.
-        let mark = head_mark("integrations-page-ring", connected > 0, chrome::small_icon(IconName::Plug, 30., theme::accent_text()), cx);
+        let mark = Page::Integrations.seal(HERO_SEAL);
         let live = live_status(connected > 0, tr_shared("integrations_hero_connected", &[("n", &connected.to_string())]));
         let mut parts = vec![live.into_any_element()];
         if attention > 0 {

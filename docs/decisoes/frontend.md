@@ -82,7 +82,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
   tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
-  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026).
+  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
+  ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).

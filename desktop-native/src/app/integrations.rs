@@ -6,9 +6,9 @@ mod mine;
 mod page;
 
 use super::*;
-use super::settings::{PageHeader, SettingsPage, full_column_width, reveal_here, section_head, segments_where, settings_alert_banner,
+use super::settings::{HERO_SEAL, Page, PageHeader, SettingsPage, full_column_width, reveal_here, section_head, segments_where, settings_alert_banner,
     settings_box};
-use super::settings::page_kit::{head_mark, head_meta, live_status, page_head};
+use super::settings::page_kit::{head_meta, live_status, page_head};
 use super::vault::{alert, alert_banner, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};

@@ -7,7 +7,8 @@ import { fold, serverColor } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { SettingsMenuGroup, SettingsMenuItem } from '../../src/features/config/SettingsMenu';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { Icon, type IconName } from '../../src/ui/Icon';
+import type { SettingsPageId } from '../../src/features/config/settingsPages';
+import { Icon } from '../../src/ui/Icon';
 import { ownServers, useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
@@ -15,7 +16,7 @@ import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Page = { route: string; icon: IconName; title: () => string; rows: Array<() => string> };
+type Page = { route: string; page: SettingsPageId; title: () => string; rows: Array<() => string> };
 
 const UPDATES = '/config/atualizacoes';
 const MANUAL = '/config/manual';
@@ -25,70 +26,70 @@ const LIMIT_SWITCH = '/config/limit-switch';
 const COMPANY = '/config/company';
 const WEBHOOKS = '/config/webhooks';
 
-// Ordem e ícones do Rust (settings.rs), sem as páginas só de desktop. `rows` são os
+// Ordem e símbolos do Rust (settings.rs; área e símbolo em settingsPages.ts), sem as páginas só de desktop. `rows` são os
 // títulos de linha que a busca acha, que só abre a página.
 const DEVICE: Page[] = [
-  { route: '/config/geral', icon: 'Globe', title: m.native_settings_page_general,
+  { route: '/config/geral', page: 'general', title: m.native_settings_page_general,
     rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title] },
-  { route: '/config/aparencia', icon: 'Palette', title: m.native_settings_page_appearance,
+  { route: '/config/aparencia', page: 'appearance', title: m.native_settings_page_appearance,
     rows: [m.config_tema_curto, m.native_settings_accent, m.config_fundo_curto, m.config_fundo_escolher,
       m.config_fundo_transparencia, m.config_fundo_solidez, m.config_aparencia_pensamento_tools] },
   // Vale para todas as máquinas próprias de uma vez: por isso fica fora do grupo do servidor escolhido.
-  { route: '/config/sessions', icon: 'EyeOff', title: m.settings_sessions_title, rows: [m.session_auto_hide_label] },
+  { route: '/config/sessions', page: 'sessions', title: m.settings_sessions_title, rows: [m.session_auto_hide_label] },
   // Vale para todas as máquinas próprias (o interruptor é um só), como Sessões.
-  { route: '/config/assistant', icon: 'Sparkles', title: m.assistant_title,
+  { route: '/config/assistant', page: 'assistant', title: m.assistant_title,
     rows: [m.assistant_page_how_title, m.assistant_page_where_title, m.assistant_page_apps_title, m.assistant_page_when_title,
       m.assistant_page_model_title, m.assistant_page_activity_title] },
-  { route: '/connect', icon: 'Cloud', title: m.connect_title, rows: [m.connect_password_title, m.connect_end_sessions] },
+  { route: '/connect', page: 'connect', title: m.connect_title, rows: [m.connect_password_title, m.connect_end_sessions] },
   // Leem o servidor ativo, mas são do aparelho: o filtro é o do celular.
-  { route: UPDATES, icon: 'Sparkles', title: m.updates_history_title, rows: [] },
-  { route: MANUAL, icon: 'BookOpen', title: m.manual_title, rows: [] },
-  { route: '/config/sobre', icon: 'Info', title: m.native_settings_page_about,
+  { route: UPDATES, page: 'updates', title: m.updates_history_title, rows: [] },
+  { route: MANUAL, page: 'manual', title: m.manual_title, rows: [] },
+  { route: '/config/sobre', page: 'about', title: m.native_settings_page_about,
     rows: [m.atualizar_versao, m.config_sobre_servidor, m.atualizar_versao_servidor, m.native_tours_menu_title] },
 ];
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
-  { route: '/config/scheduled-tasks', icon: 'Clock', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
-  { route: '/config/memoria', icon: 'Brain', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
-  { route: '/config/usage-log', icon: 'FileText', title: m.native_settings_page_diary, rows: [] },
-  { route: '/config/maquinas', icon: 'Server', title: m.native_settings_page_servers,
+  { route: '/config/scheduled-tasks', page: 'scheduled', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
+  { route: '/config/memoria', page: 'memory', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
+  { route: '/config/usage-log', page: 'diary', title: m.native_settings_page_diary, rows: [] },
+  { route: '/config/maquinas', page: 'servers', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
-  { route: STATUS, icon: 'ChartLine', title: m.status_title,
+  { route: STATUS, page: 'status', title: m.status_title,
     rows: [m.status_days_title, m.status_machines_title, m.status_sessions_title, m.status_slow_title, m.status_host_title, m.status_outside_title] },
-  { route: '/config/sync', icon: 'RefreshCw', title: m.native_settings_page_sync, rows: [] },
-  { route: '/config/convidados', icon: 'UserPlus', title: m.convidados_titulo,
+  { route: '/config/sync', page: 'sync', title: m.native_settings_page_sync, rows: [] },
+  { route: '/config/convidados', page: 'guests', title: m.convidados_titulo,
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
-  { route: COMPANY, icon: 'Users', title: m.native_settings_page_company,
+  { route: COMPANY, page: 'company', title: m.native_settings_page_company,
     rows: [m.company_create_section, m.company_join_section, m.company_invites_section] },
-  { route: WEBHOOKS, icon: 'Link', title: m.native_settings_page_webhooks,
+  { route: WEBHOOKS, page: 'webhooks', title: m.native_settings_page_webhooks,
     rows: [m.webhooks_new, m.webhooks_section_machine, m.webhooks_section_session] },
-  { route: '/config/shared-config', icon: 'Layers', title: m.shared_config_title, rows: [] },
-  { route: '/config/contas', icon: 'User', title: m.native_settings_page_accounts,
+  { route: '/config/shared-config', page: 'shared_config', title: m.shared_config_title, rows: [] },
+  { route: '/config/contas', page: 'accounts', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
-  { route: LIMIT_SWITCH, icon: 'ArrowLeftRight', title: m.settings_limit_switch,
+  { route: LIMIT_SWITCH, page: 'limit_switch', title: m.settings_limit_switch,
     rows: [m.limit_switch_enabled, m.limit_switch_cross_harness, m.limit_switch_order_title, m.limit_switch_accounts_title] },
-  { route: '/config/plugins', icon: 'PackageOpen', title: m.plugins_title,
+  { route: '/config/plugins', page: 'plugins', title: m.plugins_title,
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
-  { route: '/config/integrations', icon: 'Plug', title: m.integrations_title,
+  { route: '/config/integrations', page: 'integrations', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
-  { route: '/config/api-keys', icon: 'Key', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
-  { route: '/config/cofre', icon: 'KeyRound', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
-  { route: WHATSAPP, icon: 'MessageCircle', title: m.native_settings_page_whatsapp,
+  { route: '/config/api-keys', page: 'api_keys', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
+  { route: '/config/cofre', page: 'vault', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
+  { route: WHATSAPP, page: 'whatsapp', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
       m.native_whatsapp_usage_title, m.native_whatsapp_remove] },
-  { route: '/config/resource-catalog', icon: 'Plug', title: m.native_settings_page_resource_catalog, rows: [] },
-  { route: '/config/orchestration', icon: 'Users', title: m.native_settings_page_orchestration, rows: [] },
-  { route: '/config/orchestration-history', icon: 'History', title: m.orq_history_title, rows: [] },
-  { route: '/config/harnesses', icon: 'Activity', title: m.native_settings_page_harnesses, rows: [] },
-  { route: '/config/voice', icon: 'Mic', title: m.native_settings_page_voice, rows: [] },
-  { route: '/config/jev', icon: 'Zap', title: m.jev_title, rows: [] },
-  { route: '/config/notifications', icon: 'Bell', title: m.native_settings_page_notifications, rows: [] },
-  { route: '/config/shortcuts', icon: 'Keyboard', title: m.native_settings_page_shortcuts, rows: [] },
-  { route: '/config/attachments', icon: 'Paperclip', title: m.native_settings_page_attachments, rows: [] },
-  { route: '/config/worktrees', icon: 'GitBranch', title: m.worktrees_titulo, rows: [] },
-  { route: '/config/placement', icon: 'Workflow', title: m.native_settings_page_placement,
+  { route: '/config/resource-catalog', page: 'resource_catalog', title: m.native_settings_page_resource_catalog, rows: [] },
+  { route: '/config/orchestration', page: 'orchestration', title: m.native_settings_page_orchestration, rows: [] },
+  { route: '/config/orchestration-history', page: 'orchestration_history', title: m.orq_history_title, rows: [] },
+  { route: '/config/harnesses', page: 'harnesses', title: m.native_settings_page_harnesses, rows: [] },
+  { route: '/config/voice', page: 'voice', title: m.native_settings_page_voice, rows: [] },
+  { route: '/config/jev', page: 'jev', title: m.jev_title, rows: [] },
+  { route: '/config/notifications', page: 'notifications', title: m.native_settings_page_notifications, rows: [] },
+  { route: '/config/shortcuts', page: 'shortcuts', title: m.native_settings_page_shortcuts, rows: [] },
+  { route: '/config/attachments', page: 'attachments', title: m.native_settings_page_attachments, rows: [] },
+  { route: '/config/worktrees', page: 'worktrees', title: m.worktrees_titulo, rows: [] },
+  { route: '/config/placement', page: 'placement', title: m.native_settings_page_placement,
     rows: [m.native_placement_when, m.native_placement_limits, m.native_placement_projects, m.native_placement_schedules, m.native_placement_clone] },
-  { route: '/config/advanced', icon: 'SlidersHorizontal', title: m.native_settings_page_advanced, rows: [] },
+  { route: '/config/advanced', page: 'advanced', title: m.native_settings_page_advanced, rows: [] },
 ];
 
 function search(query: string, device: Page[]) {
@@ -153,11 +154,11 @@ export default function ConfigIndex() {
       ) : (
         <View style={styles.list}>
           <SettingsMenuGroup title={m.native_settings_group_device()} />
-          {device.map((p) => <SettingsMenuItem key={p.route} icon={p.icon} label={p.title()}
+          {device.map((p) => <SettingsMenuItem key={p.route} page={p.page} label={p.title()}
             badge={p.route === UPDATES ? newBadge : undefined} onPress={() => open(p.route)} />)}
           <SettingsMenuGroup title={m.native_settings_group_server()} right={<ServerPicker />} />
           {SERVER.map((p) => {
-            const item = <SettingsMenuItem key={p.route} icon={p.icon} label={p.title()}
+            const item = <SettingsMenuItem key={p.route} page={p.page} label={p.title()}
               dot={p.route === STATUS ? statusDot : undefined}
               badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
             if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;

@@ -1,12 +1,12 @@
-import { Children, isValidElement, useEffect, type ReactElement, type ReactNode } from 'react';
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
-  cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming,
+  useAnimatedStyle, useReducedMotion, useSharedValue, withTiming,
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { EASE_OUT, HoldButton, Tap, Toggle, usePalette } from '../assistant/AssistantPageParts';
+import { HoldButton, Tap, Toggle, usePalette } from '../assistant/AssistantPageParts';
 import { withAlpha } from '../config/colors';
 import type { TagToneName } from './memoryPageModel';
 
@@ -281,25 +281,6 @@ export function WeekBars({ days }: { days: readonly number[] }) {
   );
 }
 
-/** A marca do topo: o ponto respira (o halo abre e apaga em 3 s); parado com movimento reduzido. */
-export function BreathMark({ on }: { on: boolean }) {
-  const p = usePalette();
-  const reduced = useReducedMotion();
-  const v = useSharedValue(0);
-  useEffect(() => {
-    if (!on || reduced) { cancelAnimation(v); v.value = 0; return; }
-    v.value = withRepeat(withTiming(1, { duration: 1500, easing: EASE_OUT }), -1, true);
-    return () => cancelAnimation(v);
-  }, [on, reduced, v]);
-  const halo = useAnimatedStyle(() => ({ transform: [{ scale: 1 + (8 / 23) * v.value }], opacity: 1 - 0.6 * v.value }));
-  return (
-    <View style={[styles.mark, { backgroundColor: p.accA(0.14), borderColor: p.accA(0.3), shadowColor: p.acc }]}>
-      <Animated.View style={[styles.halo, { backgroundColor: p.accA(on ? 0.2 : 0.08) }, halo]} />
-      <View style={[styles.dot, { backgroundColor: on ? p.acc2 : p.ter }]} />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   sh: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: theme.base.space[1], marginBottom: theme.base.space[1.5] },
   shText: { fontSize: theme.base.text.xs },
@@ -344,8 +325,4 @@ const styles = StyleSheet.create((theme) => ({
   fill: { flexGrow: 1 },
   spark: { flexDirection: 'row', alignItems: 'flex-end', gap: theme.base.space[0.5] + 1, height: 22, marginTop: theme.base.space[1.5] },
   sparkBar: { width: 6, borderRadius: theme.base.space[0.5] },
-  mark: { width: 48, height: 48, borderRadius: theme.base.radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
-    shadowOpacity: 0.5, shadowRadius: 9, shadowOffset: { width: 0, height: 6 } },
-  halo: { position: 'absolute', width: 23, height: 23, borderRadius: theme.base.radius.full },
-  dot: { width: 9, height: 9, borderRadius: theme.base.radius.full },
 }));
