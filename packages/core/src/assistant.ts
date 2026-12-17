@@ -47,6 +47,21 @@ export interface AssistantMessage {
   filtered?: AssistantFiltered[];
   /** Na rodada "nada novo": pendências abertas quando ela terminou. */
   open_pendings?: number;
+  /** A ação que o Assistente fez (ou tentou) direto; servidor antigo manda só o `text`. */
+  done?: AssistantDoneAction;
+}
+/** O que a ação fez; o tipo que este cliente ainda não conhece chega como `other`. Espelha `hangar_api::assistant::DoneKind`. */
+export type AssistantDoneKind = 'send' | 'new_session' | 'close_session' | 'rename_session' | 'describe_session' | 'task_create'
+  | 'task_delete' | 'task_change' | 'task_run' | 'task_enable' | 'task_disable' | 'memory' | 'message' | 'integration' | 'other';
+/** Espelha `hangar_api::assistant::DoneAction`: o título sai do `kind` no idioma da tela; o resto é dado. */
+export interface AssistantDoneAction {
+  kind: AssistantDoneKind; target?: string; text?: string; session?: string; machine?: string; cwd?: string; provider?: string;
+  effort?: string; when?: string; from?: string; app?: string; integration?: string; logo?: AssistantIntegrationLogo; tool?: string;
+  failed?: string;
+  /** Deu, com um porém (a sessão abriu sem a ligação pedida). */
+  note?: string;
+  /** Saiu sem resposta (pode ter acontecido): o motivo. Nem feita nem falha. */
+  uncertain?: string;
 }
 export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
 export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';
@@ -410,4 +425,15 @@ export function splitCardLinks(text: string): AssistantMessagePiece[] {
   }
   flush();
   return out;
+}
+
+/** A prévia em frase da ação do Hangar: o título sem um dois-pontos e o resto. `null` para a prévia crua (argumentos
+ * `chave: valor` de ferramenta sem frase), que segue como código. Mesma regra do desktop: a frase começa com maiúscula. */
+export function hangarPreviewParts(preview: string): [string, string] | null {
+  if (!/^\p{Lu}/u.test(preview)) return null;
+  const cut = preview.indexOf('\n\n');
+  if (cut < 0) return preview.includes('\n') ? null : [preview, ''];
+  const head = preview.slice(0, cut);
+  if (head.includes('\n')) return null;
+  return [head.endsWith(':') ? head.slice(0, -1) : head, preview.slice(cut + 2).trim()];
 }

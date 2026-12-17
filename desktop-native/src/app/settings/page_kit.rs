@@ -43,6 +43,11 @@ pub(in crate::app) fn since_change(key: impl Into<ElementId>, value: u64, spec: 
         let at = if before == value { at } else { Some(Instant::now()) };
         (at, (value, at))
     }));
+    eased_since(at, spec, window, cx)
+}
+
+/// O avanço com curva desde `at`, pedindo o próximo quadro enquanto não chega ao fim; sem `at`, 1.
+fn eased_since(at: Option<Instant>, spec: motion::Spec, window: &mut Window, cx: &App) -> f32 {
     match at {
         Some(at) if at.elapsed() < spec.total() => { motion::request_frame(window, cx); spec.ease(spec.raw(at)) }
         _ => 1.,
@@ -100,9 +105,33 @@ pub(in crate::app) fn toggle(id: SharedString, on: bool, disabled: bool, label: 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn toggle_scaled(id: SharedString, on: bool, disabled: bool, label: String, scale: f32, window: &mut Window, cx: &App,
     change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    toggle_tri(id, Some(on), disabled, label, scale, window, cx, change)
+}
+
+/// O valor que desliza até `target` desde a última troca, partindo de onde estava: troca no meio do caminho
+/// volta dali, sem pular. Com movimento reduzido, direto.
+pub(in crate::app) fn glide(key: impl Into<ElementId>, target: f32, spec: motion::Spec, window: &mut Window, cx: &App) -> f32 {
+    if cx.reduce_motion() { return target; }
+    let (from, at) = window.with_global_id(key.into(), |id, window| window.with_element_state(id, |state: Option<(f32, f32, Option<Instant>)>, _| {
+        let (was, from, at) = state.unwrap_or((target, target, None));
+        if was == target { return ((from, at), (was, from, at)); }
+        let now = at.map_or(was, |at| from + (was - from) * spec.ease(spec.raw(at)));
+        let at = Some(Instant::now());
+        ((now, at), (target, now, at))
+    }));
+    let t = eased_since(at, spec, window, cx);
+    if t >= 1. { target } else { from + (target - from) * t }
+}
+
+/// O interruptor de três estados (o "Sonhar todos" do Sonho): `None` é o misto, com o botão no meio e o fundo aceso pela
+/// metade. Apertar liga, menos quando já está tudo ligado.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn toggle_tri(id: SharedString, state: Option<bool>, disabled: bool, label: String, scale: f32, window: &mut Window, cx: &App,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let t = since_change(SharedString::from(format!("{id}-motion")), on as u64, motion::PAGE_TOGGLE, window, cx);
-    let lit = if on { t } else { 1. - t };
+    let target = match state { Some(true) => 1., Some(false) => 0., None => 0.5 };
+    let lit = glide(SharedString::from(format!("{id}-motion")), target, motion::PAGE_TOGGLE, window, cx);
+    let on = state == Some(true);
     let group = SharedString::from(format!("{id}-group"));
     let accent = theme::accent();
     let glow = vec![
@@ -120,6 +149,24 @@ pub(in crate::app) fn toggle_scaled(id: SharedString, on: bool, disabled: bool, 
         .child(div().id("knob").absolute().top(s(3.)).left(s(3. + 18. * lit)).w(s(18.)).h(s(18.)).rounded_full().bg(theme::on_press())
             .group_active(group, move |st| if on { st.w(s(23.)).left(s(16.)) } else { st.w(s(23.)) }))
         .into_any_element()
+}
+
+/// O segmento pequeno (Chave/Conta, Todos/Ligados/Desligados do Sonho).
+pub(in crate::app) fn seg(options: Vec<AnyElement>) -> Div {
+    div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
+        .children(options)
+}
+
+/// Uma opção do segmento: a marcada acende devagar no lugar da anterior; apertada, cede um pouco.
+pub(in crate::app) fn seg_option(id: SharedString, label: String, pressed: bool, disabled: bool, window: &mut Window, cx: &App) -> Press {
+    let lit = glide(SharedString::from(format!("{id}-lit")), if pressed { 1. } else { 0. }, motion::PAGE_TOGGLE, window, cx);
+    Press::new(id).selected(pressed).disabled(disabled).px(px(9.)).py(px(3.)).rounded(px(6.)).text_size(px(12.)).whitespace_nowrap()
+        .text_color(if pressed { theme::text() } else { theme::muted() })
+        .bg(s3().opacity(lit)).border_1().border_color(theme::border_strong().opacity(lit))
+        .when(disabled, |el| el.opacity(0.5))
+        .when(!disabled, |el| el.cursor_pointer().hover(|s| s.text_color(theme::text())).active(|s| s.opacity(0.8)))
+        .focus_visible(|s| s.border_color(theme::accent_focus()))
+        .child(label)
 }
 
 /// O quadradinho de destaque com o ícone, no cabeçalho do cartão e nos passos.

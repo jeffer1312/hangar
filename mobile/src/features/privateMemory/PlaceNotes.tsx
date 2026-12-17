@@ -12,7 +12,7 @@ import { toast } from '../../ui/Toast';
 import { Pagina } from '../config/Pagina';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { InputSheet, useSheet } from './MemorySheets';
-import { Chips, Group, Row, Seg, StateRow, Switch, Tag } from './pageParts';
+import { Chips, Group, Row, SearchBox, Seg, StateRow, Switch, Tag } from './pageParts';
 import {
   KIND_FILTERS, SORTS, kindFilterLabel, kindTag, moreText, noteWhen, placeLead, sortLabel, taughtTitle, usesShort, type KindFilter,
 } from './notesModel';
@@ -140,12 +140,7 @@ export function PlaceNotes({ place, name, dir, team }: PlaceParams) {
         : null}</Text>
       <Text style={[styles.lead, { color: p.sub }]}>{placeLead(place, dir)}</Text>
     </View>
-    <View style={[styles.search, { backgroundColor: p.s2 }]}>
-      <Icon name="Search" size={16} color={p.ter} />
-      <TextInput value={typed} onChangeText={setTyped} placeholder={m.mobile_memory_search_notes()} placeholderTextColor={p.ter}
-        autoCapitalize="none" autoCorrect={false} clearButtonMode="while-editing" returnKeyType="search"
-        accessibilityLabel={m.mobile_memory_search_notes()} style={[styles.input, { color: p.ink }]} />
-    </View>
+    <SearchBox value={typed} onChange={setTyped} placeholder={m.mobile_memory_search_notes()} style={styles.search} />
     <View style={styles.filters}>
       <Seg options={SORTS.map((v) => ({ v, label: sortLabel(v) }))} value={sort} onChange={setSort} label={m.mobile_memory_sort_label()} />
       <Chips options={KIND_FILTERS.map((v) => ({ v, label: kindFilterLabel(v) }))} value={kind} onChange={setKind} label={m.mobile_memory_kind_label()} />
@@ -227,9 +222,7 @@ const styles = StyleSheet.create((theme) => ({
   big: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, letterSpacing: -0.5 },
   count: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, letterSpacing: 0 },
   lead: { fontSize: theme.base.text.xs, lineHeight: 18 },
-  search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[3], minHeight: 40, marginHorizontal: theme.base.space[1] },
-  input: { flex: 1, fontSize: theme.base.text.sm, paddingVertical: theme.base.space[2] },
+  search: { marginHorizontal: theme.base.space[1] },
   filters: { gap: theme.base.space[2], marginHorizontal: theme.base.space[1] },
   teach: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md, borderWidth: 1,
     paddingLeft: theme.base.space[3], padding: theme.base.space[1.5], marginHorizontal: theme.base.space[1] },

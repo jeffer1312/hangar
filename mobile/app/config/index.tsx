@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { MenuView } from '@react-native-menu/menu';
 import { fold, serverColor } from '@hangar/core';
-import { Pagina } from '../../src/features/config/Pagina';
-import { SettingsMenuGroup, SettingsMenuItem } from '../../src/features/config/SettingsMenu';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { Screen } from '../../src/ui/Screen';
+import settings from '@hangar/core/src/settings-pages.json';
+import { SettingsGroupButton, SettingsMenuItem } from '../../src/features/config/SettingsMenu';
 import { useSettingsColors } from '../../src/features/config/colors';
 import type { SettingsPageId } from '../../src/features/config/settingsPages';
 import { Icon } from '../../src/ui/Icon';
@@ -16,18 +18,26 @@ import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Page = { route: string; page: SettingsPageId; title: () => string; rows: Array<() => string> };
+type Page = { route: string; page: SettingsPageId; anchor?: string; title: () => string; rows: Array<() => string> };
 
 const UPDATES = '/config/atualizacoes';
 const MANUAL = '/config/manual';
 const STATUS = '/config/status';
 const WHATSAPP = '/config/whatsapp';
-const LIMIT_SWITCH = '/config/limit-switch';
-const COMPANY = '/config/company';
-const WEBHOOKS = '/config/webhooks';
 
-// Ordem e símbolos do Rust (settings.rs; área e símbolo em settingsPages.ts), sem as páginas só de desktop. `rows` são os
-// títulos de linha que a busca acha, que só abre a página.
+const headings = {
+  preferences: m.native_settings_group_preferences,
+  projects: m.native_settings_group_projects,
+  agents: m.native_settings_group_agents,
+  accounts: m.native_settings_group_accounts,
+  integrations: m.native_settings_group_integrations,
+  machines: m.native_settings_group_machines,
+  system: m.native_settings_group_system,
+} satisfies Record<keyof typeof settings.groups, () => string>;
+type Group = keyof typeof headings;
+const groupIds = Object.keys(headings) as Group[];
+
+// A busca também precisa achar as páginas dos grupos fechados.
 const DEVICE: Page[] = [
   { route: '/config/geral', page: 'general', title: m.native_settings_page_general,
     rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title] },
@@ -50,7 +60,7 @@ const DEVICE: Page[] = [
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
   { route: '/config/scheduled-tasks', page: 'scheduled', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
-  { route: '/config/memoria', page: 'memory', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
+  { route: '/config/memoria', page: 'memory', anchor: 'settings-private-memory', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
   { route: '/config/usage-log', page: 'diary', title: m.native_settings_page_diary, rows: [] },
   { route: '/config/maquinas', page: 'servers', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
@@ -59,20 +69,20 @@ const SERVER: Page[] = [
   { route: '/config/sync', page: 'sync', title: m.native_settings_page_sync, rows: [] },
   { route: '/config/convidados', page: 'guests', title: m.convidados_titulo,
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
-  { route: COMPANY, page: 'company', title: m.native_settings_page_company,
+  { route: '/config/company', page: 'company', anchor: 'settings-company', title: m.native_settings_page_company,
     rows: [m.company_create_section, m.company_join_section, m.company_invites_section] },
-  { route: WEBHOOKS, page: 'webhooks', title: m.native_settings_page_webhooks,
+  { route: '/config/webhooks', page: 'webhooks', anchor: 'settings-webhooks', title: m.native_settings_page_webhooks,
     rows: [m.webhooks_new, m.webhooks_section_machine, m.webhooks_section_session] },
   { route: '/config/shared-config', page: 'shared_config', title: m.shared_config_title, rows: [] },
   { route: '/config/contas', page: 'accounts', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
-  { route: LIMIT_SWITCH, page: 'limit_switch', title: m.settings_limit_switch,
+  { route: '/config/limit-switch', page: 'limit_switch', anchor: 'settings-limit-switch', title: m.settings_limit_switch,
     rows: [m.limit_switch_enabled, m.limit_switch_cross_harness, m.limit_switch_order_title, m.limit_switch_accounts_title] },
   { route: '/config/plugins', page: 'plugins', title: m.plugins_title,
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', page: 'integrations', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
-  { route: '/config/api-keys', page: 'api_keys', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
+  { route: '/config/api-keys', page: 'api_keys', anchor: 'settings-api-keys', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
   { route: '/config/cofre', page: 'vault', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
   { route: WHATSAPP, page: 'whatsapp', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
@@ -94,14 +104,14 @@ const SERVER: Page[] = [
 
 function search(query: string, device: Page[]) {
   const q = fold(query.trim());
-  const found: Array<{ key: string; route: string; label: string }> = [];
+  const found: Array<{ key: string; destination: Page; label: string }> = [];
   for (const p of [...device, ...SERVER]) {
     const title = p.title();
-    if (fold(title).includes(q)) found.push({ key: p.route, route: p.route, label: title });
+    if (fold(title).includes(q)) found.push({ key: p.route, destination: p, label: title });
     for (const row of p.rows) {
       const r = row();
       const terms = row === m.native_tours_menu_title ? [r, m.tutorials_all()] : [r];
-      if (terms.some((term) => fold(term).includes(q))) found.push({ key: `${p.route}:${r}`, route: p.route, label: `${title} › ${r}` });
+      if (terms.some((term) => fold(term).includes(q))) found.push({ key: `${p.route}:${r}`, destination: p, label: `${title} › ${r}` });
     }
   }
   return found;
@@ -110,14 +120,41 @@ function search(query: string, device: Page[]) {
 export default function ConfigIndex() {
   useEffect(() => useSessions.getState().retain(), []);
   const router = useRouter();
+  const focused = useIsFocused();
   const c = useSettingsColors();
   const [query, setQuery] = useState('');
-  const open = (route: string) => router.push(route as never);
+  const searching = query.trim() !== '';
+  const headerHeight = useHeaderHeight();
+  const scroll = useRef<ScrollView>(null);
+  const viewport = useRef({ height: 0, content: 0, y: 0 });
+  const [more, setMore] = useState(false);
+  const [atTop, setAtTop] = useState(true);
+  function measure(change: Partial<typeof viewport.current>) {
+    const view = Object.assign(viewport.current, change);
+    setAtTop(view.y <= 0);
+    setMore(view.height > 0 && view.content > view.height + Math.max(0, view.y) + 1);
+  }
+  const [expanded, setExpanded] = useState<ReadonlySet<Group>>(() => new Set<Group>(['preferences']));
+  const reveal = useRef<SettingsPageId | null>(null);
+  function toggle(id: Group, first: Page | undefined) {
+    reveal.current = expanded.has(id) ? null : first?.page ?? null;
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function open({ route, page }: Page) {
+    const group = groupIds.find((id) => settings.groups[id].includes(page));
+    if (group && searching) reveal.current = page;
+    if (group && !expanded.has(group)) setExpanded((previous) => new Set(previous).add(group));
+    router.push(route as never);
+  }
   const docs = useDocsEntry(useServers((s) => s.active()));
   const device = docs.visible ? DEVICE : DEVICE.filter((p) => p.route !== UPDATES && p.route !== MANUAL);
   const whatsappSeen = useWhatsAppSeen((s) => s.seen);
   const newBadge = docs.count === 1 ? m.updates_history_new_one() : docs.count > 1 ? m.updates_history_new_count({ n: String(docs.count) }) : undefined;
-  const searching = query.trim() !== '';
   const found = searching ? search(query, device) : [];
   // O ponto da linha Status só segue o servidor: vermelho fora do ar. O celular não vê a subida.
   const { theme } = useUnistyles();
@@ -125,52 +162,92 @@ export default function ConfigIndex() {
   const offline = useSessions((s) => s.byServer.find((b) => b.server.id === activeId)?.error === 'offline');
   const statusDot = offline ? { color: theme.tokens.status.error, label: m.status_dot_down() } : undefined;
 
-  return (
-    <Pagina>
-      <View style={[styles.search, { borderColor: c.border, backgroundColor: c.inset }]}>
-        <Icon name="Search" size={14} color={c.faint} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={m.native_settings_search()}
-          placeholderTextColor={c.faint}
-          accessibilityLabel={m.native_settings_search()}
-          autoCorrect={false}
-          autoCapitalize="none"
-          clearButtonMode="while-editing"
-          returnKeyType="search"
-          style={[styles.searchInput, { color: c.text }]}
-        />
-      </View>
+  const available = new Map<string, Page>([...device, ...SERVER].map((p) => [p.page, p]));
+  const about = available.get('about');
 
-      {searching ? (
-        <View style={styles.list}>
-          {found.length === 0 ? (
-            <Text style={[styles.none, { color: c.muted }]}>{m.native_settings_search_none()}</Text>
-          ) : (
-            found.map((f) => <SettingsMenuItem key={f.key} label={f.label} onPress={() => open(f.route)} />)
-          )}
+  function menuItem(p: Page) {
+    const item = <SettingsMenuItem key={p.route} page={p.page} label={p.title()}
+      dot={p.route === STATUS ? statusDot : undefined}
+      badge={p.route === UPDATES ? newBadge : p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined}
+      onPress={() => open(p)} />;
+    return p.anchor ? <TourAnchor key={p.route} id={focused ? p.anchor : null}>{item}</TourAnchor> : item;
+  }
+
+  return (
+    <Screen edges={['left', 'right', 'bottom']}>
+      <View style={[styles.panel, { marginTop: headerHeight }]}>
+        <View style={[styles.search, { borderColor: c.border, backgroundColor: c.inset }]}>
+          <Icon name="Search" size={14} color={c.faint} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={m.native_settings_search()}
+            placeholderTextColor={c.faint}
+            accessibilityLabel={m.native_settings_search()}
+            autoCorrect={false}
+            autoCapitalize="none"
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+            style={[styles.searchInput, { color: c.text }]}
+          />
         </View>
-      ) : (
-        <View style={styles.list}>
-          <SettingsMenuGroup title={m.native_settings_group_device()} />
-          {device.map((p) => <SettingsMenuItem key={p.route} page={p.page} label={p.title()}
-            badge={p.route === UPDATES ? newBadge : undefined} onPress={() => open(p.route)} />)}
-          <SettingsMenuGroup title={m.native_settings_group_server()} right={<ServerPicker />} />
-          {SERVER.map((p) => {
-            const item = <SettingsMenuItem key={p.route} page={p.page} label={p.title()}
-              dot={p.route === STATUS ? statusDot : undefined}
-              badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
-            if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;
-            if (p.route === '/config/memoria') return <TourAnchor key={p.route} id="settings-private-memory">{item}</TourAnchor>;
-            if (p.route === '/config/api-keys') return <TourAnchor key={p.route} id="settings-api-keys">{item}</TourAnchor>;
-            if (p.route === COMPANY) return <TourAnchor key={p.route} id="settings-company">{item}</TourAnchor>;
-            if (p.route === WEBHOOKS) return <TourAnchor key={p.route} id="settings-webhooks">{item}</TourAnchor>;
-            return item;
+
+        <View style={styles.server}>
+          <Text style={[styles.serverLabel, { color: c.muted }]}>{m.native_settings_group_server()}</Text>
+          <ServerPicker />
+        </View>
+        <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.list} persistentScrollbar
+          onLayout={(event) => measure({ height: event.nativeEvent.layout.height })}
+          onContentSizeChange={(_, content) => measure({ content })}
+          onScroll={(event) => measure({ y: event.nativeEvent.contentOffset.y })} scrollEventThrottle={100}
+          contentInsetAdjustmentBehavior={Platform.OS === 'ios' ? 'automatic' : undefined}
+          keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+          {searching ? (
+            found.length === 0
+              ? <Text style={[styles.none, { color: c.muted }]}>{m.native_settings_search_none()}</Text>
+              : found.map((f) => <SettingsMenuItem key={f.key} page={f.destination.page} label={f.label} onPress={() => open(f.destination)} />)
+          ) : groupIds.map((id) => {
+            const pages = settings.groups[id].map((key) => available.get(key)).filter((p): p is Page => !!p);
+            const shown = expanded.has(id);
+            const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new() : undefined;
+            const dot = (id === 'system' && statusDot) || (badge ? { color: c.accentText, label: badge } : undefined);
+            return (
+              <Fragment key={id}>
+                <TourAnchor id={focused && atTop && id === 'preferences' ? 'settings-groups' : null}>
+                  <SettingsGroupButton title={headings[id]()} expanded={shown} count={pages.length}
+                    dot={shown ? undefined : dot} onPress={() => toggle(id, pages[0])} />
+                </TourAnchor>
+                {shown && pages.map((item) => (
+                  <View key={item.page} style={styles.pages} onLayout={({ nativeEvent: { layout } }) => {
+                    if (reveal.current !== item.page) return;
+                    reveal.current = null;
+                    const view = viewport.current;
+                    const bottom = layout.y + layout.height;
+                    if (layout.y < view.y || bottom > view.y + view.height) {
+                      scroll.current?.scrollTo({ y: Math.max(0, layout.y - 44), animated: false });
+                    }
+                  }}>
+                    {menuItem(item)}
+                  </View>
+                ))}
+              </Fragment>
+            );
           })}
-        </View>
-      )}
-    </Pagina>
+        </ScrollView>
+        {!searching && about ? (
+          <View style={[styles.about, { borderColor: c.border }]}>
+            <View style={styles.scroll}>{menuItem(about)}</View>
+            {more ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_more_below()} style={styles.more}
+                onPress={() => scroll.current?.scrollTo({ y: viewport.current.y + viewport.current.height * 0.8, animated: false })}>
+                <Text style={[styles.moreLabel, { color: c.muted }]}>{m.native_settings_more_below()}</Text>
+                <Icon name="ChevronDown" size={16} color={c.muted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </Screen>
   );
 }
 
@@ -218,8 +295,16 @@ function ServerPicker() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  panel: { flex: 1, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2] },
+  server: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2] },
+  serverLabel: { flex: 1, fontSize: theme.base.text.xs },
+  scroll: { flex: 1 },
+  pages: { paddingLeft: theme.base.space[3] },
+  about: { borderTopWidth: 1, flexDirection: 'row', alignItems: 'center' },
+  more: { minHeight: 44, minWidth: 44, maxWidth: '50%', flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[2] },
+  moreLabel: { flexShrink: 1, fontSize: theme.base.text.xs },
   search: {
-    height: 40,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.base.space[2],
@@ -227,10 +312,10 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderRadius: theme.base.radius.sm,
   },
-  searchInput: { flex: 1, height: 40, fontSize: theme.base.text.sm, padding: 0 },
+  searchInput: { flex: 1, minHeight: 44, fontSize: theme.base.text.sm, padding: 0 },
   list: { gap: theme.base.space[0.5] },
   none: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[2], fontSize: theme.base.text.xs },
-  picker: { maxWidth: 180, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  picker: { maxWidth: 180, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },
   pickerText: { flexShrink: 1, fontSize: theme.base.text.xs },
 }));

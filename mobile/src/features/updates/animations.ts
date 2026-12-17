@@ -42,6 +42,7 @@ import { RenameSuggestionAnimation } from './RenameSuggestionAnimation';
 import { SleepHiddenAnimation } from './SleepHiddenAnimation';
 import { SessionVaultAnimation } from './SessionVaultAnimation';
 import { TagsPlateAnimation } from './TagsPlateAnimation';
+import { SettingsGroupsAnimation } from './SettingsGroupsAnimation';
 import { UpdatesManualAnimation } from './UpdatesManualAnimation';
 import { VaultAnimation } from './VaultAnimation';
 import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
@@ -99,6 +100,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,
   'acoes-dos-avisos': NoticeActionsAnimation,
+  'settings-groups': SettingsGroupsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
   'cliproxy-assistente': CliproxyWizardAnimation,

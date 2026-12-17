@@ -1917,13 +1917,17 @@ export interface FolderGit {
   sessions?: string[];          // sessões vivas no mesmo checkout
 }
 
-// Compara por forma normalizada (barra, sem separador final, sem caixa em caminho de unidade do
-// Windows), mas devolve a string ORIGINAL da raiz: o backend exige igualdade com a dele.
+// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra da unidade ou \\servidor) passa a barras de
+// Unix e a minúsculas, que lá não distinguem; no Unix a \ é letra do nome e fica.
+export function folderPathKey(path: string): string {
+  const windows = /^[A-Za-z]:/.test(path) || path.startsWith('\\\\');
+  const key = (windows ? path.replace(/\\/g, '/') : path).replace(/\/+$/, '');
+  return windows ? key.toLowerCase() : key;
+}
+
+// Compara pela forma do folderPathKey, mas devolve a string ORIGINAL da raiz: o backend exige igualdade com a dele.
 export function pickFolderRoot(roots: { path: string }[], cwd: string): string | null {
-  const norm = (p: string) => {
-    const f = p.replace(/\\/g, '/').replace(/\/+$/, '');
-    return /^[A-Za-z]:/.test(f) ? f.toLowerCase() : f;
-  };
+  const norm = folderPathKey;
   const target = norm(cwd);
   let best: string | null = null;
   for (const r of roots) {
@@ -3082,7 +3086,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 2;
+export const NEWS_APP_LEVEL = 3;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

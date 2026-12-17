@@ -185,27 +185,41 @@ impl Hangar {
         }
         self.memory_explorer_inputs(window, cx);
         if self.settings_ui.memory_page.explorer.places_for != Some(self.connection) && self.api.is_some() { self.load_memory_places(cx); }
-        let columns = grid_columns(f32::from(window.viewport_size().width));
-        let places = self.render_memory_places(columns, window, cx);
+        let viewport = window.viewport_size();
+        let columns = grid_columns(f32::from(viewport.width));
+        let tall = f32::from(viewport.height);
+        // Altura fixa pela janela e cada coluna rola sozinha: nota longa não estica a página nem empurra as outras colunas.
+        let pane_h = explorer_heights(columns, tall);
+        let places = self.render_memory_places(columns, pane_h.cap, window, cx);
         let notes = self.render_memory_notes(window, cx);
+        // A rolagem é da nota aberta: outra nota ou outro lugar começa do topo; a mesma nota relida fica onde estava.
+        let ex = &self.settings_ui.memory_page.explorer;
+        let open = if ex.place == Some(PlaceKey::Team) { format!("{:?}", ex.team.selected) } else { format!("{:?}", ex.selected) };
+        let scroll_id = SharedString::from(format!("memory-detail-scroll-{:?}-{open}", ex.place));
         let detail = self.render_memory_detail(window, cx);
+        let detail = div().flex().flex_col().min_w_0().min_h_0().child(div().id(scroll_id).min_w_0().overflow_y_scroll()
+            .map(|el| match (columns, pane_h.detail) {
+                (3, _) => el.flex_1().min_h_0(),
+                (_, Some(h)) => el.h(px(h)),
+                _ => el.max_h(px(pane_h.cap)),
+            }).child(detail));
         let line = theme::settings_card_border();
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el.min_w_0() };
         let panes = match columns {
-            3 => div().flex()
+            3 => div().flex().h(px(pane_h.top))
                 .child(places.w(px(260.)).flex_shrink_0())
                 .child(grow(notes, 1.15).border_l_1().border_color(line))
                 .child(grow(detail, 1.).border_l_1().border_color(line)),
             2 => div().flex().flex_col()
-                .child(div().flex().child(places.w(px(230.)).flex_shrink_0()).child(notes.flex_1().min_w_0().border_l_1().border_color(line)))
+                .child(div().flex().h(px(pane_h.top)).child(places.w(px(230.)).flex_shrink_0()).child(notes.flex_1().min_w_0().border_l_1().border_color(line)))
                 .child(detail.border_t_1().border_color(line)),
-            _ => div().flex().flex_col().child(places).child(notes.border_t_1().border_color(line)).child(detail.border_t_1().border_color(line)),
+            _ => div().flex().flex_col().child(places).child(notes.h(px(pane_h.top)).border_t_1().border_color(line)).child(detail.border_t_1().border_color(line)),
         };
-        div().flex().flex_col()
+        div().flex().flex_col().min_w_0()
             .child(div().mx(px(2.)).mb(px(12.)).flex().flex_wrap().items_baseline().gap_x(px(12.))
                 .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("memory_page_kept_title")))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("memory_page_kept_hint"))))
-            .child(panes.w_full().min_h(px(560.)).rounded(px(16.)).overflow_hidden().border_1().border_color(line)
+            .child(panes.w_full().min_w_0().rounded(px(16.)).overflow_hidden().border_1().border_color(line)
                 .bg(theme::settings_card()).shadow(theme::card_shadow()))
     }
 
@@ -270,7 +284,7 @@ impl Hangar {
         self.memory_post(&["memory", "place"], body, 30, cx, done);
     }
 
-    pub(super) fn load_memory_places(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn load_memory_places(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
         let ex = &mut self.settings_ui.memory_page.explorer;
         ex.places_for = Some(connection);
@@ -509,6 +523,20 @@ impl Hangar {
     }
 }
 
+/// As alturas do explorador pela janela: a faixa de cima (as três colunas, ou lugares e notas), a nota aberta quando ela
+/// tem altura própria (duas colunas) e o teto de cada painel empilhado (uma coluna).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PaneHeights { pub(super) top: f32, pub(super) detail: Option<f32>, pub(super) cap: f32 }
+
+pub(super) fn explorer_heights(columns: u16, window_h: f32) -> PaneHeights {
+    let cap = window_h * 0.6;
+    match columns {
+        3 => PaneHeights { top: (window_h * 0.74).clamp(560., 820.), detail: None, cap },
+        2 => PaneHeights { top: (window_h * 0.6).clamp(420., 640.), detail: Some((window_h * 0.55).clamp(360., 640.)), cap },
+        _ => PaneHeights { top: (window_h * 0.6).clamp(420., 640.), detail: None, cap },
+    }
+}
+
 /// O título da nota ensinada: o próprio texto, cortado em 70 caracteres.
 pub(super) fn teach_title(text: &str) -> String {
     let line = text.lines().next().unwrap_or(text).trim();
@@ -517,7 +545,7 @@ pub(super) fn teach_title(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Busy, Explorer, Note, PlaceKey, teach_title};
+    use super::{Busy, Explorer, Note, PaneHeights, PlaceKey, explorer_heights, teach_title};
 
     fn note(id: &str) -> Note {
         serde_json::from_value(serde_json::json!({"id": id, "revision": 1, "title": "t", "body": "b", "kind": "note",
@@ -551,6 +579,17 @@ mod tests {
         assert_eq!(teach_title("primeira\nsegunda"), "primeira");
         let long = "a".repeat(80);
         assert_eq!(teach_title(&long), format!("{}…", "a".repeat(68)));
+    }
+
+    #[test]
+    fn the_explorer_height_follows_the_window_within_its_limits() {
+        assert_eq!(explorer_heights(3, 1000.).top, 740.);
+        assert_eq!(explorer_heights(3, 600.).top, 560.);
+        assert_eq!(explorer_heights(3, 1400.).top, 820.);
+        assert_eq!(explorer_heights(3, 1000.).detail, None);
+        assert_eq!(explorer_heights(2, 1000.), PaneHeights { top: 600., detail: Some(550.), cap: 600. });
+        assert_eq!(explorer_heights(2, 500.), PaneHeights { top: 420., detail: Some(360.), cap: 300. });
+        assert_eq!(explorer_heights(1, 2000.).top, 640.);
     }
 
     #[test]

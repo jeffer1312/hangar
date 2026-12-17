@@ -209,7 +209,7 @@ fn standalone() -> Result<(), std::process::ExitCode> {
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
     let log_base = hangar_core::paths::log_base();
     let places = hangar_boot::settings::Places { home: &home, claude_config: claude.as_deref(), log_base: log_base.as_deref() };
-    let keep = std::env::var_os(hangar_boot::settings::KEEP_INHERITED).is_some_and(|value| value == "1");
+    let keep = hangar_boot::settings::keeps_inherited();
     let boot = hangar_boot::settings::standalone_env(&settings, &places, |key| keep && std::env::var_os(key).is_some())
         .map_err(|message| refuse("startup_refused", 1, message))?;
     if let Some(warning) = boot.warning { println!("{warning}"); }
@@ -401,9 +401,12 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     }
     state.startup = hangar_server::startup::Readiness::pending();
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
-    state.connect = hangar_server::config::connect_listen(state.cfg.listen);
-    state.preview = hangar_server::config::preview_listen(state.cfg.listen);
-    state.webhook = hangar_server::config::webhook_listen(state.cfg.listen);
+    // Servidor aberto por teste não toma as portas fixas do Connect do servidor da máquina.
+    let free_ports = hangar_boot::settings::keeps_inherited();
+    let fixed_port = |addr: Option<std::net::SocketAddr>| if free_ports { addr.map(|addr| std::net::SocketAddr::new(addr.ip(), 0)) } else { addr };
+    state.connect = fixed_port(hangar_server::config::connect_listen(state.cfg.listen));
+    state.preview = fixed_port(hangar_server::config::preview_listen(state.cfg.listen));
+    state.webhook = fixed_port(hangar_server::config::webhook_listen(state.cfg.listen));
     state.telemetry = opening.await.unwrap_or_else(|_| {
         tracing::warn!(code = "telemetry_unavailable", "telemetria desligada nesta vida: a abertura não terminou");
         state.diag.report("telemetry.unavailable", "", "telemetry_open_failed", "telemetria desligada nesta vida: a abertura não terminou");

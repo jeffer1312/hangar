@@ -6,7 +6,7 @@ experimente: Numa máquina sem login no Gmail, abra Configurações › Integra�
 manual: integracoes
 animacao: integracoes-entre-maquinas
 ancora: settings-integrations-remote
-app: 2
+app: 3
 ---
 
 Faça login no Gmail, no Slack ou em outra integração numa máquina só e use em todas: os agentes das suas outras máquinas pedem a ela, e o login não sai de lá. Cada agente já sabe sozinho quais integrações tem e em que máquina cada uma mora.

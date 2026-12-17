@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
+    CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, DoneAction, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
     MAX_INSTRUCTIONS, Message, MessageKind, Note, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
     TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
 };
@@ -134,6 +134,18 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
         self.insert(new_message(kind, text, round, card, false, now), now)
+    }
+
+    /// O registro de uma ação direta do Assistente (`done_action`): a linha `System` com o texto que o cliente antigo mostra
+    /// e a ação que o novo desenha.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn add_done(&self, round: Option<&str>, done: DoneAction, now: DateTime<Utc>) -> Result<Message, Error> {
+        let mut message = new_message(MessageKind::System, &crate::done_text(&done), round, None, false, now);
+        message.done = Some(done);
+        self.insert(message, now)
     }
 
     /// O `assistant_post`: texto, resumo da manhã (`summary`), as pendências que ele mostra e o que a rodada deixou de
@@ -975,6 +987,7 @@ fn new_message(
         pendings: Vec::new(),
         filtered: Vec::new(),
         open_pendings: None,
+        done: None,
     }
 }
 

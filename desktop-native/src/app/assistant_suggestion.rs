@@ -24,6 +24,10 @@ const LEAVE: Duration = Duration::from_millis(260);
 const OPENED_TINT: Duration = Duration::from_millis(300);
 /// Largura do menu de uma parte da frase.
 pub(super) const MENU_WIDTH: f32 = 320.;
+/// A espera depois da última tecla antes de conferir o caminho digitado na máquina.
+const TYPED_WAIT: Duration = Duration::from_millis(300);
+/// Teto das pastas de projeto que a busca mostra: a máquina pode ter centenas.
+const PROJECTS_SHOWN: usize = 50;
 /// Os níveis do Codex quando o modelo escolhido não diz os dele.
 const CODEX_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// O código do servidor para nome de sessão já usado: outra tela criou no meio.
@@ -210,7 +214,64 @@ pub(super) struct Lists {
     codex: Remote<Vec<CodexAccount>>,
     quotas: Remote<Vec<QuotaLine>>,
     models: HashMap<String, Remote<Vec<ModelOption>>>,
+    /// As pastas de projeto da máquina, como a Nova sessão lista: as raízes liberadas e o que há dentro delas.
+    projects: Remote<Projects>,
+    /// Cada caminho digitado na busca da pasta, conferido na máquina: existe ou não.
+    typed: HashMap<String, Remote<Typed>>,
 }
+
+/// As pastas de projeto da máquina. `error`: a leitura de alguma raiz falhou (as outras seguem na lista).
+#[derive(Clone, Debug, Default)]
+struct Projects { roots: Vec<String>, folders: Vec<String>, error: Option<String> }
+
+/// O caminho digitado conferido na máquina. `Use` leva o caminho como a máquina o resolveu (o `~` já aberto).
+#[derive(Clone, Debug, PartialEq)]
+enum Typed { Use(String), Missing, Outside, Failed(String) }
+
+/// O que a pessoa digitou na busca da pasta, quando é caminho: absoluto (`/…`, `C:\…`, `\\servidor\…`) ou a pasta
+/// pessoal (`~`, `~/…`), que o servidor abre. O resto é busca.
+fn typed_folder(query: &str) -> Option<String> {
+    let q = query.trim();
+    let b = q.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    (q == "~" || q.starts_with("~/") || q.starts_with('/') || q.starts_with("\\\\") || drive).then(|| q.to_owned())
+}
+
+/// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra do disco ou `\\servidor`) passa a barras de
+/// Unix e a minúsculas, que lá não distinguem; no Unix a `\` é letra do nome e fica.
+fn folder_key(path: &str) -> String {
+    let b = path.as_bytes();
+    let windows = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || path.starts_with("\\\\");
+    if windows { path.replace('\\', "/").trim_end_matches('/').to_lowercase() } else { path.trim_end_matches('/').to_owned() }
+}
+
+/// A raiz liberada que contém `path` (a mais funda): a criação de sessão só aceita pasta dentro de uma.
+fn root_of<'a>(path: &str, roots: &'a [String]) -> Option<&'a String> {
+    let path = folder_key(path);
+    roots.iter().filter(|root| { let root = folder_key(root); path == root || path.starts_with(&format!("{root}/")) })
+        .max_by_key(|root| root.len())
+}
+
+/// A resposta do `GET /api/fs/scan` para o caminho digitado: a pasta que a máquina resolveu, ou o motivo de não servir.
+fn typed_reply(result: Result<Value, Failure>, typed: &str) -> Result<Typed, (Option<u16>, String)> {
+    match result {
+        Ok(value) => match value.get("error").and_then(Value::as_str) {
+            Some(code) => Ok(Typed::Failed(super::super::folder_picker::scan_of(Ok(json!({ "entries": [], "error": code }))).ok()
+                .and_then(|s| s.error).unwrap_or_else(|| code.to_owned()))),
+            None if !typed.starts_with('~') => Ok(Typed::Use(typed.to_owned())),
+            // Só o `~` precisa da pasta que o servidor abriu; o antigo não a diz, e "~/x" literal criaria a sessão no lugar errado.
+            None => Ok(value.get("path").and_then(Value::as_str).map_or_else(|| Typed::Failed(tr_shared("assistant_suggest_path_server_old", &[])), |path| Typed::Use(path.to_owned()))),
+        },
+        Err(error) if error.status == Some(404) => Ok(Typed::Missing),
+        Err(error) => Err((error.status, Hangar::fetch_failure(&error))),
+    }
+}
+
+/// O "Default (recommended)" que o catálogo de modelos traz: é a mesma escolha que o "padrão" do menu.
+fn is_catalog_default(model: &ModelOption) -> bool {
+    model.id.eq_ignore_ascii_case("default") || model.value().eq_ignore_ascii_case("default") || model.label().to_ascii_lowercase().starts_with("default (")
+}
+
 
 /// Um descarte confirmado: o Desfazer cita o id dele.
 #[derive(Clone, Debug, PartialEq)]
@@ -457,6 +518,8 @@ enum Mark {
     Logo(String),
     /// A marca do Assistente, girando enquanto `true`: a conta automática, que ele escolhe.
     Assistant(SharedString, bool),
+    /// Sem marca: a linha que repetiria a do vizinho (o modelo, abaixo do agente já escolhido).
+    Blank,
 }
 
 #[derive(Clone)]
@@ -498,6 +561,7 @@ fn mark_view(mark: &Mark, size: f32) -> Div {
         }
         Mark::Assistant(key, running) => tile.child(AssistantMark::new(key.clone(), size - 2., if *running { MarkMode::Running } else { MarkMode::Still })
             .colors(theme::text(), theme::accent_text())),
+        Mark::Blank => div(),
     }
 }
 
@@ -554,7 +618,7 @@ impl Hangar {
         self.remote.get(key).map(|list| list.sessions.as_slice()).unwrap_or_default()
     }
 
-    fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
+    pub(super) fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
         match machines.key(machine) {
             Some(key) => self.machine_label(&key, cx),
             None => machine.unwrap_or_default().to_owned(),
@@ -975,6 +1039,7 @@ impl Hangar {
         });
         let sub = query.as_ref().map(|input| cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
             if !matches!(event, InputEvent::Change) { return; }
+            this.typed_folder_changed(cx);
             this.refresh_suggestion_menu(cx);
             // A busca nova realça o primeiro resultado.
             if let Some(menu) = this.assistant.suggest.menu.as_mut() { menu.highlight = 0; }
@@ -982,6 +1047,8 @@ impl Hangar {
         let focus = cx.focus_handle();
         let origin = window.focused(cx);
         let tab = launch.provider.clone().unwrap_or_else(|| "claude".into());
+        // A conferência de um caminho digitado vale enquanto o menu está aberto: a pasta pode ter sido criada depois.
+        if token == Token::Folder && let Some(lists) = key.as_ref().and_then(|k| self.assistant.suggest.lists.get_mut(k)) { lists.typed.values_mut().for_each(Remote::reset); }
         let menu = Menu { card, token, anchor, key: key.clone(), query, focus, origin, highlight: 0, tab: tab.clone(), sections: Vec::new(), why: None, _query_events: sub };
         match &menu.query { Some(input) => input.update(cx, |input, cx| input.focus(window, cx)), None => menu.focus.focus(window, cx) }
         self.assistant.suggest.menu = Some(menu);
@@ -1022,6 +1089,36 @@ impl Hangar {
         type Put = fn(&mut Lists, u64, Result<Value, String>);
         let mut work: Vec<(u64, &'static str, Put)> = Vec::new();
         match token {
+            Token::Folder if fresh(&lists.projects) => {
+                let seq = lists.projects.start();
+                let (api, key) = (api.clone(), key.to_owned());
+                run_no_window(&self.runtime, async move { let read = async {
+                    let roots = api.server_read(&["fs", "roots"], &[], 15).await.map_err(|e| Self::fetch_failure(&e))?;
+                    let roots: Vec<String> = serde_json::from_value::<Vec<super::super::folder_picker::Root>>(roots).map_err(|_| tr("invalid_response"))?
+                        .into_iter().map(|r| r.path).collect();
+                    let scans = futures::future::join_all(roots.iter().map(|root| {
+                        let api = api.clone();
+                        async move { super::super::folder_picker::scan_of(api.server_read(&["fs", "scan"], &[("root", root.as_str())], 15).await) }
+                    })).await;
+                    // A raiz que não leu fica de fora com o motivo à vista; as outras seguem.
+                    let mut error = None;
+                    let mut folders = Vec::new();
+                    for (root, scan) in roots.iter().zip(scans) {
+                        match scan {
+                            Ok(scan) => {
+                                if let Some(why) = scan.error { error.get_or_insert(format!("{root}: {why}")); }
+                                folders.extend(scan.entries.into_iter().map(|e| e.path));
+                            }
+                            Err(why) => { error.get_or_insert(format!("{root}: {why}")); }
+                        }
+                    }
+                    Ok::<_, String>(Projects { roots, folders, error })
+                }; Ok::<_, Failure>(read.await) }, cx, move |this: &mut Self, result, cx| {
+                    this.assistant.suggest.lists.entry(key).or_default().projects.finish(seq, result.map_err(|e| Self::fetch_failure(&e)).and_then(|r| r));
+                    this.check_typed_folder(cx);
+                    this.refresh_suggestion_menu(cx);
+                });
+            }
             Token::Agent if fresh(&lists.providers) => work.push((lists.providers.start(), "providers", |l, seq, r| {
                 let parsed = r.and_then(|v| serde_json::from_value::<HashMap<String, create::Probe>>(v).map_err(|_| tr("invalid_response")))
                     .map(|map| create::PROVIDERS.into_iter().filter(|p| map.get(*p).is_some_and(|probe| probe.disponivel)).map(str::to_owned).collect());
@@ -1071,6 +1168,66 @@ impl Hangar {
         });
     }
 
+    /// `HANGAR_NATIVE_PREVIEW=assistant-suggestion`: as listas de amostra da máquina `key`, sem rede.
+    #[cfg(debug_assertions)]
+    pub(super) fn preview_suggestion_lists(&mut self, key: &str) {
+        let lists = self.assistant.suggest.lists.entry(key.to_owned()).or_default();
+        lists.providers.set(Ok(create::PROVIDERS.iter().map(|p| (*p).to_owned()).collect()));
+        let models = catalog_models(&serde_json::json!({ "models": [{ "id": "default", "name": "Default (recommended)" }, { "id": "opus", "name": "Opus" },
+            { "id": "sonnet", "name": "Sonnet" }, { "id": "haiku", "name": "Haiku" }] }));
+        lists.models.entry(models_key("claude", None)).or_default().set(models);
+        let folders = ["hangar", "promedico-web", "ms-laudo-ia", "pmedico-marketplace"].map(|f| format!("/home/jefferson/sistemas/{f}")).to_vec();
+        lists.projects.set(Ok(Projects { roots: vec!["/home/jefferson".into(), "/home/jefferson/sistemas".into()], folders, error: None }));
+    }
+
+    /// A busca da pasta mudou: confere o caminho digitado 300 ms depois da última tecla, para não ir à máquina a cada letra.
+    fn typed_folder_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.assistant.suggest.menu.as_ref().filter(|m| m.token == Token::Folder) else { return };
+        let typed = menu.query.as_ref().map(|q| q.read(cx).value().to_string()).unwrap_or_default();
+        if typed_folder(&typed).is_none() { return; }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPED_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                let now = this.assistant.suggest.menu.as_ref().and_then(|m| m.query.as_ref()).map(|q| q.read(cx).value().to_string());
+                if now.as_deref() == Some(typed.as_str()) { this.check_typed_folder(cx); }
+            });
+        }).detach();
+    }
+
+    /// Confere na máquina o caminho que está na busca da pasta, uma vez por caminho enquanto o menu está aberto: o "Usar
+    /// <caminho>" só aparece com ele lá. O absoluto vai à raiz que o contém; o `~`, que só o servidor sabe abrir, é
+    /// tentado em cada raiz até uma aceitá-lo.
+    fn check_typed_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.assistant.suggest.menu.as_ref().filter(|m| m.token == Token::Folder) else { return };
+        let Some(key) = menu.key.clone() else { return };
+        let typed = menu.query.as_ref().map(|q| q.read(cx).value().to_string()).unwrap_or_default();
+        let Some(path) = typed_folder(&typed) else { return };
+        let Some(api) = self.suggestion_api(&key) else { return };
+        let lists = self.assistant.suggest.lists.entry(key.clone()).or_default();
+        let Some(roots) = lists.projects.ok().map(|p| p.roots.clone()) else { return };
+        let candidates: Vec<String> = if path.starts_with('~') { roots } else { root_of(&path, &roots).cloned().into_iter().collect() };
+        let check = lists.typed.entry(path.clone()).or_default();
+        if !fresh(check) { return; }
+        let seq = check.start();
+        let wanted = path.clone();
+        run_no_window(&self.runtime, async move {
+            for root in &candidates {
+                let query: Vec<(&str, &str)> = if folder_key(&path) == folder_key(root) { vec![("root", root.as_str())] } else { vec![("root", root.as_str()), ("path", path.as_str())] };
+                match typed_reply(api.server_read(&["fs", "scan"], &query, 15).await, &path) {
+                    Ok(found) => return Ok(found),
+                    // O `~` fora desta raiz (400 escapa, 403 não liberada): a próxima pode tê-lo.
+                    Err((Some(400 | 403), _)) if path.starts_with('~') => {}
+                    Err((_, why)) => return Ok(Typed::Failed(why)),
+                }
+            }
+            Ok::<_, Failure>(Typed::Outside)
+        }, cx, move |this: &mut Self, result, cx| {
+            let found = result.map_err(|e| Self::fetch_failure(&e));
+            if let Some(check) = this.assistant.suggest.lists.get_mut(&key).and_then(|l| l.typed.get_mut(&wanted)) { check.finish(seq, found); }
+            this.refresh_suggestion_menu(cx);
+        });
+    }
+
     /// As seções do menu aberto, já filtradas pela busca, e o porquê do Assistente.
     fn suggestion_sections(&self, cx: &App) -> Option<(Sections, Option<String>)> {
         let menu = self.assistant.suggest.menu.as_ref()?;
@@ -1113,9 +1270,33 @@ impl Hangar {
                     item.desc = Some(path);
                     item
                 };
-                sections.push((tr("assistant_sug_suggested"), suggested.into_iter().map(item).filter(|i| i.wanted(&query)).collect()));
+                // O caminho digitado: escolhível quando a máquina o tem; senão a linha diz por que não. Sem as raízes da
+                // máquina (a leitura falhou) não há como conferir: vale como foi digitado, como antes.
+                let projects = lists.and_then(|l| l.projects.value.as_ref());
+                let typed = menu.query.as_ref().map(|q| q.read(cx).value().to_string()).unwrap_or_default();
+                if let Some(path) = typed_folder(&typed) {
+                    let check = lists.and_then(|l| l.typed.get(&path)).and_then(|c| c.value.as_ref());
+                    let (pick, label) = match (projects, check) {
+                        (Some(Err(_)), _) => (Some(path.clone()), tr("assistant_sug_use_folder").replace("{path}", &path)),
+                        (_, Some(Ok(Typed::Use(found)))) => (Some(found.clone()), tr("assistant_sug_use_folder").replace("{path}", found)),
+                        (_, Some(Ok(Typed::Missing))) => (None, tr("assistant_sug_folder_missing").replace("{path}", &path)),
+                        (_, Some(Ok(Typed::Outside))) => (None, tr("assistant_sug_folder_outside").replace("{path}", &path)),
+                        (_, Some(Ok(Typed::Failed(why)) | Err(why))) => (None, tr("ctl_failed").replace("{reason}", why)),
+                        (_, None) => (None, tr("assistant_sug_checking_folder").replace("{path}", &path)),
+                    };
+                    let mut use_it = Item::new(Pick::Folder(pick.clone().unwrap_or_default()), label,
+                        Mark::Icon(if pick.is_some() { IconName::FolderOpen } else { IconName::Folder }, theme::muted()));
+                    use_it.disabled = pick.is_none();
+                    sections.push((String::new(), vec![use_it]));
+                }
+                let projects = projects.and_then(|p| p.as_ref().ok());
+                sections.push((tr("assistant_sug_suggested"), suggested.iter().cloned().map(item).filter(|i| i.wanted(&query)).collect()));
                 let machine = self.suggestion_machine_text(&machines, launch.machine.as_deref(), cx);
-                sections.push((tr("assistant_sug_recent_on").replace("{maquina}", &machine), recents.into_iter().map(item).filter(|i| i.wanted(&query)).collect()));
+                sections.push((tr("assistant_sug_recent_on").replace("{maquina}", &machine), recents.iter().cloned().map(item).filter(|i| i.wanted(&query)).collect()));
+                // As pastas de projeto que a Nova sessão mostra: sem busca, as primeiras; com busca, todas as que casam.
+                let shown: Vec<String> = projects.map(|p| p.folders.iter().filter(|f| !suggested.contains(f) && !recents.contains(f)).cloned().collect()).unwrap_or_default();
+                let limit = if query.is_empty() { 30 } else { PROJECTS_SHOWN };
+                sections.push((tr("assistant_sug_projects_on").replace("{maquina}", &machine), shown.into_iter().map(item).filter(|i| i.wanted(&query)).take(limit).collect()));
                 reason(&reasons.cwd)
             }
             Token::Agent => {
@@ -1123,11 +1304,14 @@ impl Hangar {
                 let models = lists.and_then(|l| l.models.get(&models_key(tab, account_for(&launch, tab)))).and_then(Remote::ok);
                 let current = launch.provider.as_deref().unwrap_or("claude") == tab;
                 // O padrão tira a escolha de modelo sem mexer na conta.
-                let mut default = Item::new(Pick::Model(None), tr_shared("assistant_suggest_model_default", &[]), provider_mark(tab));
+                // O agente já está no segmentado: os modelos não repetem o logo dele em cada linha.
+                let mut default = Item::new(Pick::Model(None), tr_shared("assistant_suggest_model_default", &[]), Mark::Blank);
                 default.desc = Some(tr_shared("assistant_suggest_model_default_hint", &[("agent", create::provider_name(tab))]));
-                default.selected = current && launch.model.is_none();
-                let items: Vec<Item> = std::iter::once(default).chain(models.into_iter().flatten().map(|m| {
-                    let mut item = Item::new(Pick::Model(Some(m.value())), m.label(), provider_mark(tab));
+                // O "default" gravado no cartão é o mesmo padrão: a linha dele fica marcada.
+                default.selected = current && launch.model.as_deref().is_none_or(|m| m.eq_ignore_ascii_case("default"));
+                // O "Default" do catálogo é o mesmo "padrão" acima: uma linha só.
+                let items: Vec<Item> = std::iter::once(default).chain(models.into_iter().flatten().filter(|m| !is_catalog_default(m)).map(|m| {
+                    let mut item = Item::new(Pick::Model(Some(m.value())), m.label(), Mark::Blank);
                     item.selected = current && launch.model.as_deref().is_some_and(|v| v == m.value() || v == m.id);
                     item
                 })).collect();
@@ -1242,27 +1426,31 @@ impl Hangar {
         if token == Token::Agent {
             let providers: Vec<String> = lists.and_then(|l| l.providers.ok()).cloned()
                 .unwrap_or_else(|| vec![tab.clone()]);
+            // O segmentado da Nova sessão (logo e nome com respiro); os que não cabem descem para a linha de baixo.
             let segments = providers.into_iter().map(|p| {
-                let on = p == tab;
-                let (color, glyph) = theme::provider(&p);
                 let pick = p.clone();
-                Press::new(SharedString::from(format!("assistant-sug-tab-{p}"))).flex_1().h(px(28.)).gap(px(5.)).rounded(px(7.)).cursor_pointer()
-                    .text_size(px(12.)).text_color(if on { theme::text() } else { theme::muted() })
-                    .when(on, |el| el.bg(theme::raised()).border_1().border_color(theme::border_strong()))
-                    .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.bg(theme::hover()))
-                    .accessibility_label(create::provider_name(&p).to_owned())
-                    .child(div().text_color(color).font_weight(FontWeight::BOLD).child(glyph))
-                    .child(create::provider_name(&p))
+                create::provider_segment(&p, p == tab, cx).flex_auto().px(px(10.))
                     .on_click(cx.listener(move |this, _, _, cx| this.suggestion_tab(pick.clone(), cx)))
             });
-            column = column.child(div().flex().p(px(3.)).mx(px(2.)).mb(px(6.)).rounded(px(10.)).bg(theme::inset()).border_1().border_color(theme::border())
-                .children(segments));
+            column = column.child(div().id("assistant-sug-providers").role(Role::Group).aria_label(tr("create_provider_aria")).flex().flex_wrap()
+                .gap(px(2.)).p(px(3.)).mx(px(2.)).mb(px(6.)).rounded(px(11.)).bg(theme::inset()).children(segments));
             let models = lists.and_then(|l| l.models.get(&models_entry));
             if let Some(error) = lists.and_then(|l| failed(&l.providers)).or_else(|| models.and_then(failed)) {
                 column = column.child(self.render_suggestion_failure(error, cx));
             } else if models.is_none_or(|r| r.loading || r.value.is_none()) {
                 column = column.child(popup::skeleton("assistant-sug-models", 3));
             }
+        }
+        let mut projects_loading = false;
+        if token == Token::Folder {
+            // Raiz ou projeto que não leu: o motivo à vista, com o "tentar de novo", e não uma lista mais curta calada.
+            let projects = lists.map(|l| &l.projects);
+            if let Some(error) = projects.and_then(failed) {
+                column = column.child(self.render_suggestion_failure(error, cx));
+            } else if let Some(error) = projects.and_then(Remote::ok).and_then(|p| p.error.clone()) {
+                column = column.child(self.render_suggestion_failure(&error, cx));
+            }
+            projects_loading = menu.key.is_some() && projects.is_none_or(|r| r.loading || r.value.is_none());
         }
         if token == Token::Account {
             let accounts = lists.and_then(|l| match tab.as_str() { "claude" => failed(&l.claude), "codex" => failed(&l.codex), _ => None });
@@ -1280,7 +1468,9 @@ impl Hangar {
                 n += 1;
             }
         }
-        if n == 0 && token != Token::Agent {
+        // As pastas de projeto entram no fim da lista: enquanto a máquina não responde, o lugar delas mostra que carrega.
+        if projects_loading { list = list.child(popup::skeleton("assistant-sug-projects", 3)); }
+        if n == 0 && token != Token::Agent && !projects_loading {
             let text = if typed.is_empty() { tr("ctl_no_results") } else { tr_shared("assistant_suggest_no_match", &[("query", &typed)]) };
             list = list.child(div().px(px(10.)).py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(text));
         }
@@ -1306,6 +1496,8 @@ impl Hangar {
         let Some(menu) = self.assistant.suggest.menu.as_ref() else { return };
         let Some(key) = menu.key.clone() else { return };
         let (token, tab) = (menu.token, menu.tab.clone());
+        // A leitura das pastas que veio pela metade (uma raiz falhou) também se refaz.
+        if token == Token::Folder && let Some(lists) = self.assistant.suggest.lists.get_mut(&key) { lists.projects.reset(); lists.typed.values_mut().for_each(Remote::reset); }
         self.load_suggestion_lists(&key, token, &tab, cx);
         self.refresh_suggestion_menu(cx);
     }
@@ -1834,7 +2026,7 @@ impl Hangar {
 
     /// "Abrir sessão" / "Ver na sessão": `máquina::nome` abre naquela máquina; só o nome, na `machine` do cartão (id de
     /// peer) ou, sem ela, na dona.
-    fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (machine, name) = session_place(session, machine);
         match self.suggestion_machines().key(machine) {
             Some(key) => self.open_assistant_session_on(key, name.to_owned(), window, cx),
@@ -1896,7 +2088,7 @@ mod tests {
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         prune_restore_errors, sent_launch, Notice, Undo,
         footer_count_text, open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
-        settle_start, stack_undo, start_body, started_session, suggested_folders};
+        settle_start, stack_undo, start_body, started_session, suggested_folders, root_of, typed_folder, typed_reply, Typed};
     use std::collections::{HashMap, HashSet};
     use crate::api::dto::SessionInfo;
     use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Opened, TaskReasons};
@@ -2023,7 +2215,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None };
+            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");
@@ -2267,5 +2459,28 @@ mod tests {
         assert_eq!(card_key("backspace", &command), Some(CardKey::Dismiss));
         assert_eq!(card_key("backspace", &gpui::Modifiers::default()), None, "⌫ sozinho apaga texto, não dispensa");
         assert_eq!(card_key("enter", &command), None, "↵ com modificador é de outro atalho");
+    }
+
+    #[test]
+    fn a_typed_folder_is_a_path_inside_a_released_root() {
+        assert_eq!(typed_folder("~/pessoal/hangar/").as_deref(), Some("~/pessoal/hangar/"), "o ~ vai ao servidor, que o abre");
+        assert_eq!(typed_folder("~").as_deref(), Some("~"));
+        assert_eq!(typed_folder("~outro/x"), None, "só ~ e ~/ são a pasta pessoal");
+        assert_eq!(typed_folder("hangar"), None, "palavra solta é busca, não caminho");
+        assert_eq!(typed_folder("C:\\proj\\app").as_deref(), Some("C:\\proj\\app"));
+        let roots = vec!["/home/j/pessoal".to_owned(), "/home/j".to_owned(), "/srv/dados".to_owned()];
+        assert_eq!(root_of("/home/j/pessoal/hangar", &roots).map(String::as_str), Some("/home/j/pessoal"), "a raiz mais funda");
+        assert_eq!(root_of("/home/jx", &roots), None, "prefixo de nome não é a mesma pasta");
+        assert_eq!(root_of("/etc", &roots), None);
+        assert_eq!(root_of("/etc", &["/".to_owned()]).map(String::as_str), Some("/"), "a raiz / contém tudo");
+        let windows = vec!["C:\\proj".to_owned()];
+        assert_eq!(root_of("c:\\proj\\app", &windows).map(String::as_str), Some("C:\\proj"), "barra e letra do disco do Windows");
+        assert_eq!(root_of("\\\\nas\\Dados\\x", &["\\\\NAS\\dados".to_owned()]).map(String::as_str), Some("\\\\NAS\\dados"), "UNC");
+        assert_eq!(root_of("/srv/a\\b", &["/srv/a".to_owned()]), None, "no Unix a \\ é parte do nome, não separador");
+        let found = |path: &str, typed: &str| typed_reply(Ok(json!({ "entries": [], "error": null, "path": path })), typed);
+        assert_eq!(found("/home/j/x", "~/x"), Ok(Typed::Use("/home/j/x".into())), "o ~ aberto pelo servidor");
+        assert_eq!(found("/home/j/x", "/home/j/x/"), Ok(Typed::Use("/home/j/x/".into())), "o resto como foi digitado");
+        let old = typed_reply(Ok(json!({ "entries": [], "error": null })), "~/x");
+        assert!(matches!(old, Ok(Typed::Failed(_))), "servidor antigo não abre o ~: {old:?}");
     }
 }

@@ -107,24 +107,66 @@ pub(super) async fn embed(
         .send()
         .await
         .map_err(|error| {
-            if error.is_connect() || error.is_builder() {
+            let reason = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connect"
+            } else if error.is_builder() {
+                "builder"
+            } else {
+                "request"
+            };
+            let failure = if error.is_connect() || error.is_builder() {
                 Failure::Unavailable
             } else {
                 Failure::Unconfirmed
-            }
+            };
+            tracing::warn!(
+                failure = ?failure,
+                reason,
+                inputs = inputs.len(),
+                timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                "envio de embeddings ao OpenRouter falhou"
+            );
+            failure
         })?;
-    status(response.status().as_u16())?;
+    let code = response.status().as_u16();
+    if let Err(failure) = status(code) {
+        tracing::warn!(
+            failure = ?failure,
+            reason = "http_status",
+            status = code,
+            inputs = inputs.len(),
+            "OpenRouter recusou o pedido de embeddings"
+        );
+        return Err(failure);
+    }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Rejected)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| rejected("chunk_read", inputs.len()))?
+    {
         if bytes.len() + chunk.len() > inputs.len() * DIMENSIONS * 32 + 8192 {
-            return Err(Failure::Rejected);
+            return Err(rejected("body_too_large", inputs.len()));
         }
         bytes.extend_from_slice(&chunk);
     }
     let count = inputs.len();
-    tokio::task::spawn_blocking(move || decode(&bytes, count).map_err(|_| Failure::Rejected))
+    tokio::task::spawn_blocking(move || decode(&bytes, count))
         .await
-        .map_err(|_| Failure::Rejected)?
+        .map_err(|_| rejected("decode_join", count))?
+        .map_err(|reason| rejected(reason, count))
+}
+
+fn rejected(reason: &'static str, inputs: usize) -> Failure {
+    tracing::warn!(
+        failure = ?Failure::Rejected,
+        reason,
+        inputs,
+        "resposta de embeddings do OpenRouter rejeitada"
+    );
+    Failure::Rejected
 }
 
 fn status(code: u16) -> Result<(), Failure> {
@@ -136,25 +178,32 @@ fn status(code: u16) -> Result<(), Failure> {
     }
 }
 
-fn decode(bytes: &[u8], count: usize) -> Result<Vec<Vec<f32>>, Failure> {
-    let response: Response = serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
+fn decode(bytes: &[u8], count: usize) -> Result<Vec<Vec<f32>>, &'static str> {
+    let response: Response = serde_json::from_slice(bytes).map_err(|_| "invalid_json")?;
     let usage = response.usage;
-    if !response.model.eq_ignore_ascii_case(MODEL)
-        || response.data.len() != count
-        || usage.prompt_tokens == 0
+    if !response.model.eq_ignore_ascii_case(MODEL) {
+        return Err("model_mismatch");
+    }
+    if response.data.len() != count {
+        return Err("count_mismatch");
+    }
+    if usage.prompt_tokens == 0
         || usage.total_tokens < usage.prompt_tokens
         || !usage.cost.is_finite()
         || usage.cost < 0.0
     {
-        return Err(Failure::Unavailable);
+        return Err("invalid_usage");
     }
     let mut output = vec![Vec::new(); count];
     for row in response.data {
-        let slot = output.get_mut(row.index).ok_or(Failure::Unavailable)?;
-        if !slot.is_empty() || row.embedding.len() != DIMENSIONS {
-            return Err(Failure::Unavailable);
+        let slot = output.get_mut(row.index).ok_or("invalid_index")?;
+        if !slot.is_empty() {
+            return Err("duplicate_index");
         }
-        *slot = semantic::normalize(row.embedding).map_err(|_| Failure::Unavailable)?;
+        if row.embedding.len() != DIMENSIONS {
+            return Err("dimension_mismatch");
+        }
+        *slot = semantic::normalize(row.embedding).map_err(|_| "normalize_failed")?;
     }
     Ok(output)
 }
@@ -209,19 +258,20 @@ mod tests {
         let parse = |v: &serde_json::Value| decode(&serde_json::to_vec(v).unwrap(), 2);
         let result = parse(&response).unwrap();
         assert_eq!((result[0][0], result[1][1]), (1.0, 1.0));
-        for (pointer, value) in [
-            ("/model", json!("qwen/outro")),
-            ("/data/0/index", json!(0)),
-            ("/data/1/index", json!(2)),
-            ("/data/1/embedding", json!([0.2])),
-            ("/usage/cost", json!(-1.0)),
-            ("/usage/total_tokens", json!(3)),
+        for (pointer, value, expected) in [
+            ("/model", json!("qwen/outro"), "model_mismatch"),
+            ("/data/0/index", json!(0), "duplicate_index"),
+            ("/data/1/index", json!(2), "invalid_index"),
+            ("/data/1/embedding", json!([0.2]), "dimension_mismatch"),
+            ("/usage/cost", json!(-1.0), "invalid_usage"),
+            ("/usage/total_tokens", json!(3), "invalid_usage"),
         ] {
             let mut bad = response.clone();
             *bad.pointer_mut(pointer).unwrap() = value;
-            assert!(parse(&bad).is_err(), "{pointer}");
+            assert_eq!(parse(&bad), Err(expected), "{pointer}");
         }
         response["data"].as_array_mut().unwrap().pop();
-        assert!(parse(&response).is_err());
+        assert_eq!(parse(&response), Err("count_mismatch"));
+        assert_eq!(decode(b"not-json", 1), Err("invalid_json"));
     }
 }
