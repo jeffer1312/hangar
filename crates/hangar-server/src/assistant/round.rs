@@ -372,7 +372,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             for (id, error) in answered {
                 if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
                     call.failed = error.is_some();
-                    call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unheard);
+                    call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unread);
                 }
             }
         }

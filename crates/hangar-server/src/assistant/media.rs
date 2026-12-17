@@ -54,21 +54,32 @@ impl MediaError {
     /// O motivo que o fim da rodada mostra ao dono ("Não consegui ler whatsapp: …"); `message` fala com o modelo.
     pub(crate) fn owner_reason(&self) -> String {
         match self {
-            Self::Refused { message, .. } => message.clone(),
+            Self::Refused { message, .. } => {
+                let mut chars = message.chars();
+                chars.next().map_or_else(String::new, |first| first.to_lowercase().chain(chars).collect())
+            }
             Self::NotTranscribed { detail, .. } => format!("o áudio não foi transcrito ({detail})"),
         }
     }
 }
 
-/// O que o fim da rodada guarda da mídia: só a falha do provedor deixa o WhatsApp sem ler (a recusa é pedido errado do
-/// modelo, que a resposta já corrige); o áudio ouvido depois apaga essa falha. `outcome` traz o tipo do arquivo aberto,
-/// não o da extensão pedida (um symlink da pasta pode ser de outro tipo).
-pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, outcome: Result<MediaKind, &MediaError>) {
+/// O que o fim da rodada guarda da mídia: o arquivo que não foi lido (`unread`) deixa o WhatsApp sem ler até esse mesmo
+/// arquivo (`file_key`) abrir depois; a recusa por extensão ou pasta é pedido errado do modelo, que a resposta já corrige.
+pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, file: &str, outcome: Result<(), &MediaError>) {
     match outcome {
-        Err(error @ MediaError::NotTranscribed { .. }) => assistant.read_failed(round_id, "whatsapp", &error.owner_reason()),
-        Ok(MediaKind::Audio) => assistant.read_recovered(round_id, "whatsapp"),
-        _ => {}
+        Err(error) if unread(error.code()) => assistant.media_failed(round_id, file, &error.owner_reason()),
+        Err(_) => {}
+        Ok(()) => assistant.media_read(round_id, file),
     }
+}
+
+/// O arquivo que o pedido alcança: o de verdade quando existe (o apelido da pasta e o caminho relativo dão no mesmo),
+/// senão o caminho pedido.
+pub(crate) fn file_key(dir: &Path, path: &str) -> String {
+    let path = path.trim();
+    let asked = Path::new(path);
+    let full = if asked.is_absolute() { asked.to_path_buf() } else { dir.join(asked) };
+    full.canonicalize().map_or_else(|_| path.to_owned(), |real| real.to_string_lossy().into_owned())
 }
 
 /// A pasta `media` do pacote WhatsApp (`hangar_whatsapp::install::Paths::data`).
@@ -138,10 +149,14 @@ pub(crate) fn not_installed() -> MediaError {
 /// A transcrição veio sem texto.
 const EMPTY_TRANSCRIPT: &str = "assistant_media_empty_transcript";
 
-/// O código do erro de `assistant_media` é da transcrição: o áudio não foi ouvido. A recusa (`assistant_media_*`), o
-/// argumento inválido e qualquer outra falha não dizem que o áudio ficou sem ouvir.
-pub(crate) fn unheard(code: &str) -> bool {
-    code == EMPTY_TRANSCRIPT || code.starts_with("transcription_")
+/// O arquivo certo que não abriu: grande demais, ilegível ou sem o WhatsApp instalado.
+const UNREAD_REFUSALS: [&str; 3] = ["assistant_media_too_large", "assistant_media_unreadable", "assistant_media_not_installed"];
+
+/// O código do erro de `assistant_media` diz que a mídia ficou sem ler: a transcrição falhou ou o arquivo pedido não
+/// abriu (`UNREAD_REFUSALS`). A extensão fora da lista, o caminho fora da pasta, o argumento inválido e qualquer outra
+/// falha são pedido errado do modelo.
+pub(crate) fn unread(code: &str) -> bool {
+    code == EMPTY_TRANSCRIPT || code.starts_with("transcription_") || UNREAD_REFUSALS.contains(&code)
 }
 
 fn not_transcribed(code: String, detail: String) -> MediaError {
@@ -387,31 +402,71 @@ mod tests {
     }
 
     #[test]
-    fn only_a_provider_failure_leaves_whatsapp_unread_and_a_heard_audio_clears_it() {
+    fn only_the_same_file_opening_later_clears_its_failure() {
         let assistant = crate::assistant::Assistant::default();
         assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
         let failures = || assistant.writes("r").unwrap().read_failures;
         let wrong_path = MediaError::refused("assistant_media_kind", "x");
-        note_read(&assistant, "r", Err(&wrong_path));
+        note_read(&assistant, "r", "/m/doc.pdf", Err(&wrong_path));
         assert!(failures().is_empty(), "pedido errado do modelo não é fonte sem ler");
         let unheard = not_transcribed("transcription_not_configured".into(), "sem serviço".into());
-        note_read(&assistant, "r", Err(&unheard));
+        note_read(&assistant, "r", "/m/a.ogg", Err(&unheard));
         assert_eq!(failures(), [("whatsapp".to_owned(), "o áudio não foi transcrito (sem serviço)".to_owned())]);
-        note_read(&assistant, "r", Ok(MediaKind::Image));
-        assert_eq!(failures().len(), 1, "foto vista não ouve o áudio");
-        note_read(&assistant, "r", Ok(MediaKind::Audio));
+        note_read(&assistant, "r", "/m/c.jpg", Ok(()));
+        note_read(&assistant, "r", "/m/b.ogg", Ok(()));
+        assert_eq!(failures().len(), 1, "outro arquivo aberto não lê o que faltou");
+        note_read(&assistant, "r", "/m/a.ogg", Ok(()));
         assert!(failures().is_empty());
     }
 
     #[test]
-    fn only_a_transcription_code_is_an_unheard_audio() {
-        let (_home, dir) = folder();
-        let refusals = [refused(&dir, "doc.pdf"), refused(&dir, "nao-existe.ogg"), not_installed().code().to_owned()];
-        for code in refusals.iter().map(String::as_str).chain(["assistant_invalid_arguments", "internal_error", "mcp_tool_failed", ""]) {
-            assert!(!unheard(code), "{code}");
+    fn a_file_too_large_unreadable_or_without_whatsapp_is_unread_and_a_wrong_request_is_not() {
+        let (home, dir) = folder();
+        std::fs::write(home.path().join("segredo.jpg"), png()).unwrap();
+        let assistant = crate::assistant::Assistant::default();
+        assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
+        let failures = || assistant.writes("r").unwrap().read_failures;
+        for wrong in [open(&dir, "doc.pdf").unwrap_err(), open(&dir, "../../../segredo.jpg").unwrap_err()] {
+            assert!(!unread(wrong.code()), "{}", wrong.code());
+            note_read(&assistant, "r", "x", Err(&wrong));
         }
-        for code in ["transcription_not_configured", "transcription_provider_failed", EMPTY_TRANSCRIPT] {
-            assert!(unheard(code), "{code}");
+        assert!(failures().is_empty());
+        let unreadable = MediaError::refused("assistant_media_unreadable", "A foto não abre: PermissionDenied.");
+        for (file, error) in [("/m/longo.ogg", too_large(MEDIA_MAX + 1, MEDIA_MAX)), ("/m/foto.jpg", unreadable), ("/m/voz.ogg", not_installed())] {
+            assert!(unread(error.code()), "{}", error.code());
+            note_read(&assistant, "r", file, Err(&error));
+        }
+        assert_eq!(failures(), [("whatsapp".to_owned(), "o WhatsApp não está instalado nesta máquina: a mídia dele não abre.".to_owned())]);
+        // Cada arquivo segura a linha até abrir; o motivo que fica é o do último que falta.
+        note_read(&assistant, "r", "/m/voz.ogg", Ok(()));
+        assert_eq!(failures(), [("whatsapp".to_owned(), "a foto não abre: PermissionDenied.".to_owned())]);
+        note_read(&assistant, "r", "/m/foto.jpg", Ok(()));
+        note_read(&assistant, "r", "/m/longo.ogg", Ok(()));
+        assert!(failures().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_key_is_the_real_file_whatever_the_name_asked() {
+        let (_home, dir) = folder();
+        std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
+        std::os::unix::fs::symlink(dir.join("voz.ogg"), dir.join("apelido.ogg")).unwrap();
+        let real = file_key(&dir, dir.join("voz.ogg").to_str().unwrap());
+        assert_eq!(file_key(&dir, " voz.ogg "), real);
+        assert_eq!(file_key(&dir, "apelido.ogg"), real);
+        assert_ne!(file_key(&dir, "outro.ogg"), real);
+        assert_eq!(file_key(&dir, "/sumiu/x.ogg"), "/sumiu/x.ogg", "sem arquivo, vale o caminho pedido");
+    }
+
+    #[test]
+    fn only_a_transcription_code_or_a_file_that_did_not_open_is_unread() {
+        let (_home, dir) = folder();
+        let refusals = [refused(&dir, "doc.pdf"), refused(&dir, "nao-existe.ogg")];
+        for code in refusals.iter().map(String::as_str).chain(["assistant_media_outside", "assistant_invalid_arguments", "internal_error", "mcp_tool_failed", ""]) {
+            assert!(!unread(code), "{code}");
+        }
+        for code in ["transcription_not_configured", "transcription_provider_failed", EMPTY_TRANSCRIPT].into_iter().chain(UNREAD_REFUSALS) {
+            assert!(unread(code), "{code}");
         }
     }
 

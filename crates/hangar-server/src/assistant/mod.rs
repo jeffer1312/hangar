@@ -91,11 +91,25 @@ pub struct RoundWrites {
     /// As leituras que falharam (`integration_call`, `assistant_media` como `whatsapp`): (integração, motivo curto), uma
     /// por integração, a última vale.
     pub read_failures: Vec<(String, String)>,
+    /// A mídia do WhatsApp que não foi lida, por arquivo (`media::file_key`), com o motivo: o `whatsapp` de
+    /// `read_failures` fica enquanto sobrar uma.
+    unread_media: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
     /// Gravou fora da conversa (nota, pendência nova ou reaberta, ação direta do Hangar): a rodada não vira "nada novo"
     /// mesmo sem mensagem dela.
     pub acted: bool,
+}
+
+/// A fonte que a mídia que não abriu deixa sem ler, como o fim da rodada a nomeia.
+const MEDIA_SOURCE: &str = "whatsapp";
+
+impl RoundWrites {
+    /// Uma por fonte: a última falha vale.
+    fn failed(&mut self, source: &str, reason: &str) {
+        self.read_failures.retain(|(id, _)| id != source);
+        self.read_failures.push((source.to_owned(), reason.to_owned()));
+    }
 }
 
 struct Grant {
@@ -259,16 +273,32 @@ impl Assistant {
     pub fn read_failed(&self, round_id: &str, integration: &str, reason: &str) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
-            writes.read_failures.retain(|(id, _)| id != integration);
-            writes.read_failures.push((integration.to_owned(), reason.to_owned()));
+            writes.failed(integration, reason);
         }
     }
 
-    /// A leitura que tinha falhado deu certo depois (o áudio ouvido na nova tentativa): sai do fim da rodada.
-    pub(crate) fn read_recovered(&self, round_id: &str, integration: &str) {
+    /// Uma mídia do WhatsApp não foi lida: o fim da rodada diz que o WhatsApp ficou sem ler até `file` abrir.
+    pub(crate) fn media_failed(&self, round_id: &str, file: &str, reason: &str) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
-            writes.read_failures.retain(|(id, _)| id != integration);
+            writes.unread_media.retain(|(f, _)| f != file);
+            writes.unread_media.push((file.to_owned(), reason.to_owned()));
+            writes.failed(MEDIA_SOURCE, reason);
+        }
+    }
+
+    /// A mídia `file` abriu: a falha dela sai do fim da rodada; a de outro arquivo fica.
+    pub(crate) fn media_read(&self, round_id: &str, file: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            if !writes.unread_media.iter().any(|(f, _)| f == file) {
+                return;
+            }
+            writes.unread_media.retain(|(f, _)| f != file);
+            match writes.unread_media.last().map(|(_, reason)| reason.clone()) {
+                Some(reason) => writes.failed(MEDIA_SOURCE, &reason),
+                None => writes.read_failures.retain(|(id, _)| id != MEDIA_SOURCE),
+            }
         }
     }
 
