@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Icon, type IconName } from '../../ui/Icon';
 import { useSettingsColors } from './colors';
+import { SettingsGlyph } from './SettingsSeal';
+import { SETTINGS_PAGES, settingsListColor, type SettingsPageId } from './settingsPages';
 
 /** Título de grupo da coluna das Configurações do Rust ("Este aparelho", "Servidor"). */
 export function SettingsMenuGroup({ title, right }: { title: string; right?: ReactNode }) {
@@ -16,11 +17,11 @@ export function SettingsMenuGroup({ title, right }: { title: string; right?: Rea
 }
 
 /**
- * Item da navegação: ícone discreto e nome, sem caixa; o toque é o realce. `dot` é o ponto de estado
+ * Item da navegação: o símbolo da página na cor da área e o nome, sem caixa; o toque é o realce. `dot` é o ponto de estado
  * na própria linha (cor e o que ele diz ao leitor de tela).
  */
-export function SettingsMenuItem({ icon, label, badge, dot, onPress }: {
-  icon?: IconName; label: string; badge?: string; dot?: { color: string; label: string }; onPress: () => void;
+export function SettingsMenuItem({ page, label, badge, dot, onPress }: {
+  page?: SettingsPageId; label: string; badge?: string; dot?: { color: string; label: string }; onPress: () => void;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -31,7 +32,7 @@ export function SettingsMenuItem({ icon, label, badge, dot, onPress }: {
       accessibilityLabel={[label, dot?.label, badge].filter(Boolean).join(', ')}
       style={({ pressed }) => [styles.item, pressed && { backgroundColor: c.hover }]}
     >
-      {icon ? <Icon name={icon} size={18} color={c.faint} /> : null}
+      {page ? <SettingsGlyph glyph={SETTINGS_PAGES[page].glyph} size={20} color={settingsListColor(SETTINGS_PAGES[page].area, c.dark)} /> : null}
       <Text style={[styles.itemText, { color: c.muted }]}>{label}</Text>
       {dot ? <View style={[styles.dot, { backgroundColor: dot.color }]} /> : null}
       {badge ? <Text style={[styles.badge, { color: theme.tokens.text.inverse, backgroundColor: c.accentText }]}>{badge}</Text> : null}

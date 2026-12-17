@@ -64,7 +64,8 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     ListOrdered, CornerUpRight, TextQuote, MousePointerClick, Code, Hourglass,
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
-    CircleQuestionMark, Pin]);
+    CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
+    AppWindow, PanelsTopLeft]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
@@ -79,6 +80,11 @@ pub const BOT_ANTENNA: &str = "signals/bot-antenna.svg";
 pub const NO_TERMINAL: &str = "signals/no-terminal.svg";
 /// Logo de quem patrocina o Hangar (`assets/brand/sponsor.svg` da raiz), numa cor só, tingido pelo tema.
 pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
+/// Símbolos próprios das páginas de Configurações (`assets/settings/`), sem ícone equivalente no Lucide.
+pub const GLYPH_MEMORY: &str = "settings/memory.svg";
+pub const GLYPH_INTEGRATIONS: &str = "settings/integrations.svg";
+pub const GLYPH_HANGAR: &str = "settings/hangar.svg";
+pub const GLYPH_ASSISTANT: &str = "settings/assistant.svg";
 
 /// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
@@ -128,6 +134,10 @@ impl AssetSource for AppAssets {
             "providers/antigravity.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/antigravity.svg")))),
             "editors/vscode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/vscode.svg")))),
             "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
+            GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
+            GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
+            GLYPH_HANGAR => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/hangar.svg")))),
+            GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
             _ => {}
         }
         if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }

@@ -24,6 +24,7 @@ import { Notice } from '../machines/parts';
 import { PluginsField } from '../plugins/parts';
 import { TourAnchor } from '../tour/TourAnchor';
 import { Icon, type IconName } from '../../ui/Icon';
+import { SettingsSeal } from '../config/SettingsSeal';
 import { FoundAgentServerRow } from './FoundAgentPieces';
 import { IntegrationIcon, integrationStatusColor } from './IntegrationIcon';
 import { integrationTransportSummary } from './IntegrationRows';
@@ -42,9 +43,7 @@ export function IntegrationsHero({ connected, attention, onHow, onAdd }: {
   return (
     <Card>
       <View style={styles.heroTop}>
-        <View style={[styles.mark, { backgroundColor: p.accA(0.14), borderColor: p.accA(0.26) }]}>
-          <Icon name="Plug" size={20} color={p.acc2} />
-        </View>
+        <SettingsSeal page="integrations" size={60} />
         <View style={styles.heroTexts}>
           <View style={styles.heroLine}>
             <Dot color={connected > 0 ? p.ok : p.ter} />
@@ -370,7 +369,6 @@ const styles = StyleSheet.create((theme) => ({
   heroTexts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   heroLine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   heroCount: { ...theme.type.heading },
-  mark: { width: 44, height: 44, borderRadius: theme.base.radius.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   strong: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   body: { fontSize: theme.base.text.sm, lineHeight: 20 },
