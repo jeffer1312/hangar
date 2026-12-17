@@ -16140,5 +16140,8 @@
   "assistant_suggest_toast_many": "{n} sugestões descartadas",
   "assistant_suggest_start_failed": "A sessão {session} já abriu, mas o cartão não foi marcado: {error}. Iniciar de novo só marca o cartão.",
   "assistant_suggest_machine_unavailable": "indisponível",
-  "native_assistant_sug_unavailable": "A sessão de destino não está disponível. Escolha outra para mandar."
+  "native_assistant_sug_unavailable": "A sessão de destino não está disponível. Escolha outra para mandar.",
+  "assistant_round_checked": "O que ele conferiu",
+  "assistant_round_quiet_result": "Nada pedindo você desde a última rodada.",
+  "assistant_round_technical": "Detalhes técnicos"
 }

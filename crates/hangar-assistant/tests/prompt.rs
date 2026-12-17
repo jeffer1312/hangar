@@ -258,6 +258,13 @@ fn prompt_lists_the_refused_and_postponed_suggestions_and_asks_for_a_ready_to_op
 }
 
 #[test]
+fn prompt_asks_to_open_whatsapp_photo_and_audio_instead_of_asking_the_owner() {
+    let text = context(None);
+    assert!(text.contains("chame assistant_media com esse media_path antes de concluir"), "{text}");
+    assert!(text.contains("Não peça ao dono para descrever o áudio"), "{text}");
+}
+
+#[test]
 fn prompt_checks_the_hangar_before_proposing_work() {
     let text = context(None);
     assert!(text.contains("confira no Hangar se já foi feito") && text.contains("session_read das últimas mensagens"), "{text}");

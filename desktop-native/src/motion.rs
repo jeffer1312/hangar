@@ -140,6 +140,9 @@ pub const ASSISTANT_CHIP: Spec = Spec::new(180, EASE_OUT_WEB);
 pub const ASSISTANT_COLLAPSE: Spec = Spec::new(250, [0.77, 0., 0.175, 1.]);
 /// Rodada nova descendo na atividade.
 pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
+/// Os passos de "O que ele conferiu" entrando, cada um um pouco depois do anterior.
+pub const ASSISTANT_STEP_IN: Spec = Spec::new(280, EASE_OUT_WEB);
+pub const ASSISTANT_STEP_STAGGER: u64 = 30;
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".

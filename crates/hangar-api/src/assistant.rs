@@ -315,6 +315,31 @@ pub struct Round {
     /// está respondido e os anexos não voltam na rodada seguinte.
     #[serde(default)]
     pub last_owner_message: Option<String>,
+    /// O que a rodada conferiu e fez, em frases do dia a dia; montado pelo servidor a partir de `calls` e `actions`.
+    /// Rodada antiga: vazio, e o app mostra só as chamadas cruas.
+    #[serde(default)]
+    pub steps: Vec<RoundStep>,
+}
+
+/// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundStep {
+    pub app: RoundStepApp,
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// O ícone da linha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundStepApp {
+    Slack,
+    Gmail,
+    Calendar,
+    Whatsapp,
+    Hangar,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

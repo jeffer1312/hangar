@@ -529,6 +529,7 @@ impl Store {
             actions: Vec::new(),
             cost_usd: None,
             last_owner_message: None,
+            steps: Vec::new(),
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
@@ -601,6 +602,7 @@ impl Store {
             round.status = status;
             round.finished_at = Some(stamp(now));
             round.account = account.map(str::to_owned);
+            round.steps = crate::round_steps(&calls, &actions);
             round.calls = calls;
             round.actions = actions;
             round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);

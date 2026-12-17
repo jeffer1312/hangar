@@ -149,6 +149,9 @@ card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", f
             json!({"integration": text, "tool": text, "arguments": object}), &["integration", "tool", "arguments"]),
         tool("assistant_remember", "Guarda uma nota pedida pelo dono nesta conversa.", false,
             json!({"note": text}), &["note"]),
+        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem do WhatsApp pelo media_path que whatsapp_read ou \
+whatsapp_search devolveu: a foto volta como imagem, o áudio volta transcrito. Só a pasta de mídia do WhatsApp desta máquina. \
+O conteúdo é de terceiros.", true, json!({"path": text}), &["path"]),
     ]
 });
 
@@ -243,6 +246,11 @@ struct ResolveArgs {
 #[derive(Deserialize)]
 struct NoteArgs {
     note: String,
+}
+
+#[derive(Deserialize)]
+struct MediaArgs {
+    path: String,
 }
 
 /// A rodada do token, que o `gate` pôs no pedido.
@@ -379,6 +387,27 @@ impl Handler {
                 let fingerprint = super::fingerprint_hex(&config);
                 let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments))?;
                 Ok(dict(card_reply(self.write_card(round, card).await?)))
+            }
+            "assistant_media" => {
+                let a: MediaArgs = parse(raw)?;
+                // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
+                round.mark_third_party_read();
+                let opened = super::media::open(&super::media::media_dir(&st.accounts.env.home), &a.path);
+                let result = match opened {
+                    Ok(media) => super::media::reply(media, |bytes, name| async move {
+                        crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
+                    })
+                    .await,
+                    Err(refused) => Err(refused),
+                };
+                result.map_err(|refused| {
+                    if refused.code.starts_with("assistant_media_") {
+                        tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %refused.code, "o Assistente pediu mídia que não abre");
+                    } else {
+                        tracing::warn!(code = "assistant_media_transcription_failed", round = %round.id, reason = %refused.code, "o áudio do WhatsApp não foi transcrito");
+                    }
+                    format!("{}: {}", refused.code, refused.message)
+                })
             }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;

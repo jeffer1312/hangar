@@ -3,6 +3,7 @@
 pub mod enable;
 pub mod http;
 pub mod mcp;
+mod media;
 pub mod round;
 pub mod suggest;
 

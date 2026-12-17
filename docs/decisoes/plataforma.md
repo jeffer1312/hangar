@@ -982,6 +982,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer, cita o id do descarte (`dismissal`, dado pelo cliente no
   `dismiss`) e só reabre a pendência que o `done` daquele cartão fechou (`resolved_by_card`), enquanto nenhum envio
   ligado a ela a confirmou depois.
+- **O Assistente abre a foto e o áudio do WhatsApp só pela pasta de mídia do pacote.** `assistant_media` recebe o
+  `media_path` que `whatsapp_read`/`whatsapp_search` devolveram e só abre arquivo que, resolvido (symlink e `..`), fica
+  em `~/.hangar/whatsapp/media/` desta máquina, com extensão da lista fechada (`hangar_assistant::media`) e até 25 MB;
+  nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
+  bloco de imagem reduzido como os anexos do dono (`local_policy::image_block`, 5 MB); o áudio passa pela transcrição
+  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. A chamada
+  marca leitura de terceiros antes de abrir, como as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
+- **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
+  detail }`) sai de `calls` e `actions` ao gravar o fim da rodada (`hangar_assistant::round_steps`): uma linha por
+  coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
+  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
+  texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
+  técnicos". Rodada gravada antes do campo fica com `steps` vazio e mostra só as chamadas (`CLIENT_API` 52).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -1153,6 +1166,14 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente ouve o áudio e conta a rodada em português (17/12/2026)
+
+Caso real: um áudio da Sandy no WhatsApp pedia ajuste de preço, e a rodada só tinha o `media_path`: o modelo não via a
+foto nem ouvia o áudio e pedia ao dono que descrevesse. A rodada roda só com as tools do MCP do Assistente, então a
+leitura entrou como tool própria, presa à pasta de mídia do pacote, em vez de dar leitura de arquivo ao `claude -p`. Na
+mesma entrega, o "nada novo · esconder" abria as chamadas cruas (`sessions({...})`, `integration_call(...)`), que o
+dono não lê; as frases passaram a ser montadas no servidor para os dois clientes dizerem o mesmo.
 
 ## Assistente proativo (15/12/2026)
 

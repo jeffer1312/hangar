@@ -81,10 +81,15 @@ export const IGNORED_ITEM_MAX = 80;
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
 export interface AssistantCall { tool: string; arguments: unknown }
-/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou. Servidor antigo não manda. */
+export type AssistantRoundStepApp = 'slack' | 'gmail' | 'calendar' | 'whatsapp' | 'hangar' | 'other';
+/** Uma linha de "O que ele conferiu" (`hangar_api::assistant::RoundStep`): título e detalhe já vêm escritos pelo servidor. */
+export interface AssistantRoundStep { app: AssistantRoundStepApp; title: string; detail: string | null }
+/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou; `steps`: o que ele
+ * conferiu, em frases do dia a dia (vazio em rodada antiga). Servidor antigo não manda os três. */
 export interface AssistantRound {
   id: string; trigger: AssistantRoundTrigger; since: string | null; started_at: string; finished_at: string | null;
   status: AssistantRoundStatus; account: string | null; calls: AssistantCall[]; actions?: AssistantCall[]; cost_usd?: number | null;
+  steps?: AssistantRoundStep[];
 }
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
