@@ -583,6 +583,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         }
         let versions = runner::cli_versions(&runner::harnesses(&competitors)).await;
         let parallel = parsed.parallel.unwrap_or(1);
+        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
         let run_file = RunFile {
             format: FORMAT,
             run_id: run_id.clone(),
@@ -599,12 +600,28 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             work_root: work_root.to_string_lossy().into_owned(),
             versions: versions.clone(),
             estimate: estimate::to_json(&estimate, parsed.max_usd),
+            isolation: isolation.name.clone(),
+            isolation_reason: isolation.reason.clone(),
         };
         if let Err(error) = run_file.write(&paths.run_file()) {
             return fail(&format!("{}: {error}", paths.run_file().display()));
         }
         eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", cases.len() * competitors.len() * repeat as usize);
-        let plan = Arc::new(Plan { paths, suite, cases, competitors, env, repos, parallel, repeat, keep_copies: parsed.keep_copies, versions, timing: Timing::REAL, pricing });
+        let plan = Arc::new(Plan {
+            paths,
+            suite,
+            cases,
+            competitors,
+            env,
+            repos,
+            parallel,
+            repeat,
+            keep_copies: parsed.keep_copies,
+            versions,
+            timing: Timing::REAL,
+            pricing,
+            isolation,
+        });
         finish_run(&plan, runner::run(driver, plan.clone(), &BTreeSet::new(), runner::interrupted()).await)
     })
 }
@@ -658,6 +675,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         if commit != saved.suite_commit {
             eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
         }
+        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
         let plan = Arc::new(Plan {
             paths,
             suite,
@@ -671,6 +689,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
             versions: saved.versions,
             timing: Timing::REAL,
             pricing: Arc::new(Pricing::load(&default_dir())),
+            isolation,
         });
         let leftovers = runner::close_leftovers(driver.as_ref(), &plan, &events).await;
         for name in &leftovers.closed_late {

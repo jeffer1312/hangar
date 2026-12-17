@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -853,6 +853,30 @@ impl Store {
         })
     }
 
+    /// Grava o nome de agora dos canais acompanhados que o Slack `integration` devolveu com outro nome (`names`, por
+    /// id): o "Não leia" e a busca por nome valem pelo nome novo. Diz se algum mudou.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha; `assistant_invalid` quando o nome novo não é de canal.
+    pub fn rename_watched_channels(&self, integration: &str, names: &HashMap<String, String>, now: DateTime<Utc>) -> Result<bool, Error> {
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            let mut changed = false;
+            for channel in settings.watched_channels.iter_mut().filter(|c| c.integration.as_deref().is_none_or(|id| id == integration)) {
+                if let Some(name) = names.get(&channel.id).filter(|name| **name != channel.name) {
+                    channel.name.clone_from(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                validate_settings(&mut settings, now)?;
+                write_settings(tx, &settings)?;
+            }
+            Ok(changed)
+        })
+    }
+
     /// # Errors
     ///
     /// `assistant_invalid` para nota vazia, longa demais ou acima do limite de notas.
@@ -1131,6 +1155,20 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     settings.excluded_integrations.dedup();
     if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
         return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
+    }
+    let mut channels = BTreeSet::new();
+    settings.watched_channels.retain(|channel| channels.insert(channel.id.clone()));
+    if settings.watched_channels.len() > hangar_api::assistant::WATCHED_MAX {
+        return Err(Error::invalid(format!("Dá para acompanhar até {} canais do Slack.", hangar_api::assistant::WATCHED_MAX)));
+    }
+    let channel_id = |id: &str| (2..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    // O nome entra no pedido da rodada e qualquer membro do canal o troca: só o que um nome de canal do Slack tem.
+    let channel_name = |name: &str| short(name, 80) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if let Some(channel) = settings.watched_channels.iter().find(|channel| !channel_id(&channel.id) || !channel_name(&channel.name)) {
+        return Err(Error::invalid(format!("Canal do Slack inválido: '{}' ({}).", channel.name, channel.id)));
+    }
+    if settings.watched_channels.iter().any(|channel| channel.integration.as_deref().is_some_and(|id| !short(id, 128))) {
+        return Err(Error::invalid("Integração de canal do Slack inválida."));
     }
     if !PENDING_AFTER_HOURS.contains(&settings.pending_after_hours) {
         return Err(Error::invalid(format!("Avisar depois de: escolha entre {PENDING_AFTER_HOURS:?} horas.")));

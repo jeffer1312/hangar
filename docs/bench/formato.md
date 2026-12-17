@@ -27,10 +27,11 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
   runs/<run_id>/run.json            rodada: suíte (caminho + commit), casos, categoria, competidores, ambiente, repeat,
                                     versões, estimativa e a cota de 7 dias das contas (começo e fim)
   runs/<run_id>/events.jsonl        um evento por fase, em append
-  runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json
+  runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json; harness/ (o
+                                    CODEX_HOME da execução isolada, com o transcript dela)
 
 <raiz das cópias>/                  /var/tmp/hangar-bench-<uid>/ (0700) no Unix; ~/.hangar/bench/work/ no Windows
-  <run_id>/<exec_id>/{agent,grade}/ cópias; apagadas depois da nota (salvo --keep-copies), e a pasta da rodada
+  <run_id>/<exec_id>/{agent,grade}/ cópias (e scratch/, o /tmp da execução isolada); apagadas depois da nota (salvo --keep-copies), e a pasta da rodada
                                     sai quando fica vazia
 ```
 
@@ -149,7 +150,8 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
  "turns":17,"files_changed":[{"path":"app/x.py","status":"M"}],
  "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…","service_tier":"default"},
  "tokens_scope":"all|main","grade_note":null,
- "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"leak_scan":"ok","instructions_check":"ok",
+ "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"suspect":true,"isolation":"bwrap",
+ "leak_scan":"ok","instructions_check":"ok",
  "session":"bench-…","account":"claude:/home/u/.claude-x",
  "transcript":"<caminho>",
  "base_sha":"…","reply_file":"reply.md"}
@@ -179,9 +181,18 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   (`tokens_scope: "all"`); Codex e Antigravity contam só a conversa principal (`"main"`).
 - `grade_note: "setup_failed_after_agent_diff"`: o `setup` passou na cópia do agente e falhou na da nota (culpa do
   diff): a execução tem nota, com todos os testes novos e já passando contados como falha.
-- `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` fora da própria cópia
-  (`"bench_dir"`), um `--repo` (`"repo"`) ou o `solution_commit` (`"solution_commit"`), com a ferramenta e o
-  trecho; uma por ferramenta e tipo. Não anula a execução.
+- `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` ou a raiz das cópias
+  fora das pastas da própria execução (`"bench_dir"`; a cópia, o `scratch` e o `harness` dela são permitidos), um
+  `--repo` (`"repo"`), o `solution_commit` (`"solution_commit"`), o histórico de conversa de um harness fora da
+  conversa desta execução (`"history"`: `~/.claude*/projects` e afins, `~/.codex*/sessions` e afins, as conversas
+  do Antigravity), `/proc/<pid>/` de outro processo (`"process"`) ou outra sessão lida pelo MCP do Hangar
+  (`"hangar"`: `session_read`, `fleet_search`, `remote_read`, `remote_list`; o envelope só esconde o disco, e no
+  ambiente `user` o MCP continua ligado), com a ferramenta e o trecho; uma por
+  ferramenta e tipo. Não anula a execução, mas a marca: `suspect: true`, e o placar lista a execução em "suspeita"
+  com os tipos. A tentativa conta mesmo quando o envelope a barrou.
+- `isolation`: o envelope de leitura em que o agente rodou, como o servidor disse na abertura (`bwrap`,
+  `sandbox-exec`), ou `none`. Registro de antes do campo conta como `none`. O placar lista as execuções `none` em
+  "sem isolamento": a nota delas não prova que o agente ficou na própria cópia.
 - `leak_scan`: se a varredura de `leak_suspects` rodou: `"ok"`, `"skipped: <motivo>"` (ex.: `"skipped: sem
   transcript"`) ou `"failed: <erro>"` (transcript ilegível); nulo quando a sessão não abriu. `instructions_check`:
   o mesmo para a conferência de `claude_instructions`, só no Claude em `clean`; nulo quando não se aplica. Sem
@@ -198,6 +209,42 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   sessão que não começou a trabalhar antes do prazo (nunca `working` nem resposta) fica `agent_error`, sem nota, com
   o motivo "a sessão não começou a trabalhar antes do prazo". Prazo que passa com a lista de sessões falhando desde a
   última leitura boa também fica `agent_error`, sem nota, com o último erro da lista: o fim da sessão não foi visto.
+
+## Isolamento das execuções
+
+Cada execução sobe dentro de um envelope de leitura: o agente (e tudo que ele roda) enxerga a própria cópia e o que
+precisa para rodar (ferramentas, dependências, cache de pacotes, login do harness), e não enxerga:
+
+- as outras execuções e as cópias da nota (a raiz das cópias inteira);
+- a pasta da suíte, com os testes escondidos;
+- `~/.hangar/bench` (registros desta e das rodadas anteriores, `competitors.toml`);
+- todo clone dado em `--repo` e as worktrees de cada um (`git worktree list`);
+- o histórico de conversa de todos os harnesses e contas: no Claude, `projects`, `file-history`, `todos`,
+  `shell-snapshots`, `session-env`, `plans`, `debug` e `history.jsonl` de `~/.claude` e `~/.claude-*`; no Codex,
+  `sessions`, `archived_sessions`, `history.jsonl`, os bancos `*.sqlite`, `shell_snapshots` e os logs de `~/.codex` e
+  `~/.codex-*`; no Antigravity, `conversations`, `brain`, `implicit` e `annotations`.
+
+O `run` confere a máquina antes de começar. Sem envelope, avisa (com o motivo e como resolver), roda assim mesmo e
+grava `isolation: "none"` em cada `record.json` e `isolation`/`isolation_reason` no `run.json`. Nada é instalado.
+A abertura leva `bench_isolation` (`copy`, `scratch`, `history`, `hide`), e o servidor recusa subir sem o envelope
+pedido (409 `bench_isolation_unavailable`).
+
+| Sistema | Envelope | O que o agente vê |
+|---|---|---|
+| Linux | `bwrap` | O disco como está, com pasta vazia por cima do que some. `/tmp`, `/var/tmp` e `/dev/shm` são da execução (`<cópias>/<run>/<exec>/scratch`, apagado com a cópia). PID próprio e `/proc` novo: o `ps` só mostra os processos da execução. |
+| macOS | `sandbox-exec` | Leitura e escrita negadas no que some, liberadas na cópia e nas pastas da execução. `TMPDIR` é o da execução, mas `/tmp` e a lista de processos continuam os da máquina, e do Claude só o `projects` e o `history.jsonl` somem (o resto ele lê de volta do que grava). Não provado numa rodada real. |
+| Windows | nenhum | Tudo. O `run` avisa e grava `isolation: "none"`. |
+
+A conversa da execução continua no caminho que o servidor lê. No Claude, a pasta dela em `projects` volta por cima
+do histórico escondido. No Codex, a sessão ganha um `CODEX_HOME` próprio
+(`~/.hangar/bench/runs/<run>/exec/<exec>/harness/codex-home`) com atalho para cada item da conta que não é histórico.
+O `auth.json` e o `auth.lock` também são atalhos: o Codex grava o token novo ao lado do alvo e renomeia lá, e a
+renovação chega à conta. O Antigravity da execução vê o histórico do Antigravity, porque o arquivo da conversa dele só
+ganha nome depois que ela começa: quem o ler aparece como suspeita (`history`).
+
+Requisito no Linux: `bwrap` (pacote `bubblewrap`) e user namespaces sem privilégio. No Ubuntu 24.04 ou mais novo, o
+AppArmor bloqueia esses namespaces por padrão: é preciso o perfil do `bwrap` ou
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
 ## Cota de 7 dias das contas (`run.json`)
 

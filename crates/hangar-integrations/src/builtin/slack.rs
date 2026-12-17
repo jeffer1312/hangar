@@ -116,7 +116,10 @@ impl SlackServer {
 
     async fn list_channels(&self, args: &JsonObject) -> Result<Value, SlackError> {
         let types = text_arg(args, "types").unwrap_or_else(|| "public_channel,private_channel".to_owned());
-        let mut form = vec![("types", types)];
+        // Páginas grandes e sem arquivados por padrão: a lista inteira sai em menos chamadas ao Slack.
+        let limit = number_arg(args, "limit").unwrap_or(1000).clamp(1, 1000).to_string();
+        let exclude_archived = args.get("exclude_archived").and_then(Value::as_bool).unwrap_or(true).to_string();
+        let mut form = vec![("types", types), ("limit", limit), ("exclude_archived", exclude_archived)];
         push_optional(&mut form, args, &["cursor"]);
         let body = self.call("conversations.list", form).await?;
         Ok(json!({
@@ -381,7 +384,9 @@ fn tools() -> Vec<Tool> {
                     "enum": ["public_channel,private_channel", "public_channel", "private_channel"],
                     "description": "Canais públicos, privados ou os dois (padrão)"
                 },
-                "cursor": { "type": "string", "description": "next_cursor da página anterior" }
+                "cursor": { "type": "string", "description": "next_cursor da página anterior" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Canais por página (padrão 1000)" },
+                "exclude_archived": { "type": "boolean", "description": "Deixa de fora os arquivados (padrão sim)" }
             }),
             &[],
             true,

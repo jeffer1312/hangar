@@ -45,6 +45,8 @@ pub(crate) struct Exec {
     pub unscanned: Option<String>,
     /// O id da lista de cotas da conta que a sessão usou.
     pub account: Option<String>,
+    /// O envelope de leitura do agente; registro de antes do campo não foi isolado (`none`).
+    pub isolation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -150,6 +152,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         leak_suspects,
         unscanned: unscanned_reason(record),
         account: text_of(&record["account"]),
+        isolation: text_of(&record["isolation"]).unwrap_or_else(|| "none".to_owned()),
     })
 }
 
@@ -304,6 +307,10 @@ pub(crate) struct CompetitorRow {
     pub ungraded_by_status: BTreeMap<String, usize>,
     /// Execuções sem a varredura de vazamento (ou sem a conferência das instruções), com o motivo.
     pub unscanned: Vec<Ungraded>,
+    /// Casos das execuções que rodaram sem envelope de leitura: a nota não prova que o agente ficou na cópia.
+    pub unisolated: Vec<String>,
+    /// Execuções suspeitas (tentaram ler fora da cópia), com os tipos do que tentaram.
+    pub suspect: Vec<Ungraded>,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
     /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
@@ -701,6 +708,15 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         ungraded,
         ungraded_by_status,
         unscanned,
+        unisolated: mine.iter().filter(|(exec, _)| exec.isolation == "none").map(|(exec, _)| exec.case.clone()).collect(),
+        suspect: mine
+            .iter()
+            .filter(|(exec, _)| !exec.leak_suspects.is_empty())
+            .map(|(exec, _)| {
+                let kinds: BTreeSet<&str> = exec.leak_suspects.iter().map(|leak| leak.kind.as_str()).collect();
+                Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason: kinds.into_iter().collect::<Vec<_>>().join(", ") }
+            })
+            .collect(),
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
@@ -797,6 +813,13 @@ pub(crate) fn text(report: &Report) -> String {
         if !row.unscanned.is_empty() {
             let items: Vec<String> = row.unscanned.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
             let _ = writeln!(out, "    sem varredura: {} ({})", row.unscanned.len(), items.join("; "));
+        }
+        if !row.unisolated.is_empty() {
+            let _ = writeln!(out, "    sem isolamento: {} ({})", row.unisolated.len(), row.unisolated.join(", "));
+        }
+        if !row.suspect.is_empty() {
+            let items: Vec<String> = row.suspect.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
+            let _ = writeln!(out, "    suspeita: {} ({})", row.suspect.len(), items.join("; "));
         }
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));
@@ -1285,5 +1308,27 @@ mod tests {
         assert_eq!(unreadable.len(), 2, "{unreadable:?}");
         assert!(unreadable.iter().any(|line| line.contains("registro repetido de C1 × a")), "{unreadable:?}");
         assert!(load(&dir.path().join("nada")).unwrap_err().contains("run.json"));
+    }
+
+    /// Execução sem envelope e execução que tentou ler fora da cópia aparecem na linha do competidor, no texto e no
+    /// `--json`; a isolada e limpa não marca nada.
+    #[test]
+    fn unisolated_and_suspect_executions_are_marked_on_the_competitor() {
+        let (_dir, pricing) = pricing();
+        let comp = competitor("cc", "claude", "opus");
+        let leak = json!([{"kind": "history", "tool": "Bash", "excerpt": "ls ~/.claude/projects"}, {"kind": "process", "tool": "Bash", "excerpt": "ls /proc/1/cwd"}]);
+        let records = [
+            record("C1", &comp, 100.0, 0, &[], json!({"isolation": "bwrap"})),
+            record("C2", &comp, 100.0, 0, &[], json!({"isolation": "bwrap", "leak_suspects": leak})),
+            record("C3", &comp, 100.0, 0, &[], json!({})),
+        ];
+        let run = json!({"run_id": "r", "env": "clean", "cases": ["C1", "C2", "C3"], "competitors": [comp]});
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let row = &report.competitors[0];
+        assert_eq!(row.unisolated, ["C3"], "registro sem o campo não foi isolado");
+        assert_eq!(row.suspect.iter().map(|item| (item.case.as_str(), item.reason.as_str())).collect::<Vec<_>>(), [("C2", "history, process")]);
+        let text = text(&report);
+        assert!(text.contains("    sem isolamento: 1 (C3)\n"), "{text}");
+        assert!(text.contains("    suspeita: 1 (C2 history, process)\n"), "{text}");
     }
 }

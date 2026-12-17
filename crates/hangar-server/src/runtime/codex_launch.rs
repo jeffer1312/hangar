@@ -181,8 +181,11 @@ fn hangar_memory_hooks(meta:&Value) -> bool { crate::session_open::BenchEnv::of_
 const MEMORY_OFF:[&str;2] = ["features.memories=false","features.external_agent_memory_import=false"];
 
 /// A sessão Codex sem terminal sobe (ou volta a subir) no app-server compartilhado da conta. A bancada limpa e a sem
-/// memória nunca: as `-c` delas valem para o processo inteiro, e o pool a recusaria e deixaria sem processo.
-pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool { provider == "codex" && pool_enabled && !bench_memory_off(meta) }
+/// memória nunca: as `-c` delas valem para o processo inteiro, e o pool a recusaria e deixaria sem processo. A isolada
+/// também não: o envelope de leitura é do processo.
+pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool {
+    provider == "codex" && pool_enabled && !bench_memory_off(meta) && meta.get("bench_isolation").is_none_or(Value::is_null)
+}
 
 /// O `-c` do Codex separa o caminho por ponto: MCP com nome fora disso não tem como ser desligado.
 fn switchable_mcp(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }

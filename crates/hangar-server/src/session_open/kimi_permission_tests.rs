@@ -17,6 +17,7 @@ fn kimi_permissions_open_only_passes_flags_to_new_conversations() {
             auto_continue_off: false,
             scheduled_task: None,
             bench_env: None,
+            bench_isolation: None,
         };
         let pane = agents::pane(&spec, agents::Conversation::New("new"), &ctx).unwrap();
         assert!(pane.command.iter().any(|arg| arg == flag));
