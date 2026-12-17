@@ -1110,8 +1110,8 @@ impl Hangar {
             let button = hold_button(SharedString::from(format!("assistant-page-note-{id}")), tr("assistant_page_hold"),
                 tr("assistant_page_hold_label").replace("{nota}", &note.text), level, holding, window, cx,
                 move |this: &mut Hangar, focus, window, cx| this.start_hold(id.clone(), focus, window, cx), |this: &mut Hangar, cx| this.stop_hold(cx));
-            let t = gone.unwrap_or(0.);
-            div().overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t)
+            // O teto de altura só na saída: parada, a nota mostra o texto inteiro, mesmo na coluna estreita.
+            div().when_some(gone, |el, t| el.overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t))
                 .child(div().flex().items_center().gap(px(10.))
                     .child(div().flex_1().min_w_0().py(px(10.)).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(note.text.clone()))
                     .child(button))
