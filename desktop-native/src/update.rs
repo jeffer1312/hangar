@@ -89,9 +89,11 @@ pub(crate) fn alvo(state: &Value) -> String {
     state["pre_voo"]["alvo"].as_str().filter(|alvo| !alvo.is_empty()).unwrap_or("main").to_owned()
 }
 
-/// Espera antes de reler o servidor desta máquina que não respondeu: 15 s, dobrando até 5 min.
-fn server_retry_wait(failures: u32) -> Duration {
-    Duration::from_secs((15u64 << failures.min(5)).min(300))
+/// Espera antes de reler o servidor desta máquina: só sem resposta ou com 5xx (ele reiniciando), 15 s dobrando, e só
+/// quatro vezes; cada leitura que falha ocupa a lista de falhas recentes que o relatório de problema envia.
+fn server_retry_wait(failures: u32, status: Option<u16>) -> Option<Duration> {
+    let passing = status.is_none_or(|status| status >= 500);
+    (passing && failures < 4).then(|| Duration::from_secs(15 << failures))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1027,16 +1029,16 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if this.server_seq != seq { return; }
                 this.server_api = running;
-                if result.is_ok() {
-                    this.server_failures = 0;
-                } else {
+                match &result {
+                    Ok(_) => this.server_failures = 0,
                     // O app que abre com o servidor reiniciando ficaria no canal do build até a leitura de 6 h.
-                    let wait = server_retry_wait(this.server_failures);
-                    this.server_failures = this.server_failures.saturating_add(1);
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(wait).await;
-                        let _ = this.update(cx, |this, cx| if this.server_seq == seq { this.refresh_server(cx) });
-                    }).detach();
+                    Err(failure) => if let Some(wait) = server_retry_wait(this.server_failures, failure.status) {
+                        this.server_failures += 1;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(wait).await;
+                            let _ = this.update(cx, |this, cx| if this.server_seq == seq { this.refresh_server(cx) });
+                        }).detach();
+                    },
                 }
                 // Servidor local fora do ar: sem ele o botão cuida só do app.
                 this.receive_server(result.map_err(|e| eprintln!("estado do servidor desta máquina: {}", e.detail)).ok(), cx);
@@ -1608,10 +1610,12 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_server_read_is_retried_sooner_than_the_six_hour_cycle() {
-        let waits: Vec<u64> = (0..8).map(|failures| server_retry_wait(failures).as_secs()).collect();
-        assert_eq!(waits, [15, 30, 60, 120, 240, 300, 300, 300]);
-        assert!(server_retry_wait(u32::MAX) < EVERY);
+    fn a_server_restarting_is_read_again_and_a_refusal_is_not() {
+        let waits: Vec<Option<u64>> = (0..5).map(|failures| server_retry_wait(failures, None).map(|wait| wait.as_secs())).collect();
+        assert_eq!(waits, [Some(15), Some(30), Some(60), Some(120), None], "sem resposta: quatro releituras, depois o ciclo de 6 h");
+        assert_eq!(server_retry_wait(0, Some(503)), Some(Duration::from_secs(15)), "servidor subindo");
+        assert_eq!(server_retry_wait(0, Some(401)), None, "chave recusada não muda relendo");
+        assert_eq!(server_retry_wait(0, Some(404)), None, "servidor sem a rota");
     }
 
     #[test]
