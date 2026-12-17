@@ -165,11 +165,11 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             let Send { session } = body(req).await?;
             let id = (*id).to_owned();
-            detached(routes, move |routes| async move { send_card(&routes, &id, &session).await }).await
+            detached(routes, id.clone(), move |routes| async move { send_card(&routes, &id, &session).await }).await
         }
         ("POST", ["cards", id, "approve"]) => {
             let id = (*id).to_owned();
-            detached(routes, move |routes| async move { approve(&routes, &id).await }).await
+            detached(routes, id.clone(), move |routes| async move { approve(&routes, &id).await }).await
         }
         ("POST", ["cards", id, "edit"]) => {
             #[derive(Deserialize)]
@@ -495,15 +495,51 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
 }
 
 /// O Aprovar e o Mandar gravam `approved` e depois rodam o envio: numa tarefa própria, o cliente que desiste entre as duas
-/// coisas não deixa o cartão preso em `approved` até a próxima subida.
-async fn detached<F>(routes: &Arc<Routes>, run: impl FnOnce(Arc<Routes>) -> F) -> Result<Value, Error>
+/// coisas não deixa o cartão preso em `approved` até a próxima subida. A pane da tarefa também não: o envio dela roda
+/// noutra tarefa, que grava o próprio fim, então o cartão ainda `approved` não mandou nada e volta (tarefa a `open`, ação
+/// a `failed`) com o motivo.
+async fn detached<F>(routes: &Arc<Routes>, id: String, run: impl FnOnce(Arc<Routes>) -> F) -> Result<Value, Error>
 where
     F: std::future::Future<Output = Result<Value, Error>> + Send + 'static,
 {
-    tokio::spawn(run(routes.clone())).await.unwrap_or_else(|error| {
-        tracing::warn!(code = "assistant_send_failed", %error, "o Aprovar ou o Mandar do cartão caiu no meio");
-        Err(Error::unavailable())
-    })
+    let error = match tokio::spawn(run(routes.clone())).await {
+        Ok(answer) => return answer,
+        Err(error) => error,
+    };
+    let panicked = error.is_panic();
+    let reason = join_failure(error);
+    tracing::error!(code = "assistant_send_failed", card = %id, %reason, "o Aprovar ou o Mandar do cartão caiu no meio");
+    // Cancelada (o servidor parando), a tarefa do envio pode seguir: quem marca é a próxima subida (`Store::recover`).
+    if panicked {
+        release_approved(&routes.st, id, &reason).await;
+    }
+    Err(Error::unavailable())
+}
+
+/// O motivo da tarefa que não terminou: a mensagem da pane (`&str` ou `String`), ou o erro do cancelamento.
+fn join_failure(error: tokio::task::JoinError) -> String {
+    if !error.is_panic() {
+        return error.to_string();
+    }
+    let panic = error.into_panic();
+    panic.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "pane sem mensagem".to_owned())
+}
+
+/// Devolve o cartão que a pane deixou `approved`; o que já terminou (ou nem chegou a `approved`) fica como está.
+async fn release_approved(st: &Arc<AppState>, id: String, reason: &str) {
+    let card = match with_store(st, move |store| store.card(&id)).await {
+        Ok(card) => card,
+        Err(error) => {
+            tracing::error!(code = error.code, detail = ?error.detail, "cartão da pane não relido; fica para a próxima subida");
+            return;
+        }
+    };
+    if card.state != CardState::Approved {
+        return;
+    }
+    let next = if matches!(card.body, CardBody::Task { .. }) { CardState::Open } else { CardState::Failed };
+    let _ = finish_card(st, &card, next, Some(format!("O envio caiu antes de sair: {reason}"))).await;
 }
 
 /// O Mandar do cartão de tarefa: o pedido (`CardBody::task_prompt`) vai à sessão pela tool `send` do MCP, como o
@@ -790,5 +826,15 @@ mod tests {
         assert_eq!(ended(&task, true, Some("peer_transport")), CardState::Uncertain, "a outra máquina pode ter gravado");
         assert_eq!(ended(&action, true, Some("peer_transport")), CardState::Uncertain);
         assert_eq!(ended(&action, true, Some("peer_unknown")), CardState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_panicked_send_task_reports_the_panic_message() {
+        let text = tokio::spawn(async { panic!("quebrou") }).await.expect_err("pane");
+        assert_eq!(join_failure(text), "quebrou");
+        let owned = tokio::spawn(async { std::panic::panic_any(String::from("quebrou de novo")) }).await.expect_err("pane");
+        assert_eq!(join_failure(owned), "quebrou de novo");
+        let other = tokio::spawn(async { std::panic::panic_any(7_u8) }).await.expect_err("pane");
+        assert_eq!(join_failure(other), "pane sem mensagem");
     }
 }
