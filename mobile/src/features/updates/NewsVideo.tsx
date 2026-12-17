@@ -6,11 +6,11 @@ import { useReducedMotion } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { create } from 'zustand';
-import { MEMORY_VIDEO_URL, MEMORY_VIDEO_YOUTUBE, type UpdateNewsVideo } from '@hangar/core';
+import { ASSISTANT_VIDEO_URL, ASSISTANT_VIDEO_YOUTUBE, MEMORY_VIDEO_URL, MEMORY_VIDEO_YOUTUBE, type UpdateNewsVideo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { LightboxModal } from '../attachments/LightboxModal';
-import { useMemoryVideoSeen } from '../privateMemory/memoryVideoSeen';
+import { useAssistantVideoSeen, useMemoryVideoSeen } from '../privateMemory/memoryVideoSeen';
 import { useVoiceAudioState } from '../voice/audioSession';
 
 export const PLAY = 'M8 5.5v13l11-6.5z';
@@ -24,16 +24,18 @@ export interface PlayableVideo { url: string; title: string; duration: string; y
  *  soltar a prévia por trás de outro. */
 const useViewersOpen = create<{ open: number }>(() => ({ open: 0 }));
 
-/** Abre um vídeo do site no visor de tela cheia, com som e sem Salvar/Compartilhar. O da Memória leva o título dele e
- *  marca o "Como funciona" visto: o cartão grande vira o botão depois que o aperto termina, como no mock. */
+/** Abre um vídeo do site no visor de tela cheia, com som e sem Salvar/Compartilhar. O da Memória e o do Assistente levam
+ *  o título deles e marcam o "Como funciona" visto: o cartão grande vira o botão depois que o aperto termina, como no mock. */
 export function useVideoOpener(): { open: (video: PlayableVideo) => void; modal: ReactNode } {
-  const markSeen = useMemoryVideoSeen((s) => s.markSeen);
+  const markMemory = useMemoryVideoSeen((s) => s.markSeen);
+  const markAssistant = useAssistantVideoSeen((s) => s.markSeen);
   const [video, setVideo] = useState<PlayableVideo | null>(null);
   const open = useCallback((next: PlayableVideo) => {
-    const memory = next.url === MEMORY_VIDEO_URL;
-    setVideo(memory ? { ...next, title: m.memory_video_title(), youtube: MEMORY_VIDEO_YOUTUBE } : next);
-    if (memory) setTimeout(markSeen, 300);
-  }, [markSeen]);
+    const known = next.url === MEMORY_VIDEO_URL ? { title: m.memory_video_title(), youtube: MEMORY_VIDEO_YOUTUBE, mark: markMemory }
+      : next.url === ASSISTANT_VIDEO_URL ? { title: m.assistant_video_title(), youtube: ASSISTANT_VIDEO_YOUTUBE, mark: markAssistant } : null;
+    setVideo(known ? { ...next, title: known.title, youtube: known.youtube } : next);
+    if (known) setTimeout(known.mark, 300);
+  }, [markMemory, markAssistant]);
   useEffect(() => {
     if (!video) return;
     useViewersOpen.setState((s) => ({ open: s.open + 1 }));

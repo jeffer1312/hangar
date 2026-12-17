@@ -26,3 +26,10 @@ it('sem armazenamento, o visto vale só enquanto o app está aberto', async () =
   useMemoryVideoSeen.getState().markSeen();
   expect(useMemoryVideoSeen.getState().seen).toBe(true);
 });
+
+it('o visto do Assistente é guardado à parte do da Memória', async () => {
+  const { useAssistantVideoSeen, useMemoryVideoSeen } = await import('./memoryVideoSeen');
+  useAssistantVideoSeen.getState().markSeen();
+  expect(memory.get('assistant.videoSeen')).toBe(true);
+  expect(useMemoryVideoSeen.getState().seen).toBe(false);
+});

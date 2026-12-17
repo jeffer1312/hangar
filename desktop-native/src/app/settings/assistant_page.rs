@@ -964,6 +964,8 @@ impl Hangar {
         let stats = self.render_page_stats(wide, window, cx);
         let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
+        // Fora do esmaecido: o tutorial de configurar serve justamente com o Assistente desligado.
+        let video = self.render_page_video(window, cx);
         let first = column()
             .child(self.render_page_instructions(status, window, cx))
             .child(self.render_page_watch(status, window, cx));
@@ -989,10 +991,20 @@ impl Hangar {
         div().relative().w_full().flex().flex_col()
             .child(rise(div(), r0).child(head))
             .children(self.assistant.page.errors.iter().map(|(_, error)| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error.clone()))))
+            .child(rise(div().mt(px(24.)), r1).child(video))
             .child(rise(div().mt(px(24.)), r1).child(dim(div()).child(stats)))
             .child(rise(div().mt(px(24.)), r2).child(dim(div()).child(columns)))
             .children(self.render_page_toast(window, cx))
             .into_any_element()
+    }
+
+    /// "Como funciona": o tutorial de como configurar o Assistente, cartão até a primeira abertura e botão depois.
+    fn render_page_video(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let clip = &crate::app::tutorials::ASSISTANT_CLIP;
+        // A capa larga na página inteira passava de 500 px de altura e empurrava o resto para baixo.
+        let video = if appearance::get().assistant_video_seen { div().flex().child(self.video_pill(clip, window, cx)) }
+            else { div().max_w(px(480.)).child(self.video_card(clip, true, window, cx)) };
+        card(crate::news::ICON_PLAY, tr("assistant_page_video_title"), Some(tr("assistant_page_video_sub")), None, video)
     }
 
     fn render_page_head(&mut self, key: &str, status: &Status, on: bool, running: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
