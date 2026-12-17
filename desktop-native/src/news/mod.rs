@@ -95,6 +95,7 @@ mod telemetry_consent;
 mod tour;
 mod tours_by_area;
 mod tree_actions;
+mod settings_groups;
 mod updates_manual;
 mod usage_card_harnesses;
 mod tutorial_gallery;
@@ -169,6 +170,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "scheduled-tasks" => Some(scheduled_tasks::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
+        "settings-groups" => Some(settings_groups::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),

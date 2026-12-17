@@ -9,6 +9,8 @@ use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState}, slider::{Slider, SliderEvent, SliderState}, tooltip::Tooltip,
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
+mod navigation;
+pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
 mod themes_gallery;
 mod row_layout_box;
@@ -47,7 +49,7 @@ impl Page {
     const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
-    /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
+    /// A ordem da voz e da busca independe dos grupos abertos.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
 
     pub(super) fn key(self) -> &'static str {
@@ -434,6 +436,7 @@ type SizePick = Entity<SelectState<Vec<SizeChoice>>>;
 
 /// Estado vivo da página: os controles deslizantes guardam posição e arrasto entre desenhos.
 pub(super) struct SettingsUi {
+    navigation: navigation::Navigation,
     sliders: Vec<(Knob, Entity<SliderState>)>,
     /// Fontes instaladas, lidas uma vez ao abrir o app.
     fonts: Vec<SharedString>,
@@ -639,7 +642,7 @@ impl SettingsUi {
             InputEvent::PressEnter { .. } => this.search_go(None, cx),
             _ => {}
         }));
-        Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
+        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
             reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
@@ -664,6 +667,7 @@ impl Hangar {
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
+        self.settings_ui.navigation.select(page);
         // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
         self.vault_page = None;
         self.api_keys.notice = None;
@@ -704,6 +708,7 @@ impl Hangar {
         // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if self.settings.is_some() || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        self.settings_ui.navigation.select(page);
         self.settings = Some(page);
         cx.notify();
     }
@@ -761,6 +766,7 @@ impl Hangar {
         let Some(&found) = ui.found.get(index.unwrap_or(ui.pick)) else { return };
         if let Some(n) = index { ui.pick = n; }
         let opened = self.settings != Some(found.page);
+        ui.navigation.select(found.page);
         ui.hit = found.row;
         match found.row {
             // Linha dentro de seção fechada da Voz: a seção abre, senão não há o que rolar até ela.
@@ -1070,20 +1076,17 @@ impl Hangar {
         let selected = if floating { theme::accent().alpha(0.26) } else { theme::selected_row() };
         let new_count = self.guide.new_count();
         let status_dot = self.status_nav_dot();
+        let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
+        let guides = self.guide_visible(Page::Updates);
         let nav_item = |page_item: Page, current: Page, cx: &mut Context<Self>| {
             let on = page_item == current;
             Button::new(SharedString::from(format!("settings-nav-{}", page_item.key())))
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h(px(32.)).px(px(10.)).rounded(px(6.))
-                // A cor da variante sai esmaecida pelo kit; o fundo no próprio botão é o que aparece.
+                .w_full().h_auto().min_h(px(32.)).pl(px(if page_item == Page::About { 10. } else { 20. })).pr(px(6.)).rounded(px(6.))
                 .when(on, |el| el.bg(selected))
-                // O botão centraliza o conteúdo; a linha de navegação alinha ícone e nome à esquerda.
-                .child(div().w_full().flex().items_center().gap(px(10.))
-                    // O símbolo leva a cor da área também no item aberto: o fundo da seleção já marca qual é.
-                    .child(page_item.icon().render(LIST_GLYPH, page_item.area().list_color()))
-                    .child(div().text_size(px(13.5)).child(page_item.title()))
+                .child(navigation::page_label(page_item)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
                     .when(page_item == Page::Updates && !on && new_count > 0, |el| el.child(div().ml_auto()
                         .child(super::vault::chip(if new_count == 1 { tr("updates_new_one") } else { tr("updates_new_count").replace("{n}", &new_count.to_string()) },
@@ -1095,16 +1098,36 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
+                .map(|button| div().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
                     .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
                     .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
         };
-        let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
-        let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
-            .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
+        let menu = if searching {
+            self.render_found(cx).into_any_element()
+        } else {
+            let navigation = &mut self.settings_ui.navigation;
+            let rows = navigation.rows(page, guides);
+            let list = div().id("settings-nav").aria_label(tr("settings")).h_full().overflow_y_scroll()
+                .track_scroll(&navigation.scroll).flex().flex_col().pr(px(10.)).gap(px(2.))
+                .children(rows.into_iter().map(|row| match row {
+                    navigation::Row::Page(item) => nav_item(item, page, cx),
+                    navigation::Row::Group { key, open, count, active } => {
+                        let dot = match key {
+                            "settings_group_system" if !open => status_dot.as_ref().map(|(color, _)| *color)
+                                .or_else(|| (guides && new_count > 0).then(theme::accent)),
+                            "settings_group_integrations" if !open && super::whatsapp::show_new_badge() => Some(theme::accent()),
+                            _ => None,
+                        };
+                        navigation::heading(key, open, count, active, dot, window, cx)
+                    }
+                }));
+            div().relative().flex_1().min_h_0().child(list)
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&navigation.scroll).mode(ScrollbarMode::Always)))
+                .into_any_element()
+        };
         let server = self.render_server_picker(cx);
         let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
@@ -1118,13 +1141,11 @@ impl Hangar {
                 .child(Input::new(&self.settings_ui.search).h(px(32.)).aria_label(tr("settings_search"))
                     .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
                     .suffix(chrome::kbd("Ctrl F"))))
-            .child(if searching { self.render_found(cx) } else {
-                div().id("settings-nav").role(Role::TabList).aria_label(tr("settings")).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.))
-                    .child(group(tr("settings_group_device")))
-                    .children(Page::DEVICE.into_iter().filter(|p| self.guide_visible(*p)).map(|p| nav_item(p, page, cx)))
-                    .child(group(tr("settings_group_server")).child(server))
-                    .children(Page::SERVER.into_iter().map(|p| nav_item(p, page, cx)))
-            })
+            .child(div().flex_shrink_0().px(px(8.)).pb(px(8.)).flex().items_center().gap_2()
+                .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr("settings_group_server")).child(server))
+            .child(menu)
+            .when(!searching, |el| el.child(div().flex_shrink_0().border_t_1().border_color(theme::border()).py(px(4.))
+                .child(nav_item(Page::About, page, cx))))
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
                     .child(div().w_full().flex().items_center().gap_2()
