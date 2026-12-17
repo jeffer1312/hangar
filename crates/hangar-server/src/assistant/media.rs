@@ -23,8 +23,8 @@ pub(crate) const MEDIA_MAX: u64 = 25 * 1024 * 1024;
 pub(crate) enum MediaError {
     /// O arquivo não abre por aqui: fora da pasta, de outro tipo, grande demais ou ilegível.
     Refused { code: &'static str, message: String },
-    /// O áudio abriu, mas a transcrição falhou; o código é o dela (`transcription_not_configured`, ...).
-    NotTranscribed { code: String, message: String },
+    /// O áudio abriu, mas a transcrição falhou; o código e o detalhe são os dela (`transcription_not_configured`, ...).
+    NotTranscribed { code: String, detail: String, message: String },
 }
 
 impl MediaError {
@@ -42,6 +42,14 @@ impl MediaError {
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Refused { message, .. } | Self::NotTranscribed { message, .. } => message,
+        }
+    }
+
+    /// O motivo que o fim da rodada mostra ao dono ("Não consegui ler whatsapp: …"); `message` fala com o modelo.
+    pub(crate) fn owner_reason(&self) -> String {
+        match self {
+            Self::Refused { message, .. } => message.clone(),
+            Self::NotTranscribed { detail, .. } => format!("o áudio não foi transcrito ({detail})"),
         }
     }
 }
@@ -92,10 +100,16 @@ pub(crate) fn open(dir: &Path, path: &str) -> Result<Media, MediaError> {
     }
     match kind {
         MediaKind::Image => Ok(Media::Image { file, mime: image_mime(&real).ok_or_else(kinds)? }),
-        MediaKind::Audio => {
-            let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            Ok(Media::Audio { file, name })
-        }
+        MediaKind::Audio => Ok(Media::Audio { file, name: transcription_name(&real) }),
+    }
+}
+
+/// O nome que a transcrição recebe: a nuvem decide o formato pela extensão e só conhece o Ogg como `.ogg`.
+fn transcription_name(path: &Path) -> String {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if ["opus", "oga"].contains(&extension.to_ascii_lowercase().as_str()) => format!("{stem}.ogg"),
+        _ => name,
     }
 }
 
@@ -152,6 +166,7 @@ where
             let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| MediaError::NotTranscribed {
                 message: format!("O áudio não foi transcrito ({}). Diga ao dono que não deu para ouvir este áudio.", e.detail),
                 code: e.code,
+                detail: e.detail,
             })?;
             Ok(dict(json!({"transcript": heard.text, "provider": heard.provider})))
         }
@@ -214,6 +229,11 @@ mod tests {
         std::fs::write(dir.join("doc.pdf"), "x").unwrap();
         assert_eq!(refused(&dir, dir.join("doc.pdf").to_str().unwrap()), "assistant_media_kind");
         assert_eq!(refused(&dir, "/etc/passwd"), "assistant_media_kind");
+        // A nuvem recusa AAC e AMR soltos, e a transcrição só converte no provedor local.
+        for name in ["voz.aac", "voz.amr"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+            assert_eq!(refused(&dir, name), "assistant_media_kind", "{name}");
+        }
     }
 
     #[test]
@@ -266,6 +286,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_opus_voice_note_goes_to_the_transcription_named_ogg() {
+        let (_home, dir) = folder();
+        std::fs::write(dir.join("voz.OPUS"), b"OggS-audio").unwrap();
+        let result = reply(dir, "voz.OPUS".into(), |_, name| async move {
+            assert_eq!(name, "voz.ogg");
+            Ok(Transcription { text: "oi".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.structured_content, Some(json!({"transcript": "oi", "provider": "Whisper"})));
+    }
+
+    #[tokio::test]
     async fn a_failed_transcription_keeps_its_code() {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.m4a"), b"audio").unwrap();
@@ -274,7 +307,8 @@ mod tests {
         })
         .await
         .unwrap_err();
-        let MediaError::NotTranscribed { code, message } = error else { panic!("esperava falha da transcrição: {error:?}") };
+        assert_eq!(error.owner_reason(), "o áudio não foi transcrito (Nenhum serviço configurado)");
+        let MediaError::NotTranscribed { code, message, .. } = error else { panic!("esperava falha da transcrição: {error:?}") };
         assert_eq!(code, "transcription_not_configured");
         assert!(message.contains("Nenhum serviço configurado"), "{message}");
     }

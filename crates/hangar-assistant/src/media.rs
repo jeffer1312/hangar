@@ -9,8 +9,9 @@ pub enum MediaKind {
 
 /// O modelo vê a foto como imagem; fora destas, não abre.
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
-/// O áudio vira texto pela transcrição; fora destas, não abre.
-pub const AUDIO_EXTENSIONS: [&str; 9] = ["ogg", "opus", "oga", "m4a", "mp3", "wav", "aac", "amr", "webm"];
+/// O áudio vira texto pela transcrição; fora destas, não abre. São as que os provedores na nuvem aceitam (`opus` e
+/// `oga` são o mesmo contêiner Ogg e seguem com o nome `.ogg`); AAC e AMR soltos eles recusam, e a nuvem não converte.
+pub const AUDIO_EXTENSIONS: [&str; 7] = ["ogg", "opus", "oga", "m4a", "mp3", "wav", "webm"];
 
 /// O tipo pela extensão do caminho, sem diferenciar maiúsculas; fora da lista é `None`.
 #[must_use]

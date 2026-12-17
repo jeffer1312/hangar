@@ -371,6 +371,8 @@ impl Handler {
                     crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
                 });
                 reply.await.map_err(|error| {
+                    // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
+                    st.assistant.read_failed(&round.id, "whatsapp", &error.owner_reason());
                     match &error {
                         MediaError::Refused { code, .. } => {
                             tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, "o Assistente pediu mídia que não abre");

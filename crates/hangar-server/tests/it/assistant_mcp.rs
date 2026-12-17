@@ -372,8 +372,11 @@ async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
     let refused = round.call("assistant_media", json!({"path": "/etc/passwd"})).await;
     assert!(failure(&refused).starts_with("assistant_media_kind:"), "{refused}");
     let missing = round.call("assistant_media", json!({"path": "nao-existe.ogg"})).await;
-    assert!(failure(&missing).starts_with("assistant_media_missing:"), "{missing}");
-    scene.state.assistant.end_round("agenda");
+    let missing = failure(&missing);
+    let reason = missing.strip_prefix("assistant_media_missing: ").unwrap_or_else(|| panic!("{missing}"));
+    // O fim da rodada que não postou diz que não leu o WhatsApp, no lugar do "Nada novo.".
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert_eq!(writes.read_failures, [("whatsapp".to_owned(), reason.to_owned())]);
     scene.shutdown().await;
 }
 

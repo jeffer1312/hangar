@@ -88,7 +88,8 @@ pub struct RoundWrites {
     pub messages: usize,
     /// Id e texto da última mensagem gravada com `notify`: o push da rodada.
     pub notify: Option<(String, String)>,
-    /// As `integration_call` que falharam: (integração, motivo curto), uma por integração, a última vale.
+    /// As leituras que falharam (`integration_call`, `assistant_media` como `whatsapp`): (integração, motivo curto), uma
+    /// por integração, a última vale.
     pub read_failures: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
@@ -253,7 +254,8 @@ impl Assistant {
         self.mark_changed();
     }
 
-    /// Uma `integration_call` da rodada falhou: o fim dela diz o que não leu no lugar do "Nada novo.".
+    /// Uma leitura da rodada falhou (`integration_call`, `assistant_media`): o fim dela diz o que não leu no lugar do
+    /// "Nada novo.".
     pub fn read_failed(&self, round_id: &str, integration: &str, reason: &str) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
