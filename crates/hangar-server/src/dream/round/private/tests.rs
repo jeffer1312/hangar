@@ -1545,5 +1545,10 @@ fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() 
     assert!(dreaming(&state, &on, &layer, &listed));
     // A camada sem escolha não herda o pagamento dos projetos novos.
     assert_eq!(unsaved(&on, &layer).mode, hangar_dream::state::Mode::Key);
+    // Pausado congelado ligado fica fora da lista e não liga as camadas.
+    let paused = format!("{PREFIX}{}", "b".repeat(64));
+    let mut frozen = State::default();
+    frozen.projects.insert(paused, hangar_dream::state::ProjectState { enabled: true, ..Default::default() });
+    assert!(!dreaming(&frozen, &off, &layer, std::slice::from_ref(&layer)));
     assert_eq!(unsaved(&on, &project).mode, hangar_dream::state::Mode::Account);
 }

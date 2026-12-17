@@ -24,19 +24,29 @@ const project = (id: string, enabled: boolean, extra: Partial<DreamProject> = {}
 const baseConfig = { enabled: true, api_key: '', hour: '01:00', project_cap_usd: 1, month_cap_usd: null, machine: '', user_memory: false, this_machine: 'm' };
 const roots: Array<ReturnType<typeof createRoot>> = [];
 
+const status = (projects: DreamProject[]) => ({ projects, month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null });
+
 function fakeDream(projects: DreamProject[], config: Partial<DreamConfig> = {}) {
-  // Como o `act` do useDream: devolve false quando a ação falha e passa o texto de sucesso adiante.
-  const act = vi.fn(async (run: () => Promise<unknown>, _ok?: string) => { try { await run(); return true; } catch { return false; } });
-  return {
-    status: { projects, month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null },
-    config: { ...baseConfig, ...config }, dreamer: server, busy: false, act, progress: null, finished: null,
-  };
+  // Como o `act` do useDream: devolve false quando a ação falha, passa o texto de sucesso adiante e relê no fim.
+  const reads = { current: 0 };
+  const act = vi.fn(async (run: () => Promise<unknown>, _ok?: string) => {
+    try { await run(); return true; } catch { return false; } finally { reads.current++; }
+  });
+  return { status: status(projects), config: { ...baseConfig, ...config }, dreamer: server, busy: false, act, reads, progress: null, finished: null };
 }
+/** O `act` cuja releitura falhou: a gravação respondeu, a tela não recebeu leitura nova. */
+const readFails = async (run: () => Promise<unknown>) => { try { await run(); return true; } catch { return false; } };
 async function show(d: ReturnType<typeof fakeDream>) {
   const container = document.createElement('div');
   const root = createRoot(container); roots.push(root);
   await act(async () => root.render(createElement(DreamProjectsBlock, { d: d as never })));
   return container;
+}
+/** Uma leitura nova chegou: o mesmo bloco com o estado que o servidor devolveu. */
+async function reread(d: ReturnType<typeof fakeDream>, projects: DreamProject[]) {
+  d.reads.current++;
+  d.status = status(projects);
+  await act(async () => roots[roots.length - 1].render(createElement(DreamProjectsBlock, { d: { ...d } as never })));
 }
 const byLabel = (c: HTMLElement, label: string) => [...c.querySelectorAll('[aria-label]')].filter((e) => e.getAttribute('aria-label') === label) as HTMLElement[];
 const press = (el: HTMLElement) => act(async () => el.click());
@@ -138,6 +148,41 @@ describe('bloco Projetos que sonham', () => {
     expect(byLabel(c, 'Mostrar mais 22')).toHaveLength(1);
     await press(byLabel(c, 'Mostrar mais 22')[0]);
     expect(byLabel(c, 'Mostrar mais 2')).toHaveLength(1);
+  });
+
+  it('gravação aceita com releitura que falhou fica na tela até chegar uma leitura nova', async () => {
+    api.one.mockResolvedValue({ ok: true });
+    const d = fakeDream([project('a', false)]);
+    d.act.mockImplementationOnce(readFails);
+    const c = await show(d);
+    await press(byLabel(c, 'a')[0]);
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
+
+    // A leitura nova manda, mesmo dizendo outra coisa (outra máquina mudou depois).
+    await reread(d, [project('a', false)]);
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('lote que parou no meio mantém só o que o servidor gravou', async () => {
+    api.many.mockRejectedValue(Object.assign(new Error('500'), { status: 500, applied: 1 }));
+    const d = fakeDream([project('a', false), project('b', false)]);
+    d.act.mockImplementationOnce(readFails);
+    const c = await show(d);
+    await press(byLabel(c, 'Sonhar todos')[0]);
+    expect(api.many).toHaveBeenCalledWith(server, ['a', 'b'], { enabled: true });
+    expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
+    expect(byLabel(c, 'b')[0].getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('sem projeto ainda, "Projetos novos" aparece sozinho', async () => {
+    const c = await show(fakeDream([], { new_projects_enabled: false, new_projects_mode: 'key' } as Partial<DreamConfig>));
+    expect(byLabel(c, 'Projetos novos sonham')).toHaveLength(1);
+    expect(byLabel(c, 'Sonhar todos')).toHaveLength(0);
+    expect(c.querySelector('textarea')).toBeNull();
+    expect(c.textContent).not.toContain('Nenhum projeto');
+
+    const old = await show(fakeDream([]));
+    expect(old.textContent).toBe('');
   });
 
   it('"Projetos novos" grava na configuração e some com servidor que não conhece o campo', async () => {

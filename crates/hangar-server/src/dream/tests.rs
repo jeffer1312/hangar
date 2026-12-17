@@ -122,6 +122,39 @@ async fn state_writes_check_the_round_inside_the_state_lock() {
     assert!(!super::Paths::of(&st).state().exists());
 }
 
+/// O Desfazer da memória privada confere a rodada dentro da tarefa que restaura, sob a trava do estado:
+/// a rodada que marca depois da conferência inicial ainda o barra.
+#[tokio::test]
+async fn private_undo_checks_the_round_inside_the_restore() {
+    use super::round::{save_record, RunRecord};
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    hangar_memory::settings::set(&st.hangar_dir, true).unwrap();
+    let run_id = "20261217-020000-abcd";
+    let record = RunRecord {
+        run_id: run_id.into(),
+        project: format!("memory:{}", "a".repeat(64)),
+        at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 17, 2, 0, 0).unwrap(),
+        cost_usd: 0.0,
+        places: Vec::new(),
+        cursors_before: Default::default(),
+        last_dream_before: None,
+        deferred_before: Default::default(),
+    };
+    save_record(&super::Paths::of(&st), &record).unwrap();
+    let uri = format!("/api/dream/runs/{run_id}/undo");
+    let mut undo = Box::pin(call(&st, "POST", &uri, Value::Null));
+    // O primeiro passo passa pela conferência de entrada e para na leitura dos registros.
+    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(undo.as_mut().poll(cx))).await;
+    assert!(first.is_pending());
+    *super::RUNNING.lock().unwrap() = Some("20261217-030000-abcd".into());
+    let (status, body) = undo.await;
+    *super::RUNNING.lock().unwrap() = None;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_running", "{body}");
+}
+
 #[test]
 fn undo_of_the_user_file_tells_no_pass_from_unreadable_record() {
     use super::round::{USER_AFTER, USER_BEFORE};

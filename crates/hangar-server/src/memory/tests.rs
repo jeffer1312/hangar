@@ -1004,9 +1004,18 @@ fn every_bench_session_is_kept_out_of_the_memory() {
         let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
         if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
         fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
-        assert_eq!(super::bench_session(home.path(), name), without, "{name}");
+        assert_eq!(super::bench_session(home.path(), name).unwrap(), without, "{name}");
     }
-    assert!(!super::bench_session(home.path(), "ausente"));
+    assert!(!super::bench_session(home.path(), "ausente").unwrap());
+    // Sidecar ou registro ilegível não abre a porta.
+    fs::write(sidecars.join("quebrado.json"), "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "quebrado"), Err(super::Error::Unavailable)));
+    let key = "ab".repeat(16);
+    fs::write(sidecars.join("semregistro.json"), json!({"name": "semregistro", "key": key, "cwd": "/w", "session_id": "55555555-5555-4555-8555-555555555555"}).to_string()).unwrap();
+    let record = crate::session_open::record::path(home.path(), &key).unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "semregistro"), Err(super::Error::Unavailable)));
 }
 
 #[test]

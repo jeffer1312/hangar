@@ -31,6 +31,8 @@ export function useDream() {
   const loaded = useRef(false);
   // Contador, não horário: evento e leitura no mesmo milissegundo empatariam.
   const eventCount = useRef(0);
+  // Leituras completas que deram certo: quem gravou sabe se a tela já tem o que veio depois da gravação.
+  const readCount = useRef(0);
 
   const load = useCallback(async () => {
     const g = ++generation.current;
@@ -59,7 +61,7 @@ export function useDream() {
         : (await dreamFirstMatch(reads, (r) => r?.config.this_machine === own.machine))?.server ?? active;
       const events = eventCount.current;
       const status = await getDreamStatus(dreamer);
-      if (live()) { loaded.current = true; setData({ dreamerId: dreamer.id, status, events }); }
+      if (live()) { loaded.current = true; readCount.current++; setData({ dreamerId: dreamer.id, status, events }); }
     } catch (e) {
       if (live()) setError(`${m.dream_load_error()} · ${dreamFailure(e)}`);
     } finally {
@@ -169,7 +171,7 @@ export function useDream() {
   }, [act]);
 
   return {
-    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, reload: load, failures,
+    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, reload: load, failures, reads: readCount,
     configs, config: dreamer ? configs[dreamer.id] ?? null : null, status: data?.status ?? null,
     progress, finished, stop,
   };

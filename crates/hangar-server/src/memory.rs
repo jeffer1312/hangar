@@ -553,7 +553,7 @@ async fn resolve_scope(
     // Sem a resposta não se sabe se é da bancada: a porta fica fechada.
     if tokio::task::spawn_blocking(move || bench_session(&bench_home, &bench_name))
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)??
     {
         return Err(Error::Disabled);
     }
@@ -764,9 +764,11 @@ pub(crate) async fn for_agent(
 }
 
 /// A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma
-/// viraria um projeto novo na memória e na lista do Sonho.
-fn bench_session(home: &Path, name: &str) -> bool {
-    crate::session_write::relaunch::bench_env_of(home, name).is_some()
+/// viraria um projeto novo na memória e na lista do Sonho. Marca ilegível fecha a porta.
+fn bench_session(home: &Path, name: &str) -> Result<bool, Error> {
+    crate::session_write::relaunch::bench_env_checked(home, name)
+        .map(|env| env.is_some())
+        .map_err(|_| Error::Unavailable)
 }
 
 /// A resposta leva conteúdo privado ao agente: nota, lista de notas ou versões, ou contexto.

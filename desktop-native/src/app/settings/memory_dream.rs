@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Linhas do diff desenhadas por arquivo: uma memória enorme travaria a folha.
 const LINES_MAX: usize = 400;
 
+/// A marca de ocupado do "Projetos novos": grava em outra máquina que a dos outros campos.
+pub(in crate::app::settings) const NEW_PROJECTS: &str = "new_projects";
+
 #[derive(Clone, Deserialize)]
 pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) enabled: bool,
@@ -25,15 +28,19 @@ pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) user_memory: bool,
     #[serde(default)]
     pub(in crate::app::settings) this_machine: String,
-    /// Como entra o projeto que ainda não tem escolha gravada (o que aparece depois da troca).
+    /// Como entra o projeto que ainda não tem escolha gravada (o que aparece depois da troca). Servidor anterior a
+    /// esses campos não os manda, nem guarda.
     #[serde(default)]
-    pub(in crate::app::settings) new_projects_enabled: bool,
-    #[serde(default = "key_mode")]
-    pub(in crate::app::settings) new_projects_mode: String,
+    new_projects_enabled: Option<bool>,
+    #[serde(default)]
+    new_projects_mode: Option<String>,
 }
 
-fn key_mode() -> String {
-    "key".into()
+impl Config {
+    /// "Projetos novos" como a máquina gravou; `None` = servidor que não sabe guardar.
+    pub(in crate::app::settings) fn new_projects(&self) -> Option<(bool, &str)> {
+        Some((self.new_projects_enabled?, self.new_projects_mode.as_deref()?))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -565,24 +572,61 @@ impl DreamPage {
     /// A máquina que sonha guarda o estado: projetos, rodadas, Sonhar agora e Desfazer vão para ela.
     /// Enquanto as outras máquinas não responderam, vale a ativa.
     fn dreamer_api(&self) -> Api {
+        self.dreamer_slot().and_then(|n| self.targets[n].api.clone()).unwrap_or_else(|| self.api.clone())
+    }
+
+    /// A máquina que sonha entre as máquinas, quando já se sabe qual é e há como falar com ela; `None` = a ativa.
+    fn dreamer_slot(&self) -> Option<usize> {
         let machine = self.config.as_ref().map(|c| c.machine.as_str()).unwrap_or("");
         self.targets
             .iter()
-            .find(|t| !machine.is_empty() && t.config.as_ref().is_some_and(|c| c.this_machine == machine))
-            .and_then(|t| t.api.clone())
-            .unwrap_or_else(|| self.api.clone())
+            .position(|t| !machine.is_empty() && t.config.as_ref().is_some_and(|c| c.this_machine == machine))
+            .filter(|n| self.targets[*n].api.is_some())
     }
 
-    /// Projetos da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`).
+    /// A configuração da máquina que sonha: "Projetos novos" vale onde está a lista de projetos.
+    pub(in crate::app::settings) fn dreamer_config(&self) -> Option<&Config> {
+        match self.dreamer_slot() {
+            Some(n) => self.targets[n].config.as_ref(),
+            None => self.config.as_ref(),
+        }
+    }
+
+    fn dreamer_config_mut(&mut self, slot: Option<usize>) -> Option<&mut Config> {
+        match slot {
+            Some(n) => self.targets.get_mut(n)?.config.as_mut(),
+            None => self.config.as_mut(),
+        }
+    }
+
+    /// Guarda a configuração que a máquina de `slot` respondeu; a da ativa também é a da tela.
+    fn store_config(&mut self, slot: Option<usize>, config: Config) {
+        if let Some(target) = slot.and_then(|n| self.targets.get_mut(n)) {
+            target.config = Some(config.clone());
+        }
+        if slot.is_none_or(|n| self.targets.get(n).is_some_and(|t| t.active)) {
+            if let Some(target) = self.targets.iter_mut().find(|t| t.active) {
+                target.config = Some(config.clone());
+            }
+            self.config = Some(config);
+        }
+    }
+
+    /// Projetos e configuração da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`); trocar de
+    /// máquina passa por aqui e traz o "Projetos novos" dela.
     fn load_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.dreamer_api();
-        if api.identity() == self.api.identity() {
+        let Some(slot) = self.dreamer_slot().filter(|_| api.identity() != self.api.identity()) else {
             return;
-        }
+        };
         let seq = self.load_seq;
         run(
             &self.runtime,
-            async move { Ok(parse::<Status>(api.server_read(&["dream", "status"], &[], 20).await)) },
+            async move {
+                let (config, status) =
+                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
+                Ok((parse::<Config>(config), parse::<Status>(status)))
+            },
             window,
             cx,
             move |this, result: Result<_, Failure>, _, cx| {
@@ -590,8 +634,17 @@ impl DreamPage {
                     return;
                 }
                 match result {
-                    Ok(Ok(status)) => this.status = Some(status),
-                    Ok(Err(error)) | Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Ok((config, status)) => {
+                        match config {
+                            Ok(config) => this.store_config(Some(slot), config),
+                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                        }
+                        match status {
+                            Ok(status) => this.status = Some(status),
+                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                        }
+                    }
+                    Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
                 }
                 cx.notify();
             },
@@ -665,11 +718,6 @@ impl DreamPage {
 
     /// Grava na máquina da tela. Erro de campo fica ao lado dele; o do interruptor, num aviso.
     pub(in crate::app::settings) fn save(&mut self, body: Value, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_config(body, field, None, window, cx);
-    }
-
-    /// O `save`; com `before`, a tela volta a ela se o servidor recusar.
-    fn send_config(&mut self, body: Value, field: Option<Field>, before: Option<Config>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy.insert("config".into()) {
             return;
         }
@@ -699,9 +747,6 @@ impl DreamPage {
                         this.show_config(window, cx);
                     }
                     Err(error) => {
-                        if let Some(before) = before {
-                            this.config = Some(before);
-                        }
                         if field.is_none() {
                             this.failed = Some("config".into());
                         }
@@ -840,23 +885,53 @@ impl DreamPage {
         cx.notify();
     }
 
-    /// "Projetos novos": muda na tela antes da resposta e volta se o servidor recusar.
+    /// "Projetos novos" grava na máquina que sonha: muda na tela antes da resposta e volta se o servidor recusar. A
+    /// resposta sem os dois campos é de servidor que não os guarda: não salvou.
     pub(in crate::app::settings) fn save_new_projects(&mut self, enabled: Option<bool>, mode: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.contains("config") {
+        let slot = self.dreamer_slot();
+        let api = self.dreamer_api();
+        if self.busy.contains("config") || self.busy.contains(NEW_PROJECTS) {
             return;
         }
-        let Some(config) = self.config.as_mut() else { return };
+        let Some(config) = self.dreamer_config_mut(slot).filter(|c| c.new_projects().is_some()) else { return };
         let before = config.clone();
         let mut body = serde_json::Map::new();
         if let Some(on) = enabled {
-            config.new_projects_enabled = on;
+            config.new_projects_enabled = Some(on);
             body.insert("new_projects_enabled".into(), json!(on));
         }
         if let Some(mode) = mode {
-            config.new_projects_mode = mode.into();
+            config.new_projects_mode = Some(mode.into());
             body.insert("new_projects_mode".into(), json!(mode));
         }
-        self.send_config(Value::Object(body), None, Some(before), window, cx);
+        self.busy.insert(NEW_PROJECTS.into());
+        self.failed.take_if(|f| *f == NEW_PROJECTS);
+        run(
+            &self.runtime,
+            async move { parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(Value::Object(body)), 20).await) },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy.remove(NEW_PROJECTS);
+                match result {
+                    Ok(config) => {
+                        if config.new_projects().is_none() {
+                            this.failed = Some(NEW_PROJECTS.into());
+                        }
+                        this.store_config(slot, config);
+                    }
+                    Err(error) => {
+                        if let Some(config) = this.dreamer_config_mut(slot) {
+                            *config = before;
+                        }
+                        this.failed = Some(NEW_PROJECTS.into());
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1898,8 +1973,8 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, span, t, tr_shared, valid_hour, NoteCounts, Place,
-        Progress, ProjectProgress,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, span, t, tr_shared, valid_hour, Config, NoteCounts,
+        Place, Progress, ProjectProgress,
     };
 
     #[test]
@@ -1946,6 +2021,18 @@ mod tests {
         let counted = tr_shared("dream_new_sessions", &[("n", "3")]);
         assert_eq!(facts("vps".into(), 3u64, None), format!("vps · {counted} · {}", t("dream_never")));
         assert_eq!(facts("vps".into(), None::<u64>, None), format!("vps · {}", t("dream_never")));
+    }
+
+    #[test]
+    fn new_projects_need_both_fields_from_the_server() {
+        let parse = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Config>(body).unwrap()
+        };
+        assert_eq!(parse(serde_json::json!({})).new_projects(), None);
+        assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true })).new_projects(), None);
+        assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true, "new_projects_mode": "account" })).new_projects(), Some((true, "account")));
     }
 
     #[test]

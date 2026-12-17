@@ -192,8 +192,12 @@ impl Hangar {
         let pane_h = explorer_heights(columns, tall);
         let places = self.render_memory_places(columns, pane_h.cap, window, cx);
         let notes = self.render_memory_notes(window, cx);
+        // A rolagem é da nota aberta: outra nota ou outro lugar começa do topo; a mesma nota relida fica onde estava.
+        let ex = &self.settings_ui.memory_page.explorer;
+        let open = if ex.place == Some(PlaceKey::Team) { format!("{:?}", ex.team.selected) } else { format!("{:?}", ex.selected) };
+        let scroll_id = SharedString::from(format!("memory-detail-scroll-{:?}-{open}", ex.place));
         let detail = self.render_memory_detail(window, cx);
-        let detail = div().flex().flex_col().min_w_0().min_h_0().child(div().id("memory-detail-scroll").min_w_0().overflow_y_scroll()
+        let detail = div().flex().flex_col().min_w_0().min_h_0().child(div().id(scroll_id).min_w_0().overflow_y_scroll()
             .map(|el| match (columns, pane_h.detail) {
                 (3, _) => el.flex_1().min_h_0(),
                 (_, Some(h)) => el.h(px(h)),

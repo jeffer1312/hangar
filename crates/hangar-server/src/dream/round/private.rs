@@ -101,22 +101,18 @@ fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str) -> &'a mut Pr
 }
 
 /// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
-/// acompanham a beta: são revisadas enquanto algum projeto for (`listed` traz os que ainda não
-/// escolheram), salvo se o dono as desligou.
+/// acompanham a beta: são revisadas enquanto algum projeto de `listed` (sem os pausados) for, salvo
+/// se o dono as desligou. O pausado congelado ligado não conta: ele não sonha.
 fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> bool {
     let saved = state.projects.get(pid);
     if layer_of(pid).is_none() {
         return saved.map_or(config.new_projects_enabled, |p| p.enabled);
     }
     saved.is_none_or(|p| p.enabled)
-        && (state
-            .projects
+        && listed
             .iter()
-            .any(|(id, p)| p.enabled && project_id(id).is_some() && layer_of(id).is_none())
-            || config.new_projects_enabled
-                && listed
-                    .iter()
-                    .any(|id| layer_of(id).is_none() && !state.projects.contains_key(id)))
+            .filter(|id| layer_of(id).is_none())
+            .any(|id| state.projects.get(id).map_or(config.new_projects_enabled, |p| p.enabled))
 }
 
 /// IDs que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode

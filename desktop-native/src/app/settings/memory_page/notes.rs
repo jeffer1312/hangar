@@ -91,6 +91,9 @@ pub(super) fn note_row(row: Row) -> Stateful<Div> {
         .child(meta)
 }
 
+/// Caracteres da linha que a prévia analisa: ela ocupa uma linha da lista, e o corpo pode ter 64 KiB numa linha só.
+const PREVIEW_CHARS: usize = 400;
+
 /// A primeira linha com texto, sem as marcas do markdown (títulos, negrito, crases, marcadores de lista, citação e
 /// link), para a prévia de uma linha da lista.
 pub(super) fn plain_preview(text: &str) -> String {
@@ -99,6 +102,7 @@ pub(super) fn plain_preview(text: &str) -> String {
         let line = line.trim();
         if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; continue; }
         if fenced { continue; }
+        let line = line.char_indices().nth(PREVIEW_CHARS).map_or(line, |(at, _)| &line[..at]);
         let plain = plain_line(line);
         if !plain.is_empty() { return plain; }
     }
@@ -119,13 +123,15 @@ fn plain_line(line: &str) -> String {
     }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
+    let (bytes, mut brackets, mut parens) = (s.as_bytes(), (usize::MAX, None), (usize::MAX, None));
     while let Some(c) = rest.chars().next() {
-        // [texto](url) e ![alt](url) ficam só com o texto.
+        // [texto](url) e ![alt](url) ficam só com o texto: o primeiro `]` depois do `[` precisa vir colado no `(`.
+        let at = s.len() - rest.len();
         let link_at = if rest.starts_with("![") { Some(2) } else if c == '[' { Some(1) } else { None };
-        if let Some(skip) = link_at && let Some(close) = rest[skip..].find("](") && !rest[skip..skip + close].contains(']')
-            && let Some(end) = rest[skip + close + 2..].find(')') {
-            out.push_str(&rest[skip..skip + close]);
-            rest = &rest[skip + close + 2 + end + 1..];
+        if let Some(skip) = link_at && let Some(close) = next_byte(bytes, b']', at + skip, &mut brackets)
+            && bytes.get(close + 1) == Some(&b'(') && let Some(end) = next_byte(bytes, b')', close + 2, &mut parens) {
+            out.push_str(&s[at + skip..close]);
+            rest = &s[end + 1..];
             continue;
         }
         if let Some(after) = ["**", "__", "~~"].iter().find_map(|m| rest.strip_prefix(m)) { rest = after; continue; }
@@ -142,6 +148,16 @@ fn plain_line(line: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out.trim().to_owned()
+}
+
+/// A posição de `byte` a partir de `from`, guardando a última busca em `seen` (de onde, o que achou): as buscas só
+/// andam para a frente, então cada trecho da linha é lido uma vez, por mais `[` que ela tenha. `usize::MAX` = nada lido.
+fn next_byte(bytes: &[u8], byte: u8, from: usize, seen: &mut (usize, Option<usize>)) -> Option<usize> {
+    let (start, found) = *seen;
+    if from >= start && found.is_none_or(|f| f >= from) { return found; }
+    let hit = bytes.get(from..).and_then(|tail| tail.iter().position(|b| *b == byte)).map(|p| from + p);
+    *seen = (from, hit);
+    hit
 }
 
 /// "N de M · as mais recentes primeiro", ou "N de pelo menos M" quando a busca parou no teto.
@@ -275,11 +291,12 @@ impl Hangar {
         let failure = ex.teach_failure.clone();
         let hint = div().mx(px(10.)).mb(px(6.)).text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(hint_key);
         let body = if team { self.render_memory_team_list(window, cx) } else { self.render_memory_note_list(window, cx) };
-        // O cabeçalho (título, busca, filtros e "Ensinar algo") fica parado; só a lista rola.
+        // O cabeçalho (título, busca, filtros e "Ensinar algo") fica parado e só a lista rola; em coluna baixa o
+        // cabeçalho encolhe e rola sozinho, para a lista nunca sumir.
         div().flex().flex_col().min_w_0().min_h_0()
-            .child(div().flex_shrink_0().flex().flex_col().child(head).child(teach).child(hint)
+            .child(div().id("memory-notes-head").flex_shrink(1.).min_h_0().overflow_y_scroll().flex().flex_col().child(head).child(teach).child(hint)
                 .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f))))
-            .child(div().id("memory-notes-list").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
+            .child(div().id("memory-notes-list").flex_1().min_h(px(120.)).overflow_y_scroll().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
     }
 
     fn render_memory_note_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -366,5 +383,14 @@ let x = 1;
         assert_eq!(plain_preview("Um _itálico_ e *outro*, com my_var e 2 * 3"), "Um itálico e outro, com my_var e 2 * 3");
         assert_eq!(plain_preview("- [x] feito"), "feito");
         assert_eq!(plain_preview("---\n  "), "");
+    }
+
+    #[test]
+    fn many_brackets_keep_the_link_label_and_stop_at_the_cap() {
+        let open = "[".repeat(50);
+        assert_eq!(plain_preview(&format!("{open}a](b) fim")), format!("{}a fim", &open[1..]));
+        assert_eq!(plain_preview("[a] [b](c) e [d]"), "[a] b e [d]");
+        let long = format!("{}](x)", "[".repeat(64 * 1024));
+        assert_eq!(plain_preview(&long), "[".repeat(super::PREVIEW_CHARS));
     }
 }

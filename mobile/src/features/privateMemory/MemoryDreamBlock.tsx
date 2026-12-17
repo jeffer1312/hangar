@@ -121,7 +121,8 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
             <DisclosureChevron open={projectsOpen} size={17} color={p.ter} /></>}
           onPress={() => setProjectsOpen((v) => !v)} />
       </Group> : null}
-      {status.projects.length ? <Collapse open={projectsOpen}><DreamProjectsBlock d={d} /></Collapse> : null}
+      {/* Sem projeto ainda, "Projetos novos" fica à vista: é a escolha de como os primeiros vão entrar. */}
+      {status.projects.length ? <Collapse open={projectsOpen}><DreamProjectsBlock d={d} /></Collapse> : <DreamProjectsBlock d={d} />}
       {d.progress || d.finished ? <View style={styles.gap}>
         <ProgressCard live={d.progress} finished={d.finished} busy={busy} onStop={d.stop} nextHour={config.enabled ? config.hour : null}
           onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run } } as never)}

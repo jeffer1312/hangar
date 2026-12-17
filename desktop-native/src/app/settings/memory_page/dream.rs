@@ -285,22 +285,25 @@ impl Hangar {
         };
         let all_sub = tr("memory_page_dream_all_sub").replace("{on}", &visible_on.to_string()).replace("{total}", &count.to_string());
         let all_row = bulk_row(all_title, all_sub, all_seg, all_switch);
-        // "Projetos novos": os dois campos da configuração, para o projeto que aparecer sem escolha gravada.
-        let busy_config = busy.contains("config");
-        let (new_on, new_mode) = dream.read(cx).config.as_ref().map_or((false, "key".to_owned()), |c| (c.new_projects_enabled, c.new_projects_mode.clone()));
+        // "Projetos novos": os dois campos da configuração da máquina que sonha, para o projeto que aparecer sem escolha
+        // gravada. Servidor que não os manda também não os guarda: a linha fica apagada.
+        let new_projects = dream.read(cx).dreamer_config().and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
+        let supported = new_projects.is_some();
+        let (new_on, new_mode) = new_projects.unwrap_or((false, "key".to_owned()));
+        let new_off = !supported || busy.contains(mem::NEW_PROJECTS) || busy.contains("config");
         let (weak, new_dream) = (cx.entity().downgrade(), dream.clone());
-        let new_switch = toggle_scaled("memory-dream-new".into(), new_on, busy_config, tr("memory_page_dream_new_switch"), 0.8, window, cx,
+        let new_switch = toggle_scaled("memory-dream-new".into(), new_on, new_off, tr("memory_page_dream_new_switch"), 0.8, window, cx,
             move |next, window, cx| {
                 let dream = new_dream.clone();
-                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "config", tr("memory_page_saved_toast"), window, cx,
+                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, mem::NEW_PROJECTS, tr("memory_page_saved_toast"), window, cx,
                     move |d, window, cx| d.save_new_projects(Some(next), None, window, cx)));
             });
         let new_seg = seg(MODES.into_iter().map(|(mode, label, _)| {
             let pressed = new_mode == mode;
             let dream = dream.clone();
-            seg_option(SharedString::from(format!("memory-dream-new-{mode}")), tr(label), pressed, busy_config, window, cx)
-                .when(!pressed, |el| el.on_click(cx.listener(move |this, _, window, cx| {
-                    this.memory_dream_change(&dream, "config", tr("memory_page_saved_toast"), window, cx,
+            seg_option(SharedString::from(format!("memory-dream-new-{mode}")), tr(label), pressed, new_off, window, cx)
+                .when(!pressed && !new_off, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                    this.memory_dream_change(&dream, mem::NEW_PROJECTS, tr("memory_page_saved_toast"), window, cx,
                         move |d, window, cx| d.save_new_projects(None, Some(mode), window, cx));
                 })))
                 .into_any_element()
@@ -310,7 +313,7 @@ impl Hangar {
             (true, "account") => tr("memory_page_dream_new_sub_account"),
             _ => tr("memory_page_dream_new_sub_key"),
         };
-        let new_row = bulk_row(tr("memory_page_dream_new_title"), new_sub, new_seg, new_switch);
+        let new_row = bulk_row(tr("memory_page_dream_new_title"), new_sub, new_seg, new_switch).when(!supported, |el| el.opacity(0.45));
         let strong = HighlightStyle { color: Some(theme::body_text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
         let (plain, ranges) = marked(&tr("memory_page_dream_pay_hint"), "**");
         let pay_hint = div().flex().items_start().gap(px(8.)).px(px(2.)).pt(px(2.)).pb(px(10.)).text_size(px(12.)).text_color(theme::muted())
