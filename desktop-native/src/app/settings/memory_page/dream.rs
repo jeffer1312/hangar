@@ -4,20 +4,28 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::memory_dream::{self as mem, Field};
-use super::super::page_kit::{Day, Look, card, day_label, money, parse_local, press, s2, s3, toggle, toggle_scaled};
+use super::super::page_kit::{Day, Look, card, day_label, marked, money, parse_local, press, s2, seg, seg_option, svg_icon, toggle, toggle_scaled, toggle_tri};
 use super::super::private_memory::Mark;
-use super::notes::focus_ring;
+use super::notes::{focus_ring, search_field};
+use super::places::{home_short, shorten};
+use gpui_kit::base::Button as Press;
 use super::settings::{bar, hint, radio, set_row};
 use chrono::{Local, TimeZone};
 use serde_json::json;
 
 const ICON_MOON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>"#;
 
+const ICON_INFO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>"#;
+
 /// O que o cartão do Sonho guarda entre um desenho e outro.
 #[derive(Default)]
 pub(super) struct DreamUi {
-    /// "Projetos que sonham" aberto.
-    projects_open: bool,
+    /// "Projetos que sonham" recolhido pela pessoa; começa aberto, como no desenho.
+    projects_closed: bool,
+    /// O filtro da lista, as linhas além das 8 primeiras e a busca já vista (busca nova volta às 8).
+    filter: DreamFilter,
+    extra: usize,
+    query_seen: String,
     /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.
     seen: Option<(String, f64, Option<f64>, String)>,
 }
@@ -217,124 +225,411 @@ impl Hangar {
         self.memory_page_toast(text, cx);
     }
 
-    /// "Projetos que sonham (N de M)", recolhido; aberto, cada projeto com quem paga e o interruptor.
+    /// "Projetos que sonham (N de M)": "Todos os projetos" muda de uma vez o que o filtro e a busca deixam à vista,
+    /// "Projetos novos" diz como entra o projeto que aparecer depois, e a lista mostra 8 linhas e cresce de 20 em 20.
     fn render_dream_projects(&mut self, dream: &Entity<DreamPage>, status: &super::super::memory_dream::Status, busy: &HashSet<String>,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let open = self.settings_ui.memory_page.dream.projects_open;
+        let open = !self.settings_ui.memory_page.dream.projects_closed;
         let on = status.projects.iter().filter(|p| p.enabled).count();
-        let summary = div().id("memory-dream-projects").flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
-            .hover(|s| s.text_color(theme::text()))
+        let summary = Press::new("memory-dream-projects").flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
+            .rounded(px(6.)).hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()).underline())
             .child(div().w(px(10.)).flex().justify_center().child(if open { "⌄" } else { "›" }))
             .child(tr("memory_page_dream_projects").replace("{n}", &on.to_string()).replace("{total}", &status.projects.len().to_string()))
             .on_click(cx.listener(|this, _, _, cx| {
                 let ui = &mut this.settings_ui.memory_page.dream;
-                ui.projects_open = !ui.projects_open;
+                ui.projects_closed = !ui.projects_closed;
                 cx.notify();
             }));
-        let dream_page = dream.read(cx);
-        let running = dream_page.dreaming();
-        let now = Local::now();
-        let list = open.then(|| div().mt(px(6.)).flex().flex_col().children(status.projects.iter().map(|project| {
-            let key = format!("project:{}", project.id);
-            let row_busy = busy.contains(&key);
-            let live = dream_page.row_state(&project.id);
-            let error = match live { Some(p) => p.error.clone(), None => project.last_error.clone() };
-            let when = project.last_dream_at.as_deref().and_then(parse_local).map(|at| day_label(at, now, Day::Ago));
-            // Durante a rodada, a linha de baixo diz o que ela está fazendo com o projeto.
-            let (last, active) = match (live, when, project.mode.as_str()) {
-                (Some(p), _, _) if p.status == "queued" => (tr_shared("dream_row_queued", &[]), false),
-                (Some(p), _, _) if mem::is_active(&p.status) => (mem::row_activity(p), true),
-                (Some(p), _, _) if p.status == "done" => (tr_shared("dream_row_done", &[("notes", &mem::notes_summary(p.notes)), ("cost", &money(p.cost_usd))]), false),
-                (_, None, _) => (tr("memory_page_dream_project_never"), false),
-                (_, Some(when), "account") => (tr("memory_page_dream_project_account").replace("{quando}", &when), false),
-                (_, Some(when), _) => (tr("memory_page_dream_project_last").replace("{quando}", &when).replace("{valor}", &money(project.last_cost_usd)), false),
-            };
-            let seg = div().flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
-                .children([("key", "memory_page_dream_mode_key", "memory_page_dream_paid_key"), ("account", "memory_page_dream_mode_account", "memory_page_dream_paid_account")]
-                    .into_iter().map(|(mode, label, done)| {
-                        let pressed = project.mode == mode;
-                        let (dream, id, key) = (dream.clone(), project.id.clone(), key.clone());
-                        div().id(SharedString::from(format!("memory-dream-mode-{}-{mode}", project.id))).px(px(9.)).py(px(3.)).rounded(px(6.)).text_size(px(12.))
-                            .text_color(if pressed { theme::text() } else { theme::muted() })
-                            .when(pressed, |el| el.bg(s3()).border_1().border_color(theme::border_strong()))
-                            .when(!pressed, |el| el.border_1().border_color(transparent_black()))
-                            .when(!pressed && !row_busy, |el| el.cursor_pointer().hover(|s| s.text_color(theme::text()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let id = id.clone();
-                                    this.memory_dream_change(&dream, &key, tr(done), window, cx,
-                                        move |d, window, cx| d.update_project(&id, json!({ "mode": mode }), window, cx));
-                                })))
-                            .child(tr(label))
-                    }));
-            let (weak, switch_dream, id, name, switch_key) = (cx.entity().downgrade(), dream.clone(), project.id.clone(), project.name.clone(), key.clone());
-            let switch = toggle_scaled(SharedString::from(format!("memory-dream-project-{}", project.id)), project.enabled, row_busy,
-                format!("{}, {}", tr("memory_page_dream_switch"), project.name), 0.8, window, cx, move |next, window, cx| {
-                    let (dream, id, name, key) = (switch_dream.clone(), id.clone(), name.clone(), switch_key.clone());
-                    let done = tr(if next { "memory_page_dream_project_on" } else { "memory_page_dream_project_off" }).replace("{projeto}", &name);
-                    let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, &key, done, window, cx,
-                        move |d, window, cx| d.update_project(&id, json!({ "enabled": next }), window, cx)));
-                });
-            // O que existia em cada projeto e o desenho não mostra fica em links pequenos embaixo da linha.
-            let mut links: Vec<AnyElement> = Vec::new();
-            if let Some(run) = project.last_run_id.clone() {
-                let (dream, id) = (dream.clone(), project.id.clone());
-                links.push(link(SharedString::from(format!("memory-dream-changes-{}", project.id)), tr("memory_page_dream_changes"))
-                    .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.open_changes(run.clone(), Some(id.clone()), window, cx))).into_any_element());
-            }
-            let calls_run = match live {
-                Some(p) if p.status != "queued" && p.status != "skipped" => dream_page.progress.as_ref().or(dream_page.finished.as_ref()).map(|r| r.run_id.clone()),
-                _ => project.last_run_id.clone(),
-            };
-            if let Some(run) = calls_run {
-                let (dream, id, name) = (dream.clone(), project.id.clone(), project.name.clone());
-                links.push(link(SharedString::from(format!("memory-dream-calls-{}", project.id)), tr("memory_page_dream_calls"))
-                    .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.open_calls(run.clone(), id.clone(), name.clone(), window, cx))).into_any_element());
-            }
-            if let Some(run) = project.last_run_id.clone() && !busy.contains(&format!("undo:{run}:{}", project.id)) {
-                let (dream, id) = (dream.clone(), project.id.clone());
-                links.push(link(SharedString::from(format!("memory-dream-undo-{}", project.id)), tr("memory_page_dream_undo"))
-                    .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.undo(run.clone(), id.clone(), window, cx))).into_any_element());
-            }
-            if project.enabled && !running {
-                let (dream, id) = (dream.clone(), project.id.clone());
-                links.push(link(SharedString::from(format!("memory-dream-run-{}", project.id)), tr("memory_page_dream_run_one"))
-                    .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.run_now(Some(id.clone()), window, cx))).into_any_element());
-            }
-            if project.needs_confirm {
-                let others: Vec<(String, String)> = status.projects.iter().filter(|p| p.id != project.id && p.id.starts_with("dir:"))
-                    .map(|p| (p.id.clone(), format!("{} · {}", p.name, p.machines.iter().map(|m| dream_page.machine_label(m)).collect::<Vec<_>>().join(", ")))).collect();
-                let (dream, id) = (dream.clone(), project.id.clone());
-                links.push(Button::new(SharedString::from(format!("memory-dream-pair-{}", project.id))).ghost().xsmall().h_auto().p_0()
-                    .text_size(px(12.)).text_color(theme::accent_text()).disabled(others.is_empty()).child(tr("memory_page_dream_pair"))
-                    .tooltip(tr_shared("dream_confirm_pair_hint", &[]))
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                        let mut menu = sidebar::menu_style(menu).min_w(px(240.));
-                        for (other, label) in others.clone() {
-                            let (dream, id) = (dream.clone(), id.clone());
-                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                dream.update(cx, |d, cx| d.update_project(&id, json!({ "alias_of": other }), window, cx));
-                            }));
-                        }
-                        menu
-                    }).into_any_element());
-            }
-            div().flex().flex_col().py(px(9.))
-                .child(div().flex().items_center().gap(px(10.)).text_size(px(13.))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().truncate().text_color(if project.enabled { theme::text() } else { theme::muted() }).child(project.name.clone()))
-                        .child(div().text_size(px(12.)).text_color(if active { theme::accent_text() } else { theme::faint() }).truncate().child(last)))
-                    .child(seg)
-                    .child(switch))
-                .children(error.map(|e| div().mt(px(4.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal()
-                    .child(mem::error_text(&e))))
-                .when(!links.is_empty(), |el| el.child(div().mt(px(4.)).flex().flex_wrap().gap_x(px(12.)).children(links)))
-        })));
-        div().mt(px(14.)).pt(px(12.)).border_t_1().border_color(theme::settings_card_border()).flex().flex_col().child(summary).children(list)
+        let head = div().mt(px(14.)).pt(px(12.)).border_t_1().border_color(theme::settings_card_border()).flex().flex_col().child(div().flex().child(summary));
+        if !open { return head; }
+        let search = dream.read(cx).search.clone();
+        let query = search.read(cx).value().trim().to_lowercase();
+        // Busca ou filtro novos voltam a lista às 8 primeiras.
+        let ui = &mut self.settings_ui.memory_page.dream;
+        if ui.query_seen != query { (ui.query_seen, ui.extra) = (query.clone(), 0); }
+        let (filter, limit) = (ui.filter, FIRST_ROWS + ui.extra);
+        let visible = visible_projects(&status.projects, &query, filter);
+        let filtered = !query.is_empty() || filter != DreamFilter::All;
+        let bulk_busy = busy.contains("projects");
+        let ids: Rc<[String]> = visible.iter().map(|p| p.id.clone()).collect();
+        let count = ids.len();
+        let visible_on = visible.iter().filter(|p| p.enabled).count();
+        // "Todos os projetos": o interruptor de três estados liga tudo o que está à vista, menos quando já está tudo ligado.
+        let all = all_state(&visible);
+        let shared = shared_mode(&visible).map(str::to_owned);
+        let (weak, all_dream, all_ids) = (cx.entity().downgrade(), dream.clone(), ids.clone());
+        let all_switch = toggle_tri("memory-dream-all".into(), all, bulk_busy || count == 0, tr("memory_page_dream_all_switch"), 0.8, window, cx,
+            move |next, window, cx| {
+                let (dream, ids) = (all_dream.clone(), all_ids.to_vec());
+                let done = tr(if next { "memory_page_dream_done_all_on" } else { "memory_page_dream_done_all_off" }).replace("{n}", &ids.len().to_string());
+                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "projects", done, window, cx,
+                    move |d, window, cx| d.update_projects("projects".into(), ids, Some(next), None, window, cx)));
+            });
+        let all_seg = seg(MODES.into_iter().map(|(mode, label, _)| {
+            let pressed = count > 0 && shared.as_deref() == Some(mode);
+            let (dream, ids) = (dream.clone(), ids.clone());
+            seg_option(SharedString::from(format!("memory-dream-all-{mode}")), tr(label), pressed, bulk_busy || count == 0, window, cx)
+                .when(!pressed, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                    let ids = ids.to_vec();
+                    let key = if mode == "key" { "memory_page_dream_done_all_key" } else { "memory_page_dream_done_all_account" };
+                    let done = tr(key).replace("{n}", &ids.len().to_string());
+                    this.memory_dream_change(&dream, "projects", done, window, cx,
+                        move |d, window, cx| d.update_projects("projects".into(), ids, None, Some(mode), window, cx));
+                })))
+                .into_any_element()
+        }).collect::<Vec<_>>());
+        let all_title = match (filtered, count) {
+            (false, _) => tr("memory_page_dream_all_title"),
+            (true, 1) => tr("memory_page_dream_all_filtered_one"),
+            (true, n) => tr("memory_page_dream_all_filtered").replace("{n}", &n.to_string()),
+        };
+        let all_sub = tr("memory_page_dream_all_sub").replace("{on}", &visible_on.to_string()).replace("{total}", &count.to_string());
+        let all_row = bulk_row(all_title, all_sub, all_seg, all_switch);
+        // "Projetos novos": os dois campos da configuração da máquina que sonha, para o projeto que aparecer sem escolha
+        // gravada. Servidor que não os manda também não os guarda: a linha fica apagada.
+        let new_projects = dream.read(cx).dreamer_config().and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
+        let supported = new_projects.is_some();
+        let (new_on, new_mode) = new_projects.unwrap_or((false, "key".to_owned()));
+        let new_off = !supported || busy.contains(mem::NEW_PROJECTS) || busy.contains("config");
+        let (weak, new_dream) = (cx.entity().downgrade(), dream.clone());
+        let new_switch = toggle_scaled("memory-dream-new".into(), new_on, new_off, tr("memory_page_dream_new_switch"), 0.8, window, cx,
+            move |next, window, cx| {
+                let dream = new_dream.clone();
+                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, mem::NEW_PROJECTS, tr("memory_page_saved_toast"), window, cx,
+                    move |d, window, cx| d.save_new_projects(Some(next), None, window, cx)));
+            });
+        let new_seg = seg(MODES.into_iter().map(|(mode, label, _)| {
+            let pressed = new_mode == mode;
+            let dream = dream.clone();
+            seg_option(SharedString::from(format!("memory-dream-new-{mode}")), tr(label), pressed, new_off, window, cx)
+                .when(!pressed && !new_off, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                    this.memory_dream_change(&dream, mem::NEW_PROJECTS, tr("memory_page_saved_toast"), window, cx,
+                        move |d, window, cx| d.save_new_projects(None, Some(mode), window, cx));
+                })))
+                .into_any_element()
+        }).collect::<Vec<_>>());
+        let new_sub = match (new_on, new_mode.as_str()) {
+            (false, _) => tr("memory_page_dream_new_sub_off"),
+            (true, "account") => tr("memory_page_dream_new_sub_account"),
+            _ => tr("memory_page_dream_new_sub_key"),
+        };
+        let new_row = bulk_row(tr("memory_page_dream_new_title"), new_sub, new_seg, new_switch).when(!supported, |el| el.opacity(0.45));
+        let strong = HighlightStyle { color: Some(theme::body_text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+        let (plain, ranges) = marked(&tr("memory_page_dream_pay_hint"), "**");
+        let pay_hint = div().flex().items_start().gap(px(8.)).px(px(2.)).pt(px(2.)).pb(px(10.)).text_size(px(12.)).text_color(theme::muted())
+            .child(div().mt(px(1.)).flex_shrink_0().child(svg_icon(ICON_INFO, 14., theme::faint())))
+            .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, strong)))));
+        // A busca e o filtro.
+        // Base em px: a de 0% vira o tamanho do conteúdo ao medir e joga o filtro para a linha de baixo.
+        let search_box = search_field(&search, tr("memory_page_dream_filter"), true, window, cx).flex_basis(px(140.));
+        let filters = seg([(DreamFilter::All, "memory_page_dream_filter_all"), (DreamFilter::On, "memory_page_dream_filter_on"), (DreamFilter::Off, "memory_page_dream_filter_off")]
+            .into_iter().map(|(choice, label)| {
+                let pressed = filter == choice;
+                seg_option(SharedString::from(format!("memory-dream-filter-{choice:?}")), tr(label), pressed, false, window, cx)
+                    .when(!pressed, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+                        let ui = &mut this.settings_ui.memory_page.dream;
+                        (ui.filter, ui.extra) = (choice, 0);
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            }).collect::<Vec<_>>());
+        let tools = div().mt(px(4.)).mb(px(2.)).flex().flex_wrap().items_center().gap(px(8.)).child(search_box).child(filters);
+        // As linhas: as que o "Mostrar mais" trouxe entram acendendo, sem empurrar as de cima.
+        let repeated = repeated_names(&status.projects);
+        let shown = visible.len().min(limit);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (n, project) in visible.iter().take(shown).enumerate() {
+            let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(folder_line)).flatten();
+            let row = self.render_dream_project_row(dream, status, project, path, busy, bulk_busy, n + 1 < shown, window, cx);
+            let row = if n >= FIRST_ROWS {
+                let t = motion::enter(SharedString::from(format!("memory-dream-row-{n}")), motion::PAGE_TOGGLE, window, cx);
+                div().relative().opacity(t).top(px(-4. * (1. - t))).child(row)
+            } else { row };
+            rows.push(row.into_any_element());
+        }
+        let rest = visible.len().saturating_sub(shown);
+        let empty = visible.is_empty().then(|| div().py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(tr("memory_page_dream_empty")));
+        let more = (rest > 0).then(|| {
+            Press::new("memory-dream-more").w_full().mt(px(6.)).py(px(7.)).flex().justify_center().rounded(px(9.)).border_1().border_dashed()
+                .border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted()).cursor_pointer()
+                .hover(|s| s.text_color(theme::text()).border_color(theme::muted())).active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.border_color(theme::accent_focus()))
+                .child(tr("memory_page_dream_more").replace("{n}", &rest.to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let ui = &mut this.settings_ui.memory_page.dream;
+                    ui.extra += MORE_ROWS;
+                    cx.notify();
+                }))
+        });
+        head.child(div().mt(px(8.)).flex().flex_col().min_w_0()
+            .child(all_row).child(new_row).child(pay_hint).child(tools)
+            .child(div().mt(px(2.)).flex().flex_col().children(rows).children(empty))
+            .children(more))
     }
+
+    /// Uma linha da lista: nome (com a pasta quando o nome se repete), a última vez ou o que está fazendo agora, quem
+    /// paga, o interruptor e os links do que o projeto tem.
+    #[allow(clippy::too_many_arguments)]
+    fn render_dream_project_row(&mut self, dream: &Entity<DreamPage>, status: &super::super::memory_dream::Status, project: &mem::Project,
+        path: Option<String>, busy: &HashSet<String>, bulk_busy: bool, divided: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let now = Local::now();
+        let key = format!("project:{}", project.id);
+        let row_busy = bulk_busy || busy.contains(&key);
+        let (running, live) = {
+            let d = dream.read(cx);
+            (d.dreaming(), d.row_state(&project.id).cloned())
+        };
+        let live = live.as_ref();
+        let error = match live { Some(p) => p.error.clone(), None => project.last_error.clone() };
+        let when = project.last_dream_at.as_deref().and_then(parse_local).map(|at| day_label(at, now, Day::Ago));
+        // Durante a rodada, a linha de baixo diz o que ela está fazendo com o projeto.
+        let (last, active) = match (live, when, project.mode.as_str()) {
+            (Some(p), _, _) if p.status == "queued" => (tr_shared("dream_row_queued", &[]), false),
+            (Some(p), _, _) if mem::is_active(&p.status) => (mem::row_activity(p), true),
+            (Some(p), _, _) if p.status == "done" => (tr_shared("dream_row_done", &[("notes", &mem::notes_summary(p.notes)), ("cost", &money(p.cost_usd))]), false),
+            (_, None, _) if project.enabled => (tr("memory_page_dream_next_night"), false),
+            (_, None, _) => (tr("memory_page_dream_project_never"), false),
+            (_, Some(when), "account") => (tr("memory_page_dream_project_account").replace("{quando}", &when), false),
+            (_, Some(when), _) => (tr("memory_page_dream_project_last").replace("{quando}", &when).replace("{valor}", &money(project.last_cost_usd)), false),
+        };
+        let mode_seg = seg(MODES.into_iter().map(|(mode, label, done)| {
+            let pressed = project.mode == mode;
+            let (dream, id, key) = (dream.clone(), project.id.clone(), key.clone());
+            seg_option(SharedString::from(format!("memory-dream-mode-{}-{mode}", project.id)), tr(label), pressed, row_busy, window, cx)
+                .when(!pressed, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                    let (id, key) = (id.clone(), key.clone());
+                    this.memory_dream_change(&dream, &key.clone(), tr(done), window, cx,
+                        move |d, window, cx| d.update_projects(key, vec![id], None, Some(mode), window, cx));
+                })))
+                .into_any_element()
+        }).collect::<Vec<_>>());
+        let (weak, switch_dream, id, name, switch_key) = (cx.entity().downgrade(), dream.clone(), project.id.clone(), project.name.clone(), key.clone());
+        let switch = toggle_scaled(SharedString::from(format!("memory-dream-project-{}", project.id)), project.enabled, row_busy,
+            format!("{}, {}", tr("memory_page_dream_switch"), project.name), 0.8, window, cx, move |next, window, cx| {
+                let (dream, id, name, key) = (switch_dream.clone(), id.clone(), name.clone(), switch_key.clone());
+                let done = tr(if next { "memory_page_dream_project_on" } else { "memory_page_dream_project_off" }).replace("{projeto}", &name);
+                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, &key.clone(), done, window, cx,
+                    move |d, window, cx| d.update_projects(key, vec![id], Some(next), None, window, cx)));
+            });
+        let dream_page = dream.read(cx);
+        // O que existia em cada projeto e o desenho não mostra fica em links pequenos embaixo da linha.
+        let mut links: Vec<AnyElement> = Vec::new();
+        if let Some(run) = project.last_run_id.clone() {
+            let (dream, id) = (dream.clone(), project.id.clone());
+            links.push(link(SharedString::from(format!("memory-dream-changes-{}", project.id)), tr("memory_page_dream_changes"))
+                .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.open_changes(run.clone(), Some(id.clone()), window, cx))).into_any_element());
+        }
+        let calls_run = match live {
+            Some(p) if p.status != "queued" && p.status != "skipped" => dream_page.progress.as_ref().or(dream_page.finished.as_ref()).map(|r| r.run_id.clone()),
+            _ => project.last_run_id.clone(),
+        };
+        if let Some(run) = calls_run {
+            let (dream, id, name) = (dream.clone(), project.id.clone(), project.name.clone());
+            links.push(link(SharedString::from(format!("memory-dream-calls-{}", project.id)), tr("memory_page_dream_calls"))
+                .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.open_calls(run.clone(), id.clone(), name.clone(), window, cx))).into_any_element());
+        }
+        if let Some(run) = project.last_run_id.clone() && !busy.contains(&format!("undo:{run}:{}", project.id)) {
+            let (dream, id) = (dream.clone(), project.id.clone());
+            links.push(link(SharedString::from(format!("memory-dream-undo-{}", project.id)), tr("memory_page_dream_undo"))
+                .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.undo(run.clone(), id.clone(), window, cx))).into_any_element());
+        }
+        if project.enabled && !running {
+            let (dream, id) = (dream.clone(), project.id.clone());
+            links.push(link(SharedString::from(format!("memory-dream-run-{}", project.id)), tr("memory_page_dream_run_one"))
+                .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.run_now(Some(id.clone()), window, cx))).into_any_element());
+        }
+        if project.needs_confirm {
+            let others: Vec<(String, String)> = status.projects.iter().filter(|p| p.id != project.id && p.id.starts_with("dir:"))
+                .map(|p| (p.id.clone(), format!("{} · {}", p.name, p.machines.iter().map(|m| dream_page.machine_label(m)).collect::<Vec<_>>().join(", ")))).collect();
+            let (dream, id) = (dream.clone(), project.id.clone());
+            links.push(Button::new(SharedString::from(format!("memory-dream-pair-{}", project.id))).ghost().xsmall().h_auto().p_0()
+                .text_size(px(12.)).text_color(theme::accent_text()).disabled(others.is_empty()).child(tr("memory_page_dream_pair"))
+                .tooltip(tr_shared("dream_confirm_pair_hint", &[]))
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let mut menu = sidebar::menu_style(menu).min_w(px(240.));
+                    for (other, label) in others.clone() {
+                        let (dream, id) = (dream.clone(), id.clone());
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            dream.update(cx, |d, cx| d.update_project(&id, json!({ "alias_of": other }), window, cx));
+                        }));
+                    }
+                    menu
+                }).into_any_element());
+        }
+        div().flex().flex_col().py(px(9.)).when(divided, |el| el.border_b_1().border_color(theme::settings_card_border()))
+            .child(div().flex().items_center().gap(px(10.)).text_size(px(13.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().truncate().text_color(if project.enabled { theme::text() } else { theme::muted() }).child(project.name.clone()))
+                    // O fim da pasta é o que separa dois projetos de mesmo nome: corta no começo.
+                    .children(path.map(|p| div().mt(px(1.)).overflow_hidden().whitespace_nowrap().text_ellipsis_start().font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint()).child(p)))
+                    .child(div().text_size(px(12.)).text_color(if active { theme::accent_text() } else { theme::faint() }).truncate().child(last)))
+                .child(mode_seg)
+                .child(switch))
+            .children(error.map(|e| div().mt(px(4.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal()
+                .child(mem::error_text(&e))))
+            .when(!links.is_empty(), |el| el.child(div().mt(px(4.)).flex().flex_wrap().gap_x(px(12.)).children(links)))
+    }
+}
+
+/// Quantas linhas a lista de projetos mostra de início e quantas o "Mostrar mais" traz.
+const FIRST_ROWS: usize = 8;
+const MORE_ROWS: usize = 20;
+
+/// Quem paga: o valor do servidor, o rótulo e o aviso depois de trocar um projeto.
+const MODES: [(&str, &str, &str); 2] = [("key", "memory_page_dream_mode_key", "memory_page_dream_paid_key"),
+    ("account", "memory_page_dream_mode_account", "memory_page_dream_paid_account")];
+
+/// O filtro da lista de projetos.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum DreamFilter { #[default] All, On, Off }
+
+/// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta, em ordem alfabética do nome e depois da
+/// pasta; `query` já vem aparada e em minúsculas.
+fn visible_projects<'a>(projects: &'a [mem::Project], query: &str, filter: DreamFilter) -> Vec<&'a mem::Project> {
+    let home = if query.is_empty() { String::new() } else { std::env::var("HOME").unwrap_or_default() };
+    let mut out: Vec<_> = projects.iter()
+        .filter(|p| match filter { DreamFilter::All => true, DreamFilter::On => p.enabled, DreamFilter::Off => !p.enabled })
+        .filter(|p| query.is_empty() || p.name.to_lowercase().contains(query)
+            || p.path.as_deref().is_some_and(|path| shorten(&home, path).to_lowercase().contains(query)))
+        .collect();
+    out.sort_by_cached_key(|p| (p.name.to_lowercase(), p.path.clone()));
+    out
+}
+
+/// A pasta com a pasta pessoal trocada por "~"; a do projeto pode ser de outra máquina, então vale qualquer
+/// `/home/<pessoa>`, `/Users/<pessoa>` ou `C:\Users\<pessoa>`, como no `tildePath` do core.
+fn folder_line(path: &str) -> String {
+    let short = home_short(path);
+    if short != path { return short; }
+    let windows = path.len() > 9 && path.as_bytes()[0].is_ascii_alphabetic() && path[1..].to_ascii_lowercase().starts_with(":\\users\\");
+    let (rest, sep) = match (path.strip_prefix("/home/").or_else(|| path.strip_prefix("/Users/")), windows) {
+        (Some(rest), _) => (rest, '/'),
+        (None, true) => (&path[9..], '\\'),
+        _ => return path.to_owned(),
+    };
+    match rest.find(sep) {
+        Some(0) => path.to_owned(),
+        Some(at) => format!("~{}", &rest[at..]),
+        None if !rest.is_empty() => "~".to_owned(),
+        None => path.to_owned(),
+    }
+}
+
+/// "Sonhar todos": desligado quando nenhum à vista sonha, ligado quando todos sonham, misto (None) no meio.
+fn all_state(visible: &[&mem::Project]) -> Option<bool> {
+    let on = visible.iter().filter(|p| p.enabled).count();
+    if on == 0 { Some(false) } else if on == visible.len() { Some(true) } else { None }
+}
+
+/// Quem paga, quando todos os projetos à vista pagam do mesmo jeito.
+fn shared_mode<'a>(visible: &[&'a mem::Project]) -> Option<&'a str> {
+    let first = visible.first()?.mode.as_str();
+    visible.iter().all(|p| p.mode == first).then_some(first)
+}
+
+/// Os nomes que mais de um projeto usa: só neles a pasta aparece embaixo do nome.
+fn repeated_names(projects: &[mem::Project]) -> HashSet<&str> {
+    let mut seen = HashSet::new();
+    projects.iter().filter(|p| !seen.insert(p.name.as_str())).map(|p| p.name.as_str()).collect()
+}
+
+/// A caixa de "Todos os projetos" e de "Projetos novos": título, a linha de baixo, quem paga e o interruptor.
+fn bulk_row(title: String, sub: String, seg: Div, switch: AnyElement) -> Div {
+    div().mb(px(8.)).flex().items_center().gap(px(10.)).px(px(12.)).py(px(10.)).rounded(px(10.)).bg(s2()).border_1().border_color(theme::settings_card_border())
+        .child(div().flex_1().min_w_0().flex().flex_col()
+            .child(div().truncate().text_size(px(13.)).text_color(theme::text()).child(title))
+            .child(div().mt(px(1.)).whitespace_normal().text_size(px(12.)).text_color(theme::faint()).child(sub)))
+        .child(seg)
+        .child(switch)
 }
 
 /// O título com o traço até a borda (`.divt`).
 pub(super) fn divider(text: String) -> Div {
     div().mt(px(18.)).mb(px(10.)).flex().items_center().gap(px(8.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
         .child(text).child(div().flex_1().h(px(1.)).bg(theme::settings_card_border()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DreamFilter, all_state, folder_line, repeated_names, shared_mode, visible_projects};
+    use super::super::super::memory_dream::{Project, patch_projects, restore_projects};
+
+    fn project(id: &str, name: &str, enabled: bool, mode: &str, path: Option<&str>) -> Project {
+        serde_json::from_value(serde_json::json!({"id": id, "name": name, "enabled": enabled, "mode": mode,
+            "last_dream_at": null, "last_run_id": null, "last_error": null, "path": path})).unwrap()
+    }
+
+    fn sample() -> Vec<Project> {
+        vec![
+            project("a", "hangar", true, "key", None),
+            project("b", "promedico", false, "key", Some("/srv/sistemas/promedico")),
+            project("c", "promedico", false, "account", Some("/srv/Projetos/promedico")),
+            project("d", "laudo-ia", true, "account", None),
+        ]
+    }
+
+    #[test]
+    fn the_filter_and_the_search_decide_what_all_projects_changes() {
+        let all = sample();
+        let ids = |v: Vec<&Project>| v.into_iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        // Ordem do nome, sem olhar maiúscula, e a pasta desempata os nomes iguais.
+        assert_eq!(ids(visible_projects(&all, "", DreamFilter::All)), ["a", "d", "c", "b"]);
+        assert_eq!(ids(visible_projects(&all, "", DreamFilter::On)), ["a", "d"]);
+        assert_eq!(ids(visible_projects(&all, "", DreamFilter::Off)), ["c", "b"]);
+        assert_eq!(ids(visible_projects(&all, "promed", DreamFilter::All)), ["c", "b"]);
+        // A pasta também conta na busca, para separar os dois "promedico".
+        assert_eq!(ids(visible_projects(&all, "projetos", DreamFilter::All)), ["c"]);
+        assert!(visible_projects(&all, "promedico", DreamFilter::On).is_empty());
+    }
+
+    #[test]
+    fn the_all_switch_has_three_states_and_the_mode_shows_only_when_shared() {
+        let all = sample();
+        let pick = |ids: &[&str]| all.iter().filter(|p| ids.contains(&p.id.as_str())).collect::<Vec<_>>();
+        assert_eq!(all_state(&pick(&["a", "d"])), Some(true));
+        assert_eq!(all_state(&pick(&["b", "c"])), Some(false));
+        assert_eq!(all_state(&pick(&["a", "b"])), None);
+        assert_eq!(all_state(&[]), Some(false));
+        assert_eq!(shared_mode(&pick(&["a", "b"])), Some("key"));
+        assert_eq!(shared_mode(&pick(&["a", "c"])), None);
+        assert_eq!(shared_mode(&[]), None);
+    }
+
+    #[test]
+    fn the_name_order_ignores_case() {
+        let all = vec![project("a", "zeta", true, "key", None), project("b", "Alfa", true, "key", None), project("c", "beta", true, "key", None)];
+        let names: Vec<_> = visible_projects(&all, "", DreamFilter::All).into_iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Alfa", "beta", "zeta"]);
+    }
+
+    #[test]
+    fn the_folder_line_trades_any_home_for_a_tilde() {
+        assert_eq!(folder_line("/home/ana/sistemas/legado/promedico"), "~/sistemas/legado/promedico");
+        assert_eq!(folder_line("/Users/ana/promedico"), "~/promedico");
+        assert_eq!(folder_line("C:\\Users\\ana\\promedico"), "~\\promedico");
+        assert_eq!(folder_line("/home/ana"), "~");
+        assert_eq!(folder_line("/srv/promedico"), "/srv/promedico");
+        assert_eq!(folder_line("/home/"), "/home/");
+    }
+
+    #[test]
+    fn only_a_repeated_name_shows_the_folder() {
+        let all = sample();
+        let repeated = repeated_names(&all);
+        assert!(repeated.contains("promedico"));
+        assert!(!repeated.contains("hangar"));
+        assert_eq!(repeated.len(), 1);
+    }
+
+    #[test]
+    fn a_refused_batch_puts_every_project_back() {
+        let mut all = sample();
+        let ids = vec!["b".to_owned(), "c".to_owned()];
+        let before = patch_projects(&mut all, &ids, Some(true), Some("key"));
+        assert!(all.iter().all(|p| p.enabled));
+        assert!(all.iter().filter(|p| ids.contains(&p.id)).all(|p| p.mode == "key"));
+        restore_projects(&mut all, before);
+        let state: Vec<(bool, &str)> = all.iter().map(|p| (p.enabled, p.mode.as_str())).collect();
+        assert_eq!(state, [(true, "key"), (false, "key"), (false, "account"), (true, "account")]);
+    }
 }

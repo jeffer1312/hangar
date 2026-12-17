@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::{Mode, ProjectState};
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -30,6 +32,11 @@ pub struct Config {
     /// Marca que o usuário ou o cadastro central removeu a chave explicitamente, impedindo reimportação automática do Jev auxiliar legado.
     #[serde(default, skip_serializing_if = "is_false")]
     pub key_cleared: bool,
+    /// Projeto da memória privada sem escolha gravada (o que aparece depois) já entra sonhando.
+    #[serde(default)]
+    pub new_projects_enabled: bool,
+    #[serde(default)]
+    pub new_projects_mode: Mode,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -55,6 +62,8 @@ impl Default for Config {
             machine: String::new(),
             user_memory: false,
             key_cleared: false,
+            new_projects_enabled: false,
+            new_projects_mode: Mode::Key,
         }
     }
 }
@@ -74,6 +83,11 @@ impl Config {
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         hangar_core::fs::atomic_write(path, &bytes)
+    }
+
+    /// Escolha de partida de um projeto da memória privada que ainda não tem a dele gravada.
+    pub fn new_project(&self) -> ProjectState {
+        ProjectState { enabled: self.new_projects_enabled, mode: self.new_projects_mode, ..ProjectState::default() }
     }
 
     /// O que a tela pode gravar; o resto é recusado com o nome do campo.
@@ -103,6 +117,12 @@ mod tests {
         let c: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(c, Config::default());
         assert!(c.validate().is_ok());
+        assert!(!c.new_projects_enabled);
+        assert_eq!(c.new_projects_mode, Mode::Key);
+        let fresh = Config { new_projects_enabled: true, new_projects_mode: Mode::Account, ..Config::default() }.new_project();
+        assert!(fresh.enabled);
+        assert_eq!(fresh.mode, Mode::Account);
+        assert_eq!(fresh.last_dream_at, None);
         assert_eq!(Config { hour: "24:00".into(), ..Config::default() }.validate(), Err("hour"));
         assert_eq!(Config { hour: "1:00".into(), ..Config::default() }.validate(), Err("hour"));
         assert_eq!(Config { project_cap_usd: 0.0, ..Config::default() }.validate(), Err("project_cap_usd"));

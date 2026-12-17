@@ -43,8 +43,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
   `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
   400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
-  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
-  (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
+  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`, resumo da sessão) recusa toda sessão da bancada,
+  também a `user` (`memory_disabled`), e nenhuma delas sobe com os hooks da memória do Hangar: a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
+  na memória e no Sonho ([motivo](harnesses.md#bancada-fora-da-memória-do-hangar-17122026)). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
 - **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
   history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
@@ -924,7 +925,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a pasta, que pode ser atalho das outras contas. Diário e `last_error` guardam só o código.
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
-  [Medição](#sonho-da-memória-13112026).
+  [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
+  `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
+  qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
+  e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
+  privada, trocar os dois é 409 `dream_memory_changed`. Toda rota que lê, muda e grava o `state.json`
+  (configuração com congelamento, `project`, `projects`, `suggestions/dismiss`, Desfazer) e a marcação de
+  uma rodada passam pela mesma trava em processo, e a conferência de "rodada em andamento" é feita
+  dentro dela. `PUT /api/dream/projects`
+  (`{ids, enabled?, mode?}`, de 1 a 1000 IDs) muda vários de uma vez com uma leitura e uma gravação do
+  estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
+  status, `path` é a pasta que o registro da memória lembra, ou `null`.
+  [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
   e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
   --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
@@ -9275,6 +9287,17 @@ ser só do modelo, que pode ser convencido por um texto lido: o modelo cita o tr
 aceita se ele estiver nas mensagens do dono que a rodada responde. Texto de terceiros não está lá. O risco que sobra é o
 conteúdo da ação (a resposta escrita depois de ler a conversa do outro), aceito pelo dono. Mensagem no WhatsApp
 continua sempre em cartão, por pedido dele.
+
+## Projetos novos e mudança em lote no Sonho (17/12/2026)
+
+Com a memória privada, cada projeto entrava no Sonho desligado e só se ligava um por um. Quem tinha mais de 100
+projetos precisava apertar mais de 100 chaves, e trocar todos de chave para conta era o mesmo trabalho. A tela ganhou
+"Todos os projetos" e "Projetos novos". O lote vai numa rota só (`PUT /api/dream/projects`), com uma leitura e uma
+gravação do `state.json`; 100 `PUT /api/dream/project` seguidos fariam 100 gravações, e uma falha no meio deixaria
+metade mudada. A escolha dos projetos novos não é retroativa: ao mudar, os projetos já listados sem escolha
+recebem a que valia antes, para não ligarem nem trocarem de pagamento sem a pessoa ver. A rodada também grava a
+entrada de um projeto sem escolha com a escolha dos novos, e não com o padrão antigo (ligado, pela chave). Sem isso,
+o primeiro sonho trocaria a conta pela chave. `CLIENT_API` foi a 55.
 
 ## Assistente vê conversa de grupo no Slack (17/12/2026)
 

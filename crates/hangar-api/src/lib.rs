@@ -14,4 +14,4 @@ pub mod status;
 pub mod workspace;
 
 /// Versão da API que o servidor fala; o app nativo compilado exige essa mesma. Suba ao mudar o que o app consome.
-pub const CLIENT_API: u32 = 54;
+pub const CLIENT_API: u32 = 55;

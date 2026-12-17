@@ -20,6 +20,16 @@ pub(super) fn focus_ring(focused: bool) -> Vec<BoxShadow> {
     vec![ring(accent), BoxShadow { color: accent.opacity(0.18), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false }]
 }
 
+/// O campo de busca com a lupa e o anel de foco; `compact` é o menor, da lista do Sonho.
+pub(super) fn search_field(input: &Entity<InputState>, aria: String, compact: bool, window: &mut Window, cx: &App) -> Div {
+    let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
+    let (min_w, gap, py, radius, text) = if compact { (140., 6., 5., 9., 12.5) } else { (180., 8., 6., 10., 13.) };
+    div().flex_1().min_w(px(min_w)).flex().items_center().gap(px(gap)).px(px(10.)).py(px(py)).rounded(px(radius)).bg(theme::page_backdrop())
+        .shadow(focus_ring(focused))
+        .child(svg_icon(ICON_SEARCH, 14., theme::faint()))
+        .child(div().flex_1().min_w_0().text_size(px(text)).child(Input::new(input).appearance(false).xsmall().aria_label(aria)))
+}
+
 /// A etiqueta do tipo da nota, com a cor de cada tipo.
 pub(super) fn kind_chip(kind: &str) -> Div {
     let (label, tint) = match kind {
@@ -60,7 +70,7 @@ pub(super) struct Row {
 pub(super) fn note_row(row: Row) -> Stateful<Div> {
     let accent = theme::accent();
     let line = theme::settings_card_border();
-    let excerpt = row.excerpt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_owned();
+    let excerpt = plain_preview(&row.excerpt);
     let meta = div().flex_shrink_0().ml_auto().flex().flex_col().items_end().text_size(px(11.5)).line_height(relative(1.5)).text_color(theme::faint())
         .children(row.uses.map(|n| div().id(SharedString::from(format!("{}-uses", row.id))).text_size(px(11.))
             .text_color(if n > 0 { theme::accent_text() } else { theme::faint() })
@@ -79,6 +89,75 @@ pub(super) fn note_row(row: Row) -> Stateful<Div> {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(row.title)))
             .child(div().mt(px(2.)).text_size(px(12.)).text_color(theme::faint()).truncate().child(excerpt)))
         .child(meta)
+}
+
+/// Caracteres da linha que a prévia analisa: ela ocupa uma linha da lista, e o corpo pode ter 64 KiB numa linha só.
+const PREVIEW_CHARS: usize = 400;
+
+/// A primeira linha com texto, sem as marcas do markdown (títulos, negrito, crases, marcadores de lista, citação e
+/// link), para a prévia de uma linha da lista.
+pub(super) fn plain_preview(text: &str) -> String {
+    let mut fenced = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; continue; }
+        if fenced { continue; }
+        let line = line.char_indices().nth(PREVIEW_CHARS).map_or(line, |(at, _)| &line[..at]);
+        let plain = plain_line(line);
+        if !plain.is_empty() { return plain; }
+    }
+    String::new()
+}
+
+fn plain_line(line: &str) -> String {
+    if matches!(line, "---" | "***" | "___") { return String::new(); }
+    let mut s = line;
+    let hashes = s.len() - s.trim_start_matches('#').len();
+    if (1..=6).contains(&hashes) && (s.len() == hashes || s[hashes..].starts_with(' ')) { s = s[hashes..].trim_start(); }
+    while let Some(rest) = s.strip_prefix('>') { s = rest.trim_start(); }
+    for bullet in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(bullet) { s = rest.trim_start(); break; }
+    }
+    if let Some((number, rest)) = s.split_once(". ") && !number.is_empty() && number.len() <= 3 && number.chars().all(|c| c.is_ascii_digit()) {
+        s = rest.trim_start();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let (bytes, mut brackets, mut parens) = (s.as_bytes(), (usize::MAX, None), (usize::MAX, None));
+    while let Some(c) = rest.chars().next() {
+        // [texto](url) e ![alt](url) ficam só com o texto: o primeiro `]` depois do `[` precisa vir colado no `(`.
+        let at = s.len() - rest.len();
+        let link_at = if rest.starts_with("![") { Some(2) } else if c == '[' { Some(1) } else { None };
+        if let Some(skip) = link_at && let Some(close) = next_byte(bytes, b']', at + skip, &mut brackets)
+            && bytes.get(close + 1) == Some(&b'(') && let Some(end) = next_byte(bytes, b')', close + 2, &mut parens) {
+            out.push_str(&s[at + skip..close]);
+            rest = &s[end + 1..];
+            continue;
+        }
+        if let Some(after) = ["**", "__", "~~"].iter().find_map(|m| rest.strip_prefix(m)) { rest = after; continue; }
+        if c == '`' { rest = &rest[1..]; continue; }
+        // _ênfase_ e *ênfase* de um caractere só saem quando abrem ou fecham palavra; o _ de snake_case fica.
+        if c == '_' || c == '*' {
+            let before = s[..s.len() - rest.len()].chars().next_back();
+            let after = rest[1..].chars().next();
+            let opens = !before.is_some_and(char::is_alphanumeric) && after.is_some_and(|a| !a.is_whitespace());
+            let closes = before.is_some_and(|b| !b.is_whitespace()) && !after.is_some_and(char::is_alphanumeric);
+            if opens || closes { rest = &rest[1..]; continue; }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.trim().to_owned()
+}
+
+/// A posição de `byte` a partir de `from`, guardando a última busca em `seen` (de onde, o que achou): as buscas só
+/// andam para a frente, então cada trecho da linha é lido uma vez, por mais `[` que ela tenha. `usize::MAX` = nada lido.
+fn next_byte(bytes: &[u8], byte: u8, from: usize, seen: &mut (usize, Option<usize>)) -> Option<usize> {
+    let (start, found) = *seen;
+    if from >= start && found.is_none_or(|f| f >= from) { return found; }
+    let hit = bytes.get(from..).and_then(|tail| tail.iter().position(|b| *b == byte)).map(|p| from + p);
+    *seen = (from, hit);
+    hit
 }
 
 /// "N de M · as mais recentes primeiro", ou "N de pelo menos M" quando a busca parou no teto.
@@ -152,11 +231,7 @@ impl Hangar {
         });
         let team_tools = team.then(|| self.render_memory_team_tools(cx));
         let ex = &self.settings_ui.memory_page.explorer;
-        let search_focused = search_in.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let search = div().flex_1().min_w(px(180.)).flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.)).rounded(px(10.)).bg(theme::page_backdrop())
-            .shadow(focus_ring(search_focused))
-            .child(svg_icon(ICON_SEARCH, 14., theme::faint()))
-            .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&search_in).appearance(false).xsmall().aria_label(tr("memory_page_search"))));
+        let search = search_field(&search_in, tr("memory_page_search"), false, window, cx);
         let sort = ex.sort;
         let weak = cx.entity().downgrade();
         let sorter = Button::new("memory-explorer-sort").ghost().small()
@@ -216,10 +291,12 @@ impl Hangar {
         let failure = ex.teach_failure.clone();
         let hint = div().mx(px(10.)).mb(px(6.)).text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(hint_key);
         let body = if team { self.render_memory_team_list(window, cx) } else { self.render_memory_note_list(window, cx) };
-        div().flex().flex_col().min_w_0()
-            .child(head).child(teach).child(hint)
-            .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f)))
-            .child(div().flex_1().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
+        // O cabeçalho (título, busca, filtros e "Ensinar algo") fica parado e só a lista rola; em coluna baixa o
+        // cabeçalho encolhe e rola sozinho, para a lista nunca sumir.
+        div().flex().flex_col().min_w_0().min_h_0()
+            .child(div().id("memory-notes-head").flex_shrink(1.).min_h_0().overflow_y_scroll().flex().flex_col().child(head).child(teach).child(hint)
+                .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f))))
+            .child(div().id("memory-notes-list").flex_1().min_h(px(120.)).overflow_y_scroll().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
     }
 
     fn render_memory_note_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -285,12 +362,35 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sort, shown_line};
+    use super::{Sort, plain_preview, shown_line};
 
     #[test]
     fn the_line_under_the_list_says_how_many_and_in_which_order() {
         crate::i18n::english_in_this_thread(false);
         assert_eq!(shown_line(30, 318, false, Sort::Recent), "30 de 318 · as mais recentes primeiro");
         assert_eq!(shown_line(30, 100, true, Sort::Recent), "30 de pelo menos 100");
+    }
+
+    #[test]
+    fn the_list_preview_is_plain_text() {
+        assert_eq!(plain_preview("## Build pesado\nresto"), "Build pesado");
+        assert_eq!(plain_preview("\n\n- **Um** por vez, `cargo build`"), "Um por vez, cargo build");
+        assert_eq!(plain_preview("```rust
+let x = 1;
+```\n1. Veja [o guia](https://x.dev) e ![fig](a.png)"), "Veja o guia e fig");
+        assert_eq!(plain_preview("> citado ~~velho~~"), "citado velho");
+        assert_eq!(plain_preview("#tag e snake_case_name"), "#tag e snake_case_name");
+        assert_eq!(plain_preview("Um _itálico_ e *outro*, com my_var e 2 * 3"), "Um itálico e outro, com my_var e 2 * 3");
+        assert_eq!(plain_preview("- [x] feito"), "feito");
+        assert_eq!(plain_preview("---\n  "), "");
+    }
+
+    #[test]
+    fn many_brackets_keep_the_link_label_and_stop_at_the_cap() {
+        let open = "[".repeat(50);
+        assert_eq!(plain_preview(&format!("{open}a](b) fim")), format!("{}a fim", &open[1..]));
+        assert_eq!(plain_preview("[a] [b](c) e [d]"), "[a] b e [d]");
+        let long = format!("{}](x)", "[".repeat(64 * 1024));
+        assert_eq!(plain_preview(&long), "[".repeat(super::PREVIEW_CHARS));
     }
 }

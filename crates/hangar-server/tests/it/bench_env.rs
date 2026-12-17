@@ -63,13 +63,14 @@ fn the_clean_claude_launch_drops_what_belongs_to_the_user() {
     assert!(!no_memory.env.contains_key("HANGAR_PREVIOUS_AUTO_MEMORY"));
     assert!(no_memory.env.contains_key("HANGAR_PLUGIN_URL") && !no_memory.env["HANGAR_CLAUDE_SETTINGS"].is_empty());
 
-    // O ambiente do usuário e a sessão normal sobem como sempre.
+    // O ambiente do usuário e a sessão normal sobem como sempre; só a memória do Hangar fica fora de toda bancada.
     for bench in [Some("user"), None] {
         let normal = launch(bench);
         assert!(has_pair(&normal.program, "--setting-sources", "user,project,local"), "{bench:?}");
         assert!(normal.program.iter().any(|a| a == "--plugin-dir") && normal.program.iter().any(|a| a == "--settings"), "{bench:?}");
         assert!(!normal.program.iter().any(|a| a == "--strict-mcp-config"), "{bench:?}");
-        assert_eq!(normal.env.get("HANGAR_MEMORY_BETA").map(String::as_str), Some("1"), "{bench:?}");
+        let hangar_memory = if bench.is_some() { None } else { Some("1") };
+        assert_eq!(normal.env.get("HANGAR_MEMORY_BETA").map(String::as_str), hangar_memory, "{bench:?}");
     }
 }
 

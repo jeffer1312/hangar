@@ -549,6 +549,14 @@ async fn resolve_scope(
         .ok_or(Error::UnknownProject)?
         .home
         .clone();
+    let (bench_home, bench_name) = (home.clone(), name.to_owned());
+    // Sem a resposta não se sabe se é da bancada: a porta fica fechada.
+    if tokio::task::spawn_blocking(move || bench_session(&bench_home, &bench_name))
+        .await
+        .map_err(|_| Error::Unavailable)??
+    {
+        return Err(Error::Disabled);
+    }
     let mut transcript = row.jsonl.clone();
     let life = row
         .lifecycle_id
@@ -735,13 +743,6 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::UnknownProject);
     }
-    let (owned_home, owned_name) = (home.clone(), name.clone());
-    if tokio::task::spawn_blocking(move || bench_without_memory(&owned_home, &owned_name))
-        .await
-        .unwrap_or(false)
-    {
-        return Err(Error::Disabled);
-    }
     let life = crate::login_guests::gate::fresh_session_life(&st, &name)
         .await
         .ok_or(Error::UnknownProject)?;
@@ -762,9 +763,12 @@ pub(crate) async fn for_agent(
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
 }
 
-/// A bancada que mede sem memória de conversas antigas não lê nem grava a do Hangar, nem pelas tools.
-fn bench_without_memory(home: &Path, name: &str) -> bool {
-    crate::session_write::relaunch::bench_env_of(home, name).is_some_and(crate::session_open::BenchEnv::memory_off)
+/// A cópia do agente na bancada é um repositório novo a cada rodada: com acesso à memória, cada uma
+/// viraria um projeto novo na memória e na lista do Sonho. Marca ilegível fecha a porta.
+fn bench_session(home: &Path, name: &str) -> Result<bool, Error> {
+    crate::session_write::relaunch::bench_env_checked(home, name)
+        .map(|env| env.is_some())
+        .map_err(|_| Error::Unavailable)
 }
 
 /// A resposta leva conteúdo privado ao agente: nota, lista de notas ou versões, ou contexto.

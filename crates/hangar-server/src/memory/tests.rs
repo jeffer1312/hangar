@@ -993,20 +993,29 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("index.md").is_file());
 }
 
-/// A bancada sem memória (e a limpa) não alcança a memória do Hangar nem pelas tools; as outras sessões alcançam.
+/// Nenhuma sessão da bancada alcança a memória do Hangar; as outras sessões alcançam.
 #[test]
-fn a_bench_session_without_memory_is_kept_out_of_the_memory() {
+fn every_bench_session_is_kept_out_of_the_memory() {
     let home = tempfile::tempdir().unwrap();
     let sidecars = home.path().join(".hangar/claude-headless");
     fs::create_dir_all(&sidecars).unwrap();
-    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), false), ("normal", None, false)];
+    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), true), ("normal", None, false)];
     for (i, (name, bench, without)) in cases.into_iter().enumerate() {
         let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
         if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
         fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
-        assert_eq!(super::bench_without_memory(home.path(), name), without, "{name}");
+        assert_eq!(super::bench_session(home.path(), name).unwrap(), without, "{name}");
     }
-    assert!(!super::bench_without_memory(home.path(), "ausente"));
+    assert!(!super::bench_session(home.path(), "ausente").unwrap());
+    // Sidecar ou registro ilegível não abre a porta.
+    fs::write(sidecars.join("quebrado.json"), "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "quebrado"), Err(super::Error::Unavailable)));
+    let key = "ab".repeat(16);
+    fs::write(sidecars.join("semregistro.json"), json!({"name": "semregistro", "key": key, "cwd": "/w", "session_id": "55555555-5555-4555-8555-555555555555"}).to_string()).unwrap();
+    let record = crate::session_open::record::path(home.path(), &key).unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "semregistro"), Err(super::Error::Unavailable)));
 }
 
 #[test]
