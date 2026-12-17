@@ -10,8 +10,9 @@ import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, IGNORED_ITEM_MAX,
-  IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings,
+  assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview,
+  getAssistantSlackChannels, IGNORED_ITEM_MAX, IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings, WATCHED_MAX,
+  type AssistantSlackChannel,
   runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
 } from '@hangar/core';
@@ -29,7 +30,7 @@ import {
   Button, Collapse, Disclosure, HoldButton, Marquee, PageCard, PingRing, Reveal, SavedIndicator, Shimmer, Spark, Tap, Toggle, useCountUp, usePalette,
   type Palette, type SaveState,
 } from './AssistantPageParts';
-import { errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
+import { errorCode, errorStatus, formatBudget, markAssistantRunning, refreshAssistantBeta, useAssistantLive } from './model';
 import {
   WEEK_ORDER, activityLine, activityTime, daysText, machineIcon, moveAssistant, nextRunPhrase, turnOffAssistant, turnOnAssistant,
   unreachableMachines, weekStat, weekdayName,
@@ -42,7 +43,7 @@ type Load =
   | { kind: 'none' }
   | { kind: 'ready'; found: AssistantDiscovery; place: AssistantPlace };
 type Overview = { kind: 'loading' } | { kind: 'old' } | { kind: 'error'; text: string } | { kind: 'ok'; data: AssistantOverview };
-type Scope = 'master' | 'how' | 'notes' | 'machine' | 'apps' | 'watch' | 'when' | 'model';
+type Scope = 'master' | 'how' | 'notes' | 'machine' | 'apps' | 'watch' | 'channels' | 'when' | 'model';
 
 const MODELS = [
   { id: 'sonnet', label: 'Sonnet', hint: m.assistant_page_model_sonnet },
@@ -191,7 +192,7 @@ export function AssistantPage() {
     const l = loadRef.current;
     return l.kind === 'ready' ? l.found.answers.find((a) => a.server.id === id)?.status?.settings ?? null : null;
   }, []);
-  const persist = useCallback((patch: AssistantSettingsInput, scope: Scope, opts: PersistOpts = {}) => {
+  const persist = useCallback((patch: AssistantSettingsInput | (() => AssistantSettingsInput), scope: Scope, opts: PersistOpts = {}) => {
     const server = opts.server ?? placeRef.current?.server;
     if (!server) return Promise.resolve(false);
     setError(scope, '');
@@ -199,8 +200,9 @@ export function AssistantPage() {
     const run = async () => {
       try {
         const stored = storedAt(server.id);
-        const next = await putAssistantSettings(server, stored ? assistantSettingsBody(stored, patch) : patch);
-        const saved = pick(next, patch);
+        const body = typeof patch === 'function' ? patch() : patch;
+        const next = await putAssistantSettings(server, stored ? assistantSettingsBody(stored, body) : body);
+        const saved = pick(next, body);
         // A próxima da fila monta o corpo antes do render: a base precisa já trazer esta gravação.
         if (placeRef.current?.server.id === server.id && settingsRef.current) settingsRef.current = { ...settingsRef.current, ...saved };
         setSettings((s) => (s ? { ...s, ...saved } : s));
@@ -335,6 +337,8 @@ export function AssistantPage() {
                 marquee={active && visible.apps} onConnect={openIntegrations} onLayout={measure('apps')} />
               {settings.watch_waiting !== undefined ? <WatchCard settings={settings} persist={persist} setSettings={setSettings}
                 error={errors.watch ?? ''} setError={setError} /> : null}
+              {settings.watched_channels !== undefined ? <ChannelsCard place={at} settings={settings} setSettings={setSettings}
+                error={errors.channels ?? ''} setError={setError} onConnect={openIntegrations} /> : null}
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
                 setError={setError} refreshStatus={refreshStatus} />
@@ -350,7 +354,8 @@ export function AssistantPage() {
 
 /** `server`: grava nessa máquina mesmo com a página já fora dela; `away`: a falha avisa por toast, porque a seção já saiu. */
 type PersistOpts = { revert?: () => void; indicator?: boolean; ok?: string; server?: Server; away?: boolean };
-type Persist = (patch: AssistantSettingsInput, scope: Scope, opts?: PersistOpts) => Promise<boolean>;
+/** `patch` como função monta o corpo na hora de gravar, depois das gravações que estavam na fila. */
+type Persist = (patch: AssistantSettingsInput | (() => AssistantSettingsInput), scope: Scope, opts?: PersistOpts) => Promise<boolean>;
 type SetSettings = React.Dispatch<React.SetStateAction<AssistantSettings | null>>;
 
 function withSettings(found: AssistantDiscovery, id: string, settings: AssistantSettings | null): AssistantDiscovery {
@@ -834,6 +839,150 @@ function WatchCard({ settings, persist, setSettings, error, setError }: {
   );
 }
 
+/** Acima disso o cartão ganha o filtro por nome. */
+const CHANNEL_FILTER_FROM = 12;
+type ChannelsLoad = { kind: 'loading' } | { kind: 'missing' } | { kind: 'excluded' } | { kind: 'error'; text: string }
+  | { kind: 'ok'; channels: AssistantSlackChannel[]; complete: boolean; integration: string };
+type Watched = NonNullable<AssistantSettings['watched_channels']>;
+
+/** A lista que vai ao servidor: a de agora (`current`, relida) com o que esta tela marcou e desmarcou desde a última
+ * resposta (`confirmed` para `wanted`). O que outro aparelho mudou no meio tempo fica. */
+export const mergeChannels = (current: Watched, confirmed: Watched, wanted: Watched): Watched => {
+  const has = (list: Watched, id: string) => list.some((c) => c.id === id);
+  const kept = current.filter((c) => !has(confirmed, c.id) || has(wanted, c.id));
+  return [...kept, ...wanted.filter((c) => !has(confirmed, c.id) && !has(kept, c.id))];
+};
+
+/** Os canais do Slack que ele lê por inteiro: a lista vem da máquina do Assistente e cada toque grava a lista toda. */
+function ChannelsCard({ place, settings, setSettings, error, setError, onConnect }: {
+  place: AssistantPlace; settings: AssistantSettings; setSettings: SetSettings; error: string;
+  setError: (scope: Scope, text: string) => void; onConnect: () => void;
+}) {
+  const p = usePalette();
+  const [load, setLoad] = useState<ChannelsLoad>({ kind: 'loading' });
+  const [filter, setFilter] = useState('');
+  const server = place.server;
+  const watched = settings.watched_channels ?? [];
+  const watchedRef = useRef(watched);
+  watchedRef.current = watched;
+  // Enquanto uma gravação dos canais está em voo: a última lista que o servidor devolveu e a da tela. Um envio por vez.
+  const sync = useRef<{ confirmed: Watched; wanted: Watched } | null>(null);
+  const gen = useRef(0);
+  const read = useCallback(async () => {
+    const mine = ++gen.current;
+    setLoad({ kind: 'loading' });
+    try {
+      const { channels, complete, integration } = await getAssistantSlackChannels(server);
+      if (mine !== gen.current) return;
+      // A ordem fica a da chegada (marcados primeiro): o toque não reordena sob o dedo.
+      const marked = new Set(watchedRef.current.map((c) => c.id));
+      setLoad({ kind: 'ok', channels: [...channels].sort((x, y) => Number(marked.has(y.id)) - Number(marked.has(x.id))), complete: complete !== false,
+        integration });
+    } catch (e) {
+      if (mine !== gen.current) return;
+      const status = errorStatus(e);
+      const code = errorCode(e);
+      setLoad(status === 404 && code === 'assistant_slack_missing' ? { kind: 'missing' }
+        : status === 409 && code === 'assistant_slack_excluded' ? { kind: 'excluded' } : { kind: 'error', text: errorText(e) });
+    }
+  }, [server]);
+  // Ligar ou desligar o Slack em "Ele usa" muda a resposta: relê na troca e de novo quando a gravação volta.
+  useEffect(() => { void read(); }, [read, settings.excluded_integrations]);
+  // Voltando da tela de integrações (o Slack pode ter sido conectado): relê.
+  const focused = useIsFocused();
+  const wasFocused = useRef(focused);
+  useEffect(() => {
+    if (focused && !wasFocused.current) void read();
+    wasFocused.current = focused;
+  }, [focused, read]);
+  const on = (id: string) => watched.some((c) => c.id === id);
+  const show = (list: Watched) => setSettings((s) => (s ? { ...s, watched_channels: list } : s));
+  // Manda a lista da tela, relendo a máquina antes: a diferença desta tela vai por cima da lista de agora. A tela mudou
+  // durante o envio, manda de novo; recusado, volta à última resposta do servidor com o aviso.
+  const send = async (state: { confirmed: Watched; wanted: Watched }) => {
+    for (;;) {
+      const wanted = state.wanted;
+      try {
+        const now = await getAssistant(server);
+        const body = mergeChannels(now.settings.watched_channels ?? state.confirmed, state.confirmed, wanted);
+        const saved = await putAssistantSettings(server, { watched_channels: body });
+        state.confirmed = saved.watched_channels ?? body;
+        if (state.wanted !== wanted) continue;
+        sync.current = null;
+        show(state.confirmed);
+        toast.ok(m.assistant_page_saved());
+      } catch (e) {
+        sync.current = null;
+        show(state.confirmed);
+        haptic.error();
+        setError('channels', m.assistant_page_save_failed({ error: errorText(e) }));
+      }
+      return;
+    }
+  };
+  const setWatch = (channel: Watched[number], follow: boolean) => {
+    // Dois toques antes do render: o segundo parte da lista do primeiro, não da que a tela ainda mostra.
+    const shown = sync.current?.wanted ?? watched;
+    if (follow && !shown.some((c) => c.id === channel.id) && shown.length >= WATCHED_MAX) {
+      haptic.error(); setError('channels', m.assistant_channels_full({ n: WATCHED_MAX })); return;
+    }
+    setError('channels', '');
+    const next = follow ? [...shown.filter((c) => c.id !== channel.id), channel] : shown.filter((c) => c.id !== channel.id);
+    show(next);
+    if (sync.current) { sync.current.wanted = next; return; }
+    sync.current = { confirmed: shown, wanted: next };
+    void send(sync.current);
+  };
+  const line = (key: string, channel: Watched[number], lock: boolean, note: string, i: number) =>
+    <View key={key} style={[styles.appRow, i > 0 && { borderTopWidth: 1, borderTopColor: p.line }]}>
+      <View style={styles.appTexts}>
+        <View style={styles.channelName}>
+          {lock ? <Icon name="Lock" size={12} color={p.sub} /> : null}
+          <Text style={[styles.appName, { color: p.ink }]} numberOfLines={1}>#{channel.name}</Text>
+        </View>
+        {note ? <Text style={[styles.appDesc, { color: p.ter }]}>{note}</Text> : null}
+      </View>
+      <Toggle value={on(channel.id)} onChange={(v) => setWatch(channel, v)} label={m.assistant_channels_label({ name: channel.name })} />
+    </View>;
+  let body: ReactNode;
+  if (load.kind === 'loading') body = <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_loading()}</Text>;
+  else if (load.kind === 'missing') body = <View style={styles.appRow}>
+    <View style={styles.appTexts}><Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_missing()}</Text></View>
+    <Tap onPress={onConnect} label={m.assistant_apps_connect()} style={[styles.pillBtn, { backgroundColor: p.s2, borderColor: p.line2 }]}>
+      <Text style={[styles.pillBtnText, { color: p.ink }]}>{m.assistant_apps_connect()}</Text>
+    </Tap>
+  </View>;
+  else if (load.kind === 'excluded') body = <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_excluded()}</Text>;
+  else if (load.kind === 'error') body = <View style={styles.appRow}>
+    <View style={styles.appTexts}><Text accessibilityRole="alert" style={[styles.appDesc, { color: p.danger }]}>{load.text}</Text></View>
+    <Button label={m.assistant_retry()} onPress={() => void read()} />
+  </View>;
+  else {
+    const query = filter.trim().toLowerCase().replace(/^#/, '');
+    // O marcado que a lista não trouxe (arquivado, saiu dele, além da última página) ainda ocupa vaga: fica à vista.
+    const gone = watched.filter((w) => !load.channels.some((c) => c.id === w.id));
+    const listed = load.channels.filter((c) => !query || c.name.toLowerCase().includes(query));
+    const rows = [
+      ...gone.map((w, i) => line(`gone-${w.id}`, w, false, m.assistant_channels_not_listed(), i)),
+      ...listed.map((c, i) => line(c.id, { id: c.id, name: c.name, integration: load.integration }, !!c.is_private,
+        c.num_members ? m.assistant_channels_members({ n: c.num_members }) : '', gone.length + i)),
+    ];
+    body = <View>
+      {load.complete ? null : <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_partial()}</Text>}
+      {load.channels.length > CHANNEL_FILTER_FROM || filter ? <TextInput value={filter} onChangeText={setFilter} placeholder={m.assistant_channels_filter()}
+        placeholderTextColor={p.ter} autoCapitalize="none" autoCorrect={false} accessibilityLabel={m.assistant_channels_filter()}
+        style={[styles.ignoreInput, { color: p.ink, borderColor: p.line2, backgroundColor: p.canvas }]} /> : null}
+      {rows.length ? rows : <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_empty()}</Text>}
+    </View>;
+  }
+  return (
+    <PageCard icon="Hash" title={m.assistant_channels_title()} subtitle={m.assistant_channels_sub()}>
+      {body}
+      <ErrorText text={error} />
+    </PageCard>
+  );
+}
+
 function WhenCard({ place, settings, persist, setSettings, error, setError, refreshStatus }: {
   place: AssistantPlace; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string;
   setError: (scope: Scope, text: string) => void; refreshStatus: () => Promise<unknown>;
@@ -1081,6 +1230,7 @@ const styles = StyleSheet.create((theme) => ({
   glyph: { fontSize: theme.base.text.xxs },
   glyphBig: { fontSize: theme.base.text.base },
   appRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: theme.base.space[3] },
+  channelName: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   appLogo: { width: 40, height: 40, borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
   appImg: { width: 22, height: 22 },
   appTexts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },

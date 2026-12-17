@@ -181,7 +181,7 @@ pub(super) fn summary_frame(content: Div) -> Div {
 
 impl Hangar {
     /// O texto da mensagem com os cartões citados no lugar dos links.
-    pub(super) fn render_assistant_blocks(&mut self, message: &str, blocks: &[Block], feed: &FeedCache, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_assistant_blocks(&mut self, message: &str, blocks: &[Block], feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut column = div().flex().flex_col().gap(px(10.));
         for (n, block) in blocks.iter().enumerate() {
             column = match block {
@@ -189,17 +189,17 @@ impl Hangar {
                     let view = self.assistant_text_view(&format!("{message}#{n}"), text, cx);
                     column.child(chat_text(&view, cx))
                 }
-                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), card, title, why, feed, cx)),
+                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), card, title, why, feed, window, cx)),
             };
         }
         column
     }
 
     /// Um cartão citado: o título é o link (abre o cartão inteiro embaixo) e a ação aparece ao passar o mouse.
-    fn render_cited(&self, key: &str, id: &str, title: &str, why: &[String], feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cited(&self, key: &str, id: &str, title: &str, why: &[String], feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let card = feed.card(id);
         // A tarefa vira o cartão de sugestão inteiro, pronto para abrir.
-        if let Some(card) = card.filter(|c| matches!(c.body, CardBody::Task { .. })) { return self.render_suggestion_card(key, card, why, feed, cx); }
+        if let Some(card) = card.filter(|c| matches!(c.body, CardBody::Task { .. })) { return self.render_suggestion_card(key, card, why, feed, window, cx); }
         let expanded = self.assistant.cited_open.contains(key);
         let busy = self.assistant.busy.contains(id);
         let toggle = key.to_owned();
@@ -225,7 +225,7 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(link).children(action).children(state))
                 .children(why.iter().map(|line| div().text_sm().text_color(theme::muted()).whitespace_normal().child(line.clone())))
                 .children(error)
-                .children(card.filter(|_| expanded).map(|card| div().pt(px(6.)).child(self.render_assistant_card(card, feed, cx)))))
+                .children(card.filter(|_| expanded).map(|card| div().pt(px(6.)).child(self.render_assistant_card(card, feed, window, cx)))))
             .into_any_element()
     }
 

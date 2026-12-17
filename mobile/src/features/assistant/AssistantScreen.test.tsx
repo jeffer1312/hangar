@@ -152,6 +152,8 @@ const mount = () => act(async () => { root.render(createElement(AssistantScreen)
 // Espera pela condição: as leituras passam pelo fetch falso, que responde na hora.
 const until = (check: () => void) => act(async () => { await vi.waitFor(check); });
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent === label);
+// O Dispensar do cartão solto: o nome falado é o texto da tela, e o que ele faz vai na dica.
+const dismissButton = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-description') === m.assistant_suggest_dismiss());
 const opened = () => until(() => expect(host.textContent).toContain('Revisar o PR'));
 const opened_ = opened;
 
@@ -268,7 +270,8 @@ it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () =
   routes['POST /api/assistant/cards/k1/restore'] = () => json(task);
   await mount(); await opened_();
   expect(host.textContent).toContain(m.assistant_suggest_count_one());
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  expect(dismissButton()!.getAttribute('aria-label')).toBe(m.assistant_suggest_dismiss_action());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   // Os itens do descarte fazem uma ação: são botões, não opções de escolha.
   expect(later!.getAttribute('role')).toBe('button');
@@ -318,12 +321,12 @@ it('o X de descartar fica desabilitado enquanto o Iniciar corre', async () => {
   });
   routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar' });
   await mount(); await opened_();
-  expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(false);
+  expect(dismissButton()!.disabled).toBe(false);
   await act(async () => button(m.assistant_start())!.click());
-  await until(() => expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(true));
+  await until(() => expect(dismissButton()!.disabled).toBe(true));
   await act(async () => release());
   await until(() => expect(button(m.assistant_start())).toBeUndefined());
-  expect(button(m.assistant_suggest_dismiss())).toBeUndefined();
+  expect(dismissButton()).toBeUndefined();
 });
 
 it('descarte sem resposta que gravou continua escondido e com o Desfazer', async () => {
@@ -334,7 +337,7 @@ it('descarte sem resposta que gravou continua escondido e com o Desfazer', async
     throw new TypeError('Network request failed');
   };
   await mount(); await opened_();
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   await act(async () => later!.click());
   await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(1));
@@ -352,7 +355,7 @@ it('descarte sem resposta num servidor sem dismissal continua escondido, sem Des
     throw new TypeError('Network request failed');
   };
   await mount(); await opened_();
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   await act(async () => later!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_undo_unavailable()));
@@ -365,7 +368,7 @@ it('descarte sem resposta que não gravou devolve o cartão relido', async () =>
   definirSemPrazo(() => true);
   routes['POST /api/assistant/cards/k1/dismiss'] = () => { throw new TypeError('Network request failed'); };
   await mount(); await opened_();
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   await act(async () => later!.click());
   await until(() => expect(button(m.assistant_start())).toBeTruthy());
@@ -383,7 +386,7 @@ it('descarte sem resposta relê a janela da tarefa, mesmo fora da página mais n
     throw new TypeError('Network request failed');
   };
   await mount(); await opened_();
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   await act(async () => later!.click());
   await until(() => expect(calls('/api/assistant/messages').some(([url]) => new URL(String(url)).searchParams.get('before') === 'm5')).toBe(true));
@@ -407,7 +410,7 @@ it('descarte sem resposta cuja releitura falha confere o cartão na conversa rel
   };
   routes['POST /api/assistant/cards/k1/restore'] = () => json(task);
   await mount(); await opened_();
-  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  await act(async () => dismissButton()!.click());
   const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
   await act(async () => later!.click());
   await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(2));
@@ -442,7 +445,7 @@ it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve t
   await mount(); await opened_();
   expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 }));
   const pick = async (label: string) => {
-    await act(async () => button(m.assistant_suggest_dismiss())!.click());
+    await act(async () => dismissButton()!.click());
     const item = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(label));
     await act(async () => item!.click());
   };
@@ -460,11 +463,32 @@ it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve t
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 })));
 });
 
+it('a busca da folha de conta deixa só as opções que casam', async () => {
+  await mount(); await opened_();
+  const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_account({ value: m.assistant_suggest_auto_title() }));
+  await act(async () => token!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_auto_title()));
+  // O cartão atrás da folha também mostra "Automática": a conta da busca é a opção da folha.
+  const autoOption = () => [...host.querySelectorAll('[role="radio"]')].find((b) => b.getAttribute('aria-label')?.startsWith(m.assistant_suggest_auto_title()));
+  const label = m.assistant_suggest_search_account();
+  const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"], input[placeholder="${label}"], textarea[placeholder="${label}"]`)!;
+  await act(async () => { input.value = 'nada-assim'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await until(() => expect(autoOption()).toBeUndefined());
+  expect(host.textContent).toContain(m.assistant_suggest_no_match({ query: 'nada-assim' }));
+  // A explicação da Automática não conta na busca: só o nome.
+  await act(async () => { input.value = m.assistant_suggest_auto_hint(); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_no_match({ query: m.assistant_suggest_auto_hint() })));
+  expect(autoOption()).toBeUndefined();
+  await act(async () => { input.value = m.assistant_suggest_auto_title().slice(0, 4); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await until(() => expect(autoOption()).toBeTruthy());
+});
+
 it('máquina cujo identificador não deu para ler aparece indisponível, não carregando', async () => {
   useServers.setState({ servers: [casa, note], activeId: 'casa' });
   await mount(); await opened_();
   const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
-    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.trim() ?? '' }));
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.split(' · ')[0].trim() ?? '' }));
   await act(async () => token!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_suggest_machine_unavailable()));
   expect(host.textContent).not.toContain(m.assistant_loading());
@@ -999,6 +1023,9 @@ it('o cartão da pendência lembra amanhã e dispensa como resolvida, relendo as
   expect(host.textContent).toContain('Gravar o vídeo do Assistente');
   expect(host.textContent).toContain(m.assistant_suggest_row_machine());
   expect(host.textContent).toContain('Codex · ');
+  // Na pendência, quem dispensa é o botão dela: a tarefa dentro não traz o próprio Dispensar.
+  expect(dismissButton()).toBeUndefined();
+  expect(button(m.assistant_pending_dismiss())).toBeTruthy();
   await act(async () => button(m.assistant_pending_remind())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_pending_snoozed({ when: pendingWhen('2026-12-17T12:00:00Z') })));
   expect(calls('/api/assistant/pendings/p1/snooze', 'POST').map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ until: 'tomorrow' }]);

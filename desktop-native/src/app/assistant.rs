@@ -1092,7 +1092,7 @@ impl Hangar {
             for entry in entries(&feed.list) {
                 let (key, items) = match entry {
                     Entry::Quiet(run) => (&run[0].id, vec![self.render_assistant_quiet(&run, window, cx)]),
-                    Entry::Message(m) => (&m.id, self.render_assistant_message(m, &feed, cx)),
+                    Entry::Message(m) => (&m.id, self.render_assistant_message(m, &feed, window, cx)),
                 };
                 if items.is_empty() { continue; }
                 let delay = self.assistant.arrival.get(key).copied().unwrap_or(0);
@@ -1128,7 +1128,7 @@ impl Hangar {
 
     /// A mensagem como na conversa da sessão: a do dono na bolha do usuário, a do Assistente (e a de boas-vindas) como
     /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
-    fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
         let attached = user && !m.attachments.is_empty();
@@ -1145,7 +1145,7 @@ impl Hangar {
                 conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 // No resumo só o texto abre espaço para o desenho do canto; as linhas das pendências vão de lado a lado.
-                let body = div().flex().flex_col().child(self.render_assistant_blocks(&m.id, blocks, feed, cx).when(m.summary, |el| el.pr(px(52.))))
+                let body = div().flex().flex_col().child(self.render_assistant_blocks(&m.id, blocks, feed, window, cx).when(m.summary, |el| el.pr(px(52.))))
                     .children(pendings);
                 // O resumo da manhã vai no cartão dele, com o desenho no canto; a mensagem com pendências, no mesmo cartão sem ele.
                 let body = if m.summary { summary_frame(body) } else if framed { pending::pending_frame(body) } else { body };
@@ -1162,7 +1162,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, window, cx)); }
         out
     }
 
@@ -1219,8 +1219,8 @@ impl Hangar {
     }
 
     /// O cartão da conversa: a tarefa vira o cartão de sugestão; a ação, o cartão de pedido com Ocultar e Aprovar ligados.
-    fn render_assistant_card(&self, card: &Card, feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, cx); }
+    fn render_assistant_card(&self, card: &Card, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, window, cx); }
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
@@ -1349,6 +1349,44 @@ impl Hangar {
             .children(quota.map(|quota| item(IconName::Gauge, quota)))
             .child(div().flex_1())
             .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
+    }
+}
+
+/// `HANGAR_NATIVE_PREVIEW=assistant-suggestion` (build de debug): a conversa com um cartão de sugestão aberto, um iniciado e
+/// uma pendência com a tarefa dentro, sem servidor; o endereço da dona não responde.
+#[cfg(debug_assertions)]
+impl Hangar {
+    pub(super) fn assistant_suggestion_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant(window, cx);
+        let status = Status { machine: "Notebook".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
+        let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
+        let a = &mut self.assistant;
+        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
+        (a.owner, a.beta, a.pending) = (Some("Notebook".into()), true, HashSet::new());
+        a.checked = Some((self.connection, self.servers.len()));
+        let at = chrono::Utc::now().to_rfc3339();
+        let task = |id: &str, title: &str, state: &str| serde_json::json!({ "id": id, "type": "task", "state": state, "title": title,
+            "context": "Spam, promoções e newsletters lotaram a caixa de entrada. Arquivar as promoções, apagar o spam e sair das listas que você não abre há 3 meses.",
+            "cwd": "/home/jefferson", "provider": "claude", "model": "opus", "effort": "high", "links": [],
+            "reasons": { "machine": "É onde o Gmail já está ligado." } });
+        let mut started = task("k2", "Revisar o PR #1055 do cartão de sugestão", "started");
+        started["session"] = "revisar-pr-1055".into();
+        started["opened"] = serde_json::json!({ "cwd": "/home/jefferson/pessoal/hangar", "provider": "claude", "model": "opus",
+            "effort": "high", "account": "/home/jefferson/.claude-pessoal", "account_auto": true });
+        let value = serde_json::json!({
+            "messages": [
+                { "id": "m1", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": task("k1", "Limpar o Gmail: spam, promoções e inscrições", "open") },
+                { "id": "m2", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": started },
+                { "id": "m3", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": task("k3", "Gravar o vídeo do Assistente", "open") },
+                { "id": "m4", "at": at, "round": "r2", "kind": "assistant", "summary": true, "text": "**Bom dia**\n1 coisa espera você.", "pendings": ["p1"] },
+            ],
+            "pendings": [{ "id": "p1", "key": "slack:D1", "kind": "waiting", "source": "slack", "who": "Ana", "title": "Ana pediu o vídeo",
+                "why": "DM no Slack", "quote": "consegue fazer o vídeo?", "link": null, "at": at, "state": "open", "session": null, "reply_card": null,
+                "task_card": "k3", "snooze_until": null, "resolved_reason": null, "created_at": at, "updated_at": at }],
+        });
+        self.take_message_pendings(Some(pending::parse_pendings(&value)));
+        self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        cx.notify();
     }
 }
 

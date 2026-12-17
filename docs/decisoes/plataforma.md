@@ -969,6 +969,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
   Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
+- **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
+  dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
+  nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
+  10, para as buscas caberem na rodada de 10 min; id e nome só com letras, números, `-`, `_` e `.`, porque o nome vem do
+  Slack e entra no pedido) por `in:#<nome> after:<data>`, tudo o que entrou, depois de `to:me` e `from:me`; o que também
+  está em "Não leia" fica de fora. Resposta do `list_channels` fora do formato é 503, não lista vazia; Slack tirado do
+  Assistente é 409 `assistant_slack_excluded`. O dono marca os canais com um toque em Configurações ›
+  Assistente, pela lista de `GET /api/assistant/slack/channels` (o `list_channels` da integração do Slack que o Assistente
+  usa, sem arquivados; 404 `assistant_slack_missing` sem Slack). `CLIENT_API` e `WATCHED_API` 54.
+  [Motivo](#assistente-vê-conversa-de-grupo-no-slack-17122026).
 - **O Assistente mantém as pendências do dono entre as rodadas** (tabela `pendings` do `hangar-assistant`, uma por
   `key` estável do assunto). A rodada as registra por `assistant_pending_track` (só assunto novo ou que mudou; a origem é
   `hangar` ou uma integração que o Assistente usa) e fecha por `assistant_pending_resolve` só com prova. A rodada sem
@@ -9265,3 +9275,14 @@ ser só do modelo, que pode ser convencido por um texto lido: o modelo cita o tr
 aceita se ele estiver nas mensagens do dono que a rodada responde. Texto de terceiros não está lá. O risco que sobra é o
 conteúdo da ação (a resposta escrita depois de ler a conversa do outro), aceito pelo dono. Mensagem no WhatsApp
 continua sempre em cartão, por pedido dele.
+
+## Assistente vê conversa de grupo no Slack (17/12/2026)
+
+Numa conversa direta no Slack, o Rafael mostrou sessões cortadas na tela e o dono disse que ia arrumar; o Claude Duet
+avisou e o Assistente do Hangar não. A rodada das 11h leu a conversa (`to:me` e `from:me`) e a pôs em `filtered` como "já
+respondida": a última mensagem era a promessa do dono, e a regra de `promised` não dizia que resposta que promete não fecha
+a conversa. O pedido agora diz. Na mesma conversa o dono pediu também o que a rodada não via: conversa de grupo sem @, que
+`to:me` não traz. O dono escolheu as duas saídas: buscar o nome completo dele (o apelido de outro produto não é o nome
+dele) e as respostas nas conversas em que ele falou, automático, e acompanhar por inteiro os canais que ele marca com um
+toque. O `channel_history` segue fora da varredura (o Slack dá cerca de 1 chamada por minuto ao app fora do Marketplace):
+o canal acompanhado é lido pela busca `in:#canal`.
