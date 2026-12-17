@@ -42,8 +42,13 @@ pub fn detach_launch(command: &mut Command) {
 
 /// Linux: o filho recebe SIGKILL quando o servidor morre, mesmo sem limpeza. Vale só para o filho
 /// direto; a árvore inteira sai pelo `finish`. No Windows quem leva o filho junto é o Job do `CommandTree`.
+pub fn die_with_parent(command: &mut Command) { die_with_parent_std(command.as_std_mut()) }
+
+/// O mesmo `die_with_parent`, para quem abre o filho pelo `std::process::Command`. O sinal segue a thread que
+/// abriu o filho: aberto numa thread que termina antes (`spawn_blocking`), ele morre junto.
 #[cfg(target_os = "linux")]
-pub fn die_with_parent(command: &mut Command) {
+pub fn die_with_parent_std(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: entre o fork e o exec só há chamadas que o fork permite.
     unsafe {
@@ -58,7 +63,7 @@ pub fn die_with_parent(command: &mut Command) {
     }
 }
 #[cfg(not(target_os = "linux"))]
-pub fn die_with_parent(_command: &mut Command) {}
+pub fn die_with_parent_std(_command: &mut std::process::Command) {}
 
 /// Permissão de execução para o usuário do processo, como `os.access(path, os.X_OK)`.
 #[cfg(unix)]
