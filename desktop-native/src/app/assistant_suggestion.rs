@@ -237,12 +237,12 @@ fn typed_folder(query: &str) -> Option<String> {
     (q == "~" || q.starts_with("~/") || q.starts_with('/') || q.starts_with("\\\\") || drive).then(|| q.to_owned())
 }
 
-/// O caminho para comparar: barras de Unix, sem a do fim, e a letra do disco em minúscula (Windows não distingue).
+/// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra do disco ou `\\servidor`) passa a barras de
+/// Unix e a minúsculas, que lá não distinguem; no Unix a `\` é letra do nome e fica.
 fn folder_key(path: &str) -> String {
-    let unix = path.replace('\\', "/");
-    let trimmed = unix.trim_end_matches('/');
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' { trimmed.to_lowercase() } else { trimmed.to_owned() }
+    let b = path.as_bytes();
+    let windows = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || path.starts_with("\\\\");
+    if windows { path.replace('\\', "/").trim_end_matches('/').to_lowercase() } else { path.trim_end_matches('/').to_owned() }
 }
 
 /// A raiz liberada que contém `path` (a mais funda): a criação de sessão só aceita pasta dentro de uma.
@@ -258,8 +258,8 @@ fn typed_reply(result: Result<Value, Failure>, typed: &str) -> Result<Typed, (Op
         Ok(value) => match value.get("error").and_then(Value::as_str) {
             Some(code) => Ok(Typed::Failed(super::super::folder_picker::scan_of(Ok(json!({ "entries": [], "error": code }))).ok()
                 .and_then(|s| s.error).unwrap_or_else(|| code.to_owned()))),
-            // O servidor antigo não diz a pasta que resolveu: fica a digitada.
-            None => Ok(Typed::Use(value.get("path").and_then(Value::as_str).unwrap_or(typed).to_owned())),
+            // Só o `~` precisa da pasta que o servidor resolveu (e o antigo não a diz); o resto vale como foi digitado.
+            None => Ok(Typed::Use(value.get("path").and_then(Value::as_str).filter(|_| typed.starts_with('~')).unwrap_or(typed).to_owned())),
         },
         Err(error) if error.status == Some(404) => Ok(Typed::Missing),
         Err(error) => Err((error.status, Hangar::fetch_failure(&error))),
@@ -1047,7 +1047,7 @@ impl Hangar {
         let origin = window.focused(cx);
         let tab = launch.provider.clone().unwrap_or_else(|| "claude".into());
         // A conferência de um caminho digitado vale enquanto o menu está aberto: a pasta pode ter sido criada depois.
-        if token == Token::Folder && let Some(lists) = key.as_ref().and_then(|k| self.assistant.suggest.lists.get_mut(k)) { lists.typed.clear(); }
+        if token == Token::Folder && let Some(lists) = key.as_ref().and_then(|k| self.assistant.suggest.lists.get_mut(k)) { lists.typed.values_mut().for_each(Remote::reset); }
         let menu = Menu { card, token, anchor, key: key.clone(), query, focus, origin, highlight: 0, tab: tab.clone(), sections: Vec::new(), why: None, _query_events: sub };
         match &menu.query { Some(input) => input.update(cx, |input, cx| input.focus(window, cx)), None => menu.focus.focus(window, cx) }
         self.assistant.suggest.menu = Some(menu);
@@ -1440,6 +1440,7 @@ impl Hangar {
                 column = column.child(popup::skeleton("assistant-sug-models", 3));
             }
         }
+        let mut projects_loading = false;
         if token == Token::Folder {
             // Raiz ou projeto que não leu: o motivo à vista, com o "tentar de novo", e não uma lista mais curta calada.
             let projects = lists.map(|l| &l.projects);
@@ -1448,6 +1449,7 @@ impl Hangar {
             } else if let Some(error) = projects.and_then(Remote::ok).and_then(|p| p.error.clone()) {
                 column = column.child(self.render_suggestion_failure(&error, cx));
             }
+            projects_loading = menu.key.is_some() && projects.is_none_or(|r| r.loading || r.value.is_none());
         }
         if token == Token::Account {
             let accounts = lists.and_then(|l| match tab.as_str() { "claude" => failed(&l.claude), "codex" => failed(&l.codex), _ => None });
@@ -1465,7 +1467,9 @@ impl Hangar {
                 n += 1;
             }
         }
-        if n == 0 && token != Token::Agent {
+        // As pastas de projeto entram no fim da lista: enquanto a máquina não responde, o lugar delas mostra que carrega.
+        if projects_loading { list = list.child(popup::skeleton("assistant-sug-projects", 3)); }
+        if n == 0 && token != Token::Agent && !projects_loading {
             let text = if typed.is_empty() { tr("ctl_no_results") } else { tr_shared("assistant_suggest_no_match", &[("query", &typed)]) };
             list = list.child(div().px(px(10.)).py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(text));
         }
@@ -1492,7 +1496,7 @@ impl Hangar {
         let Some(key) = menu.key.clone() else { return };
         let (token, tab) = (menu.token, menu.tab.clone());
         // A leitura das pastas que veio pela metade (uma raiz falhou) também se refaz.
-        if token == Token::Folder && let Some(lists) = self.assistant.suggest.lists.get_mut(&key) { lists.projects.reset(); lists.typed.clear(); }
+        if token == Token::Folder && let Some(lists) = self.assistant.suggest.lists.get_mut(&key) { lists.projects.reset(); lists.typed.values_mut().for_each(Remote::reset); }
         self.load_suggestion_lists(&key, token, &tab, cx);
         self.refresh_suggestion_menu(cx);
     }
@@ -2083,7 +2087,7 @@ mod tests {
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         prune_restore_errors, sent_launch, Notice, Undo,
         footer_count_text, open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
-        settle_start, stack_undo, start_body, started_session, suggested_folders, root_of, typed_folder};
+        settle_start, stack_undo, start_body, started_session, suggested_folders, root_of, typed_folder, typed_reply, Typed};
     use std::collections::{HashMap, HashSet};
     use crate::api::dto::SessionInfo;
     use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Opened, TaskReasons};
@@ -2470,5 +2474,10 @@ mod tests {
         assert_eq!(root_of("/etc", &["/".to_owned()]).map(String::as_str), Some("/"), "a raiz / contém tudo");
         let windows = vec!["C:\\proj".to_owned()];
         assert_eq!(root_of("c:\\proj\\app", &windows).map(String::as_str), Some("C:\\proj"), "barra e letra do disco do Windows");
+        assert_eq!(root_of("\\\\nas\\Dados\\x", &["\\\\NAS\\dados".to_owned()]).map(String::as_str), Some("\\\\NAS\\dados"), "UNC");
+        assert_eq!(root_of("/srv/a\\b", &["/srv/a".to_owned()]), None, "no Unix a \\ é parte do nome, não separador");
+        let found = |path: &str, typed: &str| typed_reply(Ok(json!({ "entries": [], "error": null, "path": path })), typed);
+        assert_eq!(found("/home/j/x", "~/x"), Ok(Typed::Use("/home/j/x".into())), "o ~ aberto pelo servidor");
+        assert_eq!(found("/home/j/x", "/home/j/x/"), Ok(Typed::Use("/home/j/x/".into())), "o resto como foi digitado");
     }
 }

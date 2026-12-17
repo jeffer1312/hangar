@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   accountUsedPct, errorText, getCodexAccountsForServer, getProvidersForServer, getRootsForServer, listClaudeConfigsForServer, modelOptionsForServer, probeServerResponse,
-  apiFetchForServer, cotaDaConta, pickFolderRoot, scanDirForServer,
+  apiFetchForServer, comTeto, cotaDaConta, folderPathKey, pickFolderRoot, scanDirForServer,
   type CotaContaResumo, type ModelOption, type Server,
 } from '@hangar/core';
 
@@ -103,25 +103,19 @@ export function typedFolder(query: string): string | null {
   return q === '~' || q.startsWith('~/') || q.startsWith('/') || q.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(q) ? q : null;
 }
 
-/** O caminho digitado conferido na máquina: `use` com a pasta como ela a resolveu (o `~` aberto), `missing`, `outside` das raízes
- * liberadas, ou `failed` com o motivo. O absoluto vai à raiz que o contém; o `~` é tentado em cada raiz até uma aceitá-lo. */
-/** O caminho para comparar, como o `pickFolderRoot`: barras de Unix, sem a do fim, letra do disco em minúscula. */
-const folderKey = (path: string) => {
-  const unix = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  return /^[A-Za-z]:/.test(unix) ? unix.toLowerCase() : unix;
-};
-
 export type TypedFolder = { state: 'use'; path: string } | { state: 'missing' | 'outside' } | { state: 'failed'; error: string };
+/** O caminho digitado conferido na máquina: `use` com a pasta (o `~` aberto pelo servidor; o resto como foi digitado), `missing`,
+ * `outside` das raízes liberadas, ou `failed` com o motivo. O absoluto vai à raiz que o contém; o `~` é tentado em cada raiz até uma aceitá-lo. */
 export async function checkTypedFolder(server: Server, typed: string, roots: string[], signal?: AbortSignal): Promise<TypedFolder> {
   const home = typed.startsWith('~');
   const root = pickFolderRoot(roots.map((path) => ({ path })), typed);
   const candidates = home ? roots : root ? [root] : [];
   for (const candidate of candidates) {
-    const qs = new URLSearchParams(folderKey(typed) === folderKey(candidate) ? { root: candidate } : { root: candidate, path: typed });
+    const qs = new URLSearchParams(folderPathKey(typed) === folderPathKey(candidate) ? { root: candidate } : { root: candidate, path: typed });
     try {
-      const scan = await apiFetchForServer<{ error?: string | null; path?: string }>(server, `/api/fs/scan?${qs}`, { signal });
+      const scan = await apiFetchForServer<{ error?: string | null; path?: string }>(server, `/api/fs/scan?${qs}`, { signal: comTeto(signal, 8000) });
       if (scan.error) return { state: 'failed', error: scan.error };
-      return { state: 'use', path: scan.path ?? typed };
+      return { state: 'use', path: home ? scan.path ?? typed : typed };
     } catch (e) {
       const status = (e as { status?: number } | null)?.status;
       if (status === 404) return { state: 'missing' };

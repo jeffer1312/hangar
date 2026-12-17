@@ -471,7 +471,7 @@ impl Handler {
                     return self.send_direct(round, config, tool, arguments).await;
                 }
                 let fingerprint = super::fingerprint_hex(&config);
-                let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments))?;
+                let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments), None)?;
                 Ok(dict(card_reply(self.write_card(round, card).await?)))
             }
             "assistant_media" => {
@@ -698,7 +698,9 @@ impl Handler {
     }
 
     async fn propose_hangar(&self, round: &ActiveRound, name: &str, raw: JsonObject) -> Result<CallToolResult, String> {
-        let card = action_card(HANGAR.to_owned(), name.to_owned(), HANGAR.to_owned(), Value::Object(raw))?;
+        let arguments = Value::Object(raw);
+        let current = current_task_name(self.st.scheduled_tasks.published().as_deref().map(Vec::as_slice), name, &arguments);
+        let card = action_card(HANGAR.to_owned(), name.to_owned(), HANGAR.to_owned(), arguments, current.as_deref())?;
         let mut reply = card_reply(self.write_card(round, card).await?);
         reply["note"] = json!(PROPOSED);
         Ok(dict(reply))
@@ -807,12 +809,18 @@ impl Handler {
 
 /// O cartão de ação com a prévia montada aqui. A prévia é o que o dono aprova: argumento que não cabe inteiro nela é recusado,
 /// senão ele aprovaria um texto que não viu.
-fn action_card(integration: String, tool: String, config_fingerprint: String, arguments: Value) -> Result<CardBody, String> {
+fn action_card(integration: String, tool: String, config_fingerprint: String, arguments: Value, current_task: Option<&str>) -> Result<CardBody, String> {
     let preview = checked_preview(&arguments)
         .map_err(|_| format!("assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"))?;
     // A ação do Hangar se lê como frase ("Recado para x:"), não como os argumentos crus.
-    let preview = if integration == HANGAR { hangar_assistant::proposal_preview(&tool, &arguments).unwrap_or(preview) } else { preview };
+    let preview = if integration == HANGAR { hangar_assistant::proposal_preview(&tool, &arguments, current_task).unwrap_or(preview) } else { preview };
     Ok(CardBody::Action { integration, tool, preview, arguments, config_fingerprint })
+}
+
+/// O nome de hoje da tarefa agendada que a ação muda, achado pelo `id` que o executor usa.
+pub(crate) fn current_task_name(tasks: Option<&[hangar_scheduled_tasks::Task]>, tool: &str, arguments: &Value) -> Option<String> {
+    let id = arguments.get("id").and_then(Value::as_str).filter(|_| tool == "scheduled_tasks")?;
+    tasks?.iter().find(|task| task.id == id).map(|task| task.input.name.clone())
 }
 
 /// A prévia do cartão de ação, também a do rascunho editado pelo dono. `Err` = os argumentos não cabem inteiros nela.

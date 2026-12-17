@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
-  groupAssistantPendings, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
+  groupAssistantPendings, hangarPreviewParts, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
   type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
   type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
@@ -318,17 +318,6 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
 
 /** O `integration` do cartão de ação que o Assistente propõe pelo Hangar. */
 const HANGAR = 'Hangar';
-
-/** A prévia em frase da ação do Hangar: o título sem um dois-pontos e o resto. `null` para a prévia crua (argumentos
- * `chave: valor` de ferramenta sem frase), que segue como código. Mesma regra do desktop: a frase começa com maiúscula. */
-export function hangarPreviewParts(preview: string): [string, string] | null {
-  if (!/^\p{Lu}/u.test(preview)) return null;
-  const cut = preview.indexOf('\n\n');
-  if (cut < 0) return preview.includes('\n') ? null : [preview, ''];
-  const head = preview.slice(0, cut);
-  if (head.includes('\n')) return null;
-  return [head.endsWith(':') ? head.slice(0, -1) : head, preview.slice(cut + 2).trim()];
-}
 
 /** A ação do Hangar se lê como frase ("Recado para x:\n\ntexto", montada pelo servidor): o título em cima e o texto que vai
  * junto em citação, como no cartão de ação feita. Só a integração mostra os argumentos como código. */

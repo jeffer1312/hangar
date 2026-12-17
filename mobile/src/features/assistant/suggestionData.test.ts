@@ -48,9 +48,11 @@ it('o caminho digitado vai à raiz que o contém; só o 404 é "não existe", e 
     if (u.searchParams.get('path') === '/srv/novo') return new Response(JSON.stringify({ detail: 'path not found' }), { status: 404 });
     if (u.searchParams.get('path') === '/srv/trancada') return new Response(JSON.stringify({ detail: 'sem permissão' }), { status: 500 });
     if (root === '/home/j/sistemas' && u.searchParams.get('path') === '~/estudos') return new Response(JSON.stringify({ detail: 'escapes' }), { status: 400 });
-    return new Response(JSON.stringify({ entries: [], error: null, path: u.searchParams.get('path') === '~/estudos' ? '/home/j/estudos' : u.searchParams.get('path') }), { status: 200 });
+    // O servidor devolve a pasta resolvida (sem barra final, no Windows com a grafia dele): só a do ~ substitui a digitada.
+    const resolved = u.searchParams.get('path') === '~/estudos' ? '/home/j/estudos' : u.searchParams.get('path')?.replace(/[\\/]+$/, '').toLowerCase();
+    return new Response(JSON.stringify({ entries: [], error: null, path: resolved }), { status: 200 });
   });
-  expect(await checkTypedFolder(server, 'C:\\proj\\app', ['C:\\proj'])).toEqual({ state: 'use', path: 'C:\\proj\\app' });
+  expect(await checkTypedFolder(server, 'C:\\Proj\\App\\', ['C:\\proj'])).toEqual({ state: 'use', path: 'C:\\Proj\\App\\' });
   expect(await checkTypedFolder(server, '/srv/novo', ['/srv'])).toEqual({ state: 'missing' });
   expect((await checkTypedFolder(server, '/srv/trancada', ['/srv'])).state).toBe('failed');
   expect(await checkTypedFolder(server, '/etc', ['/srv'])).toEqual({ state: 'outside' });

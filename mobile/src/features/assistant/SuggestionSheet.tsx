@@ -10,7 +10,6 @@ import {
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
 import { StateDot } from '../../ui/StateDot';
-import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -99,7 +98,7 @@ function PartList({ card, part, hint, handlers }: {
 
 /** A linha de opção: ícone, nome (e a explicação embaixo), o que está à direita e o ✓ da escolhida. */
 function Option({ icon, label, desc, meta, selected, disabled, danger, role = 'radio', onPress }: {
-  icon: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean;
+  icon?: ReactNode; label: string; desc?: string; meta?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean;
   /** `button`: a linha faz uma ação (o descarte), não escolhe um valor. */
   role?: 'radio' | 'button'; onPress: () => void;
 }) {
@@ -110,7 +109,7 @@ function Option({ icon, label, desc, meta, selected, disabled, danger, role = 'r
     accessibilityState={role === 'radio' ? { selected: !!selected, checked: !!selected, disabled: !!disabled } : { disabled: !!disabled }}
     style={({ pressed }) => [styles.option, { backgroundColor: selected ? c.accentDim : pressed ? withAlpha(theme.tokens.text.primary, 0.06) : 'transparent' },
       disabled && styles.off]}>
-    <View style={[styles.optionIcon, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border }]}>{icon}</View>
+    {icon ? <View style={[styles.optionIcon, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.05), borderColor: c.border }]}>{icon}</View> : null}
     <View style={styles.optionText}>
       <Text style={[styles.optionLabel, danger && { color: theme.tokens.status.error }]} numberOfLines={1}>{label}</Text>
       {desc ? <Text style={styles.optionDesc} numberOfLines={2}>{desc}</Text> : null}
@@ -211,10 +210,12 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const shownRecent = others.filter((p) => matches(q, p));
   // A leitura das raízes que falhou ou veio pela metade fica à vista, com o tentar de novo.
   const projectsError = projects.status === 'error' ? projects.error : projects.status === 'ok' ? projects.data.error : null;
+  const projectsLoading = !!server && projects.status === 'loading';
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_folder()} />
     {typed ? <TypedFolderRow typed={typed} server={server} roots={projects.status === 'ok' ? projects.data.roots : projects.status === 'error' ? null : undefined}
       onPick={(path) => choose(() => editLaunch(card, { cwd: path }))} /> : null}
+    {projectsLoading ? <View style={styles.state}><ActivityIndicator /><Text style={styles.empty}>{m.assistant_loading()}</Text></View> : null}
     {projectsError ? <View style={styles.state}>
       <Text style={[styles.empty, { color: theme.tokens.status.error }]}>{m.assistant_suggest_load_failed({ error: projectsError })}</Text>
       <Button label={m.assistant_retry()} onPress={projects.retry} />
@@ -224,7 +225,7 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
       {shownRecent.map(row)}</> : null}
     {shownProjects.length ? <><Section>{m.assistant_suggest_projects_on({ machine: server ? machineLabel(server, tags) : choice.machine ?? '' })}</Section>
       {shownProjects.map(row)}</> : null}
-    {!shownSuggested.length && !shownRecent.length && !shownProjects.length && !typed ? <Text style={styles.empty}>
+    {!shownSuggested.length && !shownRecent.length && !shownProjects.length && !typed && !projectsLoading ? <Text style={styles.empty}>
       {q ? m.assistant_suggest_no_match({ query }) : m.assistant_suggest_no_recent()}</Text> : null}
   </>;
 }
@@ -279,7 +280,6 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
   const efforts = launchEffortLevels(tab, list, model ?? '');
   // No mesmo agente o esforço escolhido segue com o modelo novo só se ele o aceita; trocar de agente já o zera.
   const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, launchEffortLevels(tab, list, next)) } : {});
-  const glyph = () => <ProviderGlyph provider={tab} size={14} inline />;
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   // A busca é dos modelos de um agente: trocar de aba começa do zero.
@@ -291,14 +291,14 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
     <Section>{m.assistant_suggest_model()}</Section>
     {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })}
       selected={sameAgent && (!choice.model || choice.model.toLowerCase() === 'default')}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
+      onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
     <Loading value={models}>{(data) => {
       // O "Default" do catálogo é o mesmo "padrão" acima: uma linha só.
       const shown = data.filter((x) => x.id.toLowerCase() !== 'default' && !(x.name ?? '').toLowerCase().startsWith('default (') && matches(q, x.name, x.id));
       if (!shown.length && !showDefault) return <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>;
       return shown.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
         desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}
-        icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />);
+        onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />);
     }}</Loading>
     {efforts.length ? <>
       <Section>{m.assistant_suggest_effort()}</Section>
