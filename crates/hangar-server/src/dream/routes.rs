@@ -310,21 +310,25 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
     ok(config_json(st, &saved))
 }
 
-/// Os projetos listados sem escolha gravada ficam com a que valia antes da troca dos projetos novos.
+/// Os projetos do acervo sem escolha gravada, pausados inclusive, ficam com a que valia antes da troca
+/// dos projetos novos.
 fn freeze_new_projects(st: &AppState, previous: &ProjectState) -> Result<(), Response> {
-    if let Some(busy) = round_running() {
-        return Err(busy);
-    }
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+    // A escolha só vale no acervo privado: gravada sem ele, valeria para todos ao ligá-lo.
     if !memory.enabled {
-        return Ok(());
+        return Err(error(409, "dream_memory_changed", "a escolha dos projetos novos vale só na memória privada"));
     }
-    let listed = private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
-    let mut state = load_state(st).map_err(|e| failure(&e))?;
-    if private::freeze_new(&mut state, previous, &listed) {
-        state.save(&Paths::of(st).state()).map_err(|e| failure(&format!("dream_io: {e}")))?;
-    }
-    Ok(())
+    super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return Err(busy);
+        }
+        let listed = private::all_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
+        let mut state = load_state(st).map_err(|e| failure(&e))?;
+        if private::freeze_new(&mut state, previous, &listed) {
+            state.save(&Paths::of(st).state()).map_err(|e| failure(&format!("dream_io: {e}")))?;
+        }
+        Ok(())
+    })
 }
 
 async fn status(st: &Arc<AppState>) -> Response {
@@ -528,16 +532,16 @@ struct ProjectPatch {
 }
 
 async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let Some(id) = query.get("id").cloned() else { return error(422, "erro_corpo_invalido", "falta o id") };
     let patch: ProjectPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
     let app = st.clone();
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
         let (mut state, _) = match patch_projects(&app, std::slice::from_ref(&id), patch.enabled, patch.mode, patch.alias_of.is_some()) {
             Ok(done) => done,
             Err(r) => return r,
@@ -553,7 +557,7 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
             Ok(()) => ok(json!({"ok": true})),
             Err(e) => failure(&format!("dream_io: {e}")),
         }
-    })
+    }))
     .await
     .unwrap_or_else(|_| failure("dream_io"))
 }
@@ -604,9 +608,6 @@ struct ProjectsPatch {
 
 /// O "Todos os projetos" da tela: um carregamento e uma gravação para o lote inteiro.
 async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let patch: ProjectsPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -618,7 +619,10 @@ async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
     ids.sort();
     ids.dedup();
     let app = st.clone();
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
         let (state, changed) = match patch_projects(&app, &ids, patch.enabled, patch.mode, false) {
             Ok(done) => done,
             Err(r) => return r,
@@ -627,7 +631,7 @@ async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
             Ok(()) => ok(json!({"ok": true, "changed": changed})),
             Err(e) => failure(&format!("dream_io: {e}")),
         }
-    })
+    }))
     .await
     .unwrap_or_else(|_| failure("dream_io"))
 }
@@ -638,24 +642,29 @@ struct Dismiss {
 }
 
 async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let d: Dismiss = match body(req).await {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
-    if d.index < state.suggestions.len() {
-        state.suggestions.remove(d.index);
-    }
-    match state.save(&Paths::of(st).state()) {
-        Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
-    }
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
+        let mut state = match load_state(&app) {
+            Ok(s) => s,
+            Err(e) => return failure(&e),
+        };
+        if d.index < state.suggestions.len() {
+            state.suggestions.remove(d.index);
+        }
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    }))
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
 }
 
 /// As rodadas guardadas desde `since` (segundos Unix; sem ele, todas as que ainda não venceram),
@@ -753,7 +762,7 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
         })
         .collect();
     if !restored.is_empty() {
-        let saved = load_state(st).and_then(|mut state| {
+        let saved = super::with_state_lock(|| load_state(st).and_then(|mut state| {
             for (key, before) in restored.iter().flat_map(|r| &r.cursors_before) {
                 match before {
                     Some(n) => state.cursors.insert(key.clone(), *n),
@@ -767,7 +776,7 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
                 entry.deferred = record.deferred_before.clone();
             }
             state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))
-        });
+        }));
         // A memória já voltou: a resposta diz onde, mesmo sem o estado gravado.
         if let Err(e) = saved {
             return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, &super::code_of(&e), &e, json!({"results": results}));

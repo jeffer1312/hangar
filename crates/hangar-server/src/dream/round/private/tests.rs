@@ -1460,6 +1460,28 @@ async fn dream_private_new_projects_choice_freezes_the_listed_ones_and_rules_the
     assert_eq!(load_state(&app).unwrap().projects.len(), before);
 }
 
+#[tokio::test]
+async fn dream_new_projects_choice_needs_private_memory_and_freezes_paused_projects() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    // Sem a memória privada a escolha não vale e não é gravada.
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_memory_changed", "{body}");
+    assert!(!Config::load(&Paths::of(&app).config()).unwrap().new_projects_enabled);
+    // O mesmo valor continua aceito.
+    assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": false})).await.0, 200);
+
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (paused, _) = private_project(&app, "pausado");
+    settings::pause(&app.hangar_dir.join("memory"), project_id(&paused).unwrap(), true).unwrap();
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await;
+    assert_eq!(code, 200, "{body}");
+    // Ao sair da pausa ele não sonha pela escolha nova.
+    assert!(!load_state(&app).unwrap().projects[&paused].enabled);
+}
+
 #[test]
 fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() {
     use hangar_memory::layer::Layer;

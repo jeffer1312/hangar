@@ -88,15 +88,18 @@ impl Drop for Running {
 }
 
 fn begin() -> Result<(String, Running), String> {
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if running.is_some() {
-        return Err("dream_running".into());
-    }
-    progress::STOP.send_replace(false);
-    let suffix: u16 = rand_u16();
-    let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
-    *running = Some(run_id.clone());
-    Ok((run_id, Running))
+    // A rota que já conferiu "sem rodada" termina de gravar o estado antes desta marcar.
+    super::with_state_lock(|| {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Err("dream_running".into());
+        }
+        progress::STOP.send_replace(false);
+        let suffix: u16 = rand_u16();
+        let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
+        *running = Some(run_id.clone());
+        Ok((run_id, Running))
+    })
 }
 
 fn rand_u16() -> u16 {

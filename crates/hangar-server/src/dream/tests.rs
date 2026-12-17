@@ -93,6 +93,35 @@ async fn config_masks_the_key_and_keeps_it_when_the_mask_comes_back() {
     assert_eq!(status, 422, "{body}");
 }
 
+#[tokio::test]
+async fn state_writes_check_the_round_inside_the_state_lock() {
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    // Outra gravação do estado no meio, presa na trava até o teste soltar.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        super::with_state_lock(|| {
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        })
+    });
+    held_rx.recv().unwrap();
+    let mut dismiss = Box::pin(call(&st, "POST", "/api/dream/suggestions/dismiss", json!({"index": 0})));
+    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(dismiss.as_mut().poll(cx))).await;
+    assert!(first.is_pending(), "a rota gravou sem esperar a trava");
+    // A rodada marca enquanto a rota espera: a conferência feita dentro da trava a vê.
+    *super::RUNNING.lock().unwrap() = Some("20261217-010000-abcd".into());
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    let (status, body) = dismiss.await;
+    *super::RUNNING.lock().unwrap() = None;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_running", "{body}");
+    assert!(!super::Paths::of(&st).state().exists());
+}
+
 #[test]
 fn undo_of_the_user_file_tells_no_pass_from_unreadable_record() {
     use super::round::{USER_AFTER, USER_BEFORE};

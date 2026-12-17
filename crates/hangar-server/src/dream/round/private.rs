@@ -124,6 +124,11 @@ pub(in crate::dream) fn listed_ids(dir: &Path, generation: u64) -> Result<Vec<St
     projects(dir, generation).map(|list| ids_of(&list))
 }
 
+/// Como [listed_ids], com os pausados: o congelamento dos projetos novos não pode pular quem volta da pausa.
+pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
+    listing(dir, generation, true).map(|list| ids_of(&list))
+}
+
 fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
     list.iter().map(|(id, ..)| id.clone()).collect()
 }
@@ -166,6 +171,14 @@ fn projects(
     dir: &Path,
     generation: u64,
 ) -> Result<Vec<(String, String, Option<String>)>, String> {
+    listing(dir, generation, false)
+}
+
+fn listing(
+    dir: &Path,
+    generation: u64,
+    with_paused: bool,
+) -> Result<Vec<(String, String, Option<String>)>, String> {
     settings::with_enabled(dir, generation, |root| {
         let private = settings::private_root(root)?;
         if private.is_symlink() {
@@ -177,7 +190,7 @@ fn projects(
         let mut projects = Vec::new();
         for info in project::list_projects(root)? {
             let pid = format!("{PREFIX}{}", info.id);
-            if project_id(&pid).is_some_and(|key| !settings::paused(root, key)) {
+            if project_id(&pid).is_some_and(|key| with_paused || !settings::paused(root, key)) {
                 projects.push((pid, info.label, info.path));
             }
         }

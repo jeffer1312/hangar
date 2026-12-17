@@ -917,8 +917,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
   [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
   `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
-  qualquer um dos dois grava antes, em cada projeto listado sem escolha, a que valia, e só o que aparecer
-  depois segue a nova (as camadas ficam de fora, com a regra delas). `PUT /api/dream/projects`
+  qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
+  e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
+  privada, trocar os dois é 409 `dream_memory_changed`. Toda rota que lê, muda e grava o `state.json`
+  (configuração com congelamento, `project`, `projects`, `suggestions/dismiss`, Desfazer) e a marcação de
+  uma rodada passam pela mesma trava em processo, e a conferência de "rodada em andamento" é feita
+  dentro dela. `PUT /api/dream/projects`
   (`{ids, enabled?, mode?}`, de 1 a 1000 IDs) muda vários de uma vez com uma leitura e uma gravação do
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
