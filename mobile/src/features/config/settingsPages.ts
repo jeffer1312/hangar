@@ -28,13 +28,13 @@ export function resolveGlyph(icon: string): SettingsGlyphName | null {
 function glyphOf(icon: string): SettingsGlyphName {
   const glyph = resolveGlyph(icon);
   if (glyph !== null) return glyph;
-  console.warn('settings-pages.json: símbolo desconhecido', icon);
+  console.warn('settings_pages_unknown_icon', icon);
   return 'CircleAlert';
 }
 
 function areaOf(area: string): SettingsArea {
   if (area in SETTINGS_AREAS) return area as SettingsArea;
-  console.warn('settings-pages.json: área desconhecida', area);
+  console.warn('settings_pages_unknown_area', area);
   return 'graphite';
 }
 
