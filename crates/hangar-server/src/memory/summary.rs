@@ -3,7 +3,7 @@ mod pending;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use hangar_api::chat::ChatKind;
@@ -1219,6 +1219,130 @@ async fn choose_harness_model(
     rename_suggestion::harness_model(st, config, context).await
 }
 
+/// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
+/// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
+const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
+/// Teto do corpo de erro lido só para classificar saldo/autenticação sem guardar texto livre.
+const ERROR_BODY_LIMIT: usize = 8192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiRefusal {
+    Billing,
+    Auth,
+}
+
+impl ApiRefusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Billing => "billing",
+            Self::Auth => "auth",
+        }
+    }
+}
+
+fn classify_api_refusal(status: u16, body: &[u8]) -> Option<ApiRefusal> {
+    match status {
+        401 | 403 => Some(ApiRefusal::Auth),
+        402 => Some(ApiRefusal::Billing),
+        400 => {
+            let text = std::str::from_utf8(body).unwrap_or("").to_ascii_lowercase();
+            (text.contains("credit balance")
+                || text.contains("insufficient credits")
+                || text.contains("purchase credits"))
+            .then_some(ApiRefusal::Billing)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct ApiCooldown {
+    until: HashMap<(&'static str, String), Duration>,
+}
+
+impl ApiCooldown {
+    fn is_paused(&self, provider: &'static str, key_hash: &str, now: Duration) -> bool {
+        self.until
+            .get(&(provider, key_hash.to_owned()))
+            .is_some_and(|until| now < *until)
+    }
+
+    fn pause(&mut self, provider: &'static str, key_hash: String, now: Duration) {
+        self.until.retain(|_, until| now < *until);
+        self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
+    }
+
+    fn clear(&mut self, provider: &'static str, key_hash: &str) {
+        self.until.remove(&(provider, key_hash.to_owned()));
+    }
+}
+
+fn api_cooldown_state() -> (&'static Instant, &'static Mutex<ApiCooldown>) {
+    static BORN: OnceLock<Instant> = OnceLock::new();
+    static COOLDOWN: OnceLock<Mutex<ApiCooldown>> = OnceLock::new();
+    (
+        BORN.get_or_init(Instant::now),
+        COOLDOWN.get_or_init(Default::default),
+    )
+}
+
+fn api_key_hash(api_key: &str) -> String {
+    hangar_core::ids::sha256_hex(api_key.as_bytes())
+}
+
+fn api_is_paused(provider: &'static str, key_hash: &str) -> bool {
+    let (born, lock) = api_cooldown_state();
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.is_paused(provider, key_hash, born.elapsed())
+}
+
+fn api_pause(provider: &'static str, key_hash: String) {
+    let (born, lock) = api_cooldown_state();
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.pause(provider, key_hash, born.elapsed());
+}
+
+fn api_clear_pause(provider: &'static str, key_hash: &str) {
+    let (_, lock) = api_cooldown_state();
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.clear(provider, key_hash);
+}
+
+async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let take = ERROR_BODY_LIMIT.saturating_sub(out.len()).min(chunk.len());
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= ERROR_BODY_LIMIT {
+            break;
+        }
+    }
+    out
+}
+
+async fn record_api_error(
+    provider: &'static str,
+    label: &'static str,
+    key_hash: String,
+    model: &str,
+    response: reqwest::Response,
+) -> Error {
+    let status = response.status().as_u16();
+    let err_body = read_error_prefix(response).await;
+    if let Some(refusal) = classify_api_refusal(status, &err_body) {
+        api_pause(provider, key_hash);
+        tracing::warn!(
+            status,
+            model,
+            reason = refusal.as_str(),
+            "API {label} de resumo respondeu com erro"
+        );
+    } else {
+        tracing::warn!(status, model, "API {label} de resumo respondeu com erro");
+    }
+    Error::Unavailable
+}
+
 pub(super) async fn run_anthropic_messages(
     api_key: &str,
     model: &str,
@@ -1226,6 +1350,10 @@ pub(super) async fn run_anthropic_messages(
     input: &str,
     timeout: Duration,
 ) -> Result<String, Error> {
+    let key_hash = api_key_hash(api_key);
+    if api_is_paused("anthropic", &key_hash) {
+        return Err(Error::Unavailable);
+    }
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -1248,11 +1376,10 @@ pub(super) async fn run_anthropic_messages(
         .send()
         .await
         .map_err(|_| Error::Unavailable)?;
-    let status = response.status().as_u16();
-    if !(200..=299).contains(&status) {
-        tracing::warn!(status, model, "API Anthropic de resumo respondeu com erro");
-        return Err(Error::Unavailable);
+    if !response.status().is_success() {
+        return Err(record_api_error("anthropic", "Anthropic", key_hash, model, response).await);
     }
+    api_clear_pause("anthropic", &key_hash);
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
     let text = parsed["content"]
@@ -1279,6 +1406,10 @@ pub(super) async fn run_openrouter_chat(
     input: &str,
     timeout: Duration,
 ) -> Result<String, Error> {
+    let key_hash = api_key_hash(api_key);
+    if api_is_paused("openrouter", &key_hash) {
+        return Err(Error::Unavailable);
+    }
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -1305,11 +1436,10 @@ pub(super) async fn run_openrouter_chat(
         .send()
         .await
         .map_err(|_| Error::Unavailable)?;
-    let status = response.status().as_u16();
-    if !(200..=299).contains(&status) {
-        tracing::warn!(status, model, "API OpenRouter de resumo respondeu com erro");
-        return Err(Error::Unavailable);
+    if !response.status().is_success() {
+        return Err(record_api_error("openrouter", "OpenRouter", key_hash, model, response).await);
     }
+    api_clear_pause("openrouter", &key_hash);
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
     let text = parsed
@@ -1540,5 +1670,34 @@ mod tests {
             &json!({"janelas":[{"rotulo":"5h","pct":100.0,"por_modelo":true}]}),
             1_000.0
         ));
+    }
+
+    #[test]
+    fn api_refusal_classifies_billing_and_auth_without_caching_transient_errors() {
+        let low_credit = br#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#;
+        assert_eq!(classify_api_refusal(400, low_credit), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal(402, b"{}"), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal(401, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal(403, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal(400, br#"{"error":{"message":"invalid prompt"}}"#), None);
+        assert_eq!(classify_api_refusal(429, b"{}"), None);
+        assert_eq!(classify_api_refusal(500, b"{}"), None);
+    }
+
+    #[test]
+    fn api_cooldown_pauses_only_the_failing_key_until_window_expires() {
+        let mut cooldown = ApiCooldown::default();
+        let t = Duration::ZERO;
+        assert!(!cooldown.is_paused("anthropic", "k1", t));
+        cooldown.pause("anthropic", "k1".into(), t);
+        assert!(cooldown.is_paused("anthropic", "k1", t + Duration::from_secs(60)));
+        assert!(cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN - Duration::from_secs(1)));
+        // Trocar a chave ou usar outro provedor tenta imediatamente.
+        assert!(!cooldown.is_paused("anthropic", "k2", t + Duration::from_secs(60)));
+        assert!(!cooldown.is_paused("openrouter", "k1", t + Duration::from_secs(60)));
+        // Ao expirar a janela, libera para nova tentativa.
+        assert!(!cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN));
+        cooldown.clear("anthropic", "k1");
+        assert!(!cooldown.is_paused("anthropic", "k1", t));
     }
 }

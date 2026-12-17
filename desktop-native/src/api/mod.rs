@@ -1627,6 +1627,22 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
     Err(failed_response(response, post, method, identity, reporter).await.1)
 }
 
+/// Respostas HTTP não-2xx que são o contrato normal de "ausente" ou "fora de escopo" (não são falhas
+/// reais de comunicação e não devem poluir as falhas recentes nem a telemetria):
+/// - `GET /api/fs/branches` 404: pasta escolhida não é um repositório Git;
+/// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
+/// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
+/// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
+fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
+    matches!(
+        (method, path, status, code),
+        ("GET", "/api/fs/branches", 404, _)
+            | ("GET", "/api/cotas/sugestao", 404, _)
+            | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
+            | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
+    )
+}
+
 /// A falha de uma resposta sem sucesso, com o corpo lido para quem precisa decidir por ele.
 async fn failed_response(response: Response, post: bool, method: &str, identity: Option<&str>, reporter: Option<&Api>) -> (Option<Value>, Failure) {
     let status = response.status().as_u16();
@@ -1638,11 +1654,13 @@ async fn failed_response(response: Response, post: bool, method: &str, identity:
     if status == 401 && let Some(identity) = identity { route::refused_at(identity, &url); }
     let body = response.json::<Value>().await.ok();
     let code = envelope_code(body.as_ref());
-    recent::record(method, &url, status, code.as_deref());
-    if let Some(api) = reporter {
-        // `server_starting` vem como texto em `detail`, sem envelope.
-        let starting = body.as_ref().and_then(|b| b.get("detail")).and_then(Value::as_str) == Some("server_starting");
-        diary::http_failure(api, method, &url, status, code.as_deref().or(starting.then_some("server_starting")));
+    if !is_expected_http(method, url.path(), status, code.as_deref()) {
+        recent::record(method, &url, status, code.as_deref());
+        if let Some(api) = reporter {
+            // `server_starting` vem como texto em `detail`, sem envelope.
+            let starting = body.as_ref().and_then(|b| b.get("detail")).and_then(Value::as_str) == Some("server_starting");
+            diary::http_failure(api, method, &url, status, code.as_deref().or(starting.then_some("server_starting")));
+        }
     }
     let detail = failure_detail(body.clone(), status);
     (body, Failure { status: Some(status), detail: detail.chars().take(500).collect(), retry_after, uncertain: post && status >= 500, code })
@@ -2476,5 +2494,24 @@ mod tests {
             assert!(failure.uncertain, "{code}: {failure:?}");
             assert_eq!(failure.code.as_deref(), Some(code));
         }
+    }
+
+    #[test]
+    fn expected_http_suppresses_only_intentional_not_applicable_replies() {
+        assert!(super::is_expected_http("GET", "/api/fs/branches", 404, Some("erro_criacao_sessao")));
+        assert!(super::is_expected_http("GET", "/api/fs/branches", 404, None));
+        assert!(super::is_expected_http("GET", "/api/cotas/sugestao", 404, None));
+        assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_not_linked")));
+        assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_unlinked")));
+        assert!(super::is_expected_http("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado")));
+
+        // Erros reais nas mesmas rotas continuam sendo registrados.
+        assert!(!super::is_expected_http("GET", "/api/fs/branches", 500, None));
+        assert!(!super::is_expected_http("GET", "/api/fs/branches", 409, Some("erro_criacao_sessao")));
+        assert!(!super::is_expected_http("GET", "/api/cotas/sugestao", 503, None));
+        assert!(!super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_account_machine_unknown")));
+        assert!(!super::is_expected_http("GET", "/api/orgs/invites", 502, None));
+        assert!(!super::is_expected_http("PUT", "/api/sessions/prewarm", 503, Some("erro_prewarm_nao_subiu")));
+        assert!(!super::is_expected_http("PUT", "/api/sessions/prewarm", 400, Some("erro_cwd_inexistente")));
     }
 }

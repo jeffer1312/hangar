@@ -902,3 +902,22 @@ async fn meaning_search_chosen_on_one_machine_waits_for_the_key_on_the_other() {
     assert!(there.enabled);
     assert!(there.semantic_all.is_some());
 }
+
+#[test]
+fn unavailable_gate_reports_once_per_window_and_resets_when_peer_recovers() {
+    let mut gate = UnavailableGate::default();
+    let t = Duration::ZERO;
+    assert!(gate.should_report("notebook", "memory_sync_unavailable", t));
+    assert!(!gate.should_report("notebook", "memory_sync_unavailable", t + Duration::from_secs(45)));
+    assert!(!gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT - Duration::from_secs(1)));
+    // Outro peer ou outro código reporta de forma independente.
+    assert!(gate.should_report("desktop", "memory_sync_unavailable", t + Duration::from_secs(45)));
+    assert!(gate.should_report("notebook", "memory_depot_unavailable", t + Duration::from_secs(45)));
+    // Depois da janela longa volta a avisar.
+    assert!(gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT));
+    assert!(!gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT + Duration::from_secs(45)));
+    // Recuperação limpa o estado do peer: nova queda avisa na hora.
+    gate.clear_peer("notebook");
+    assert!(gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT + Duration::from_secs(46)));
+    assert!(!gate.should_report("desktop", "memory_sync_unavailable", t + Duration::from_secs(90)));
+}

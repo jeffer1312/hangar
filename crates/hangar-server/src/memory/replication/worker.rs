@@ -1,5 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hangar_core::ids::sha256_hex;
 use hangar_memory::{
@@ -8,8 +9,6 @@ use hangar_memory::{
     seal::{Envelope, Identity},
     settings,
 };
-
-use std::collections::HashSet;
 
 use hangar_memory::seal::Card;
 
@@ -20,8 +19,44 @@ use super::{
     protocol::{self, ticket},
 };
 
+/// Intervalo mínimo para repetir o aviso de um mesmo peer ou depósito que continua fora do ar.
+const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Default)]
+struct UnavailableGate {
+    reported: HashMap<(String, &'static str), Duration>,
+}
+
+impl UnavailableGate {
+    /// Avisa na primeira queda e só repete após `UNAVAILABLE_REPEAT`, evitando um `warn` por minuto
+    /// enquanto uma máquina da frota permanece desligada.
+    fn should_report(&mut self, peer: &str, code: &'static str, now: Duration) -> bool {
+        let key = (peer.to_owned(), code);
+        if self
+            .reported
+            .get(&key)
+            .is_some_and(|last| now.saturating_sub(*last) < UNAVAILABLE_REPEAT)
+        {
+            return false;
+        }
+        self.reported.insert(key, now);
+        true
+    }
+
+    /// O peer voltou a responder: uma queda futura avisa imediatamente.
+    fn clear_peer(&mut self, peer: &str) {
+        self.reported.retain(|(p, _), _| p != peer);
+    }
+
+    fn clear(&mut self) {
+        self.reported.clear();
+    }
+}
+
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let born = Instant::now();
+        let mut unavailable = UnavailableGate::default();
         let mut wait = Duration::ZERO;
         loop {
             tokio::select! {
@@ -37,6 +72,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             };
             if !state.enabled {
+                unavailable.clear();
                 continue;
             }
             let generation = state.generation;
@@ -69,6 +105,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
                             Ok(more) => {
+                                unavailable.clear_peer(link.local.peer());
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
@@ -89,7 +126,15 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         } else {
                             "memory_depot_unavailable"
                         };
-                        crate::problem_gate::report_hidden(&st.diag, "", code, Some(reason), None);
+                        if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
+                            crate::problem_gate::report_hidden(
+                                &st.diag,
+                                "",
+                                code,
+                                Some(reason),
+                                None,
+                            );
+                        }
                         None
                     }
                     other => other,

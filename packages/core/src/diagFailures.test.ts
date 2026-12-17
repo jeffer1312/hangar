@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi } from './apiEnv';
-import { _resetDiagForTests, recentFailures, recordFailure } from './diag';
+import { _resetDiagForTests, configureDiag, recentFailures, recordFailure, type Evento } from './diag';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
-import { diagReportMachines, diagReportNext, diagReportTargets, getConfigForServer, recentFailuresFor, resendDiagReportMissed, rotaGenerica, sendDiagReport, sendDiagReportAll, steerQueuedMessage } from './api';
+import { diagReportMachines, diagReportNext, diagReportTargets, getConfigForServer, isExpectedHttp, prewarmSessionForServer, recentFailuresFor, resendDiagReportMissed, rotaGenerica, sendDiagReport, sendDiagReportAll, steerQueuedMessage } from './api';
+import { listOrgSessionInvites } from './orgs';
 import type { Server } from './servers';
 
 const serverA: Server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
@@ -92,6 +93,36 @@ describe('fila de falhas recentes', () => {
     recordFailure('https://a.test', { ts: 1, route: 'GET /api/config', status: 500, code: null });
     recordFailure('http://192.168.0.9:8765', { ts: 2, route: 'GET /api/sessions', status: 0, code: null });
     expect(recentFailuresFor(comLan).map((f) => f.ts)).toEqual([2, 1]);
+  });
+
+  it('respostas esperadas de ausência ou fora de escopo não entram nas falhas nem no diário', async () => {
+    const eventos: Evento[] = [];
+    configureDiag({ registrar: (ev) => eventos.push(ev), novoReq: () => 'req-1' });
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(erro(409, 'connect_not_linked'))
+      .mockResolvedValueOnce(erro(422, 'erro_prewarm_nao_suportado'))
+      .mockResolvedValueOnce(erro(502, 'connect_service_unreachable'));
+    await expect(listOrgSessionInvites(serverA)).rejects.toThrow();
+    await expect(prewarmSessionForServer(serverA, { cwd: '/repo', provider: 'claude', headless: true }, 'c1')).rejects.toThrow();
+    expect(recentFailuresFor(serverA)).toEqual([]);
+    expect(eventos).toEqual([]);
+
+    // Erro real na mesma rota continua entrando normalmente.
+    await expect(listOrgSessionInvites(serverA)).rejects.toThrow();
+    expect(recentFailuresFor(serverA)).toHaveLength(1);
+    expect(recentFailuresFor(serverA)[0]).toMatchObject({ route: 'GET /api/orgs/invites', status: 502, code: 'connect_service_unreachable' });
+    expect(eventos).toHaveLength(1);
+  });
+
+  it('isExpectedHttp filtra só os contratos esperados de cada rota', () => {
+    expect(isExpectedHttp('GET', '/api/fs/branches', 404, 'erro_criacao_sessao')).toBe(true);
+    expect(isExpectedHttp('GET', '/api/cotas/sugestao', 404)).toBe(true);
+    expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_not_linked')).toBe(true);
+    expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_unlinked')).toBe(true);
+    expect(isExpectedHttp('PUT', '/api/sessions/prewarm', 422, 'erro_prewarm_nao_suportado')).toBe(true);
+    expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_account_machine_unknown')).toBe(false);
+    expect(isExpectedHttp('GET', '/api/fs/branches', 500)).toBe(false);
+    expect(isExpectedHttp('PUT', '/api/sessions/prewarm', 503, 'erro_prewarm_nao_subiu')).toBe(false);
   });
 });
 

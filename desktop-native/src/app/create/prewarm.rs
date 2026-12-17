@@ -26,20 +26,32 @@ fn account(want: &Want) -> (String, Value) {
 #[derive(Debug, PartialEq)]
 pub(super) enum Step { Idle, Put, Release }
 
+enum Refusal {
+    /// Máquina e conta que o servidor recusou por falta de login, e quando.
+    Account((String, Value), Duration),
+    /// Pedido recusado definitivamente (4xx, ex.: `erro_prewarm_nao_suportado` com Memória ligada):
+    /// não renova enquanto o pedido não mudar nem a tela sair e voltar.
+    Request(Want),
+}
+
 /// Quando pedir, renovar e soltar; o tempo (decorrido desde a tela abrir) vem de fora, para o teste.
 #[derive(Default)]
 pub(super) struct Plan {
     want: Option<Want>, since: Option<Duration>, sent: Option<Duration>, held: Option<String>,
-    /// Máquina e conta que o servidor recusou por falta de login, e quando.
-    refused: Option<((String, Value), Duration)>,
+    refused: Option<Refusal>,
 }
 
 impl Plan {
     pub(super) fn step(&mut self, want: Option<Want>, now: Duration) -> Step {
         if want != self.want { (self.want, self.since, self.sent) = (want, Some(now), None); }
-        // Sair da tela (onde se faz o login), trocar de conta ou a pausa longa conferem de novo.
-        if self.refused.as_ref().is_some_and(|(refused, at)| now.saturating_sub(*at) >= RECHECK
-            || self.want.as_ref().is_none_or(|w| account(w) != *refused)) { self.refused = None; }
+        // Sair da tela (onde se faz o login ou desliga a Memória), trocar de escolha ou a pausa longa conferem de novo.
+        let clear = match &self.refused {
+            Some(Refusal::Account(refused, at)) => now.saturating_sub(*at) >= RECHECK
+                || self.want.as_ref().is_none_or(|w| account(w) != *refused),
+            Some(Refusal::Request(refused)) => self.want.as_ref() != Some(refused),
+            None => false,
+        };
+        if clear { self.refused = None; }
         // Sem pedido, ou o pedido em outra máquina: a reserva de lá não é trocada pelo PUT seguinte, sai antes.
         if self.held.is_some() && self.held.as_ref() != self.want.as_ref().map(|w| &w.machine) { self.held = None; return Step::Release; }
         let Some(want) = &self.want else { return Step::Idle };
@@ -54,7 +66,10 @@ impl Plan {
     }
 
     /// A conta do pedido não tem login: o mesmo pedido seria recusado de novo.
-    pub(super) fn refuse(&mut self, want: &Want, now: Duration) { self.refused = Some((account(want), now)); }
+    pub(super) fn refuse(&mut self, want: &Want, now: Duration) { self.refused = Some(Refusal::Account(account(want), now)); }
+
+    /// O servidor recusou este pedido com 4xx (ex.: reserva não suportada): não renova até o pedido mudar ou a tela voltar.
+    pub(super) fn refuse_request(&mut self, want: &Want) { self.refused = Some(Refusal::Request(want.clone())); }
 
     /// A criação vai levar a reserva: a renovação para antes do POST, e depois dele o pedido volta a esperar a pausa.
     pub(super) fn stop(&mut self) { (self.want, self.sent) = (None, None); }
@@ -220,7 +235,14 @@ impl NewSession {
                     Ok(value) => text(&value, "id").zip(text(&value, "name")).map(|(id, name)| (want, id, name)),
                     Err(error) => {
                         crate::log_line(&format!("prewarm-pedir: {}", error.detail));
-                        if error.code.as_deref() == Some("erro_conta_sem_login") { let now = this.prewarm.born.elapsed(); this.prewarm.plan.refuse(&want, now); }
+                        if error.code.as_deref() == Some("erro_conta_sem_login") {
+                            let now = this.prewarm.born.elapsed();
+                            this.prewarm.plan.refuse(&want, now);
+                        } else if error.status.is_some_and(|s| (400..500).contains(&s))
+                            && error.code.as_deref() != Some("erro_prewarm_solta")
+                        {
+                            this.prewarm.plan.refuse_request(&want);
+                        }
                         None
                     }
                 };
@@ -331,6 +353,26 @@ mod tests {
         // O login pode ter sido feito no terminal com a tela aberta.
         assert_eq!(plan.step(semlogin.clone(), t + DEBOUNCE + RECHECK), Step::Put);
         assert_eq!(plan.step(semlogin, t + DEBOUNCE + RECHECK + TICK), Step::Idle);
+    }
+
+    #[test]
+    fn a_refused_request_is_not_renewed_until_choices_change_or_the_screen_returns() {
+        let (mut plan, t) = (Plan::default(), Duration::ZERO);
+        let first = want("m", "/a");
+        plan.step(first.clone(), t);
+        assert_eq!(plan.step(first.clone(), t + DEBOUNCE), Step::Put);
+        plan.refuse_request(&first.clone().unwrap());
+        assert_eq!(plan.step(first.clone(), t + DEBOUNCE + RENEW), Step::Idle, "não renova após 4xx");
+        assert_eq!(plan.step(first.clone(), t + DEBOUNCE + RECHECK * 10), Step::Idle, "segue quieto enquanto nada muda");
+        // Trocar a escolha tenta de novo uma vez.
+        let other = want("m", "/b");
+        assert_eq!(plan.step(other.clone(), t + RECHECK * 10 + TICK), Step::Idle);
+        assert_eq!(plan.step(other.clone(), t + RECHECK * 10 + TICK + DEBOUNCE), Step::Put);
+        plan.refuse_request(&other.clone().unwrap());
+        // Sair da tela (ex.: desligar a Memória nas Configurações) e voltar confere de novo.
+        assert_eq!(plan.step(None, t + RECHECK * 11), Step::Release);
+        assert_eq!(plan.step(other.clone(), t + RECHECK * 11 + TICK), Step::Idle);
+        assert_eq!(plan.step(other, t + RECHECK * 11 + TICK + DEBOUNCE), Step::Put);
     }
 
     #[test]
