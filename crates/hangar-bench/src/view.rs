@@ -1,0 +1,382 @@
+//! A rodada lida do disco para a tela: resumo, execuções, casos e o detalhe de uma execução. Serve também a
+//! rodada antiga, sem estado do servidor: com tudo registrado ela terminou; faltando, ficou interrompida.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use hangar_costs::pricing::Pricing;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::record::{self, graded};
+use crate::report;
+use crate::service::{Phase, RunState};
+use crate::verdict;
+
+/// Linhas do diff no detalhe de uma execução; o resto fica no `diff.patch`.
+pub(crate) const DIFF_LINES: usize = 400;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Running {
+    pub exec_id: String,
+    pub case: String,
+    pub competitor: String,
+    pub since_ts: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct CompetitorBrief {
+    pub id: String,
+    pub name: String,
+}
+
+/// O resumo de uma rodada (`RunSummary` do contrato).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct RunSummary {
+    pub run_id: String,
+    pub created_ts: f64,
+    pub suite_name: String,
+    pub state: Phase,
+    pub total: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub running: Vec<Running>,
+    /// Registros mais o gasto das execuções cortadas no meio.
+    pub cost_usd: f64,
+    pub estimate_usd: Option<f64>,
+    pub competitors: Vec<CompetitorBrief>,
+    pub cases: Vec<String>,
+    pub env: String,
+    pub error: Option<String>,
+}
+
+/// O que o servidor sabe da rodada além do disco.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Live {
+    /// A rodada roda numa tarefa deste servidor.
+    pub running_here: bool,
+    /// A subida já tratou a rodada marcada ativa: `running` gravado sem tarefa é queda.
+    pub booted: bool,
+}
+
+/// Uma execução planejada, na ordem da fila.
+#[derive(Debug, Clone)]
+pub(crate) struct Planned {
+    pub id: String,
+    pub case: String,
+    pub competitor: String,
+}
+
+pub(crate) fn run_dir(root: &Path, run_id: &str) -> PathBuf {
+    root.join("runs").join(run_id)
+}
+
+/// Id que vira pasta: nada de separador nem `..`.
+pub(crate) fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// As execuções do `run.json`, como a fila as monta.
+pub(crate) fn planned(run: &Value) -> Vec<Planned> {
+    let strings = |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+    let cases = strings(&run["cases"]);
+    let competitors: Vec<String> = run["competitors"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()).map(str::to_owned).collect();
+    let repeat = run["repeat"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1).max(1);
+    let mut out = Vec::new();
+    for case in &cases {
+        for k in 1..=repeat {
+            let suffix = (repeat > 1).then_some(k);
+            for competitor in &competitors {
+                out.push(Planned { id: record::exec_id(case, competitor, suffix), case: case.clone(), competitor: competitor.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// O que os eventos dizem de uma execução.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExecEvents {
+    pub recorded: bool,
+    /// Primeiro evento da tentativa atual; nulo quando a última tentativa terminou sem registro.
+    pub since_ts: Option<f64>,
+    /// A tarefa caiu (pânico): sem registro, a retomada refaz.
+    pub crashed: bool,
+    pub last_error: Option<String>,
+    /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`.
+    pub opened: Vec<(f64, String, Option<String>)>,
+}
+
+/// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, ou a tarefa que caiu.
+fn ends_attempt(event: &Value) -> bool {
+    let phase = event["phase"].as_str().unwrap_or_default();
+    match event["event"].as_str() {
+        Some("session_closed") => matches!(phase, "interrupt" | "resume"),
+        Some("failed") => matches!(phase, "panic" | "resume"),
+        _ => false,
+    }
+}
+
+pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvents> {
+    let mut out: BTreeMap<String, ExecEvents> = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(events_file) else { return out };
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(exec_id) = event["exec_id"].as_str().filter(|id| !id.is_empty()) else { continue };
+        let entry = out.entry(exec_id.to_owned()).or_default();
+        let ts = event["ts"].as_f64().unwrap_or(0.0);
+        match event["event"].as_str() {
+            Some("recorded") => entry.recorded = true,
+            Some("session_opened") => {
+                let session = event["session"].as_str().unwrap_or_default().to_owned();
+                entry.opened.push((ts, session, event["transcript"].as_str().map(str::to_owned)));
+            }
+            Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
+            _ => {}
+        }
+        if ends_attempt(&event) {
+            entry.since_ts = None;
+            entry.crashed = event["phase"] == "panic";
+        } else if entry.since_ts.is_none() && !matches!(event["event"].as_str(), Some("recorded")) {
+            entry.since_ts = Some(ts);
+            entry.crashed = false;
+        }
+    }
+    out
+}
+
+/// `run.json` lido.
+pub(crate) fn read_run(root: &Path, run_id: &str) -> Result<Value, String> {
+    record::read_run_value(&run_dir(root, run_id).join("run.json"))
+}
+
+/// Os registros de uma rodada por `exec_id`.
+fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Exec> {
+    let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
+    execs
+        .into_iter()
+        .map(|exec| {
+            let suffix = (repeat > 1).then(|| u32::try_from(exec.repeat).unwrap_or(1));
+            (record::exec_id(&exec.case, &exec.competitor.id, suffix), exec)
+        })
+        .collect()
+}
+
+/// Outro processo (o `hangar-server bench run` do terminal) segura a rodada.
+fn foreign_lock(run_dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(run_dir.join("lock")) else { return false };
+    let Ok(pid) = text.trim().parse::<u32>() else { return false };
+    pid != std::process::id() && hangar_core::terminal_process::pid_alive(pid).unwrap_or(false)
+}
+
+fn suite_name(run: &Value) -> String {
+    let path = run["suite"]["path"].as_str().unwrap_or_default();
+    crate::suite::Suite::load(Path::new(path))
+        .map(|suite| suite.name)
+        .unwrap_or_else(|_| Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// Tudo de uma rodada que o resumo e o detalhe dividem.
+pub(crate) struct Loaded {
+    pub run: Value,
+    pub summary: RunSummary,
+    pub planned: Vec<Planned>,
+    pub events: BTreeMap<String, ExecEvents>,
+    pub records: BTreeMap<String, report::Exec>,
+    pub report: report::Report,
+}
+
+/// # Errors
+///
+/// Rodada sem `run.json` legível.
+pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Live, pricing: &Pricing) -> Result<Loaded, String> {
+    let dir = run_dir(root, run_id);
+    let (run, execs, unreadable) = report::load(&dir)?;
+    let board = report::build(run_id, &run, &execs, unreadable, pricing);
+    let records = records(&run, execs);
+    let planned = planned(&run);
+    let events = read_exec_events(&dir.join("events.jsonl"));
+    let recorded = |id: &str| records.contains_key(id) || events.get(id).is_some_and(|e| e.recorded);
+    let done = planned.iter().filter(|exec| recorded(&exec.id)).count();
+    let all_recorded = done == planned.len();
+    let (state, error) = match saved {
+        Some(saved) if saved.state.is_active() && !live.running_here && live.booted => {
+            (Phase::Interrupted, Some(saved.error.clone().unwrap_or_else(|| "o servidor parou no meio da rodada".to_owned())))
+        }
+        Some(saved) => (saved.state, saved.error.clone()),
+        None if foreign_lock(&dir) => (Phase::Running, None),
+        None if all_recorded => (Phase::Done, None),
+        None => (Phase::Interrupted, None),
+    };
+    let active = state.is_active();
+    let running = planned
+        .iter()
+        .filter(|exec| active && !recorded(&exec.id))
+        .filter_map(|exec| {
+            let since_ts = events.get(&exec.id)?.since_ts?;
+            Some(Running { exec_id: exec.id.clone(), case: exec.case.clone(), competitor: exec.competitor.clone(), since_ts })
+        })
+        .collect();
+    let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
+    let lost: f64 = saved.map_or(0.0, |saved| saved.lost.iter().filter_map(|lost| lost.usd).sum());
+    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + lost;
+    let summary = RunSummary {
+        run_id: run_id.to_owned(),
+        created_ts: run["created_ts"].as_f64().unwrap_or(0.0),
+        suite_name: suite_name(&run),
+        state,
+        total: planned.len(),
+        done,
+        failed,
+        running,
+        cost_usd: cost,
+        estimate_usd: run["estimate"]["total_usd"].as_f64(),
+        competitors: board.competitors.iter().map(|row| CompetitorBrief { id: row.info.id.clone(), name: row.info.name.clone() }).collect(),
+        cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        env: run["env"].as_str().unwrap_or_default().to_owned(),
+        error,
+    };
+    Ok(Loaded { run, summary, planned, events, records, report: board })
+}
+
+/// As rodadas em disco, a mais nova primeiro.
+pub(crate) fn run_ids(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.join("runs")) else { return Vec::new() };
+    let mut ids: Vec<(f64, String)> = entries
+        .flatten()
+        .filter(|entry| entry.path().join("run.json").is_file())
+        .filter_map(|entry| {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let created = record::read_run_value(&entry.path().join("run.json")).ok()?["created_ts"].as_f64().unwrap_or(0.0);
+            Some((created, id))
+        })
+        .collect();
+    ids.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
+/// `{path, name, cases, front, back}` de cada suíte que alguma rodada usou e que ainda está no disco.
+pub(crate) fn suites(runs: &[Value]) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for run in runs {
+        let Some(path) = run["suite"]["path"].as_str() else { continue };
+        if !seen.insert(path.to_owned()) {
+            continue;
+        }
+        let Ok(suite) = crate::suite::Suite::load(Path::new(path)) else { continue };
+        let (mut cases, mut front, mut back) = (0, 0, 0);
+        for entry in std::fs::read_dir(suite.dir.join("cases")).into_iter().flatten().flatten() {
+            let Ok(text) = std::fs::read_to_string(entry.path().join("case.toml")) else { continue };
+            cases += 1;
+            match toml::from_str::<toml::Value>(&text).ok().and_then(|value| value.get("category").and_then(|c| c.as_str().map(str::to_owned))).as_deref() {
+                Some("front") => front += 1,
+                Some("back") => back += 1,
+                _ => {}
+            }
+        }
+        out.push(json!({"path": path, "name": suite.name, "cases": cases, "front": front, "back": back}));
+    }
+    out
+}
+
+/// O primeiro título markdown do enunciado.
+fn title(prompt: &str) -> Option<String> {
+    prompt.lines().find_map(|line| {
+        let text = line.trim_start().strip_prefix('#')?.trim_start_matches('#').trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    })
+}
+
+fn case_rows(run: &Value, records: &BTreeMap<String, report::Exec>) -> Vec<Value> {
+    let suite = PathBuf::from(run["suite"]["path"].as_str().unwrap_or_default());
+    run["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|case| {
+            let dir = suite.join("cases").join(case);
+            let toml: Option<toml::Value> = std::fs::read_to_string(dir.join("case.toml")).ok().and_then(|text| toml::from_str(&text).ok());
+            let field = |key: &str| toml.as_ref().and_then(|value| value.get(key)).and_then(|value| value.as_str().map(str::to_owned));
+            let category = field("category").or_else(|| records.values().find(|exec| exec.case == case).and_then(|exec| exec.category.clone()));
+            let title = std::fs::read_to_string(dir.join("prompt.md")).ok().as_deref().and_then(title);
+            json!({"case": case, "title": title, "repo": field("repo"), "category": category})
+        })
+        .collect()
+}
+
+fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
+    let text = std::fs::read_to_string(run_dir(root, run_id).join("exec").join(exec_id).join("record.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// `GET runs/{id}`.
+pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
+    let run_id = &loaded.summary.run_id;
+    let execs: Vec<Value> = loaded
+        .planned
+        .iter()
+        .map(|exec| {
+            let events = loaded.events.get(&exec.id);
+            let record = loaded.records.get(&exec.id);
+            let raw = record.and_then(|_| raw_record(root, run_id, &exec.id));
+            let running = loaded.summary.running.iter().find(|running| running.exec_id == exec.id);
+            let state = match (record, running) {
+                (Some(record), _) if graded(&record.status) => "done",
+                (Some(_), _) => "failed",
+                (None, Some(_)) => "running",
+                (None, None) if events.is_some_and(|events| events.crashed) => "failed",
+                (None, None) => "queue",
+            };
+            let score = raw.as_ref().map(|raw| &raw["score"]);
+            json!({
+                "exec_id": exec.id, "case": exec.case, "competitor": exec.competitor, "state": state,
+                "pct": score.and_then(|s| s["pct"].as_f64()), "ok": score.and_then(|s| s["new_ok"].as_u64()),
+                "total": score.and_then(|s| s["new_total"].as_u64()), "regressions": score.and_then(|s| s["regressions"].as_u64()),
+                "cost_usd": record.and_then(|record| report::exec_cost(record, pricing).usd),
+                "agent_s": record.and_then(|record| record.agent_s),
+                "leak": raw.as_ref().is_some_and(|raw| raw["suspect"] == true),
+                "since_ts": running.map(|running| running.since_ts),
+            })
+        })
+        .collect();
+    let verdicts = verdict::verdicts(&loaded.report);
+    json!({
+        "summary": loaded.summary,
+        "report": loaded.report,
+        "verdict": verdicts,
+        "execs": execs,
+        "cases": case_rows(&loaded.run, &loaded.records),
+    })
+}
+
+/// `GET runs/{id}/execs/{exec_id}`. `None`: a execução não é da rodada.
+pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str, pricing: &Pricing) -> Option<Value> {
+    if !planned(run).iter().any(|exec| exec.id == exec_id) {
+        return None;
+    }
+    let dir = run_dir(root, run_id).join("exec").join(exec_id);
+    let raw = raw_record(root, run_id, exec_id).unwrap_or(Value::Null);
+    let diff = std::fs::read_to_string(dir.join("diff.patch")).unwrap_or_default();
+    let lines: Vec<&str> = diff.lines().collect();
+    let truncated = lines.len() > DIFF_LINES;
+    let shown = if truncated { lines[..DIFF_LINES].join("\n") + "\n" } else { diff };
+    let reply = std::fs::read_to_string(dir.join("reply.md")).ok();
+    let events = read_exec_events(&run_dir(root, run_id).join("events.jsonl"));
+    let cost = report::parse_record(&raw).map(|exec| report::exec_cost(&exec, pricing).usd).unwrap_or(None);
+    Some(json!({
+        "failed": raw["failed"].as_array().cloned().unwrap_or_default(),
+        "files": raw["files_changed"].as_array().cloned().unwrap_or_default(),
+        "diff": shown,
+        "diff_truncated": truncated,
+        "reply": reply,
+        "turns": raw["turns"],
+        "tokens": raw["tokens"],
+        "cost_usd": cost,
+        "agent_s": raw["time"]["agent_s"],
+        "status": raw["status"],
+        "invalid_reason": raw["invalid_reason"],
+        "detail": events.get(exec_id).and_then(|events| events.last_error.clone()).or_else(|| raw["grade_note"].as_str().map(str::to_owned)),
+        "session": raw["session"],
+    }))
+}

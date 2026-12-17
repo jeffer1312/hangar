@@ -27,6 +27,9 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
   runs/<run_id>/run.json            rodada: suíte (caminho + commit), casos, categoria, competidores, ambiente, repeat,
                                     versões, estimativa e a cota de 7 dias das contas (começo e fim)
   runs/<run_id>/events.jsonl        um evento por fase, em append
+  runs/<run_id>/service.json        só na rodada começada pelo servidor (/api/bench): estado, motivo, request_id,
+                                    retomadas da subida e o gasto das tentativas cortadas no meio
+  active.json                       a rodada que o servidor está rodando; na subida, ela é retomada
   runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json; harness/ (o
                                     CODEX_HOME da execução isolada, com o transcript dela)
 
@@ -293,7 +296,7 @@ Sem repetição, a saída do placar não muda.
 
 Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`, `agent_done`,
 `session_closed`, `graded`, `recorded`, `failed`, cada um com `exec_id` e `ts` e campos da fase (`session`, `result`,
-`phase`, `error`, `outcome`, `score`). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
+`phase`, `error`, `outcome`, `score`; o `session_opened` leva também o `transcript` que a abertura devolveu). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
 só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
 termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
 `session_closed` pode deixar de fechar a sessão.
@@ -319,3 +322,17 @@ famílias pela regex `family` do `generator.toml` e grava o curinga, que o `--va
 Id da solução que não aparece na partida (erro de coleta: o arquivo de teste importa o que a tarefa cria e nem
 carrega) faz o `--validate` rodar de novo a cópia da partida com os testes como eram antes da tarefa, se algum arquivo
 de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.
+
+## Rodada pelo servidor (`/api/bench`)
+
+O servidor roda uma rodada por vez, numa tarefa própria: a tela só começa, acompanha e pede para parar. O
+`service.json` da rodada guarda `state` (`running`, `stopping`, `interrupted`, `stopped`, `done`), `error`,
+`request_id` (o mesmo pedido devolve a mesma rodada), `auto_resumes` e `recorded_at_resume` e `lost` (o gasto de
+cada tentativa que abriu sessão e não chegou ao registro: lido do transcript dela ou, sem ele, o previsto).
+
+- Na subida, a rodada do `active.json` volta pelo caminho do `--resume`. Não volta, e fica `interrupted` com o
+  motivo, quando a retomada falha, quando o servidor caiu de novo depois de uma retomada automática sem nenhuma
+  execução nova registrada, ou quando o gasto até aqui (registros mais `lost`) já chegou ao `max_usd` do `run.json`
+  ou passaria dele com o previsto para o que falta. Continuar passa pela mesma conta do teto.
+- Rodada sem `service.json` (a do terminal) aparece como `done` com tudo registrado e `interrupted` faltando
+  execução; com a trava de outro processo vivo, `running`.

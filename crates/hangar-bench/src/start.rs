@@ -1,0 +1,271 @@
+//! Começo e retomada de uma rodada sem runtime próprio nem sinal do processo: a CLI e o servidor passam
+//! pelo mesmo caminho, cada um com o driver e o cancelamento dele.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hangar_costs::pricing::Pricing;
+
+use crate::cli::{canonical, pick_competitors};
+use crate::driver::{self, BenchEnv, Driver};
+use crate::error::ExecError;
+use crate::estimate::{self, Estimate};
+use crate::record::{self, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
+use crate::runner::{self, Leftovers, Plan, RunIsolation, Timing};
+use crate::suite::{Case, Category, Competitor, FORMAT, Suite};
+
+/// O pedido de uma rodada nova, já lido (flags da CLI ou corpo do `POST /api/bench/runs`).
+#[derive(Debug, Clone)]
+pub(crate) struct NewRun {
+    pub suite: PathBuf,
+    pub cases: Vec<String>,
+    pub category: Option<Category>,
+    pub competitors: Vec<String>,
+    pub competitors_file: Option<PathBuf>,
+    pub env: BenchEnv,
+    pub repos: Vec<(String, PathBuf)>,
+    pub parallel: usize,
+    pub repeat: u32,
+    pub max_usd: Option<f64>,
+    pub allow_unestimated: bool,
+    pub keep_copies: bool,
+}
+
+/// Suíte, casos, competidores e clones conferidos, antes de qualquer cópia.
+#[derive(Debug, Clone)]
+pub(crate) struct Selection {
+    pub suite: Suite,
+    pub cases: Vec<Case>,
+    pub competitors: Vec<Competitor>,
+    pub repos: Vec<(String, PathBuf)>,
+}
+
+/// Como a rodada roda: ritmo da espera, tabela de preços e se a máquina é conferida (versões dos CLIs e envelope
+/// de leitura). Sem conferência, a rodada grava `isolation: "none"` e versões vazias.
+#[derive(Clone)]
+pub(crate) struct Setup {
+    pub root: PathBuf,
+    pub timing: Timing,
+    pub pricing: Arc<Pricing>,
+    pub probe: bool,
+}
+
+/// Os casos de `<suíte>/cases`, na ordem do nome; `wanted` vazio = todos.
+pub(crate) fn load_cases(suite: &Suite, wanted: &[String]) -> Result<Vec<Case>, String> {
+    let dir = suite.dir.join("cases");
+    let mut ids: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
+        .flatten()
+        .filter(|entry| entry.path().join("case.toml").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    if let Some(missing) = wanted.iter().find(|id| !ids.contains(id)) {
+        return Err(format!("caso {missing:?} não está em {} (há: {})", dir.display(), ids.join(", ")));
+    }
+    let chosen: Vec<&String> = if wanted.is_empty() { ids.iter().collect() } else { wanted.iter().collect() };
+    chosen.into_iter().map(|id| Case::load(&dir.join(id), suite).map_err(|error| error.to_string())).collect()
+}
+
+/// Os casos da categoria pedida; sem categoria pedida, todos.
+pub(crate) fn by_category(cases: Vec<Case>, category: Option<Category>) -> Result<Vec<Case>, String> {
+    let Some(category) = category else { return Ok(cases) };
+    let chosen: Vec<Case> = cases.into_iter().filter(|case| case.category == Some(category)).collect();
+    if chosen.is_empty() {
+        return Err(format!("nenhum caso selecionado é da categoria {}", category.as_str()));
+    }
+    Ok(chosen)
+}
+
+/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; o competidor cujo harness
+/// não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
+pub(crate) fn load_selection(
+    root: &Path,
+    suite_dir: Option<&Path>,
+    wanted_cases: &[String],
+    category: Option<Category>,
+    wanted_competitors: &[String],
+    competitors_file: Option<&Path>,
+    env: Option<BenchEnv>,
+) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
+    let suite_dir = suite_dir.ok_or("falta --suite <dir>")?;
+    let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
+    let cases = by_category(load_cases(&suite, wanted_cases)?, category)?;
+    let file = competitors_file.map_or_else(|| root.join("competitors.toml"), Path::to_owned);
+    let competitors = pick_competitors(&file, wanted_competitors)?;
+    if let Some(env) = env
+        && let Some(refusal) = competitors.iter().find_map(|competitor| driver::env_unsupported(env, competitor))
+    {
+        return Err(refusal);
+    }
+    Ok((suite, cases, competitors))
+}
+
+/// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
+pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
+    let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), canonical(clone)?))).collect::<Result<_, String>>()?;
+    for case in cases {
+        if !repos.iter().any(|(name, _)| *name == case.repo) {
+            return Err(ExecError::MissingRepo { repo: case.repo.clone() }.to_string());
+        }
+    }
+    Ok(repos)
+}
+
+pub(crate) fn pairs(cases: &[Case], competitors: &[Competitor]) -> Vec<(String, Competitor)> {
+    cases.iter().flat_map(|case| competitors.iter().map(|competitor| (case.id.clone(), competitor.clone()))).collect()
+}
+
+/// A seleção inteira do pedido, com os clones.
+pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, String> {
+    let (suite, cases, competitors) =
+        load_selection(root, Some(&run.suite), &run.cases, run.category, &run.competitors, run.competitors_file.as_deref(), Some(run.env))?;
+    let repos = resolve_repos(&run.repos, &cases)?;
+    Ok(Selection { suite, cases, competitors, repos })
+}
+
+/// O custo previsto pela história da bancada.
+pub(crate) fn estimate_of(root: &Path, selection: &Selection, repeat: u32, pricing: &Pricing) -> Estimate {
+    estimate::estimate(&pairs(&selection.cases, &selection.competitors), &estimate::load_history(root, None), pricing, repeat)
+}
+
+/// A rodada reservada: id, trava e um `run.json` já em disco (sem versões nem envelope, que [`prepare`] confere).
+pub(crate) struct Allocated {
+    pub paths: RunPaths,
+    pub lock: RunLock,
+    pub run_file: RunFile,
+}
+
+/// Reserva a rodada sem esperar nada de fora: quem pede recebe o id na hora, e a queda logo depois já deixa um
+/// `run.json` que a retomada lê.
+pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &Selection, estimate: &Estimate) -> Result<Allocated, String> {
+    let mut run_id = record::new_run_id();
+    while root.join("runs").join(&run_id).exists() {
+        run_id = record::new_run_id();
+    }
+    let paths = RunPaths { root: root.to_owned(), run_id: run_id.clone(), work_root: work_root.to_owned() };
+    let lock = RunLock::acquire(&paths.run_dir())?;
+    let run_file = RunFile {
+        format: FORMAT,
+        run_id,
+        created_ts: record::now_ts(),
+        suite: SuiteInfo { path: selection.suite.dir.to_string_lossy().into_owned(), commit: None, dirty: false },
+        cases: selection.cases.iter().map(|case| case.id.clone()).collect(),
+        competitors: selection.competitors.iter().map(record::competitor_snapshot).collect(),
+        env: run.env.name(),
+        category: run.category,
+        repos: selection.repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
+        parallel: run.parallel,
+        repeat: run.repeat,
+        keep_copies: run.keep_copies,
+        work_root: work_root.to_string_lossy().into_owned(),
+        versions: BTreeMap::new(),
+        estimate: estimate::to_json(estimate, run.max_usd),
+        isolation: "none".to_owned(),
+        isolation_reason: None,
+    };
+    run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
+    Ok(Allocated { paths, lock, run_file })
+}
+
+/// O envelope quando a máquina não é conferida.
+fn unprobed() -> RunIsolation {
+    RunIsolation { name: "none".to_owned(), reason: Some("a máquina não foi conferida nesta rodada".to_owned()), hide: None }
+}
+
+/// Confere a suíte e a máquina, completa o `run.json` e monta o plano.
+pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
+    let Allocated { paths, lock, mut run_file } = allocated;
+    let (commit, dirty) = runner::suite_commit(&selection.suite.dir).await;
+    match (&commit, dirty) {
+        (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
+        (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
+        _ => {}
+    }
+    let (versions, isolation) = if setup.probe {
+        (runner::cli_versions(&runner::harnesses(&selection.competitors)).await, runner::isolation(&paths, &selection.suite.dir, &selection.repos).await)
+    } else {
+        (BTreeMap::new(), unprobed())
+    };
+    run_file.suite.commit = commit;
+    run_file.suite.dirty = dirty;
+    run_file.versions.clone_from(&versions);
+    run_file.isolation.clone_from(&isolation.name);
+    run_file.isolation_reason.clone_from(&isolation.reason);
+    run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
+    let plan = Arc::new(Plan {
+        paths,
+        suite: selection.suite,
+        cases: selection.cases,
+        competitors: selection.competitors,
+        env: run.env,
+        repos: selection.repos,
+        parallel: run.parallel,
+        repeat: run.repeat,
+        keep_copies: run.keep_copies,
+        versions,
+        timing: setup.timing,
+        pricing: setup.pricing.clone(),
+        isolation,
+    });
+    Ok((plan, lock))
+}
+
+/// A retomada pronta para rodar: as sobras fechadas e o que pular.
+pub(crate) struct Resumed {
+    pub plan: Arc<Plan>,
+    pub lock: RunLock,
+    pub events: EventSummary,
+    pub leftovers: Leftovers,
+    /// Execuções com registro e as presas (sessão que não fechou).
+    pub skip: BTreeSet<String>,
+}
+
+/// O caminho do `--resume`: relê o `run.json`, trava a rodada, fecha as sessões que sobraram da tentativa anterior e
+/// diz o que já tem registro. `extra_repos` vence o gravado (clone que mudou de lugar).
+pub(crate) async fn resume<D: Driver>(
+    driver: &D,
+    setup: &Setup,
+    run_id: &str,
+    extra_repos: &[(String, PathBuf)],
+    parallel: Option<usize>,
+) -> Result<Resumed, String> {
+    let root = setup.root.clone();
+    let saved = record::read_run(&root.join("runs").join(run_id).join("run.json"))?;
+    // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
+    let work_root = saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok).map_err(|message| format!("raiz das cópias: {message}"))?;
+    let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
+    let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
+    let cases = load_cases(&suite, &saved.cases)?;
+    let mut given: BTreeMap<String, PathBuf> = saved.repos.iter().cloned().collect();
+    given.extend(extra_repos.iter().cloned());
+    let repos = resolve_repos(&given.into_iter().collect::<Vec<_>>(), &cases)?;
+    let env = driver::parse_env(&saved.env).ok_or_else(|| format!("run.json: env {:?} desconhecido", saved.env))?;
+    // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
+    let lock = RunLock::acquire(&paths.run_dir())?;
+    let events = record::read_events(&paths.events_file()).map_err(|error| format!("{}: {error}", paths.events_file().display()))?;
+    let (commit, _) = runner::suite_commit(&suite.dir).await;
+    if commit != saved.suite_commit {
+        eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
+    }
+    let isolation = if setup.probe { runner::isolation(&paths, &suite.dir, &repos).await } else { unprobed() };
+    let plan = Arc::new(Plan {
+        paths,
+        suite,
+        cases,
+        competitors: saved.competitors,
+        env,
+        repos,
+        parallel: parallel.unwrap_or(saved.parallel),
+        repeat: saved.repeat,
+        keep_copies: saved.keep_copies,
+        versions: saved.versions,
+        timing: setup.timing,
+        pricing: setup.pricing.clone(),
+        isolation,
+    });
+    let leftovers = runner::close_leftovers(driver, &plan, &events).await;
+    let mut skip = events.recorded.clone();
+    skip.extend(leftovers.blocked.iter().cloned());
+    Ok(Resumed { plan, lock, events, leftovers, skip })
+}

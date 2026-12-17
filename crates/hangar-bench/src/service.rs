@@ -1,0 +1,1036 @@
+//! A rodada do servidor: uma por vez, numa tarefa própria, com o estado em disco para a tela ler e para a subida
+//! retomar. Só o pedido explícito para; a página que fecha não para nada.
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use hangar_costs::pricing::{Pricing, default_dir};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::driver::{self, Driver, HttpDriver};
+use crate::estimate;
+use crate::record::{self, RunLock};
+use crate::report;
+use crate::runner::{self, Plan, Summary, Timing};
+use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
+use crate::suite::Category;
+use crate::usage;
+use crate::verdict;
+use crate::view::{self, Live};
+
+pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+const STATE_FILE: &str = "service.json";
+const ACTIVE_FILE: &str = "active.json";
+
+/// Estado de uma rodada (`state` do contrato).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Running,
+    Stopping,
+    Interrupted,
+    Stopped,
+    Done,
+}
+
+impl Phase {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stopping => "stopping",
+            Self::Interrupted => "interrupted",
+            Self::Stopped => "stopped",
+            Self::Done => "done",
+        }
+    }
+
+    pub(crate) const fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Stopping)
+    }
+}
+
+/// Gasto de uma tentativa que não chegou ao registro (servidor caiu, Parar): entra no teto e no custo da rodada.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LostCost {
+    pub exec_id: String,
+    pub opened_ts: f64,
+    pub usd: Option<f64>,
+    /// `transcript` (lido da conversa), `estimate` (sem conversa legível, o previsto) ou `unknown`.
+    pub source: String,
+}
+
+/// `runs/<id>/service.json`: o que o servidor sabe da rodada além do que ela grava.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RunState {
+    #[serde(default)]
+    pub request_id: Option<String>,
+    pub state: Phase,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Retomadas da subida e quantas execuções tinham registro na última: sem nenhuma nova desde ela, a próxima queda
+    /// não retoma sozinha.
+    #[serde(default)]
+    pub auto_resumes: u32,
+    #[serde(default)]
+    pub recorded_at_resume: Option<usize>,
+    #[serde(default)]
+    pub lost: Vec<LostCost>,
+}
+
+pub(crate) fn read_state(root: &Path, run_id: &str) -> Option<RunState> {
+    let text = std::fs::read_to_string(view::run_dir(root, run_id).join(STATE_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_state(root: &Path, run_id: &str, state: &RunState) -> Result<(), String> {
+    let path = view::run_dir(root, run_id).join(STATE_FILE);
+    let bytes = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
+    hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_active(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(ACTIVE_FILE)).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["run_id"].as_str().map(str::to_owned)
+}
+
+fn write_active(root: &Path, run_id: &str) -> Result<(), String> {
+    let path = root.join(ACTIVE_FILE);
+    std::fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    hangar_core::fs::atomic_write(&path, json!({"run_id": run_id}).to_string().as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn clear_active(root: &Path) {
+    let path = root.join(ACTIVE_FILE);
+    if let Err(error) = std::fs::remove_file(&path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("hangar-server bench: {}: {error}", path.display());
+    }
+}
+
+/// Execuções planejadas com registro.
+fn recorded_count(root: &Path, run_id: &str) -> usize {
+    let Ok(run) = view::read_run(root, run_id) else { return 0 };
+    let events = view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl"));
+    view::planned(&run).iter().filter(|exec| events.get(&exec.id).is_some_and(|events| events.recorded)).count()
+}
+
+/// O que a rodada precisa do servidor, sem o tipo do driver: a tarefa roda com o HTTP, o de demonstração ou o dos testes.
+pub(crate) trait Launch: Send + Sync + 'static {
+    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>) -> Fut<std::io::Result<Summary>>;
+    fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>>;
+}
+
+struct Launcher<D>(Arc<D>);
+
+impl<D: Driver> Launch for Launcher<D> {
+    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>) -> Fut<std::io::Result<Summary>> {
+        let driver = self.0.clone();
+        Box::pin(async move { runner::run(driver, plan, &skip, cancel).await })
+    }
+
+    fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>> {
+        let driver = self.0.clone();
+        Box::pin(async move { start::resume(driver.as_ref(), &setup, &run_id, &[], None).await })
+    }
+}
+
+/// O fim de uma rodada, para o aviso ao dono.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub run_id: String,
+    pub state: Phase,
+    /// Frase curta em pt-BR: quem ganhou, empate ou por que parou.
+    pub text: String,
+}
+
+/// O evento `bench` da lista: `{active, finished}`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Feed {
+    pub event: Value,
+    pub finished: Option<Finished>,
+}
+
+/// Corpo do `POST /api/bench/runs`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRequest {
+    pub suite: PathBuf,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub cases: Vec<String>,
+    pub competitors: Vec<String>,
+    pub env: String,
+    #[serde(default = "one")]
+    pub repeat: u32,
+    #[serde(default)]
+    pub parallel: Option<usize>,
+    #[serde(default)]
+    pub max_usd: Option<f64>,
+    pub request_id: String,
+    /// Clone de cada repositório da suíte; o que faltar vem da última rodada da mesma suíte.
+    #[serde(default)]
+    pub repos: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    pub competitors_file: Option<PathBuf>,
+    #[serde(default)]
+    pub allow_unestimated: bool,
+}
+
+const fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    /// O servidor ainda não ligou o driver.
+    Unavailable,
+    Invalid(String),
+    /// A estimativa passa do teto pedido.
+    Refused(String),
+    Active { run_id: String },
+    NotFound,
+    /// Parar uma rodada que não está rodando.
+    NotActive,
+    /// Continuar uma rodada que já tem tudo registrado.
+    Finished,
+    Io(String),
+}
+
+struct Active {
+    run_id: String,
+    cancel: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+enum Kind {
+    New { allocated: Allocated, selection: Selection, run: NewRun },
+    Resume,
+    /// A queda pegou a rodada parando: só fecha as sobras.
+    Cleanup,
+}
+
+pub struct Service {
+    root: PathBuf,
+    work_root: Option<PathBuf>,
+    timing: Timing,
+    probe: bool,
+    pricing_dir: Option<PathBuf>,
+    pricing: OnceLock<Arc<Pricing>>,
+    progress_every: Duration,
+    launcher: OnceLock<Arc<dyn Launch>>,
+    /// Começar, continuar, parar, fechar e a subida decidem um de cada vez.
+    gate: tokio::sync::Mutex<()>,
+    active: Mutex<Option<Active>>,
+    booted: AtomicBool,
+    feed: watch::Sender<Feed>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Ritmo da demonstração: sessões de segundos, sem o `settle` de dez segundos do agente real.
+pub(crate) const DEMO_TIMING: Timing = Timing {
+    poll: Duration::from_secs(1),
+    settle: Duration::from_secs(2),
+    read_delay: Duration::ZERO,
+    missing_polls: 3,
+    problem_grace: Duration::from_secs(10),
+    open_linger: Duration::from_secs(3),
+};
+
+impl Service {
+    /// O serviço sobre `root` (`~/.hangar/bench`), sem driver: começar devolve indisponível até o servidor ligar um.
+    #[must_use]
+    pub fn new(root: PathBuf) -> Arc<Self> {
+        Arc::new(Self::build(root, None, Timing::REAL, true, None, Duration::from_secs(3)))
+    }
+
+    pub(crate) fn build(root: PathBuf, work_root: Option<PathBuf>, timing: Timing, probe: bool, pricing_dir: Option<PathBuf>, progress_every: Duration) -> Self {
+        Self {
+            root,
+            work_root,
+            timing,
+            probe,
+            pricing_dir,
+            pricing: OnceLock::new(),
+            progress_every,
+            launcher: OnceLock::new(),
+            gate: tokio::sync::Mutex::new(()),
+            active: Mutex::new(None),
+            booted: AtomicBool::new(false),
+            feed: watch::channel(Feed { event: json!({"active": null, "finished": null}), finished: None }).0,
+        }
+    }
+
+    /// As sessões abrem no próprio servidor, pelo endereço e senha do dono.
+    ///
+    /// # Errors
+    ///
+    /// Endereço inválido.
+    pub fn bind_http(&self, base: &str, token: String) -> Result<(), String> {
+        self.bind(Arc::new(HttpDriver::new(base, token)?));
+        Ok(())
+    }
+
+    /// Sessões simuladas sobre a suíte de `hangar-server bench demo-suite`, sem abrir agente nenhum.
+    #[must_use]
+    pub fn demo(root: PathBuf) -> Arc<Self> {
+        // Nenhum agente roda nas cópias: elas podem ficar sob a pasta da bancada.
+        let work = root.join("work");
+        let service = Self::build(root, Some(work), DEMO_TIMING, false, None, Duration::from_secs(1));
+        service.bind(Arc::new(crate::demo::DemoDriver::new(service.root.join("demo-transcripts"))));
+        Arc::new(service)
+    }
+
+    pub(crate) fn bind<D: Driver>(&self, driver: Arc<D>) {
+        let _ = self.launcher.set(Arc::new(Launcher(driver)));
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Feed> {
+        self.feed.subscribe()
+    }
+
+    fn pricing(&self) -> Arc<Pricing> {
+        self.pricing.get_or_init(|| Arc::new(Pricing::load(&self.pricing_dir.clone().unwrap_or_else(default_dir)))).clone()
+    }
+
+    fn setup(&self) -> Setup {
+        Setup { root: self.root.clone(), timing: self.timing, pricing: self.pricing(), probe: self.probe }
+    }
+
+    fn active_id(&self) -> Option<String> {
+        locked(&self.active).as_ref().map(|active| active.run_id.clone())
+    }
+
+    fn live(&self, run_id: &str) -> Live {
+        Live { running_here: self.active_id().as_deref() == Some(run_id), booted: self.booted.load(Ordering::Acquire) }
+    }
+
+    fn summary(&self, run_id: &str) -> Option<view::RunSummary> {
+        let saved = read_state(&self.root, run_id);
+        view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()).ok().map(|loaded| loaded.summary)
+    }
+
+    /// Publica o andamento; `finished` troca o último fim avisado.
+    fn publish(&self, finished: Option<Finished>) {
+        let active = self.active_id().and_then(|id| self.summary(&id));
+        self.feed.send_if_modified(|feed| {
+            let changed_finish = finished.is_some();
+            if let Some(finished) = finished {
+                feed.finished = Some(finished);
+            }
+            let event = json!({
+                "active": active,
+                "finished": feed.finished.as_ref().map(|finished| json!({"run_id": finished.run_id, "state": finished.state})),
+            });
+            if feed.event == event && !changed_finish {
+                return false;
+            }
+            feed.event = event;
+            true
+        });
+    }
+
+    fn find_request(&self, request_id: &str) -> Option<String> {
+        view::run_ids(&self.root).into_iter().find(|run_id| read_state(&self.root, run_id).is_some_and(|state| state.request_id.as_deref() == Some(request_id)))
+    }
+
+    /// O clone de cada repositório que a última rodada da mesma suíte usou.
+    fn remembered_repos(&self, suite: &Path) -> BTreeMap<String, PathBuf> {
+        let wanted = start_canonical(suite);
+        view::run_ids(&self.root)
+            .into_iter()
+            .filter_map(|run_id| view::read_run(&self.root, &run_id).ok())
+            .find(|run| run["suite"]["path"].as_str().is_some_and(|path| Some(PathBuf::from(path)) == wanted))
+            .and_then(|run| run["repos"].as_object().map(|repos| repos.iter().filter_map(|(name, clone)| Some((name.clone(), PathBuf::from(clone.as_str()?)))).collect()))
+            .unwrap_or_default()
+    }
+
+    fn new_run(&self, request: StartRequest) -> Result<NewRun, ServiceError> {
+        let invalid = |text: &str| ServiceError::Invalid(text.to_owned());
+        if request.request_id.trim().is_empty() || request.request_id.len() > 200 {
+            return Err(invalid("request_id vazio ou longo demais"));
+        }
+        let env = driver::parse_env(&request.env).ok_or_else(|| invalid("env: use clean, user ou user_no_memory"))?;
+        let category = match request.category.as_deref() {
+            None | Some("" | "all") => None,
+            Some(text) => Some(Category::parse(text).ok_or_else(|| invalid("category: use back ou front"))?),
+        };
+        if request.repeat == 0 || request.repeat > 20 {
+            return Err(invalid("repeat: de 1 a 20"));
+        }
+        if request.parallel == Some(0) {
+            return Err(invalid("parallel: maior que 0"));
+        }
+        if request.max_usd.is_some_and(|max| !max.is_finite() || max < 0.0) {
+            return Err(invalid("max_usd: um valor em dólares"));
+        }
+        if request.competitors.is_empty() {
+            return Err(invalid("escolha ao menos um competidor"));
+        }
+        let mut repos = self.remembered_repos(&request.suite);
+        repos.extend(request.repos);
+        Ok(NewRun {
+            suite: request.suite,
+            cases: request.cases,
+            category,
+            competitors: request.competitors,
+            competitors_file: request.competitors_file,
+            env,
+            repos: repos.into_iter().collect(),
+            parallel: request.parallel.unwrap_or(1),
+            repeat: request.repeat,
+            max_usd: request.max_usd,
+            allow_unestimated: request.allow_unestimated,
+            keep_copies: false,
+        })
+    }
+
+    /// Começa a rodada e volta já, com o id; ela roda numa tarefa do servidor. O mesmo `request_id` devolve a mesma
+    /// rodada; com outra rodando, `Active`.
+    ///
+    /// # Errors
+    ///
+    /// Ver [`ServiceError`].
+    pub async fn start(self: &Arc<Self>, request: StartRequest) -> Result<String, ServiceError> {
+        if self.launcher.get().is_none() {
+            return Err(ServiceError::Unavailable);
+        }
+        let request_id = request.request_id.clone();
+        let _gate = self.gate.lock().await;
+        if let Some(run_id) = self.find_request(&request_id) {
+            return Ok(run_id);
+        }
+        if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
+            return Err(ServiceError::Active { run_id });
+        }
+        let run = self.new_run(request)?;
+        let me = self.clone();
+        let reserved = tokio::task::spawn_blocking(move || {
+            let selection = start::select(&me.root, &run).map_err(ServiceError::Invalid)?;
+            let estimate = start::estimate_of(&me.root, &selection, run.repeat, &me.pricing());
+            if let Some(reason) = estimate::refusal(&estimate, run.max_usd, run.allow_unestimated) {
+                return Err(ServiceError::Refused(reason));
+            }
+            let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
+            let allocated = start::allocate(&me.root, &work_root, &run, &selection, &estimate).map_err(ServiceError::Io)?;
+            let run_id = allocated.paths.run_id.clone();
+            write_state(&me.root, &run_id, &RunState { request_id: Some(request_id), ..RunState::default() }).map_err(ServiceError::Io)?;
+            write_active(&me.root, &run_id).map_err(ServiceError::Io)?;
+            Ok((allocated, selection, run))
+        })
+        .await
+        .map_err(|error| ServiceError::Io(error.to_string()))??;
+        let run_id = reserved.0.paths.run_id.clone();
+        let (allocated, selection, run) = reserved;
+        self.launch(run_id.clone(), Kind::New { allocated, selection, run });
+        self.publish(None);
+        Ok(run_id)
+    }
+
+    /// Pede para a rodada ativa parar: as execuções caem, as sessões vivas fecham e ela fica `stopped`.
+    ///
+    /// # Errors
+    ///
+    /// Rodada desconhecida ou que não está rodando.
+    pub async fn stop(self: &Arc<Self>, run_id: &str) -> Result<(), ServiceError> {
+        let _gate = self.gate.lock().await;
+        {
+            let slot = locked(&self.active);
+            match slot.as_ref() {
+                Some(active) if active.run_id == run_id => {
+                    let _ = active.cancel.send(true);
+                }
+                _ if view::safe_id(run_id) && view::run_dir(&self.root, run_id).join("run.json").is_file() => return Err(ServiceError::NotActive),
+                _ => return Err(ServiceError::NotFound),
+            }
+        }
+        let mut state = read_state(&self.root, run_id).unwrap_or_default();
+        state.state = Phase::Stopping;
+        write_state(&self.root, run_id, &state).map_err(ServiceError::Io)?;
+        self.publish(None);
+        Ok(())
+    }
+
+    /// Continua a rodada parada ou interrompida pelo caminho do `--resume`: refaz só o que não tem registro.
+    ///
+    /// # Errors
+    ///
+    /// Rodada desconhecida, outra rodando ou rodada já terminada.
+    pub async fn resume(self: &Arc<Self>, run_id: &str) -> Result<(), ServiceError> {
+        if self.launcher.get().is_none() {
+            return Err(ServiceError::Unavailable);
+        }
+        if !view::safe_id(run_id) || !view::run_dir(&self.root, run_id).join("run.json").is_file() {
+            return Err(ServiceError::NotFound);
+        }
+        let _gate = self.gate.lock().await;
+        if let Some(active) = self.active_id().or_else(|| read_active(&self.root)) {
+            return if active == run_id { Ok(()) } else { Err(ServiceError::Active { run_id: active }) };
+        }
+        let saved = read_state(&self.root, run_id);
+        let run = view::read_run(&self.root, run_id).map_err(ServiceError::Io)?;
+        let finished = match &saved {
+            Some(saved) => saved.state == Phase::Done,
+            None => recorded_count(&self.root, run_id) == view::planned(&run).len(),
+        };
+        if finished {
+            return Err(ServiceError::Finished);
+        }
+        let mut state = saved.unwrap_or_default();
+        state.state = Phase::Running;
+        state.error = None;
+        state.auto_resumes = 0;
+        state.recorded_at_resume = None;
+        write_state(&self.root, run_id, &state).map_err(ServiceError::Io)?;
+        write_active(&self.root, run_id).map_err(ServiceError::Io)?;
+        self.launch(run_id.to_owned(), Kind::Resume);
+        self.publish(None);
+        Ok(())
+    }
+
+    /// Na subida: a rodada marcada ativa volta pelo caminho do `--resume`. Não volta quando a queda veio logo depois de
+    /// outra retomada sem nenhuma execução nova: fica `interrupted`, com Continuar.
+    pub async fn boot(self: &Arc<Self>) {
+        let _gate = self.gate.lock().await;
+        let pending = read_active(&self.root).filter(|run_id| self.active_id().as_deref() != Some(run_id));
+        if let Some(run_id) = pending {
+            let mut state = read_state(&self.root, &run_id).unwrap_or_default();
+            match state.state {
+                _ if self.launcher.get().is_none() => {
+                    self.settle(&run_id, &mut state, Phase::Interrupted, "o servidor subiu sem como abrir sessões; use Continuar");
+                }
+                Phase::Running => {
+                    let recorded = recorded_count(&self.root, &run_id);
+                    if state.auto_resumes > 0 && state.recorded_at_resume.is_some_and(|before| recorded <= before) {
+                        self.settle(&run_id, &mut state, Phase::Interrupted,
+                            "o servidor caiu de novo logo depois de retomar a rodada, sem nenhuma execução nova registrada; use Continuar");
+                    } else {
+                        state.auto_resumes += 1;
+                        state.recorded_at_resume = Some(recorded);
+                        match write_state(&self.root, &run_id, &state) {
+                            Ok(()) => self.launch(run_id, Kind::Resume),
+                            Err(error) => self.settle(&run_id, &mut state, Phase::Interrupted, &error),
+                        }
+                    }
+                }
+                Phase::Stopping => self.launch(run_id, Kind::Cleanup),
+                _ => clear_active(&self.root),
+            }
+        }
+        self.booted.store(true, Ordering::Release);
+        self.publish(None);
+    }
+
+    /// Grava o fim sem tarefa: `active.json` sai.
+    fn settle(&self, run_id: &str, state: &mut RunState, phase: Phase, error: &str) {
+        state.state = phase;
+        state.error = Some(error.to_owned());
+        if let Err(error) = write_state(&self.root, run_id, state) {
+            eprintln!("hangar-server bench: {error}");
+        }
+        clear_active(&self.root);
+    }
+
+    fn launch(self: &Arc<Self>, run_id: String, kind: Kind) {
+        let (cancel, cancel_rx) = watch::channel(false);
+        let mut slot = locked(&self.active);
+        *slot = Some(Active { run_id: run_id.clone(), cancel, task: None });
+        let me = self.clone();
+        let task = tokio::spawn(async move { me.drive(run_id, kind, cancel_rx).await });
+        if let Some(active) = slot.as_mut() {
+            active.task = Some(task);
+        }
+    }
+
+    /// Larga a tarefa sem gravar nada, como a queda do servidor; volta quando ela já caiu (a trava solta).
+    #[cfg(test)]
+    pub(crate) async fn crash(&self) {
+        let task = locked(&self.active).take().and_then(|active| active.task);
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    async fn drive(self: Arc<Self>, run_id: String, kind: Kind, cancel_rx: watch::Receiver<bool>) {
+        let Some(launcher) = self.launcher.get().cloned() else {
+            return self.finish(&run_id, Phase::Interrupted, Some("sem como abrir sessões".to_owned())).await;
+        };
+        let setup = self.setup();
+        let prepared = match kind {
+            Kind::New { allocated, selection, run } => start::prepare(&setup, allocated, selection, &run).await.map(|(plan, lock)| (plan, lock, BTreeSet::new())),
+            Kind::Resume => match launcher.resume(setup, run_id.clone()).await {
+                Ok(resumed) => self.budget(&run_id, resumed).await,
+                Err(message) => Err(format!("a retomada falhou: {message}")),
+            },
+            Kind::Cleanup => {
+                let closed = launcher.resume(setup, run_id.clone()).await;
+                let error = closed.err().map(|message| format!("as sobras não fecharam: {message}"));
+                return self.finish(&run_id, Phase::Stopped, error).await;
+            }
+        };
+        let (plan, lock, skip) = match prepared {
+            Ok(prepared) => prepared,
+            Err(message) => return self.finish(&run_id, Phase::Interrupted, Some(message)).await,
+        };
+        let stop = cancel_rx.clone();
+        let mut wait = cancel_rx;
+        let cancel: Fut<()> = Box::pin(async move {
+            if wait.wait_for(|stop| *stop).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
+        let run = launcher.run(plan.clone(), skip, cancel);
+        tokio::pin!(run);
+        let mut tick = tokio::time::interval(self.progress_every);
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut run => break outcome,
+                _ = tick.tick() => self.publish(None),
+            }
+        };
+        drop(lock);
+        let stopped = *stop.borrow();
+        let (phase, error) = match outcome {
+            Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}"))),
+            Ok(summary) => {
+                let left_open = (!summary.left_open.is_empty()).then(|| format!("sessões que não fecharam: {}", summary.left_open.join(", ")));
+                let missing = view::planned(&view::read_run(&self.root, &run_id).unwrap_or_default()).len().saturating_sub(recorded_count(&self.root, &run_id));
+                if summary.interrupted && stopped {
+                    (Phase::Stopped, left_open)
+                } else if summary.interrupted {
+                    (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()))
+                } else if missing == 0 {
+                    (Phase::Done, left_open)
+                } else {
+                    (Phase::Interrupted, Some(format!("{missing} execução(ões) ficaram sem registro; Continuar refaz só elas")))
+                }
+            }
+        };
+        self.finish(&run_id, phase, error).await;
+    }
+
+    /// Antes de retomar: o gasto das tentativas cortadas no meio entra na conta, e a rodada que já passou do teto (ou
+    /// passaria com o que falta) não continua.
+    async fn budget(&self, run_id: &str, resumed: Resumed) -> Result<(Arc<Plan>, RunLock, BTreeSet<String>), String> {
+        let Resumed { plan, lock, skip, .. } = resumed;
+        let root = self.root.clone();
+        let (id, accounted) = (run_id.to_owned(), plan.clone());
+        let mut state = read_state(&root, run_id).unwrap_or_default();
+        let state = tokio::task::spawn_blocking(move || {
+            account_lost(&root, &id, &accounted, &mut state);
+            state
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        write_state(&self.root, run_id, &state)?;
+        if let Some(reason) = over_budget(&self.root, run_id, &plan, &state, &skip, &self.pricing()) {
+            return Err(reason);
+        }
+        Ok((plan, lock, skip))
+    }
+
+    async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>) {
+        let _gate = self.gate.lock().await;
+        let mut state = read_state(&self.root, run_id).unwrap_or_default();
+        state.state = phase;
+        state.error = error;
+        if let Err(error) = write_state(&self.root, run_id, &state) {
+            eprintln!("hangar-server bench: {error}");
+        }
+        if read_active(&self.root).as_deref() == Some(run_id) {
+            clear_active(&self.root);
+        }
+        {
+            let mut slot = locked(&self.active);
+            if slot.as_ref().is_some_and(|active| active.run_id == run_id) {
+                *slot = None;
+            }
+        }
+        let text = self.finish_text(run_id, phase, state.error.as_deref());
+        self.publish(Some(Finished { run_id: run_id.to_owned(), state: phase, text }));
+    }
+
+    fn finish_text(&self, run_id: &str, phase: Phase, error: Option<&str>) -> String {
+        match phase {
+            Phase::Done => {
+                let saved = read_state(&self.root, run_id);
+                match view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()) {
+                    Ok(loaded) => {
+                        let names: BTreeMap<String, String> = loaded.summary.competitors.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+                        let verdict = verdict::verdict(&loaded.report, None);
+                        format!("Bancada terminou. {}", verdict::sentence(&verdict, |id| names.get(id).cloned().unwrap_or_else(|| id.to_owned())))
+                    }
+                    Err(_) => "Bancada terminou.".to_owned(),
+                }
+            }
+            Phase::Stopped => "Bancada parada.".to_owned(),
+            _ => format!("Bancada interrompida: {}", error.unwrap_or("motivo desconhecido")),
+        }
+    }
+
+    /// `GET overview`.
+    #[must_use]
+    pub fn overview(&self) -> Value {
+        let pricing = self.pricing();
+        let ids = view::run_ids(&self.root);
+        let mut runs = Vec::new();
+        let mut files = Vec::new();
+        for run_id in &ids {
+            let saved = read_state(&self.root, run_id);
+            if let Ok(loaded) = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing) {
+                files.push(loaded.run);
+                runs.push(loaded.summary);
+            }
+        }
+        let active_id = self.active_id().or_else(|| read_active(&self.root));
+        let active = active_id.and_then(|id| runs.iter().find(|run| run.run_id == id && run.state.is_active()).cloned());
+        json!({"active": active, "runs": runs, "suites": view::suites(&files)})
+    }
+
+    /// `GET runs/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// Rodada desconhecida.
+    pub fn run(&self, run_id: &str) -> Result<Value, ServiceError> {
+        if !view::safe_id(run_id) {
+            return Err(ServiceError::NotFound);
+        }
+        let saved = read_state(&self.root, run_id);
+        let pricing = self.pricing();
+        let loaded = view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &pricing).map_err(|_| ServiceError::NotFound)?;
+        Ok(view::detail(&self.root, &loaded, &pricing))
+    }
+
+    /// `GET runs/{id}/execs/{exec_id}`.
+    ///
+    /// # Errors
+    ///
+    /// Rodada ou execução desconhecida.
+    pub fn exec(&self, run_id: &str, exec_id: &str) -> Result<Value, ServiceError> {
+        if !view::safe_id(run_id) || !view::safe_id(exec_id) {
+            return Err(ServiceError::NotFound);
+        }
+        let run = view::read_run(&self.root, run_id).map_err(|_| ServiceError::NotFound)?;
+        view::exec_detail(&self.root, &run, run_id, exec_id, &self.pricing()).ok_or(ServiceError::NotFound)
+    }
+}
+
+fn start_canonical(path: &Path) -> Option<PathBuf> {
+    crate::cli::canonical(path).ok()
+}
+
+/// Uma entrada por tentativa que abriu sessão e não virou registro (a que virou é a última da execução registrada).
+fn account_lost(root: &Path, run_id: &str, plan: &Plan, state: &mut RunState) {
+    let events = view::read_exec_events(&plan.paths.events_file());
+    let history = estimate::load_history(root, Some(run_id));
+    for exec in runner::plan_execs(plan) {
+        let Some(found) = events.get(&exec.id) else { continue };
+        let attempts = if found.recorded { found.opened.len().saturating_sub(1) } else { found.opened.len() };
+        for (opened_ts, _, transcript) in found.opened.iter().take(attempts) {
+            if state.lost.iter().any(|lost| lost.exec_id == exec.id && lost.opened_ts.total_cmp(opened_ts).is_eq()) {
+                continue;
+            }
+            let competitor = &plan.competitors[exec.competitor];
+            let read = transcript
+                .as_deref()
+                .and_then(|path| usage::read(competitor.harness, Path::new(path), competitor.engine.is_some(), &plan.pricing).ok())
+                .and_then(|usage| usage.cost.usd);
+            let (usd, source) = match read {
+                Some(usd) => (Some(usd), "transcript"),
+                None => {
+                    let pair = [(plan.cases[exec.case].id.clone(), competitor.clone())];
+                    match estimate::estimate(&pair, &history, &plan.pricing, 1).lines.first().and_then(|line| line.usd) {
+                        Some(usd) => (Some(usd), "estimate"),
+                        None => (None, "unknown"),
+                    }
+                }
+            };
+            state.lost.push(LostCost { exec_id: exec.id.clone(), opened_ts: *opened_ts, usd, source: source.to_owned() });
+        }
+    }
+}
+
+/// O motivo de não continuar, com o teto do `run.json`.
+fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &BTreeSet<String>, pricing: &Pricing) -> Option<String> {
+    let run = view::read_run(root, run_id).ok()?;
+    let max = run["estimate"]["max_usd"].as_f64()?;
+    let (_, execs, _) = report::load(&view::run_dir(root, run_id)).ok()?;
+    let recorded: f64 = execs.iter().filter_map(|exec| report::exec_cost(exec, pricing).usd).sum();
+    let spent = recorded + state.lost.iter().filter_map(|lost| lost.usd).sum::<f64>();
+    if spent >= max {
+        return Some(format!(
+            "o teto de {} já foi gasto ({} até aqui, contando as execuções cortadas no meio); a rodada não continua",
+            report::usd(max),
+            report::usd(spent)
+        ));
+    }
+    let remaining: Vec<(String, crate::suite::Competitor)> = runner::plan_execs(plan)
+        .into_iter()
+        .filter(|exec| !skip.contains(&exec.id))
+        .map(|exec| (plan.cases[exec.case].id.clone(), plan.competitors[exec.competitor].clone()))
+        .collect();
+    let forecast = estimate::estimate(&remaining, &estimate::load_history(root, Some(run_id)), pricing, 1).total_usd;
+    (spent + forecast > max).then(|| {
+        format!(
+            "o gasto até aqui ({}) mais o previsto para as {} execuções que faltam ({}) passa do teto de {}; a rodada não continua",
+            report::usd(spent),
+            remaining.len(),
+            report::usd(forecast),
+            report::usd(max)
+        )
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::grade::tests::toy::{self, Toy};
+    use crate::runner::tests::{FAST, FakeDriver};
+
+    struct Bed {
+        toy: Toy,
+        driver: Arc<FakeDriver>,
+    }
+
+    /// O caso de brinquedo com os competidores dados (`id`, modelo que diz o que a sessão falsa faz).
+    fn bed(competitors: &[(&str, &str)]) -> Bed {
+        let toy = toy::standard();
+        let text: String = competitors
+            .iter()
+            .map(|(id, model)| format!("[[competitor]]\nid = \"{id}\"\nname = \"{id}\"\nharness = \"claude\"\nmodel = \"{model}\"\n\n"))
+            .collect();
+        std::fs::create_dir_all(toy.root.path().join("bench")).unwrap();
+        std::fs::write(toy.root.path().join("bench").join("competitors.toml"), text).unwrap();
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        Bed { toy, driver }
+    }
+
+    impl Bed {
+        fn root(&self) -> PathBuf {
+            self.toy.root.path().join("bench")
+        }
+
+        /// Um servidor sobre a mesma pasta e o mesmo "servidor de sessões".
+        fn service(&self) -> Arc<Service> {
+            let path = self.toy.root.path();
+            let service = Service::build(self.root(), Some(path.join("work")), FAST, false, Some(path.join("pricing")), Duration::from_millis(20));
+            service.bind(self.driver.clone());
+            Arc::new(service)
+        }
+
+        fn request(&self, request_id: &str, competitors: &[&str]) -> StartRequest {
+            StartRequest {
+                suite: self.toy.root.path().join("suite"),
+                category: None,
+                cases: Vec::new(),
+                competitors: competitors.iter().map(|id| (*id).to_owned()).collect(),
+                env: "clean".into(),
+                repeat: 1,
+                parallel: Some(1),
+                max_usd: None,
+                request_id: request_id.into(),
+                repos: BTreeMap::from([("toy".to_owned(), self.toy.clone.clone())]),
+                competitors_file: None,
+                allow_unestimated: false,
+            }
+        }
+
+        async fn hang_opened(&self) {
+            tokio::time::timeout(Duration::from_secs(60), self.driver.hang_opened.notified()).await.expect("a sessão que trava abriu");
+        }
+
+        fn opened(&self) -> usize {
+            self.driver.opened.lock().unwrap().len()
+        }
+
+        fn record(&self, run_id: &str, exec: &str) -> Option<Value> {
+            let text = std::fs::read_to_string(view::run_dir(&self.root(), run_id).join("exec").join(exec).join("record.json")).ok()?;
+            serde_json::from_str(&text).ok()
+        }
+
+        /// Começa `a` (resolve) e `b` (trava) e derruba o servidor com `b` aberta.
+        async fn crash_mid_run(&self) -> String {
+            let first = self.service();
+            let run_id = first.start(self.request("r", &["a", "b"])).await.unwrap();
+            self.hang_opened().await;
+            first.crash().await;
+            assert!(self.root().join(ACTIVE_FILE).exists(), "a rodada continua marcada ativa");
+            assert_eq!(self.driver.live(), 1, "a queda deixa a sessão aberta");
+            run_id
+        }
+    }
+
+    async fn finished(service: &Service, run_id: &str, phase: Phase) -> Finished {
+        let mut feed = service.subscribe();
+        let wanted = |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == phase);
+        let feed = tokio::time::timeout(Duration::from_secs(60), feed.wait_for(wanted)).await.expect("a rodada terminou").unwrap();
+        feed.finished.clone().unwrap()
+    }
+
+    /// R1, R2 e R4: o pedido volta com a rodada andando; outra instância na mesma pasta lê o andamento real; só o
+    /// pedido de parar para, e ele fecha a sessão viva.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_run_lives_in_its_own_task_reads_back_from_disk_and_stops_only_when_asked() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let service = bed.service();
+        let run_id = service.start(bed.request("r1", &["a", "b"])).await.unwrap();
+        bed.hang_opened().await;
+
+        let fresh = bed.service();
+        let overview = fresh.overview();
+        let active = &overview["active"];
+        assert_eq!(active["run_id"], run_id.as_str());
+        assert_eq!((&active["state"], &active["done"], &active["total"]), (&json!("running"), &json!(1), &json!(2)));
+        assert_eq!(active["running"][0]["exec_id"], "TOY-1__b");
+        assert!(active["running"][0]["since_ts"].as_f64().is_some());
+        assert_eq!(overview["suites"][0]["name"], "brinquedo");
+        let detail = fresh.run(&run_id).unwrap();
+        let states: Vec<&str> = detail["execs"].as_array().unwrap().iter().map(|exec| exec["state"].as_str().unwrap()).collect();
+        assert_eq!(states, ["done", "running"]);
+        assert_eq!(detail["cases"][0]["title"], Value::Null, "o enunciado do brinquedo não tem título");
+        drop(fresh);
+
+        assert_eq!(bed.driver.live(), 1, "sair da tela não para nada");
+        assert_eq!(service.stop("outra").await, Err(ServiceError::NotFound));
+        service.stop(&run_id).await.unwrap();
+        finished(&service, &run_id, Phase::Stopped).await;
+        assert_eq!(bed.driver.live(), 0, "parar fecha a sessão viva");
+        assert!(bed.driver.closed().contains(&format!("bench-{}-TOY-1-b", &run_id[..6])));
+        assert!(!bed.root().join(ACTIVE_FILE).exists());
+        assert_eq!(service.stop(&run_id).await, Err(ServiceError::NotActive));
+        let overview = service.overview();
+        assert_eq!((&overview["active"], &overview["runs"][0]["state"], &overview["runs"][0]["done"]), (&Value::Null, &json!("stopped"), &json!(1)));
+    }
+
+    /// R3: dois começos ao mesmo tempo dão uma rodada só; o mesmo `request_id` devolve a mesma, até depois de ela parar.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_run_per_server_and_the_same_request_returns_the_same_run() {
+        let bed = bed(&[("a", "hang")]);
+        let service = bed.service();
+        let (first, second) = tokio::join!(service.start(bed.request("x", &["a"])), service.start(bed.request("y", &["a"])));
+        let (run_id, refused) = match (first, second) {
+            (Ok(run_id), Err(refused)) | (Err(refused), Ok(run_id)) => (run_id, refused),
+            other => panic!("duas rodadas ou nenhuma: {other:?}"),
+        };
+        assert_eq!(refused, ServiceError::Active { run_id: run_id.clone() });
+        let winner = read_state(&bed.root(), &run_id).unwrap().request_id.unwrap();
+        let (again, twice) = tokio::join!(service.start(bed.request(&winner, &["a"])), service.start(bed.request(&winner, &["a"])));
+        assert_eq!((again, twice), (Ok(run_id.clone()), Ok(run_id.clone())));
+        assert_eq!(view::run_ids(&bed.root()), [run_id.clone()]);
+        bed.hang_opened().await;
+        service.stop(&run_id).await.unwrap();
+        finished(&service, &run_id, Phase::Stopped).await;
+        assert_eq!(service.start(bed.request(&winner, &["a"])).await, Ok(run_id.clone()));
+        assert_eq!(view::run_ids(&bed.root()).len(), 1);
+    }
+
+    /// R5: o servidor cai no meio; o próximo retoma na subida pelo caminho do `--resume`, termina, e o gasto da
+    /// execução cortada (lido do transcript dela) entra no custo da rodada.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_mid_run_resumes_on_boot_and_counts_the_cut_execution() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let run_id = bed.crash_mid_run().await;
+        *bed.driver.override_model.lock().unwrap() = Some("solve".into());
+        let next = bed.service();
+        next.boot().await;
+        finished(&next, &run_id, Phase::Done).await;
+        assert_eq!(bed.driver.live(), 0);
+        assert!(bed.record(&run_id, "TOY-1__a").is_some() && bed.record(&run_id, "TOY-1__b").is_some());
+        assert!(!bed.root().join(ACTIVE_FILE).exists());
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        assert_eq!((state.state, state.auto_resumes, state.recorded_at_resume), (Phase::Done, 1, Some(1)));
+        assert_eq!(state.lost.len(), 1, "{:?}", state.lost);
+        assert_eq!((state.lost[0].exec_id.as_str(), state.lost[0].source.as_str()), ("TOY-1__b", "transcript"));
+        let lost = state.lost[0].usd.unwrap();
+        let recorded: f64 = ["TOY-1__a", "TOY-1__b"].iter().map(|exec| bed.record(&run_id, exec).unwrap()["cost"]["usd"].as_f64().unwrap()).sum();
+        let summary = &next.overview()["runs"][0];
+        assert!((summary["cost_usd"].as_f64().unwrap() - (recorded + lost)).abs() < 1e-9, "{summary}");
+    }
+
+    /// R5: retomada que falha deixa a rodada `interrupted` com o motivo; Continuar termina.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_that_fails_is_interrupted_and_continue_finishes_it() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let run_id = bed.crash_mid_run().await;
+        let suite = bed.toy.root.path().join("suite");
+        let moved = bed.toy.root.path().join("suite-fora");
+        std::fs::rename(&suite, &moved).unwrap();
+        let next = bed.service();
+        next.boot().await;
+        let end = finished(&next, &run_id, Phase::Interrupted).await;
+        assert!(end.text.contains("a retomada falhou"), "{}", end.text);
+        assert!(!bed.root().join(ACTIVE_FILE).exists());
+        assert_eq!(next.overview()["runs"][0]["state"], "interrupted");
+
+        std::fs::rename(&moved, &suite).unwrap();
+        *bed.driver.override_model.lock().unwrap() = Some("solve".into());
+        next.resume(&run_id).await.unwrap();
+        finished(&next, &run_id, Phase::Done).await;
+        assert!(bed.record(&run_id, "TOY-1__b").is_some());
+        assert_eq!(bed.driver.live(), 0, "a sobra da queda fechou na retomada");
+        assert_eq!(next.resume(&run_id).await, Err(ServiceError::Finished));
+    }
+
+    /// Sem laço: a queda logo depois de uma retomada automática sem nenhuma execução nova não retoma de novo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_crash_without_progress_does_not_resume_again() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let run_id = bed.crash_mid_run().await;
+        let second = bed.service();
+        second.boot().await;
+        bed.hang_opened().await;
+        second.crash().await;
+        let opened = bed.opened();
+        let third = bed.service();
+        third.boot().await;
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        assert_eq!((state.state, state.auto_resumes), (Phase::Interrupted, 1));
+        assert!(state.error.unwrap().contains("caiu de novo"));
+        assert!(!bed.root().join(ACTIVE_FILE).exists());
+        assert_eq!(bed.opened(), opened, "nenhuma sessão nova");
+        assert_eq!(third.overview()["active"], Value::Null);
+
+        *bed.driver.override_model.lock().unwrap() = Some("solve".into());
+        third.resume(&run_id).await.unwrap();
+        finished(&third, &run_id, Phase::Done).await;
+        assert_eq!(read_state(&bed.root(), &run_id).unwrap().auto_resumes, 0, "Continuar zera a conta");
+    }
+
+    /// O teto vale para a rodada inteira: o gasto de `a` sozinho cabe, mas com o da execução cortada passa, e a
+    /// rodada não retoma.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_cap_counts_the_cut_execution_and_blocks_the_resume() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let run_id = bed.crash_mid_run().await;
+        let spent = bed.record(&run_id, "TOY-1__a").unwrap()["cost"]["usd"].as_f64().unwrap();
+        let run_file = view::run_dir(&bed.root(), &run_id).join("run.json");
+        let mut run = record::read_run_value(&run_file).unwrap();
+        run["estimate"]["max_usd"] = json!(spent * 1.5);
+        std::fs::write(&run_file, run.to_string()).unwrap();
+        let opened = bed.opened();
+        let next = bed.service();
+        next.boot().await;
+        let end = finished(&next, &run_id, Phase::Interrupted).await;
+        assert!(end.text.contains("teto"), "{}", end.text);
+        assert_eq!(bed.opened(), opened, "nada reabriu");
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        assert_eq!(state.lost.len(), 1);
+        assert!(state.lost[0].usd.unwrap() > 0.0);
+    }
+}

@@ -270,12 +270,12 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
         }
     };
     // Sem o arquivo aberto, cada evento da retomada também conta como perdido.
-    let unopened_lost = std::cell::Cell::new(0usize);
+    let unopened_lost = std::sync::atomic::AtomicUsize::new(0);
     let emit = |event: &str, exec: &str, extra: Value| {
         if let Some(events) = &events {
             events.emit(event, exec, extra);
         } else {
-            unopened_lost.set(unopened_lost.get() + 1);
+            unopened_lost.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     };
     let mut listed = None;
@@ -330,7 +330,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             }
         }
     }
-    out.events_lost = events.as_ref().map_or(unopened_lost.get(), EventLog::lost);
+    out.events_lost = events.as_ref().map_or_else(|| unopened_lost.load(std::sync::atomic::Ordering::Relaxed), EventLog::lost);
     out
 }
 
@@ -761,8 +761,9 @@ impl<D: Driver> ExecRun<'_, D> {
         self.record.isolation = opened.isolation.clone().unwrap_or_else(|| "none".to_owned());
         self.record.env_left_on.clone_from(&opened.env_left_on);
         self.record.env_removed.clone_from(&opened.env_removed);
+        // O transcript vai no evento: a retomada conta o gasto da execução cortada no meio.
         self.emit("session_opened", json!({"session": name, "env": self.record.env, "env_left_on": opened.env_left_on,
-            "env_removed": opened.env_removed}));
+            "env_removed": opened.env_removed, "transcript": opened.jsonl}));
 
         let mut jsonl = opened.jsonl.clone();
         let timeout = Duration::from_secs(self.case.agent_timeout_s);
@@ -1056,7 +1057,7 @@ pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -1064,7 +1065,7 @@ mod tests {
     use crate::suite::Harness;
     use crate::grade::tests::toy::{self, GRADE, NEW_DOBRO, NEW_SOMA, OLD, Toy};
 
-    const FAST: Timing = Timing {
+    pub(crate) const FAST: Timing = Timing {
         poll: Duration::from_millis(10),
         settle: Duration::from_millis(30),
         read_delay: Duration::ZERO,
@@ -1074,7 +1075,7 @@ mod tests {
     };
 
     /// Sessão falsa: o comportamento vem do `model` do competidor (ou de `override_model`).
-    struct FakeSession {
+    pub(crate) struct FakeSession {
         cwd: PathBuf,
         model: String,
         polls: u32,
@@ -1084,36 +1085,36 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeDriver {
-        sessions: Mutex<BTreeMap<String, FakeSession>>,
-        opened: Mutex<Vec<Value>>,
-        closed: Mutex<Vec<String>>,
-        transcripts: PathBuf,
-        kill_unconfirmed: std::sync::atomic::AtomicBool,
+    pub(crate) struct FakeDriver {
+        pub(crate) sessions: Mutex<BTreeMap<String, FakeSession>>,
+        pub(crate) opened: Mutex<Vec<Value>>,
+        pub(crate) closed: Mutex<Vec<String>>,
+        pub(crate) transcripts: PathBuf,
+        pub(crate) kill_unconfirmed: std::sync::atomic::AtomicBool,
         /// Fechamentos que ainda vão voltar `KillUnconfirmed` antes de fechar de verdade.
-        unconfirmed_closes: AtomicUsize,
+        pub(crate) unconfirmed_closes: AtomicUsize,
         /// A abertura cria a sessão escondida por algumas leituras e volta sem resposta.
-        open_times_out: std::sync::atomic::AtomicBool,
+        pub(crate) open_times_out: std::sync::atomic::AtomicBool,
         /// A lista não responde (servidor fora do ar).
-        list_fails: std::sync::atomic::AtomicBool,
-        override_model: Mutex<Option<String>>,
-        peak: AtomicUsize,
+        pub(crate) list_fails: std::sync::atomic::AtomicBool,
+        pub(crate) override_model: Mutex<Option<String>>,
+        pub(crate) peak: AtomicUsize,
         /// Sinal para o "Ctrl+C" do teste: uma sessão `hang` abriu.
-        hang_opened: tokio::sync::Notify,
+        pub(crate) hang_opened: tokio::sync::Notify,
         /// As respostas de `GET /api/cotas`, em ordem; acabaram, o servidor não responde.
-        quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
+        pub(crate) quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
     }
 
     impl FakeDriver {
-        fn new(transcripts: PathBuf) -> Self {
+        pub(crate) fn new(transcripts: PathBuf) -> Self {
             Self { transcripts, ..Self::default() }
         }
 
-        fn closed(&self) -> Vec<String> {
+        pub(crate) fn closed(&self) -> Vec<String> {
             self.closed.lock().unwrap().clone()
         }
 
-        fn live(&self) -> usize {
+        pub(crate) fn live(&self) -> usize {
             self.sessions.lock().unwrap().len()
         }
 
@@ -1230,7 +1231,7 @@ mod tests {
         }
     }
 
-    fn competitor(id: &str, model: &str, effort: Option<&str>) -> Competitor {
+    pub(crate) fn competitor(id: &str, model: &str, effort: Option<&str>) -> Competitor {
         Competitor {
             id: id.into(),
             name: id.into(),

@@ -201,7 +201,7 @@ pub(crate) struct ExecCost {
     pub null_reason: Option<String>,
 }
 
-fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
+pub(crate) fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
     if let Some(usd) = exec.cost_usd {
         return ExecCost { usd: Some(usd), source: Some("record"), null_reason: None };
     }

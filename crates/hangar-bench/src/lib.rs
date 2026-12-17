@@ -6,19 +6,26 @@
 
 mod cli;
 mod copy;
+pub mod demo;
 mod driver;
 mod error;
 mod estimate;
 mod generate;
 mod grade;
+pub mod http;
 mod junit;
 mod leak;
 mod quota;
 mod record;
 mod report;
 mod runner;
+mod service;
+mod start;
 mod suite;
 mod usage;
+mod verdict;
+mod view;
 
 pub use cli::cli;
+pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;
