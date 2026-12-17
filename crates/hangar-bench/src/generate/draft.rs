@@ -132,8 +132,10 @@ async fn assemble(
     std::fs::write(case_dir.join("solution.patch"), &patch).map_err(|error| io(case_dir, error))?;
     let case = Case::load_unvalidated(case_dir, suite).map_err(|error| error.to_string())?;
     let (start, first, second) = run_three(clone, &case, &patch, work).await?;
+    let (start, mut warnings) = grade::start_with_tests_before_task(&case, &start, &first, work).await;
     let rule = FamilyRule { known: Vec::new(), name_pattern: grade_config.family.clone() };
-    let (lists, mut warnings, unstable) = stable_lists(&start, &first, &second, &rule);
+    let (lists, list_warnings, unstable) = stable_lists(&start, &first, &second, &rule);
+    warnings.extend(list_warnings);
     warnings.extend(candidate.warnings.iter().cloned());
     if repo.statement.command.is_none() {
         warnings.push("enunciado = mensagem do commit; confira se ela não descreve a solução".to_owned());
@@ -226,7 +228,7 @@ async fn write_blob(clone: &Path, commit: &str, path: &str, dest: &Path) -> Resu
 /// Nota na partida e duas vezes na mesma cópia da solução (a segunda sem `setup`).
 async fn run_three(clone: &Path, case: &Case, patch: &[u8], work: &Path) -> Result<(Results, Results, Results), String> {
     let text = |error: crate::error::ExecError| format!("{}: {error}", error.status());
-    let start = grade::run(clone, case, b"", &grade::paths_under(work, "partida")).await.map_err(text)?;
+    let start = grade::run(clone, case, b"", &grade::paths_under(work, grade::START)).await.map_err(text)?;
     let paths = grade::paths_under(work, "solucao");
     let copy = grade::prepare_copy(clone, case, patch, &paths.copy).await.map_err(text)?;
     copy::run_setup(case, &copy.dir, &paths.log, copy::SETUP_TIMEOUT).await.map_err(text)?;
@@ -252,14 +254,6 @@ pub(crate) fn stable_lists(start: &Results, first: &Results, second: &Results, r
         warnings.push(format!(
             "{count} entrada(s) fora porque mudaram entre duas rodadas da solução: {}",
             unstable.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
-        ));
-    }
-    let only_at_start: Vec<&String> = start.keys().filter(|id| !first.contains_key(*id)).collect();
-    if !only_at_start.is_empty() {
-        warnings.push(format!(
-            "a partida tem {} id(s) que a solução não tem (erro de coleta?); testes antigos do arquivo podem ter virado novos: {}",
-            only_at_start.len(),
-            only_at_start.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
         ));
     }
     if !lists.broken_with_solution.is_empty() {

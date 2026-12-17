@@ -292,10 +292,12 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         let case = &case;
         async move {
             let clone = clone_for(case, repos)?;
-            grade::validate(&clone, case, &work).await
+            let (start, solution) = grade::validate(&clone, case, &work).await?;
+            let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, &work).await;
+            Ok((start, scored_start, solution, warnings))
         }
     });
-    let (start, solution) = match outcome {
+    let (start, scored_start, solution, warnings) = match outcome {
         Ok(results) => results,
         Err(failure) => {
             eprintln!("hangar-server bench: {}: {}", failure.status, failure.message);
@@ -304,7 +306,10 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
     };
     let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
     let rule = grade::FamilyRule { known, name_pattern: None };
-    let mut lists = grade::group_families(&start, &solution, &rule);
+    for warning in &warnings {
+        println!("aviso: {warning}");
+    }
+    let mut lists = grade::group_families(&scored_start, &solution, &rule);
     for list in [&mut lists.new, &mut lists.passing] {
         list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
     }

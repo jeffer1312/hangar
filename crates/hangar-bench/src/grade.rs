@@ -274,9 +274,86 @@ pub async fn validate(clone: &Path, case: &Case, work: &Path) -> Result<(Results
         }
         Err(source) => return Err(copy::io_error(&patch, source)),
     };
-    let start = run(clone, case, b"", &paths_under(work, "partida")).await?;
+    let start = run(clone, case, b"", &paths_under(work, START)).await?;
     let with_solution = run(clone, case, &solution, &paths_under(work, "solucao")).await?;
     Ok((start, with_solution))
+}
+
+/// Pasta, sob `work`, da cópia da nota na partida; a nota com os testes de antes da tarefa reaproveita essa cópia.
+pub const START: &str = "partida";
+
+/// A partida que decide as listas. Id da solução ausente nela pode ser teste antigo de um arquivo que deixou de carregar
+/// (erro de coleta): a cópia da partida volta os testes à versão de antes da tarefa e roda de novo, e o que passa ali já
+/// existia e conta como já passando, não como novo. Volta essa partida e os avisos para a revisão.
+pub async fn start_with_tests_before_task(case: &Case, start: &Results, solution: &Results, work: &Path) -> (Results, Vec<String>) {
+    let mut scored = start.clone();
+    let lost: Vec<&String> = start.keys().filter(|id| !solution.contains_key(*id)).collect();
+    let lost_warning = |detail: &str| {
+        (!lost.is_empty()).then(|| format!("a partida tem {} id(s) que a solução não tem (erro de coleta?){detail}: {}", lost.len(), sample(&lost)))
+    };
+    if solution.keys().all(|id| start.contains_key(id)) {
+        return (scored, lost_warning("").into_iter().collect());
+    }
+    let before = match run_before_task(case, &paths_under(work, START).copy, &paths_under(work, "antes")).await {
+        Ok(before) => before,
+        Err(error) => {
+            let warning = format!(
+                "ids da solução sumiram da partida (erro de coleta?) e a nota com os testes de antes da tarefa falhou ({}: {error}); testes antigos do arquivo podem ter virado novos",
+                error.status()
+            );
+            return (scored, vec![warning]);
+        }
+    };
+    let existing: Vec<&String> =
+        before.iter().flatten().filter(|(id, passed)| **passed && !start.contains_key(*id) && solution.contains_key(*id)).map(|(id, _)| id).collect();
+    if existing.is_empty() {
+        let warning = lost_warning(" e nenhum teste de antes da tarefa passou; testes antigos do arquivo podem ter virado novos");
+        return (scored, warning.into_iter().collect());
+    }
+    // Sem nenhum novo de fato, a tarefa mudou o que esses testes conferem: tirá-los deixaria o caso sem nota.
+    if solution.iter().filter(|(id, passed)| **passed && start.get(*id) != Some(&true)).all(|(id, _)| existing.contains(&id)) {
+        let warning = format!(
+            "todos os testes novos já existiam antes da tarefa e só sumiram da partida por erro de coleta; ficaram como novos, confira se a tarefa mudou o que eles conferem: {}",
+            sample(&existing)
+        );
+        return (scored, vec![warning]);
+    }
+    scored.extend(existing.iter().map(|id| ((*id).clone(), true)));
+    let warning = format!(
+        "{} teste(s) sumiram da partida (erro de coleta?) mas já existiam antes da tarefa e contam como já passando; confira se a tarefa não mudou o que eles conferem: {}",
+        existing.len(),
+        sample(&existing)
+    );
+    (scored, vec![warning])
+}
+
+/// Os 5 primeiros ids, para o aviso.
+fn sample(ids: &[&String]) -> String {
+    ids.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// Nota na cópia da partida com os testes de volta à versão do commit; o arquivo que a tarefa cria fica vazio, para o
+/// comando achar todos. `None` quando nenhum existia na partida: não há teste antigo a achar.
+async fn run_before_task(case: &Case, start_copy: &Path, paths: &GradePaths) -> Result<Option<Results>, ExecError> {
+    let mut existed = false;
+    for file in &case.hidden {
+        let path = file.to_string_lossy().replace('\\', "/");
+        let spec = format!("HEAD:{path}");
+        if copy::git(start_copy, ["cat-file", "-e", spec.as_str()]).await.is_ok() {
+            existed = true;
+            copy::git(start_copy, ["checkout", "HEAD", "--", path.as_str()]).await?;
+        } else {
+            let target = start_copy.join(file);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|source| copy::io_error(parent, source))?;
+            }
+            std::fs::write(&target, "").map_err(|source| copy::io_error(&target, source))?;
+        }
+    }
+    if !existed {
+        return Ok(None);
+    }
+    run_command(case, start_copy, &paths.junit, &paths.log).await.map(Some)
 }
 
 /// `<work>/<name>` para a cópia, com `<name>.junit.xml` e `<name>.log` ao lado.
