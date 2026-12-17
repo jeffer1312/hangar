@@ -1192,12 +1192,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 O Claude Code corta as instruções de um servidor MCP em 4.096 caracteres: numa sessão com memória, outras
 máquinas e Connect ligados, o texto de 4.155 caracteres chegava terminando em `remote_l… [truncated]`, sem as
 assinaturas de `remote_list`, `remote_status` e `hangar_help`. Com tudo ligado (WhatsApp junto) eram 4.538. O
-índice novo tem 3.440 com tudo ligado (~955 tokens a 3,6 caracteres por token, contra ~1.260); o parágrafo da
+índice novo tem 3.463 com tudo ligado (~960 tokens a 3,6 caracteres por token, contra ~1.260); o parágrafo da
 memória (~1.200 caracteres) virou o tópico `memory`. "Agenda: `scheduled_tasks`" mandava "marca na minha
 agenda" para tarefa agendada em vez do Google Agenda; o índice e o tópico agora dizem "hora marcada", e
 `hangar_help("agenda")` abre o tópico das integrações, que nomeia Gmail, Drive, Google Agenda e Slack. O bloco
-Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para cerca de 3.800 caracteres (~2.490
-para ~1.050 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
+Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para 4.334 caracteres (~2.490
+para ~1.200 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
 do que os agentes sabem das ferramentas.
 
 ## Envelope de leitura da bancada (17/12/2026)
