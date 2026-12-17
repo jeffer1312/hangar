@@ -25,7 +25,7 @@ import { pendingWhen } from './page';
 import { serverForMachine, sessionTarget, splitSessionRef, type CreatedSession, type LaunchOutcome } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, modelsKey, useLoaded } from './suggestionData';
 import {
-  currentLaunch, openSuggestionSheet, resetLaunch, setCreated, setLaunchPhase, useSuggestionState, type SuggestionSheetPart,
+  cardSends, currentLaunch, openSuggestionSheet, resetLaunch, setCreated, setLaunchPhase, useSuggestionState, type SuggestionSheetPart,
 } from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -166,6 +166,7 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const c = useSettingsColors();
   const edit = useSuggestionState((s) => s.edits[card.id]);
   const target = useSuggestionState((s) => s.targets[card.id]);
+  const sends = useSuggestionState((s) => cardSends(card, s.newSession));
   const phase = useSuggestionState((s) => s.launch[card.id]);
   // A sessão já nasceu e só falta marcar o cartão: a frase mostra o que abriu e não se troca mais.
   const created = useSuggestionState((s) => s.created[card.id]);
@@ -202,7 +203,7 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
   const sendTo = (isOpen ? target ?? card.send_to : card.session ?? target ?? card.send_to) ?? '';
   const retargeted = isOpen && !!target && target !== card.send_to;
 
-  const sentence = card.send_to ? <>
+  const sentence = sends ? <>
     <Word>{sent ? m.assistant_suggest_sent_to() : m.assistant_suggest_send_to()}</Word>
     <Token icon={<Icon name="SquareTerminal" size={13} color={c.muted} />} value={sendTo.split('::').at(-1) ?? sendTo}
       sub={sendTo.includes('::') ? ` · ${sendTo.split('::')[0]}` : undefined} edited={retargeted}
@@ -228,11 +229,12 @@ export function LaunchBlock({ card, handlers }: { card: AssistantTaskSuggestion;
       onPress={() => openRef(card.session!, bornOn, handlers.ownerServerId, identities)} />
     : sent ? <ActionButton icon="ExternalLink" label={m.assistant_suggest_view_session()} onPress={() => openRef(sendTo, handlers.ownerServerId, handlers.ownerServerId, identities)} />
     : isOpen ? <>
-      {!created && (edited.length || retargeted) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
+      {/* Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar. */}
+      {!created && (edited.length || retargeted || (!sends && !!card.send_to)) ? <Pressable onPress={() => { haptic.selection(); resetLaunch(card.id); }} hitSlop={10}
         accessibilityRole="button" style={styles.reset} disabled={busy}>
         <Animated.Text entering={reduced ? undefined : fadeIn} style={[styles.resetText, { color: c.accentText }]}>{m.assistant_suggest_reset()}</Animated.Text>
       </Pressable> : null}
-      <LaunchButton label={card.send_to ? m.assistant_suggest_send() : m.assistant_start()} icon={card.send_to ? 'Send' : 'Zap'}
+      <LaunchButton label={sends ? m.assistant_suggest_send() : m.assistant_start()} icon={sends ? 'Send' : 'Zap'}
         phase={phase?.phase === 'busy' || phase?.phase === 'done' ? phase.phase : 'idle'} onPress={go} />
     </> : null;
 
@@ -258,10 +260,11 @@ export async function launchCard(card: AssistantTaskSuggestion, handlers: Sugges
   const now = state.launch[card.id]?.phase;
   if (card.state !== 'open' || now === 'busy' || now === 'done') return;
   const created = state.created[card.id] ?? null;
+  const sends = cardSends(card, state.newSession);
   // Sem pasta a sessão nasceria na home: o menu da pasta abre para escolher.
-  if (!card.send_to && !created && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd', 'pick-folder'); return; }
+  if (!sends && !created && !currentLaunch(card, state.edits).cwd) { openSuggestionSheet(card, 'cwd', 'pick-folder'); return; }
   setLaunchPhase(card.id, { phase: 'busy' });
-  const out = card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? card.send_to)
+  const out = sends && card.send_to ? await handlers.onSend(card, state.targets[card.id] ?? card.send_to)
     : await handlers.onLaunch(card, currentLaunch(card), created);
   if (!out.ok) {
     haptic.error();

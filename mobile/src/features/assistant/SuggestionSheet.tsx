@@ -24,7 +24,7 @@ import { effortFor, folderChoices, machineChange, machineForServer } from './sug
 import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
 import {
-  closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
+  chooseNewSession, closeSuggestionSheet, currentLaunch, editLaunch, setSendTarget, useSuggestionState, type SuggestionSheetHint, type SuggestionSheetPart,
 } from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -306,6 +306,9 @@ function TargetPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
     {top.length ? <><Section>{m.assistant_suggest_suggested()}</Section>{top.map(row)}</> : null}
     {rest.length ? <><Section>{m.assistant_suggest_live_sessions()}</Section>{rest.map(row)}</> : null}
     {!shown.length ? <Text style={styles.empty}>{q ? m.assistant_suggest_no_match({ query }) : m.assistant_suggest_no_sessions()}</Text> : null}
+    {/* A sessão sugerida pode ter morrido: o cartão abre uma nova com a máquina, a pasta e o agente dele. */}
+    <Option label={m.assistant_suggest_new_session()} desc={m.assistant_suggest_new_session_hint()} role="button"
+      icon={<Icon name="Plus" size={14} color={c.muted} />} onPress={() => choose(() => chooseNewSession(card.id))} />
   </>;
 }
 

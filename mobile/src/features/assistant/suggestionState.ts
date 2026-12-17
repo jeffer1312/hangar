@@ -12,11 +12,13 @@ export const useSuggestionState = create<{
   edits: Record<string, AssistantLaunch>;
   /** A sessão escolhida no "Mandar para", quando o dono trocou a sugerida. */
   targets: Record<string, string>;
+  /** Cartões com destino que o dono trocou, no menu dele, por abrir sessão nova: a frase vira a de abertura, com o Iniciar. */
+  newSession: Record<string, true>;
   launch: Record<string, LaunchPhase>;
   /** A sessão que nasceu num Iniciar cuja marcação falhou: o próximo Iniciar só marca, sem criar outra. */
   created: Record<string, CreatedSession>;
   sheet: { card: AssistantTaskSuggestion; part: SuggestionSheetPart; hint?: SuggestionSheetHint } | null;
-}>(() => ({ edits: {}, targets: {}, launch: {}, created: {}, sheet: null }));
+}>(() => ({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null }));
 
 export const currentLaunch = (card: AssistantTaskSuggestion, edits = useSuggestionState.getState().edits) =>
   edits[card.id] ?? launchFromCard(card);
@@ -38,9 +40,24 @@ export function resetLaunch(cardId: string): void {
   useSuggestionState.setState((s) => {
     const { [cardId]: _edit, ...edits } = s.edits;
     const { [cardId]: _target, ...targets } = s.targets;
-    return { edits, targets, launch: withoutError(s.launch, cardId) };
+    const { [cardId]: _fresh, ...newSession } = s.newSession;
+    return { edits, targets, newSession, launch: withoutError(s.launch, cardId) };
   });
 }
+
+/** O "Abrir sessão nova" do menu do destino: a sessão sugerida pode ter morrido. O "voltar à sugestão" volta ao Mandar. */
+export function chooseNewSession(cardId: string): void {
+  useSuggestionState.setState((s) => {
+    const { [cardId]: _target, ...targets } = s.targets;
+    return { targets, newSession: { ...s.newSession, [cardId]: true }, launch: withoutError(s.launch, cardId) };
+  });
+}
+
+/** O cartão manda o pedido a uma sessão viva em vez de abrir outra: aberto, com destino que o dono não trocou por sessão
+ * nova; depois de usado, pelo que fez. */
+export const cardSends = (card: AssistantTaskSuggestion, newSession = useSuggestionState.getState().newSession) =>
+  card.state === 'open' || card.state === 'hidden' ? !!card.send_to && !newSession[card.id]
+    : card.state === 'started' ? false : card.state === 'sent' || !!card.send_to;
 
 export const setSendTarget = (cardId: string, session: string) =>
   useSuggestionState.setState((s) => ({ targets: { ...s.targets, [cardId]: session }, launch: withoutError(s.launch, cardId) }));

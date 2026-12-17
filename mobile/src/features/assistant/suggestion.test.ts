@@ -125,7 +125,7 @@ describe('Iniciar', () => {
 
 describe('erro do Iniciar', () => {
   it('trocar a frase, mudar o destino ou voltar à sugestão apaga o erro; o Iniciar em curso fica', () => {
-    useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, created: {}, sheet: null });
+    useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
     setLaunchPhase('c1', { phase: 'error', error: 'falhou' });
     editLaunch(card, { cwd: '/h/outra' });
     expect(useSuggestionState.getState().launch.c1).toBeUndefined();

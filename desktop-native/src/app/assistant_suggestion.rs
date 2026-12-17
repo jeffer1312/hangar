@@ -411,6 +411,8 @@ pub(in crate::app) struct Suggest {
     choices: HashMap<String, Launch>,
     /// O alvo do "Mandar para" trocado no menu, pelo cartão.
     targets: HashMap<String, String>,
+    /// Cartões com destino que o dono trocou, no menu dele, por abrir sessão nova: a frase vira a de abertura, com o Iniciar.
+    new_session: HashSet<String>,
     pub(in crate::app) menu: Option<Menu>,
     /// Listas por máquina (a chave do app).
     lists: HashMap<String, Lists>,
@@ -443,7 +445,7 @@ impl Machines {
 
 /// O que uma linha do menu escolhe.
 #[derive(Clone, Debug, PartialEq)]
-enum Pick { Machine(Option<String>), Folder(String), Model(Option<String>), Effort(String), Account(Option<String>), Target(String), Dismiss(DismissReason) }
+enum Pick { Machine(Option<String>), Folder(String), Model(Option<String>), Effort(String), Account(Option<String>), Target(String), NewSession, Dismiss(DismissReason) }
 
 /// A marca à esquerda da linha.
 #[derive(Clone)]
@@ -554,6 +556,17 @@ impl Hangar {
         if let Some(model) = &launch.model { parts.push(self.suggestion_model_text(key, provider, launch.account.as_deref(), model)); }
         if let Some(effort) = &launch.effort { parts.push(effort_label(effort)); }
         parts.join(" · ")
+    }
+
+    /// O cartão manda o pedido a uma sessão viva (Mandar) em vez de abrir outra (Iniciar): aberto, com destino que o dono não
+    /// trocou por sessão nova; depois de usado, pelo que fez.
+    pub(super) fn suggestion_sends(&self, card: &Card) -> bool {
+        match card.state {
+            CardState::Started => false,
+            CardState::Sent => true,
+            CardState::Open | CardState::Hidden => card_body_send_to(card).is_some() && !self.assistant.suggest.new_session.contains(&card.id),
+            _ => card_body_send_to(card).is_some(),
+        }
     }
 
     /// O cartão de tarefa saindo da conversa ou já escondido: não aparece.
@@ -680,6 +693,7 @@ impl Hangar {
     pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Task { send_to, .. } = &card.body else { return div().into_any_element() };
         let open = card_open(card);
+        let sends = self.suggestion_sends(card);
         let busy = self.assistant.busy.contains(&card.id);
         let flash = self.suggestion_flash(&card.id);
         let settled = !open;
@@ -714,7 +728,7 @@ impl Hangar {
         let mut parts: Vec<AnyElement> = Vec::new();
         let initial = self.suggestion_initial(card, machines);
         let current = self.suggestion_launch(card, machines);
-        if let Some(target) = send_to {
+        if let Some(target) = send_to.as_ref().filter(|_| sends) {
             let target = self.assistant.suggest.targets.get(&card.id).cloned().filter(|_| open).or_else(|| card.session.clone().filter(|_| !open)).unwrap_or_else(|| target.clone());
             let changed = open && target != *send_to.as_ref().unwrap_or(&target);
             parts.push(word(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" })));
@@ -741,9 +755,10 @@ impl Hangar {
             let mark = if launch.account.is_none() && open { Mark::Icon(IconName::Sparkles, theme::accent_text()) } else { Mark::Icon(IconName::UserRound, theme::muted()) };
             parts.push(token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx));
         }
-        let changed_any = open && if send_to.is_some() { self.assistant.suggest.targets.contains_key(&card.id) }
-            else { initial != current };
-        let actions = self.render_suggestion_actions(place, card, send_to.is_some(), changed_any, busy, flash, cx);
+        // Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar.
+        let changed_any = open && if sends { self.assistant.suggest.targets.contains_key(&card.id) }
+            else { initial != current || send_to.is_some() };
+        let actions = self.render_suggestion_actions(place, card, sends, changed_any, busy, flash, cx);
         // O erro local é da tentativa que não abriu; o cartão já aberto ou entregue não o mostra mais.
         let local = self.assistant.card_errors.get(&card.id).filter(|_| !matches!(card.state, CardState::Started | CardState::Sent));
         let error = local.cloned().or_else(|| card_failure(card))
@@ -1054,6 +1069,10 @@ impl Hangar {
                     items.insert(0, item);
                 }
                 sections.push((tr("assistant_sug_sessions"), items.into_iter().filter(|i| i.wanted(&query)).collect()));
+                // A sessão sugerida pode ter morrido: o cartão abre uma nova com a máquina, a pasta e o agente dele.
+                let mut fresh = Item::new(Pick::NewSession, tr_shared("assistant_suggest_new_session", &[]), Mark::Icon(IconName::Plus, theme::muted()));
+                fresh.desc = Some(tr_shared("assistant_suggest_new_session_hint", &[]));
+                sections.push((String::new(), vec![fresh].into_iter().filter(|i| i.wanted(&query)).collect()));
                 None
             }
             Token::Dismiss => {
@@ -1125,7 +1144,7 @@ impl Hangar {
         let mut n = 0;
         let mut list = div().id("assistant-sug-menu-list").max_h(px(300.)).overflow_y_scroll().flex().flex_col();
         for (title, items) in &menu.sections {
-            list = list.child(popup::title(title.clone(), None));
+            if !title.is_empty() { list = list.child(popup::title(title.clone(), None)); }
             for item in items {
                 list = list.child(self.render_suggestion_row(item, n == highlight, n, cx));
                 n += 1;
@@ -1226,6 +1245,12 @@ impl Hangar {
                 self.close_suggestion_menu(window, cx);
                 return;
             }
+            Pick::NewSession => {
+                self.assistant.suggest.targets.remove(&id);
+                self.assistant.suggest.new_session.insert(id.clone());
+                self.close_suggestion_menu(window, cx);
+                return;
+            }
             Pick::Machine(machine) => {
                 // Outra máquina: as contas são de lá, e a pasta só fica se a de lá a conhece (recente, ou a sugerida nela).
                 if launch.machine != machine {
@@ -1260,6 +1285,7 @@ impl Hangar {
     fn reset_suggestion(&mut self, id: &str, cx: &mut Context<Self>) {
         self.assistant.suggest.choices.remove(id);
         self.assistant.suggest.targets.remove(id);
+        self.assistant.suggest.new_session.remove(id);
         cx.notify();
     }
 
@@ -1268,7 +1294,7 @@ impl Hangar {
     /// Iniciar ou Mandar, pelo cartão.
     pub(super) fn suggestion_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.assistant_card(id).cloned() else { return };
-        if card_body_send_to(&card).is_some() { self.send_suggestion(id, cx) } else { self.start_suggestion(&card, window, cx) }
+        if self.suggestion_sends(&card) { self.send_suggestion(id, cx) } else { self.start_suggestion(&card, window, cx) }
     }
 
     /// Cria a sessão direto, com o que a frase mostra, e marca o cartão com o que abriu de fato. Sem pasta, o diálogo de

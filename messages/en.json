@@ -15819,6 +15819,8 @@
   "assistant_suggest_send": "Send",
   "assistant_suggest_view_session": "View in session",
   "assistant_suggest_reset": "back to suggestion",
+  "assistant_suggest_new_session": "Open a new session",
+  "assistant_suggest_new_session_hint": "With the card's machine, folder and agent",
   "assistant_suggest_auto": "automatic",
   "assistant_suggest_no_folder": "no folder",
   "assistant_suggest_delivered": "delivered",

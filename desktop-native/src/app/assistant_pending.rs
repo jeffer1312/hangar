@@ -184,7 +184,7 @@ impl Hangar {
                 .selected(expanded).on_click(toggle(&key)).into_any_element()),
             RowEnd::Start(card) => {
                 let busy = self.assistant.busy.contains(&card);
-                let send = feed.card(&card).is_some_and(|c| matches!(&c.body, CardBody::Task { send_to: Some(_), .. }));
+                let send = feed.card(&card).is_some_and(|c| self.suggestion_sends(c));
                 Some(pill(id("start"), if send { tr_shared("assistant_suggest_send", &[]) } else { tr("assistant_start") }, false).loading(busy).disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx))).into_any_element())
             }

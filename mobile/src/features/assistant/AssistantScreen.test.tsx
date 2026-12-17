@@ -113,7 +113,7 @@ beforeEach(() => {
   h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
-  useSuggestionState.setState({ edits: {}, targets: {}, launch: {}, created: {}, sheet: null });
+  useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -451,6 +451,34 @@ it('Mandar entrega o pedido à sessão sugerida e o cartão mostra entregue', as
   expect(JSON.parse(String(calls('/api/assistant/cards/k1/send', 'POST')[0][1]?.body))).toEqual({ session: 'hangar-memoria' });
   await act(async () => button(m.assistant_suggest_view_session())!.click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/hangar-memoria');
+});
+
+it('a sessão sugerida morreu: "Abrir sessão nova" troca o Mandar pelo Iniciar, e "voltar à sugestão" volta ao Mandar', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', state: 'working' });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...send, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  const pickNew = async () => {
+    await act(async () => button(m.assistant_suggest_token_target({ value: 'hangar-memoria' }))!.click());
+    const item = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_new_session()));
+    await act(async () => item!.click());
+  };
+  // O Mandar do cartão (o rótulo à vista); o do campo de mensagem tem o mesmo nome acessível.
+  const cardSend = () => [...host.querySelectorAll('button')].find((b) => b.textContent === m.assistant_suggest_send());
+  await pickNew();
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_open_in()));
+  expect(cardSend()).toBeUndefined();
+  await act(async () => button(m.assistant_suggest_reset())!.click());
+  await until(() => expect(cardSend()).toBeTruthy());
+  expect(host.textContent).toContain(m.assistant_suggest_send_to());
+
+  await pickNew();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/sessions', 'POST')[0][1]?.body))).toMatchObject({ cwd: '/p/hangar', provider: 'claude' });
+  expect(calls('/api/assistant/cards/k1/send', 'POST')).toHaveLength(0);
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_opened_in()));
 });
 
 it('Iniciar sem pasta abre o menu da pasta e não cria nada', async () => {

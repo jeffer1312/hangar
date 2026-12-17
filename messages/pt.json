@@ -15819,6 +15819,8 @@
   "assistant_suggest_send": "Mandar",
   "assistant_suggest_view_session": "Ver na sessão",
   "assistant_suggest_reset": "voltar à sugestão",
+  "assistant_suggest_new_session": "Abrir sessão nova",
+  "assistant_suggest_new_session_hint": "Com a máquina, a pasta e o agente do cartão",
   "assistant_suggest_auto": "automática",
   "assistant_suggest_no_folder": "sem pasta",
   "assistant_suggest_delivered": "entregue",

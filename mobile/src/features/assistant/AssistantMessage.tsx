@@ -27,6 +27,7 @@ import { Button } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
 import { LaunchBlock, SuggestionCard, launchCard, type SuggestionHandlers } from './SuggestionCard';
+import { cardSends, useSuggestionState } from './suggestionState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
@@ -366,6 +367,7 @@ const PendingRow = memo(function PendingRow({ pending: p, cards, handlers }: {
 
 function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPill; pending: AssistantPending; handlers: CardHandlers; onOpen: () => void }) {
   const actions = handlers.pending;
+  const sends = useSuggestionState((s) => pill.kind === 'start' && pill.card.type === 'task' && cardSends(pill.card, s.newSession));
   if (pill.kind === 'view') return <Button kind="primary" label={m.assistant_pending_view()} onPress={onOpen} />;
   if (pill.kind === 'reply') {
     return <Button label={pending.kind === 'promised' ? m.assistant_pending_draft() : m.assistant_pending_reply()} onPress={onOpen} />;
@@ -374,7 +376,7 @@ function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPi
     const card = pill.card;
     const suggestion = handlers.suggestion;
     // Abre o cartão junto: o andamento e um erro aparecem na frase dele.
-    return suggestion && card.type === 'task' ? <Button label={card.send_to ? m.assistant_suggest_send() : m.assistant_start()}
+    return suggestion && card.type === 'task' ? <Button label={sends ? m.assistant_suggest_send() : m.assistant_start()}
       onPress={() => { onOpen(); void launchCard(card, suggestion); }} disabled={handlers.busy.has(card.id)} /> : null;
   }
   const session = pill.session;
