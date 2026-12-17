@@ -68,9 +68,9 @@ impl MediaError {
 /// arquivo (`file_key`) abrir depois; a recusa por extensão ou pasta é pedido errado do modelo, que a resposta já corrige.
 pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, file: &str, outcome: Result<(), &MediaError>) {
     match outcome {
-        Err(error) if unread(error.code()) => assistant.media_failed(round_id, file, &error.owner_reason()),
+        Err(error) if unread(error.code()) => assistant.media_failed(round_id, super::MEDIA_SOURCE, file, &error.owner_reason()),
         Err(_) => {}
-        Ok(()) => assistant.media_read(round_id, file),
+        Ok(()) => assistant.media_read(round_id, super::MEDIA_SOURCE, file),
     }
 }
 
@@ -110,12 +110,12 @@ pub(crate) enum Media {
     Audio { file: File, name: String },
 }
 
-/// Confere o caminho e abre: extensão da lista, dentro de `dir` depois de resolver symlink e `..`, arquivo comum até
-/// `IMAGE_CAP` (foto) ou `MEDIA_MAX` (áudio).
 fn kinds() -> MediaError {
     MediaError::refused("assistant_media_kind", format!("Só abre foto ({}) ou áudio ({}).", IMAGE_EXTENSIONS.join(", "), AUDIO_EXTENSIONS.join(", ")))
 }
 
+/// Confere o caminho e abre: extensão da lista, dentro de `dir` depois de resolver symlink e `..`, arquivo comum até
+/// `IMAGE_CAP` (foto) ou `MEDIA_MAX` (áudio).
 pub(crate) fn open(dir: &Path, path: &str) -> Result<Media, MediaError> {
     let path = path.trim();
     if media_kind(path).is_none() {
@@ -243,18 +243,37 @@ fn slack_name(meta: &SlackFileMeta) -> String {
     format!("{}.{}", if stem.is_empty() { "arquivo" } else { stem }, meta.filetype.to_ascii_lowercase())
 }
 
-/// O teto do anexo pelo tipo, como o do arquivo do disco; `None`: não é foto nem áudio da lista, e nada é baixado.
+/// O teto do download pelo tipo; `None`: não é foto nem áudio da lista, e nada é baixado. A foto baixa até o teto do
+/// áudio porque a do celular passa dos 5 MB: ela é reduzida antes de chegar ao modelo, e o `IMAGE_CAP` vale depois.
 fn slack_cap(meta: &SlackFileMeta) -> Option<u64> {
-    Some(match media_kind(&slack_name(meta))? {
-        MediaKind::Image => IMAGE_CAP,
-        MediaKind::Audio => MEDIA_MAX,
-    })
+    media_kind(&slack_name(meta)).map(|_| MEDIA_MAX)
+}
+
+/// Texto de terceiro (nome, tipo) na mensagem: uma linha só e curta.
+fn shown(text: &str) -> String {
+    let line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let cut: String = line.chars().take(60).collect();
+    if cut.len() < line.len() { format!("{cut}…") } else { cut }
+}
+
+/// O formato que os bytes da foto mostram; `None` fora dos que o modelo vê.
+fn image_format_mime(data: &[u8]) -> Option<&'static str> {
+    match image::guess_format(data).ok()? {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
 }
 
 fn slack_error(error: SlackFileError) -> MediaError {
     match error {
         SlackFileError::NotAccepted(meta) => MediaError::refused("assistant_media_kind", format!("O anexo {} ({}) não é foto ({}) nem áudio ({}).",
-            meta.name, meta.mimetype, IMAGE_EXTENSIONS.join(", "), AUDIO_EXTENSIONS.join(", "))),
+            shown(&meta.name), shown(&meta.mimetype), IMAGE_EXTENSIONS.join(", "), AUDIO_EXTENSIONS.join(", "))),
+        SlackFileError::NotFound => MediaError::refused("assistant_media_missing", "O Slack não tem este anexo: o file_id está errado ou o arquivo foi apagado."),
+        SlackFileError::Hidden => MediaError::refused("assistant_media_slack_hidden",
+            "O plano gratuito do Slack esconde este anexo (arquivo antigo): ele não abre. Não tente de novo."),
         SlackFileError::TooLarge { size, max } => too_large(size, max),
         SlackFileError::Login(error) => MediaError::refused("assistant_media_slack_login",
             format!("O login do Slack caiu ({error}). Diga ao dono para entrar de novo no Slack em Integrações.")),
@@ -275,8 +294,16 @@ where
     let loaded = match media_kind(&name).ok_or_else(kinds)? {
         MediaKind::Image => {
             let mime = image_mime(Path::new(&name)).ok_or_else(kinds)?;
+            // O nome vem de terceiro: vale o que os bytes mostram.
+            if image_format_mime(&file.data) != Some(mime) {
+                return Err(MediaError::refused("assistant_media_kind", format!("O anexo {} não é a imagem {mime} que o nome diz.", shown(&file.meta.name))));
+            }
+            let size = file.data.len() as u64;
             let (data, mime) = tokio::task::spawn_blocking(move || shrunk(file.data, mime)).await
                 .map_err(|e| MediaError::refused("assistant_media_unreadable", format!("A foto não abre: {e}.")))?;
+            if data.len() as u64 > IMAGE_CAP {
+                return Err(too_large(size, IMAGE_CAP));
+            }
             Loaded::Image { data, mime }
         }
         MediaKind::Audio => Loaded::Audio { data: file.data, name: transcription_name(Path::new(&name)) },
@@ -337,12 +364,24 @@ mod tests {
         assert_eq!(slack_name(&meta("Foto.PNG", "png")), "Foto.PNG");
         assert_eq!(slack_name(&meta("audio_message", "m4a")), "audio_message.m4a", "a gravação de voz sem extensão");
         assert_eq!(slack_name(&meta("Recording.mp4", "webm")), "Recording.webm");
-        assert_eq!((slack_cap(&meta("a.jpg", "jpg")), slack_cap(&meta("voz", "m4a"))), (Some(IMAGE_CAP), Some(MEDIA_MAX)));
+        assert_eq!((slack_cap(&meta("a.jpg", "jpg")), slack_cap(&meta("voz", "m4a"))), (Some(MEDIA_MAX), Some(MEDIA_MAX)), "a foto grande baixa e é reduzida");
         assert_eq!(slack_cap(&meta("contrato.pdf", "pdf")), None, "fora da lista não baixa");
         let error = slack_error(SlackFileError::TooLarge { size: 6 * 1024 * 1024, max: IMAGE_CAP });
         assert_eq!((error.code(), error.message()), ("assistant_media_too_large", "O arquivo tem 6 MB; o teto é 5 MB."));
         assert!(unread(slack_error(SlackFileError::Failed("missing_scope".into())).code()), "o anexo que o Slack não entregou fica sem ler");
         assert!(!unread(slack_error(SlackFileError::NotAccepted(meta("a.pdf", "pdf"))).code()), "tipo errado é pedido errado do modelo");
+        for wrong in [SlackFileError::NotFound, SlackFileError::Hidden] {
+            assert!(!unread(slack_error(wrong).code()), "id errado ou arquivo escondido não deixa o Slack sem ler");
+        }
+        let long = slack_error(SlackFileError::NotAccepted(SlackFileMeta { name: format!("a\nb{}", "x".repeat(100)), ..meta("", "") }));
+        assert!(!long.message().contains('\n') && long.message().contains('…'), "{}", long.message());
+    }
+
+    #[test]
+    fn a_slack_photo_must_be_what_its_bytes_say_and_the_audio_name_has_no_folder() {
+        assert_eq!(image_format_mime(&png()), Some("image/png"));
+        assert_eq!(image_format_mime(b"<html>entrar</html>"), None);
+        assert_eq!(transcription_name(Path::new(&slack_name(&meta("../../etc/voz.m4a", "m4a")))), "voz.m4a");
     }
 
     #[test]
@@ -579,6 +618,22 @@ mod tests {
             assert!(unread(code), "{code}");
         }
         assert!(!unread("transcription_fallback"), "a reserva transcreveu");
+    }
+
+    #[test]
+    fn a_slack_attachment_that_opens_later_clears_only_its_own_failure() {
+        let assistant = crate::assistant::Assistant::default();
+        assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
+        let failures = || assistant.writes("r").unwrap().read_failures;
+        assistant.media_failed("r", "slack-app", "F1", "o login do Slack caiu");
+        assistant.media_read("r", "slack-app", "F2");
+        assert_eq!(failures(), [("slack-app".to_owned(), "o login do Slack caiu".to_owned())], "outro anexo não apaga");
+        assistant.media_read("r", "slack-app", "F1");
+        assert!(failures().is_empty(), "o mesmo anexo abriu depois");
+        assistant.media_failed("r", "slack-app", "F1", "o login do Slack caiu");
+        assistant.read_failed("r", "slack-app", "a busca caiu");
+        assistant.media_read("r", "slack-app", "F1");
+        assert_eq!(failures(), [("slack-app".to_owned(), "a busca caiu".to_owned())], "a busca que caiu depois fica");
     }
 
     #[test]

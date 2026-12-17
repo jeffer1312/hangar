@@ -177,8 +177,12 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
         "assistant_media" if text(args, "integration").is_some() => {
             let id = text(args, "integration").unwrap_or_default();
             let logo = logos.get(id).copied().unwrap_or_else(|| IntegrationLogo::from_integration_id(id));
-            let app = if logo == Some(IntegrationLogo::Slack) { RoundStepApp::Slack } else { RoundStepApp::Other };
-            seen.slot(Slot::Other(step(app, "Anexos no Slack".into(), None)));
+            let (app, title) = if logo == Some(IntegrationLogo::Slack) {
+                (RoundStepApp::Slack, "Anexos no Slack".to_owned())
+            } else {
+                (RoundStepApp::Other, format!("Anexos em {}", humanize(id)))
+            };
+            seen.slot(Slot::Other(step(app, title, None)));
         }
         "assistant_media" => {
             if let Some(file) = media_file(call) {

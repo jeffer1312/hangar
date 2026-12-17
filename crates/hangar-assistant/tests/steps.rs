@@ -452,4 +452,6 @@ fn a_slack_attachment_is_a_slack_read_not_whatsapp() {
     ]);
     let names = HashMap::from([("slack-app".to_owned(), "Slack".to_owned())]);
     assert_eq!(reading_source(&photo, &names).as_deref(), Some("Slack"));
+    let other = call("assistant_media", json!({"integration": "notion", "file_id": "F1"}));
+    assert_eq!(steps(&[other], &[]), vec![line(RoundStepApp::Other, "Anexos em Notion", None)], "fora do Slack, o nome da integração");
 }

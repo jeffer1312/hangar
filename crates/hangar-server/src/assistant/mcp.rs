@@ -304,6 +304,9 @@ struct NoteArgs {
     note: String,
 }
 
+/// As leituras do Slack que trazem os anexos: a política tem que deixar o Assistente ler ao menos uma para abrir um.
+const SLACK_READS: [&str; 3] = ["search_messages", "channel_history", "thread_replies"];
+
 #[derive(Deserialize)]
 struct MediaArgs {
     #[serde(default)]
@@ -484,7 +487,8 @@ impl Handler {
                 let a: MediaArgs = parse(raw)?;
                 // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
                 round.mark_third_party_read();
-                let path = match a {
+                let given = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+                let path = match (MediaArgs { path: given(a.path), integration: given(a.integration), file_id: given(a.file_id) }) {
                     MediaArgs { path: Some(path), integration: None, file_id: None } => path,
                     MediaArgs { path: None, integration: Some(integration), file_id: Some(file_id) } => {
                         return self.slack_media(round, &integration, &file_id).await;
@@ -719,26 +723,39 @@ impl Handler {
         Ok(dict(reply))
     }
 
-    /// A integração ligada e sem restrição de projeto, com as ferramentas dela.
-    /// O anexo do Slack pelo `assistant_media`. O que não abre (fora o tipo, que é pedido errado) fica como leitura falha
-    /// da integração no fim da rodada, como a `integration_call` que falha.
+    /// O anexo do Slack pelo `assistant_media`. Só o Slack do app do Hangar, e só com a política dele deixando o Assistente
+    /// ler as mensagens (de onde vêm os anexos). O que não abre (fora o pedido errado) fica como leitura falha do Slack
+    /// até esse mesmo anexo abrir.
     async fn slack_media(&self, round: &ActiveRound, integration: &str, file_id: &str) -> Result<CallToolResult, String> {
         let st = &*self.st;
-        let (config, _) = self.usable(integration).await?;
+        let (config, tools) = self.usable(integration).await?;
+        if !matches!(config.transport, hangar_integrations::Transport::Builtin { service: hangar_integrations::BuiltinService::Slack }) {
+            return Err(format!("assistant_media_integration: a integração '{}' não abre anexo; só o Slack ligado pelo app do Hangar \
+                (Integrações → Slack) abre", config.id));
+        }
+        let reads = tools.iter().filter(|tool| SLACK_READS.contains(&tool.name.as_str()));
+        if !reads.into_iter().any(|tool| access(&config, tool) == Some(Access::Read)) {
+            return Err(format!("assistant_media_not_allowed: a política da integração '{}' não deixa o Assistente ler as mensagens do \
+                Slack sem aprovação; os anexos delas também não abrem", config.id));
+        }
         let reply = super::media::slack_reply(&st.integrations.clients, &config, file_id, |bytes, name| async move {
             crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
         })
         .await;
+        if reply.is_ok() {
+            st.assistant.media_read(&round.id, &config.id, file_id);
+        }
         reply.map(|(_, result)| result).map_err(|error| {
             let code = error.code();
             tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, integration = %config.id, "o anexo do Slack não abriu");
             if super::media::unread(code) {
-                st.assistant.read_failed(&round.id, &config.id, &error.owner_reason());
+                st.assistant.media_failed(&round.id, &config.id, file_id, &error.owner_reason());
             }
             format!("{code}: {}", error.message())
         })
     }
 
+    /// A integração ligada e sem restrição de projeto, com as ferramentas dela.
     async fn usable(&self, id: &str) -> Result<(IntegrationConfig, Vec<DiscoveredTool>), String> {
         let st = &*self.st;
         let config = checked::load_integration(st, id)?;

@@ -80,6 +80,10 @@ pub enum SlackFileError {
     NotAccepted(SlackFileMeta),
     /// O tamanho, em bytes, passa do teto que o chamador deu ao tipo; nada (ou só até o teto) foi baixado.
     TooLarge { size: u64, max: u64 },
+    /// O Slack não tem o arquivo (`file_not_found`, `file_deleted`): o id pedido está errado ou o anexo saiu.
+    NotFound,
+    /// O plano gratuito do Slack esconde o arquivo (`hidden_by_limit`): ele existe, mas não abre.
+    Hidden,
     /// O Slack recusou, a rede falhou ou o endereço não era do Slack; o texto diz qual.
     Failed(String),
 }

@@ -952,7 +952,6 @@ fn catalog_exposes_all_16_presets_with_expected_urls_auth_and_guides() {
                     "mpim:history",
                     "channels:read",
                     "users:read",
-                    "files:read",
                 ] {
                     assert!(
                         tokens.contains(&history_scope),
