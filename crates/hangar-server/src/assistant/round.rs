@@ -353,9 +353,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     }
     let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
-    // Os canais marcados só valem com um Slack ligado e dentro do Assistente, como a lista da página.
-    let slack = st.integrations.registry.list().is_ok_and(|configs| configs.iter().any(|config| config.enabled
-        && super::http::logo_of(config) == Some(hangar_api::assistant::IntegrationLogo::Slack) && !settings.excluded_integrations.contains(&config.id)));
+    // Os canais marcados só valem com o Slack deles ligado e dentro do Assistente, como a lista da página.
+    let slack_ids: Vec<String> = st.integrations.registry.list().map(|configs| configs.into_iter().filter(|config| config.enabled
+        && super::http::logo_of(config) == Some(hangar_api::assistant::IntegrationLogo::Slack) && !settings.excluded_integrations.contains(&config.id))
+        .map(|config| config.id).collect()).unwrap_or_default();
+    let slack: Vec<&str> = slack_ids.iter().map(String::as_str).collect();
     let text = prompt(&Context {
         trigger: round.trigger,
         since,
@@ -373,7 +375,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         dismissed: &dismissed,
         never_suggest: &never_suggest,
         later_suggest: &later_suggest,
-        slack,
+        slack: &slack,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,

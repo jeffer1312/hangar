@@ -1,7 +1,7 @@
 //! O pedido da rodada: as regras fixas e o contexto que o servidor junta (notas, conversa, cartões, a máquina).
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{Card, Message, Pending, PendingState, RoundTrigger, Settings};
+use hangar_api::assistant::{Card, Message, Pending, PendingState, RoundTrigger, Settings, WatchedChannel};
 
 /// A marca da pendência que voltou do adiamento desde a rodada anterior.
 const RETURNED: &str = "voltou do adiamento";
@@ -38,8 +38,9 @@ pub struct Context<'a> {
     pub never_suggest: &'a [String],
     /// Os títulos das últimas tarefas que o dono adiou com "Agora não".
     pub later_suggest: &'a [String],
-    /// Há Slack ligado e dentro do Assistente: sem ele, os canais acompanhados ficam fora do pedido.
-    pub slack: bool,
+    /// Os ids dos Slack ligados e dentro do Assistente: o canal acompanhado só entra no pedido com a integração dele aqui (o
+    /// gravado sem integração vale para qualquer um deles).
+    pub slack: &'a [&'a str],
 }
 
 /// A primeira rodada agendada do dia: `schedule` ou `catchup` sem resumo gravado hoje, no fuso da máquina.
@@ -150,7 +151,7 @@ pub fn prompt(c: &Context<'_>) -> String {
 }
 
 /// O que o dono acompanha, o prazo e o que ele não lê.
-fn watch(s: &Settings, slack: bool) -> String {
+fn watch(s: &Settings, slack: &[&str]) -> String {
     let yes = |on: bool| if on { "sim" } else { "não (não registre)" };
     let mut out = format!(
         "\nO dono acompanha: waiting {}, promised {}, hangar {}. Prazo: {} h sem resposta para a conversa virar pendência.",
@@ -167,7 +168,8 @@ fn watch(s: &Settings, slack: bool) -> String {
     }
     // Canal que o dono também pôs em "Não leia" fica de fora: as duas ordens se anulariam.
     let ignored = |name: &str| s.ignored.iter().any(|item| item.trim().trim_start_matches('#').eq_ignore_ascii_case(name));
-    let watched: Vec<String> = s.watched_channels.iter().filter(|channel| slack && !ignored(&channel.name))
+    let in_use = |channel: &WatchedChannel| channel.integration.as_deref().map_or(!slack.is_empty(), |id| slack.contains(&id));
+    let watched: Vec<String> = s.watched_channels.iter().filter(|channel| in_use(channel) && !ignored(&channel.name))
         .map(|channel| format!("#{} (id {})", channel.name, channel.id)).collect();
     if !watched.is_empty() {
         let names = watched;

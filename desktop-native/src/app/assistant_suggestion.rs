@@ -773,11 +773,11 @@ impl Hangar {
             popup::anchor(div().w_full(), anchor).child(button).into_any_element()
         };
         // O nome pequeno em cima e o seletor embaixo; aos pares, a grade fica em 4 colunas no cartão largo e em 2 no estreito
-        // (um par não quebra no meio, e 3 + 1 nunca aparece).
-        let cell = |label: String, value: AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+        // (3 + 1 nunca aparece). Mais estreito que dois seletores, o par encolhe e um desce para baixo do outro, sem recorte.
+        let cell = |label: String, value: AnyElement| div().flex_1().min_w(px(140.)).flex().flex_col().gap(px(4.))
             .child(div().pl(px(2.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label))
             .child(value).into_any_element();
-        let pair = |a: AnyElement, b: AnyElement| div().flex_1().min_w(px(300.)).flex().gap(px(8.)).child(a).child(b).into_any_element();
+        let pair = |a: AnyElement, b: AnyElement| div().flex_1().flex_basis(px(300.)).min_w_0().flex().flex_wrap().gap(px(8.)).child(a).child(b).into_any_element();
         let shared = |key: &str| tr_shared(key, &[]);
         let initial = self.suggestion_initial(card, machines);
         let current = self.suggestion_launch(card, machines);

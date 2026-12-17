@@ -116,7 +116,8 @@ export interface AssistantSettings {
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
   watched_channels?: AssistantWatchedChannel[];
 }
-export interface AssistantWatchedChannel { id: string; name: string }
+/** `integration`: o Slack de onde veio (o que `GET /slack/channels` devolve); sem ela, vale para o Slack em uso. */
+export interface AssistantWatchedChannel { id: string; name: string; integration?: string }
 /** Um canal de `GET /api/assistant/slack/channels`, para marcar ou desmarcar. */
 export interface AssistantSlackChannel { id: string; name: string; is_private?: boolean; num_members?: number | null }
 /** O servidor recusa mais canais acompanhados que isso (`hangar_api::assistant::WATCHED_MAX`). */

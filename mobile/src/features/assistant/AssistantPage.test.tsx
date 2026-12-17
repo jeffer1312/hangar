@@ -361,7 +361,7 @@ it('servidor sem o que ele acompanha não mostra a seção; a gravação que fal
 const slackChannels = (complete = true) => json({ integration: 'slack', complete, channels: [
   { id: 'C1', name: 'geral', is_private: false, num_members: 40 }, { id: 'C2', name: 'n3', is_private: true, num_members: 6 }] });
 
-it('dois toques seguidos com a primeira gravação recusada: só o primeiro volta, o segundo fica e grava', async () => {
+it('dois toques seguidos: um envio por vez, relendo a máquina antes, e o segundo sai com a lista da tela', async () => {
   states['casa.test'].settings = { ...baseSettings(), watched_channels: [] };
   routes['GET casa.test/api/assistant/slack/channels'] = () => slackChannels();
   let release!: () => void;
@@ -369,7 +369,7 @@ it('dois toques seguidos com a primeira gravação recusada: só o primeiro volt
   let puts = 0;
   routes['PUT casa.test/api/assistant/settings'] = async (init) => {
     puts += 1;
-    if (puts === 1) { await held; return json({ detail: { code: 'boom', msg: 'recusado' } }, 500); }
+    if (puts === 1) await held;
     states['casa.test'].settings = { ...states['casa.test'].settings, ...JSON.parse(String(init?.body)) };
     return json(states['casa.test'].settings);
   };
@@ -380,11 +380,42 @@ it('dois toques seguidos com a primeira gravação recusada: só o primeiro volt
   await act(async () => find(geral)!.click());
   await act(async () => find(n3)!.click());
   expect([checked(geral), checked(n3)]).toEqual(['true', 'true']);
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(1);
   await act(async () => release());
   await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(2));
-  expect(sent('casa.test', '/api/assistant/settings', 'PUT')[1]).toEqual({ watched_channels: [{ id: 'C2', name: 'n3' }] });
-  await until(() => expect([checked(geral), checked(n3)]).toEqual(['false', 'true']));
+  const geralC = { id: 'C1', name: 'geral', integration: 'slack' };
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([
+    { watched_channels: [geralC] }, { watched_channels: [geralC, { id: 'C2', name: 'n3', integration: 'slack' }] }]);
+  // Cada PUT dos canais vem depois de reler a máquina.
+  const puts_ = order.flatMap((key, i) => (key === 'PUT casa.test/api/assistant/settings' ? [order[i - 1]] : []));
+  expect(puts_).toEqual(['GET casa.test/api/assistant', 'GET casa.test/api/assistant']);
+  await until(() => expect([checked(geral), checked(n3)]).toEqual(['true', 'true']));
+});
+
+it('gravação dos canais recusada volta a tela à última resposta da máquina e avisa', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watched_channels: [] };
+  routes['GET casa.test/api/assistant/slack/channels'] = () => slackChannels();
+  failPut('casa.test');
+  await mount(); await opened();
+  const geral = m.assistant_channels_label({ name: 'geral' });
+  await until(() => expect(find(geral)).toBeTruthy());
+  await act(async () => find(geral)!.click());
+  await until(() => expect(checked(geral)).toBe('false'));
   expect(host.textContent).toContain(m.assistant_page_save_failed({ error: '' }).trim());
+});
+
+it('o que outro aparelho mudou nos canais não se desfaz com o toque desta tela', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watched_channels: [{ id: 'C9', name: 'antigo' }] };
+  routes['GET casa.test/api/assistant/slack/channels'] = () => slackChannels();
+  await mount(); await opened();
+  const geral = m.assistant_channels_label({ name: 'geral' });
+  await until(() => expect(find(geral)).toBeTruthy());
+  // Outro aparelho tirou o antigo e marcou o n3 depois desta tela ler.
+  states['casa.test'].settings = { ...states['casa.test'].settings, watched_channels: [{ id: 'C2', name: 'n3' }] };
+  await act(async () => find(geral)!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(1));
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')[0]).toEqual({ watched_channels: [{ id: 'C2', name: 'n3' }, { id: 'C1', name: 'geral', integration: 'slack' }] });
+  await until(() => expect(checked(m.assistant_channels_label({ name: 'n3' }))).toBe('true'));
 });
 
 it('o canal marcado que a lista não trouxe continua à vista, e a lista cortada avisa', async () => {

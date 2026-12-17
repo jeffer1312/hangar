@@ -337,7 +337,7 @@ export function AssistantPage() {
                 marquee={active && visible.apps} onConnect={openIntegrations} onLayout={measure('apps')} />
               {settings.watch_waiting !== undefined ? <WatchCard settings={settings} persist={persist} setSettings={setSettings}
                 error={errors.watch ?? ''} setError={setError} /> : null}
-              {settings.watched_channels !== undefined ? <ChannelsCard place={at} settings={settings} persist={persist} setSettings={setSettings}
+              {settings.watched_channels !== undefined ? <ChannelsCard place={at} settings={settings} setSettings={setSettings}
                 error={errors.channels ?? ''} setError={setError} onConnect={openIntegrations} /> : null}
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
@@ -842,37 +842,42 @@ function WatchCard({ settings, persist, setSettings, error, setError }: {
 /** Acima disso o cartão ganha o filtro por nome. */
 const CHANNEL_FILTER_FROM = 12;
 type ChannelsLoad = { kind: 'loading' } | { kind: 'missing' } | { kind: 'excluded' } | { kind: 'error'; text: string }
-  | { kind: 'ok'; channels: AssistantSlackChannel[]; complete: boolean };
+  | { kind: 'ok'; channels: AssistantSlackChannel[]; complete: boolean; integration: string };
 type Watched = NonNullable<AssistantSettings['watched_channels']>;
 
-/** A lista de agora sem o efeito de um toque recusado: só aquele canal volta, os toques seguintes ficam. */
-export const undoChannel = (list: Watched, channel: Watched[number], follow: boolean): Watched =>
-  follow ? list.filter((c) => c.id !== channel.id) : [...list.filter((c) => c.id !== channel.id), channel];
+/** A lista que vai ao servidor: a de agora (`current`, relida) com o que esta tela marcou e desmarcou desde a última
+ * resposta (`confirmed` para `wanted`). O que outro aparelho mudou no meio tempo fica. */
+export const mergeChannels = (current: Watched, confirmed: Watched, wanted: Watched): Watched => {
+  const has = (list: Watched, id: string) => list.some((c) => c.id === id);
+  const kept = current.filter((c) => !has(confirmed, c.id) || has(wanted, c.id));
+  return [...kept, ...wanted.filter((c) => !has(confirmed, c.id) && !has(kept, c.id))];
+};
 
 /** Os canais do Slack que ele lê por inteiro: a lista vem da máquina do Assistente e cada toque grava a lista toda. */
-function ChannelsCard({ place, settings, persist, setSettings, error, setError, onConnect }: {
-  place: AssistantPlace; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string;
+function ChannelsCard({ place, settings, setSettings, error, setError, onConnect }: {
+  place: AssistantPlace; settings: AssistantSettings; setSettings: SetSettings; error: string;
   setError: (scope: Scope, text: string) => void; onConnect: () => void;
 }) {
   const p = usePalette();
   const [load, setLoad] = useState<ChannelsLoad>({ kind: 'loading' });
   const [filter, setFilter] = useState('');
   const server = place.server;
-  // A lista que a tela quer gravar: o corpo de cada PUT sai dela no momento de gravar, não do toque.
-  const wanted = useRef<Watched>(settings.watched_channels ?? []);
-  const inFlight = useRef(0);
-  if (inFlight.current === 0) wanted.current = settings.watched_channels ?? [];
-  const watched = wanted.current;
+  const watched = settings.watched_channels ?? [];
+  const watchedRef = useRef(watched);
+  watchedRef.current = watched;
+  // Enquanto uma gravação dos canais está em voo: a última lista que o servidor devolveu e a da tela. Um envio por vez.
+  const sync = useRef<{ confirmed: Watched; wanted: Watched } | null>(null);
   const gen = useRef(0);
   const read = useCallback(async () => {
     const mine = ++gen.current;
     setLoad({ kind: 'loading' });
     try {
-      const { channels, complete } = await getAssistantSlackChannels(server);
+      const { channels, complete, integration } = await getAssistantSlackChannels(server);
       if (mine !== gen.current) return;
       // A ordem fica a da chegada (marcados primeiro): o toque não reordena sob o dedo.
-      const marked = new Set(wanted.current.map((c) => c.id));
-      setLoad({ kind: 'ok', channels: [...channels].sort((x, y) => Number(marked.has(y.id)) - Number(marked.has(x.id))), complete: complete !== false });
+      const marked = new Set(watchedRef.current.map((c) => c.id));
+      setLoad({ kind: 'ok', channels: [...channels].sort((x, y) => Number(marked.has(y.id)) - Number(marked.has(x.id))), complete: complete !== false,
+        integration });
     } catch (e) {
       if (mine !== gen.current) return;
       const status = errorStatus(e);
@@ -891,14 +896,42 @@ function ChannelsCard({ place, settings, persist, setSettings, error, setError, 
     wasFocused.current = focused;
   }, [focused, read]);
   const on = (id: string) => watched.some((c) => c.id === id);
+  const show = (list: Watched) => setSettings((s) => (s ? { ...s, watched_channels: list } : s));
+  // Manda a lista da tela, relendo a máquina antes: a diferença desta tela vai por cima da lista de agora. A tela mudou
+  // durante o envio, manda de novo; recusado, volta à última resposta do servidor com o aviso.
+  const send = async (state: { confirmed: Watched; wanted: Watched }) => {
+    for (;;) {
+      const wanted = state.wanted;
+      try {
+        const now = await getAssistant(server);
+        const body = mergeChannels(now.settings.watched_channels ?? state.confirmed, state.confirmed, wanted);
+        const saved = await putAssistantSettings(server, { watched_channels: body });
+        state.confirmed = saved.watched_channels ?? body;
+        if (state.wanted !== wanted) continue;
+        sync.current = null;
+        show(state.confirmed);
+        toast.ok(m.assistant_page_saved());
+      } catch (e) {
+        sync.current = null;
+        show(state.confirmed);
+        haptic.error();
+        setError('channels', m.assistant_page_save_failed({ error: errorText(e) }));
+      }
+      return;
+    }
+  };
   const setWatch = (channel: Watched[number], follow: boolean) => {
-    if (follow && !on(channel.id) && watched.length >= WATCHED_MAX) { haptic.error(); setError('channels', m.assistant_channels_full({ n: WATCHED_MAX })); return; }
-    const show = (list: Watched) => { wanted.current = list; setSettings((s) => (s ? { ...s, watched_channels: list } : s)); };
-    show(undoChannel(watched, channel, !follow));
-    inFlight.current += 1;
-    void persist(() => ({ watched_channels: wanted.current }), 'channels', {
-      ok: m.assistant_page_saved(), revert: () => show(undoChannel(wanted.current, channel, follow)),
-    }).finally(() => { inFlight.current -= 1; });
+    // Dois toques antes do render: o segundo parte da lista do primeiro, não da que a tela ainda mostra.
+    const shown = sync.current?.wanted ?? watched;
+    if (follow && !shown.some((c) => c.id === channel.id) && shown.length >= WATCHED_MAX) {
+      haptic.error(); setError('channels', m.assistant_channels_full({ n: WATCHED_MAX })); return;
+    }
+    setError('channels', '');
+    const next = follow ? [...shown.filter((c) => c.id !== channel.id), channel] : shown.filter((c) => c.id !== channel.id);
+    show(next);
+    if (sync.current) { sync.current.wanted = next; return; }
+    sync.current = { confirmed: shown, wanted: next };
+    void send(sync.current);
   };
   const line = (key: string, channel: Watched[number], lock: boolean, note: string, i: number) =>
     <View key={key} style={[styles.appRow, i > 0 && { borderTopWidth: 1, borderTopColor: p.line }]}>
@@ -931,12 +964,12 @@ function ChannelsCard({ place, settings, persist, setSettings, error, setError, 
     const listed = load.channels.filter((c) => !query || c.name.toLowerCase().includes(query));
     const rows = [
       ...gone.map((w, i) => line(`gone-${w.id}`, w, false, m.assistant_channels_not_listed(), i)),
-      ...listed.map((c, i) => line(c.id, { id: c.id, name: c.name }, !!c.is_private,
+      ...listed.map((c, i) => line(c.id, { id: c.id, name: c.name, integration: load.integration }, !!c.is_private,
         c.num_members ? m.assistant_channels_members({ n: c.num_members }) : '', gone.length + i)),
     ];
     body = <View>
       {load.complete ? null : <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_partial()}</Text>}
-      {load.channels.length > CHANNEL_FILTER_FROM ? <TextInput value={filter} onChangeText={setFilter} placeholder={m.assistant_channels_filter()}
+      {load.channels.length > CHANNEL_FILTER_FROM || filter ? <TextInput value={filter} onChangeText={setFilter} placeholder={m.assistant_channels_filter()}
         placeholderTextColor={p.ter} autoCapitalize="none" autoCorrect={false} accessibilityLabel={m.assistant_channels_filter()}
         style={[styles.ignoreInput, { color: p.ink, borderColor: p.line2, backgroundColor: p.canvas }]} /> : null}
       {rows.length ? rows : <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_channels_empty()}</Text>}

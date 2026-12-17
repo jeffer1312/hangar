@@ -438,6 +438,10 @@ pub const MAX_INSTRUCTIONS: usize = 2000;
 pub struct WatchedChannel {
     pub id: String,
     pub name: String,
+    /// A integração do Slack de onde ele veio (`GET /api/assistant/slack/channels` devolve o id); sem ela, o canal vale
+    /// para o Slack em uso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
 }
 
 /// Teto de `Settings::watched_channels`: cada canal é uma busca a mais numa rodada que tem 10 min.
