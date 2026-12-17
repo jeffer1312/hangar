@@ -22,6 +22,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
+  chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
+  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
+  [Motivo](#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026).
 - **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
   publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
   registro. Importar o arquivo local antigo nunca sobrepõe um padrão publicado ou removido.
@@ -65,17 +69,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
-  Exceções, no desenho aprovado pelo dono: Configurações › Assistente e › Memória não têm cabeçalho fixo
-  (`SettingsPage::bare`, o topo mora no corpo) e usam as peças de `settings/page_kit.rs`; o Assistente fica
-  centralizado em 1040 px (`centered_column`) e a Memória ocupa a largura toda, com 40 px nas laterais (`full_column`).
+  Exceções, no desenho aprovado pelo dono: Configurações › Assistente, › Memória e › Integrações não têm cabeçalho fixo
+  (`SettingsPage::bare`, o topo mora no corpo), usam as peças de `settings/page_kit.rs` e ocupam a largura
+  toda do painel, com 40 px nas laterais (`full_column`); no Assistente os cartões vão a três colunas quando
+  cabem. Painel, navegação e cartões das Configurações ficam quase opacos (`theme::settings_nav`,
+  `settings_panel`, `settings_card`) com qualquer Solidez; a conversa e a lista seguem com o vidro.
   [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026),
-  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026).
+  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026),
+  [quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
   embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
   tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
-  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026).
+  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
+  ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -264,6 +273,15 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
+
+As linhas que contam a rodada do Assistente ("Mensagens no Slack para você", "depois de 15/12") são montadas no
+servidor a partir das chamadas e chegam aos clientes como frase pronta, fora do Paraglide. O Assistente fala
+português: as mensagens dele, o resumo e o fim da rodada já são texto do servidor. Traduzir essas linhas exigiria
+mandar dados estruturados (app, tipo de busca, datas, contagens) e escrever as frases e os plurais duas vezes, no
+desktop nativo e no Expo, para um texto que fica ao lado de mensagens que não se traduzem. Se o Assistente passar a
+falar outro idioma, as linhas acompanham pelo servidor.
 
 ## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
 
@@ -721,9 +739,9 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Coluna encostada à esquerda com teto: 960 px (`page_column`), 1240 px nas grades de cartões
   (`wide_column`: Status, Servidores, Connect e Contas larga) e `READING_WIDTH` no artigo do Manual
   (960 com o "Nesta página"). O painel em si ocupa toda a largura ao lado da navegação.
-- Cartão (`settings_box`): `theme::settings_card()`. Sobre o vidro é um degrau fixo acima do painel
-  (escuro: tinta clara a 5 %, borda a 12 %; claro: branco a 55 %), nunca cheio, para a Solidez continuar
-  valendo; opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
+- Cartão (`settings_box`): `theme::settings_card()`. Superado em 16/12/2026: sobre o vidro o cartão é o
+  `boxed` da paleta a 94 %, como o painel ([quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026));
+  opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
   topo; as linhas ganham realce de passagem.
 - Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
   `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
@@ -731,6 +749,15 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
 - A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
   página (`SettingsPage::into_body`).
+
+## Configurações quase opacas e Assistente na largura toda (16/12/2026)
+
+Pedido do dono junto do cartão de sugestão do Assistente (mock `assistente-sugestao/v3.html`): com papel de parede e
+Solidez baixa, os cartões das Configurações (tinta clara a 5 % sobre o vidro) deixavam formulário e texto miúdo
+ilegíveis. Navegação, painel e cartões das Configurações passam a 94 % de opacidade com o fundo à mostra
+(`SETTINGS_ALPHA` em `theme.rs`), sem depender da Solidez; a conversa e a lista continuam com o vidro. A página
+Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o painel inteiro (`full_column`); a partir de
+1240 px úteis a coluna da esquerda se divide em duas.
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 

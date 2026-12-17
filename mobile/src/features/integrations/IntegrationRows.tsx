@@ -12,8 +12,7 @@ import type {
   ToolAccess,
 } from '@hangar/core';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
-import { useSettingsColors } from '../config/colors';
-import { haptic } from '../../ui/haptics';
+import { useSettingsColors, withAlpha } from '../config/colors';
 import { IntegrationIcon } from './IntegrationIcon';
 import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -81,32 +80,6 @@ export function integrationTransportSummary(integration: IntegrationView): strin
   }
 }
 
-export function IntegrationPolicyRows({ value, onChange, disabled }: {
-  value: PermissionPolicy;
-  onChange: (p: PermissionPolicy) => void;
-  disabled?: boolean;
-}) {
-  const options: PermissionPolicy[] = ['read_free_ask_write', 'allow_all', 'read_only'];
-  return (
-    <>
-      {options.map((opt) => (
-        <MachineRow
-          key={opt}
-          title={integrationPolicyLabel(opt)}
-          selected={value === opt}
-          disabled={disabled}
-          onPress={() => {
-            if (value !== opt) {
-              haptic.selection();
-              onChange(opt);
-            }
-          }}
-        />
-      ))}
-    </>
-  );
-}
-
 export function ConfiguredIntegrationRow({ integration, onPress }: {
   integration: IntegrationView;
   onPress: (item: IntegrationView) => void;
@@ -155,6 +128,7 @@ export function CatalogPresetRow({ preset, connectedCount, onPress }: {
   );
 }
 
+/** Linha da tabela de ferramentas: nome, marca de leitura ou escrita, o acesso dela e a troca por ferramenta. */
 export function ToolSummaryRow({ tool, policy, busy, onAllowAlways, onRevokeAlways }: {
   tool: IntegrationToolSummary;
   policy?: PermissionPolicy;
@@ -169,18 +143,20 @@ export function ToolSummaryRow({ tool, policy, busy, onAllowAlways, onRevokeAlwa
     : tool.effective_access === 'read' || tool.effective_access === 'allowed_always'
       ? theme.tokens.status.success
       : theme.tokens.status.warning;
-
-  const meta = [
-    tool.read_only_hint === true ? m.integrations_tool_read_only() : m.integrations_tool_write(),
-    toolAccessLabel(tool.effective_access),
-  ].join(' · ');
+  const readOnly = tool.read_only_hint === true;
+  const tagTone = readOnly ? c.muted : theme.tokens.status.warning;
 
   return (
     <View style={[styles.toolRow, { borderTopColor: c.border }]}>
       <View style={styles.toolInfo}>
-        <Text style={[styles.toolName, { color: c.text }]}>{tool.name}</Text>
-        <Text style={[styles.toolMeta, { color: accessTone }]}>{meta}</Text>
-        {tool.description ? <Text style={[styles.toolDesc, { color: c.muted }]}>{tool.description}</Text> : null}
+        <Text style={[styles.toolName, { color: c.text }]} numberOfLines={1}>{tool.name}</Text>
+        <View style={styles.toolMetaRow}>
+          <Text style={[styles.tag, { color: tagTone, borderColor: withAlpha(tagTone, 0.4) }]}>
+            {readOnly ? m.integrations_tool_read_only() : m.integrations_tool_write()}
+          </Text>
+          <Text style={[styles.toolMeta, { color: accessTone }]}>{toolAccessLabel(tool.effective_access)}</Text>
+        </View>
+        {tool.description ? <Text style={[styles.toolDesc, { color: c.muted }]} numberOfLines={2}>{tool.description}</Text> : null}
       </View>
       {tool.effective_access === 'ask_write' && onAllowAlways ? (
         <Pressable
@@ -279,8 +255,10 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: 1,
   },
   toolInfo: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  toolName: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
+  toolName: { ...theme.type.mono, fontWeight: theme.base.weight.medium },
+  toolMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2] },
   toolMeta: { fontSize: theme.base.text.xs },
+  tag: { ...theme.type.caption, borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5], overflow: 'hidden' },
   toolDesc: { fontSize: theme.base.text.xs, lineHeight: 18 },
   allowBtn: {
     minHeight: 44,

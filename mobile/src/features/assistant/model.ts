@@ -1,29 +1,29 @@
 import { create } from 'zustand';
 import {
-  assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantCard, type AssistantIntegration, type AssistantMessage,
+  assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantIntegration, type AssistantMessage,
   type AssistantPending, type AssistantPlace, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou, se a rodada roda e a
- * revisão das pendências (sobe a cada gravação; servidor antigo não manda: 0). */
-export interface AssistantLive { openCards: number; changes: number; running: boolean; pendingsRev: number }
+/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou, se a rodada roda, a
+ * revisão das pendências (sobe a cada gravação; servidor antigo não manda: 0) e o que a rodada lê agora. */
+export interface AssistantLive { openCards: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, messages_changed: changed, running, pendings_rev: rev } = (raw ?? {}) as {
-    open_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown;
+  const { open_cards: open, messages_changed: changed, running, pendings_rev: rev, reading } = (raw ?? {}) as {
+    open_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown; reading?: unknown;
   };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
   const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0), running: running === true,
-    pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0 };
+    pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0, reading: typeof reading === 'string' && reading ? reading : null };
   if (prev && prev.openCards === next.openCards && prev.changes === next.changes && prev.running === next.running
-    && prev.pendingsRev === next.pendingsRev) return;
+    && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 
@@ -104,12 +104,6 @@ export const assistantDraft = (serverId: string) => useAssistantSnapshot.getStat
 export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
   useAssistantSnapshot.setState((s) => ({ drafts: { ...s.drafts, [serverId]: { ...(s.drafts[serverId] ?? EMPTY_DRAFT), ...patch } } }));
 }
-// O cartão do Iniciar vai até a tela de criação por aqui: callback e objeto não cabem nos parâmetros da rota.
-let pendingStart: { serverId: string; card: AssistantCard } | null = null;
-export const setPendingStart = (value: { serverId: string; card: AssistantCard }) => { pendingStart = value; };
-export const peekPendingStart = () => pendingStart;
-export const clearPendingStart = () => { pendingStart = null; };
-
 export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const errorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.status;
@@ -124,7 +118,7 @@ export const catalogApps = (status: AssistantStatus): AssistantIntegration[] => 
   return apps.some((i) => i.status !== 'connected') ? apps : [];
 };
 
-/** O teto no formato do idioma: "0,50" em português. */
+/** Valor em dólar no formato do idioma: "0,50" em português. */
 export const formatBudget = (usd: number) => {
   const text = usd.toFixed(2);
   return getLocale() === 'en' ? text : text.replace('.', ',');

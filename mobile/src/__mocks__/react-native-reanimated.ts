@@ -11,6 +11,7 @@ export const useReducedMotion = () => true;
 export const useAnimatedReaction = () => {};
 export const useFrameCallback = () => ({ setActive: () => {} });
 export const withTiming = passa;
+export const ReduceMotion = { System: 'system', Always: 'always', Never: 'never' } as const;
 export const withRepeat = passa;
 export const cancelAnimation = () => {};
 export const withSpring = passa;

@@ -80,6 +80,13 @@ function generalWindows(c: CotaUso, agora: number) {
     .map((j) => ({ j, pct: typeof j.reset_ts === 'number' && j.reset_ts <= agora ? 0 : j.pct }));
 }
 
+/** O % usado da conta para a barra de uso: a janela geral mais cheia, com a que já virou valendo 0, como na escolha da
+ *  conta. null sem janela geral. */
+export function accountUsedPct(c: CotaUso | undefined, agora = Date.now() / 1000): number | null {
+  const general = c ? generalWindows(c, agora) : [];
+  return general.length ? Math.max(...general.map((g) => g.pct)) : null;
+}
+
 function accountPriority(c: CotaUso, agora: number): Priority | null {
   const gerais = generalWindows(c, agora);
   if (!gerais.length) return null;
@@ -121,8 +128,8 @@ export function contaComFolga(
     const cota = conta.path === atual ? undefined : cotaDaConta(cotas, conta.path);
     if (!cota || cota.estado !== 'lida' || cota.limit_switch_off) continue;
     // Destino pelas janelas gerais, como no servidor; sem elas não há prioridade e a conta não é destino.
-    const gerais = generalWindows(cota, agora);
-    const priority = gerais.length && Math.max(...gerais.map((g) => g.pct)) < usoAtual ? accountPriority(cota, agora) : null;
+    const used = accountUsedPct(cota, agora);
+    const priority = used !== null && used < usoAtual ? accountPriority(cota, agora) : null;
     if (!priority) continue;
     const ativa = !!conta.active;
     if (!best || ranksBefore(priority, best.priority) || (!ranksBefore(best.priority, priority) && ativa && !best.ativa)) {

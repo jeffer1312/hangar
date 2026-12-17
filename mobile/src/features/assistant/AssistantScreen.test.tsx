@@ -7,15 +7,11 @@ import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string>,
-  created: null as null | ((serverId: string, session: string) => void) }));
+const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string> }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true,
   router: { push: h.push } }));
-vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: ({ onCreated }: { onCreated: (serverId: string, session: string) => void }) => {
-  h.created = onCreated;
-  return null;
-} }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: ReactNode; open?: boolean }) => (open ? createElement('section', null, children) : null) }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 // Módulos nativos que o compositor e as bolhas reais puxam; aqui não importam.
 // A abertura do Assistente já vista: a conversa aparece direto.
@@ -67,7 +63,12 @@ vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../machines/parts', () => ({ Notice: ({ text }: { text: string }) => (text ? createElement('p', { role: 'alert' }, text) : null) }));
 vi.mock('../scheduledTasks/TaskRow', () => ({ taskWeekdays: () => ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'] }));
-vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ retain: () => () => {} }) } }));
+vi.mock('../../stores/sessions', () => {
+  const state = { retain: () => () => {}, rows: [], byServer: [], byServerRecord: {}, tags: {} };
+  return { useSessions: Object.assign((pick: (s: typeof state) => unknown) => pick(state), { getState: () => state }) };
+});
+const ids = vi.hoisted(() => ({ map: new Map<string, string>(), loading: new Set<string>() }));
+vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: ids.map, loading: ids.loading }) }));
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
   const useServers = create(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string }[], activeId: null as string | null }));
@@ -77,14 +78,15 @@ vi.mock('../../stores/servers', async () => {
 import { Alert } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { AssistantScreen, watchAssistantServers } from './AssistantScreen';
-import { AssistantStart } from './AssistantStart';
 import { createAttachmentSlot } from '../attachments/composerAttachments';
 import { pendingWhen } from './page';
-import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
+import { applyAssistantEvent, patchAssistantDraft, useAssistantLive, useAssistantSnapshot } from './model';
+import { useSuggestionState } from './suggestionState';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
-const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [],
+const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'note' };
+const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', notes: [],
   instructions: '', excluded_integrations: [] };
 const action = { id: 'k2', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: {}, preview: 'text: "Olho hoje à tarde."', config_fingerprint: 'f' };
 const task = { id: 'k1', type: 'task', state: 'open', error: null, title: 'Revisar o PR', context: 'O Ciclano pediu.', cwd: '/p/hangar', provider: 'claude', links: [] };
@@ -108,9 +110,10 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null; copies.removed = [];
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
+  useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -125,6 +128,11 @@ beforeEach(() => {
     'GET /api/assistant/rounds/r1': () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
       calls: [{ tool: 'search_messages', arguments: { query: 'to:me' } }] }),
     'GET /api/assistant/rounds/r-velha': () => json({ detail: { code: 'assistant_not_found', msg: 'A rodada não existe.' } }, 404),
+    // O que a frase do cartão de sugestão lê da máquina para os nomes de modelo e conta.
+    'GET /api/model-options': () => json({ kind: 'picker', reduced: false, models: [] }),
+    'GET /api/claude-configs': () => json([{ path: '/h/.claude-x', label: 'Felizardo', active: true }]),
+    'GET /api/cotas': () => json([]),
+    'GET /api/client-api': () => json({ api: 51 }),
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     // `MÉTODO host/caminho` responde só por aquela máquina; sem host, por todas.
@@ -144,7 +152,8 @@ const mount = () => act(async () => { root.render(createElement(AssistantScreen)
 // Espera pela condição: as leituras passam pelo fetch falso, que responde na hora.
 const until = (check: () => void) => act(async () => { await vi.waitFor(check); });
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent === label);
-const opened = () => until(() => expect(host.textContent).toContain(m.assistant_task_tag()));
+const opened = () => until(() => expect(host.textContent).toContain('Revisar o PR'));
+const opened_ = opened;
 
 it('abre a conversa da máquina dona com cabeçalho, markdown, linha "nada novo" e cartões', async () => {
   await mount(); await opened();
@@ -166,13 +175,53 @@ it('a linha "nada novo" mostra as chamadas da rodada; rodada apagada mostra só 
   await until(() => expect(host.textContent).toContain(m.assistant_round_gone()));
 });
 
+it('a rodada com passos mostra "O que ele conferiu" e o resultado; as chamadas cruas só nos detalhes técnicos', async () => {
+  messages = [base[1]];
+  routes['GET /api/assistant/rounds/r1'] = () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
+    calls: [{ tool: 'search_messages', arguments: { query: 'to:me' } }],
+    steps: [{ app: 'slack', title: 'Mensagens no Slack para você', detail: 'desde 15/12' }, { app: 'hangar', title: 'Sessões abertas', detail: null }] });
+  await mount();
+  const quiet = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(m.assistant_quiet_show()));
+  await until(() => expect(quiet()).toBeTruthy());
+  await act(async () => { quiet()!.click(); });
+  await until(() => expect(host.textContent).toContain('Mensagens no Slack para você'));
+  expect(host.textContent).toContain(m.assistant_round_checked());
+  expect(host.textContent).toContain('desde 15/12');
+  expect(host.textContent).toContain('Sessões abertas');
+  expect(host.textContent).toContain(m.assistant_round_quiet_result());
+  expect(host.textContent).not.toContain('search_messages(');
+  await act(async () => { button(m.assistant_round_technical())!.click(); });
+  expect(host.textContent).toContain('search_messages({"query":"to:me"})');
+});
+
+it('com pendência aberta a rodada não diz "Nada pedindo você"', async () => {
+  messages = [{ ...base[1], open_pendings: 2 }];
+  routes['GET /api/assistant/rounds/r1'] = () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
+    calls: [], steps: [{ app: 'hangar', title: 'Sessões abertas', detail: null }] });
+  await mount();
+  const quiet = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(m.assistant_quiet_show()));
+  await until(() => expect(quiet()).toBeTruthy());
+  await act(async () => { quiet()!.click(); });
+  await until(() => expect(host.textContent).toContain('Sessões abertas'));
+  expect(host.textContent).not.toContain(m.assistant_round_quiet_result());
+});
+
 it('aprovar troca o cartão pelo estado devolvido; ocultar cartão que já não está aberto relê a conversa sem erro', async () => {
+  const other = { ...action, id: 'k6', preview: 'text: "Outro."' };
+  messages = [...base, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];
   routes['POST /api/assistant/cards/k2/approve'] = () => json({ ...action, state: 'sent' });
-  routes['POST /api/assistant/cards/k1/hide'] = () => json({ detail: { code: 'assistant_card_not_open', msg: 'x' } }, 409);
+  routes['POST /api/assistant/cards/k6/hide'] = () => json({ detail: { code: 'assistant_card_not_open', msg: 'x' } }, 409);
   await mount(); await opened();
-  await act(async () => button(m.assistant_approve())!.click());
+  // Dois cartões de ação na tela: o Aprovar é o do k2.
+  const approveK2 = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.getAttribute('aria-label') === m.assistant_approve() || b.textContent === m.assistant_approve())
+    .find((b) => {
+      let el: HTMLElement | null = b;
+      while (el && !/Olho hoje|Outro\./.test(el.textContent ?? '')) el = el.parentElement;
+      return !!el?.textContent?.includes('Olho hoje') && !el.textContent.includes('Outro.');
+    });
+  await act(async () => approveK2!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_state_sent()));
-  messages = [{ ...base[3], card: { ...task, state: 'hidden' } }];
+  messages = [{ id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: { ...other, state: 'hidden' } }];
   await act(async () => button(m.assistant_hide())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_state_hidden()));
   expect(host.querySelector('[role="alert"]')).toBeNull();
@@ -185,11 +234,366 @@ it('cartão com a integração reconfigurada avisa e não marca nada', async () 
   await until(() => expect(host.textContent).toContain(m.assistant_card_stale()));
 });
 
-it('Iniciar leva à criação de sessão sem marcar o cartão', async () => {
-  await mount(); await opened();
+it('Iniciar cria a sessão direto no servidor dono e marca o cartão com a conta que abriu de fato', async () => {
+  const opened = { machine: null, cwd: '/p/hangar', provider: 'claude', model: null, effort: null, account: '/h/.claude-x', account_auto: true };
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', conta: 'claude:/h/.claude-x', state: 'working' });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar', opened });
+  await mount(); await opened_();
   await act(async () => button(m.assistant_start())!.click());
-  expect(h.push).toHaveBeenCalledWith('/assistant-start');
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(h.push).not.toHaveBeenCalledWith('/assistant-start');
+  const body = JSON.parse(String(calls('/api/sessions', 'POST')[0][1]?.body));
+  expect(body).toMatchObject({ name: 'hangar', cwd: '/p/hangar', provider: 'claude', initial_prompt: 'Revisar o PR\n\nO Ciclano pediu.' });
+  // Conta automática e a própria máquina: nada de conta nem de máquina no pedido.
+  expect(body).not.toHaveProperty('config_dir');
+  expect(body).not.toHaveProperty('machine');
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'hangar', opened });
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
+  // A conta real aparece com a marca de automática.
+  await until(() => expect(host.textContent).toContain(`Felizardo · ${m.assistant_suggest_auto()}`));
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+});
+
+it('Iniciar que falha mostra o erro no cartão e não marca nada', async () => {
+  routes['POST /api/sessions'] = () => json({ detail: { code: 'boom', msg: 'a pasta não existe' } }, 400);
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('boom'));
   expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(0);
+  expect(button(m.assistant_start())).toBeTruthy();
+});
+
+it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () => {
+  routes['POST /api/assistant/cards/k1/dismiss'] = () => json({ ...task, state: 'hidden', dismissed: 'later' });
+  routes['POST /api/assistant/cards/k1/restore'] = () => json(task);
+  await mount(); await opened_();
+  expect(host.textContent).toContain(m.assistant_suggest_count_one());
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  // Os itens do descarte fazem uma ação: são botões, não opções de escolha.
+  expect(later!.getAttribute('role')).toBe('button');
+  await act(async () => later!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  const dismissed = JSON.parse(String(calls('/api/assistant/cards/k1/dismiss', 'POST')[0][1]?.body));
+  expect(dismissed).toEqual({ reason: 'later', dismissal: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/) });
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  // Até a volta confirmar, o cartão segue oculto: nada de Iniciar contra um cartão que o servidor ainda tem descartado.
+  let release!: () => void;
+  routes['POST /api/assistant/cards/k1/restore'] = () => new Promise<Response>((resolve) => { release = () => resolve(json(task)); });
+  await act(async () => button(m.assistant_suggest_undo())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/restore', 'POST')[0][1]?.body))).toEqual({ dismissal: dismissed.dismissal });
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  expect(button(m.assistant_start())).toBeUndefined();
+  await act(async () => release());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_one()));
+  expect(button(m.assistant_start())).toBeTruthy();
+  expect(host.textContent).not.toContain(m.assistant_suggest_toast_later());
+});
+
+it('Iniciar cuja marcação falha diz qual sessão abriu, e o próximo Iniciar só marca, sem criar outra', async () => {
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', conta: 'claude:/h/.claude-x', state: 'working' });
+  let fail = true;
+  routes['POST /api/assistant/cards/k1/start'] = () => (fail ? json({ detail: { code: 'boom', msg: 'x' } }, 409) : json({ ...task, state: 'started', session: 'hangar' }));
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  const prefix = m.assistant_suggest_start_failed({ session: 'hangar', error: '@@' }).split('@@')[0];
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent?.startsWith(prefix)).toBe(true));
+  // A sessão já nasceu: a frase mostra o que abriu e não se troca, porque o próximo Iniciar só marca.
+  expect(button(m.assistant_suggest_token_folder({ value: '/p/hangar' }))).toBeUndefined();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_folder({ value: '/p/hangar' })}"]`)).toBeTruthy();
+  expect(button(m.assistant_suggest_reset())).toBeUndefined();
+  fail = false;
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
+  expect(calls('/api/sessions', 'POST')).toHaveLength(1);
+  const starts = calls('/api/assistant/cards/k1/start', 'POST').map(([, init]) => JSON.parse(String(init?.body)).session);
+  expect(starts).toEqual(['hangar', 'hangar']);
+});
+
+it('o X de descartar fica desabilitado enquanto o Iniciar corre', async () => {
+  let release!: () => void;
+  routes['POST /api/sessions'] = (init) => new Promise<Response>((resolve) => {
+    release = () => resolve(json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', conta: 'claude:/h/.claude-x', state: 'working' }));
+  });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(false);
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(button(m.assistant_suggest_dismiss())!.disabled).toBe(true));
+  await act(async () => release());
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
+  expect(button(m.assistant_suggest_dismiss())).toBeUndefined();
+});
+
+it('descarte sem resposta que gravou continua escondido e com o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    messages = [{ ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } }];
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(1));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_start())).toBeUndefined();
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('descarte sem resposta num servidor sem dismissal continua escondido, sem Desfazer e com aviso', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason } = JSON.parse(String(init?.body));
+    messages = [{ ...base[3], card: { ...task, state: 'hidden', dismissed: reason } }];
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_undo_unavailable()));
+  expect(button(m.assistant_start())).toBeUndefined();
+  expect(button(m.assistant_suggest_undo())).toBeUndefined();
+  expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(0);
+});
+
+it('descarte sem resposta que não gravou devolve o cartão relido', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/cards/k1/dismiss'] = () => { throw new TypeError('Network request failed'); };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
+  expect(button(m.assistant_suggest_undo())).toBeUndefined();
+});
+
+it('descarte sem resposta relê a janela da tarefa, mesmo fora da página mais nova, e mantém o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  let hidden: unknown = null;
+  // Gravado o descarte, a página mais nova já não traz a tarefa: só a janela antes da mensagem seguinte a ela.
+  routes['GET /api/assistant/messages'] = (_init, url) => json({ messages: !hidden ? messages : url?.searchParams.get('before') === 'm5' ? [hidden] : [base[4]] });
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    hidden = { ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } };
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').some(([url]) => new URL(String(url)).searchParams.get('before') === 'm5')).toBe(true));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('descarte sem resposta cuja releitura falha confere o cartão na conversa relida e mantém o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  let failRead = false;
+  routes['GET /api/assistant/messages'] = () => {
+    if (failRead) { failRead = false; return json({ detail: { code: 'boom', msg: 'x' } }, 400); }
+    return json({ messages });
+  };
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    messages = [...base.slice(0, 3), { ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } }, base[4]];
+    failRead = true;
+    throw new TypeError('Network request failed');
+  };
+  routes['POST /api/assistant/cards/k1/restore'] = () => json(task);
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(2));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => button(m.assistant_suggest_undo())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1));
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
+});
+
+it('o cartão iniciado mostra o padrão que abriu, não o modelo sugerido', async () => {
+  const opened = { machine: null, cwd: '/p/hangar', provider: 'claude', model: null, effort: null, account: '/h/.claude-x', account_auto: true };
+  messages = [{ ...base[3], card: { ...task, model: 'opus', effort: 'max', state: 'started', session: 'hangar', opened } }];
+  await mount(); await opened_();
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
+  const prefix = m.assistant_suggest_token_agent({ value: '@@' }).split('@@')[0];
+  const agent = [...host.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label') ?? '').find((l) => l.startsWith(prefix));
+  expect(agent).toBeDefined();
+  expect(agent).not.toContain('opus');
+  expect(agent!.split(', ')).toHaveLength(2);
+});
+
+it('descartes com o aviso à vista entram no mesmo aviso, e o Desfazer devolve todos', async () => {
+  const other = { ...task, id: 'k3', title: 'Medir os hooks' };
+  messages = [{ ...base[3], card: task }, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];
+  for (const id of ['k1', 'k3']) {
+    const card = id === 'k1' ? task : other;
+    routes[`POST /api/assistant/cards/${id}/dismiss`] = (init) => json({ ...card, state: 'hidden', dismissed: JSON.parse(String(init?.body)).reason });
+    routes[`POST /api/assistant/cards/${id}/restore`] = () => json(card);
+  }
+  await mount(); await opened_();
+  expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 }));
+  const pick = async (label: string) => {
+    await act(async () => button(m.assistant_suggest_dismiss())!.click());
+    const item = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(label));
+    await act(async () => item!.click());
+  };
+  await pick(m.assistant_suggest_dismiss_later());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  await pick(m.assistant_suggest_dismiss_done());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_many({ n: 2 })));
+  expect(host.textContent).not.toContain(m.assistant_suggest_toast_later());
+  expect(host.textContent).toContain(m.assistant_suggest_count_none());
+  await act(async () => button(m.assistant_suggest_undo())!.click());
+  await until(() => {
+    expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1);
+    expect(calls('/api/assistant/cards/k3/restore', 'POST')).toHaveLength(1);
+  });
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_count_many({ n: 2 })));
+});
+
+it('máquina cujo identificador não deu para ler aparece indisponível, não carregando', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  await mount(); await opened_();
+  const token = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find((b) => b.getAttribute('aria-label') === m.assistant_suggest_token_machine({ value: b.textContent?.trim() ?? '' }));
+  await act(async () => token!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_machine_unavailable()));
+  expect(host.textContent).not.toContain(m.assistant_loading());
+});
+
+it('Mandar entrega o pedido à sessão sugerida e o cartão mostra entregue', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/assistant/cards/k1/send'] = () => json({ ...send, state: 'sent', session: 'hangar-memoria' });
+  await mount(); await opened_();
+  expect(host.textContent).toContain(m.assistant_suggest_send_to());
+  await act(async () => button(m.assistant_suggest_send())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_delivered()));
+  // O destino que a frase mostra vai sempre no corpo.
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/send', 'POST')[0][1]?.body))).toEqual({ session: 'hangar-memoria' });
+  await act(async () => button(m.assistant_suggest_view_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/hangar-memoria');
+});
+
+it('a sessão sugerida morreu: "Abrir sessão nova" troca o Mandar pelo Iniciar, e "voltar à sugestão" volta ao Mandar', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', state: 'working' });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...send, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  const pickNew = async () => {
+    await act(async () => button(m.assistant_suggest_token_target({ value: 'hangar-memoria' }))!.click());
+    const item = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_new_session()));
+    await act(async () => item!.click());
+  };
+  // O Mandar do cartão (o rótulo à vista); o do campo de mensagem tem o mesmo nome acessível.
+  const cardSend = () => [...host.querySelectorAll('button')].find((b) => b.textContent === m.assistant_suggest_send());
+  await pickNew();
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
+  expect(cardSend()).toBeUndefined();
+  await act(async () => button(m.assistant_suggest_reset())!.click());
+  await until(() => expect(cardSend()).toBeTruthy());
+  expect(host.textContent).toContain(m.assistant_suggest_send_to());
+
+  await pickNew();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/sessions', 'POST')[0][1]?.body))).toMatchObject({ cwd: '/p/hangar', provider: 'claude' });
+  expect(calls('/api/assistant/cards/k1/send', 'POST')).toHaveLength(0);
+  await until(() => expect(button(m.assistant_start())).toBeUndefined());
+});
+
+it('Iniciar sem pasta abre o menu da pasta e não cria nada', async () => {
+  messages = [{ ...base[3], card: { ...task, cwd: null } }];
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_folder_title()));
+  expect(host.textContent).toContain(m.assistant_suggest_pick_folder_first());
+  expect(calls('/api/sessions', 'POST')).toHaveLength(0);
+  expect(button(m.assistant_start())).toBeTruthy();
+});
+
+it('Mandar que falha volta aberto: o erro aparece no cartão e o Mandar e o destino continuam', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/assistant/cards/k1/send'] = () => json({ ...send, state: 'open', error: 'a sessão não existe' });
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_send())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_state_failed({ error: 'a sessão não existe' })));
+  expect(button(m.assistant_suggest_send())).toBeTruthy();
+  expect(button(m.assistant_suggest_token_target({ value: 'hangar-memoria' }))).toBeTruthy();
+  expect(host.textContent).not.toContain(m.assistant_suggest_delivered());
+});
+
+it('cartão já aberto com erro de um Mandar anterior mostra o erro e deixa tentar de novo', async () => {
+  messages = [{ ...base[3], card: { ...task, send_to: 'hangar-memoria', error: 'sessão ocupada' } }];
+  await mount(); await opened_();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_state_failed({ error: 'sessão ocupada' }));
+  expect(button(m.assistant_suggest_send())).toBeTruthy();
+});
+
+it('Mandar que pode ter chegado fica incerto: o erro aparece e o Mandar some', async () => {
+  const send = { ...task, send_to: 'hangar-memoria' };
+  messages = [{ ...base[3], card: send }];
+  routes['POST /api/assistant/cards/k1/send'] = () => json({ ...send, state: 'uncertain', session: 'hangar-memoria', error: 'O envio caiu no meio.' });
+  await mount(); await opened_();
+  const cardSend = () => [...host.querySelectorAll('button')].find((b) => b.textContent === m.assistant_suggest_send());
+  expect(cardSend()).toBeTruthy();
+  await act(async () => cardSend()!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe('O envio caiu no meio.'));
+  // O Mandar do cartão (o rótulo à vista); o do campo de mensagem tem o mesmo nome acessível.
+  expect(cardSend()).toBeUndefined();
+  expect(host.textContent).not.toContain(m.assistant_suggest_delivered());
+});
+
+it('depois do envio vale quem recebeu, não a troca que esta tela guardou', async () => {
+  useSuggestionState.setState({ targets: { k1: 'foo' } });
+  messages = [{ ...base[3], card: { ...task, send_to: 'hangar-memoria', state: 'sent', session: 'bar' } }];
+  await mount(); await opened_();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_target({ value: 'bar' })}"]`)).toBeTruthy();
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_target({ value: 'foo' })}"]`)).toBeNull();
+  await act(async () => button(m.assistant_suggest_view_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/bar');
+});
+
+it('tarefa aberta na máquina dona (machine null) mostra e abre a dona, mesmo com outra máquina sugerida', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  messages = [{ ...base[3], card: { ...task, machine: 'notebook', state: 'started', session: 'revisar-pr', opened: { machine: null, cwd: '/p/hangar' } } }];
+  await mount();
+  await until(() => expect(button(m.assistant_open_session())).toBeTruthy());
+  expect(host.querySelector(`[aria-label="${m.assistant_suggest_token_machine({ value: 'Casa' })}"]`)).toBeTruthy();
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
+});
+
+it('dono anterior à API 51 recebe o start sem opened', async () => {
+  routes['GET /api/client-api'] = () => json({ api: 50 });
+  routes['POST /api/sessions'] = (init) => json({ name: JSON.parse(String(init?.body)).name, cwd: '/p/hangar', provider: 'claude', config_dir: '/h/.claude-x', state: 'working' });
+  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started', session: 'hangar' });
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_start())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
+  expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'hangar' });
+});
+
+it('Abrir sessão de tarefa aberta noutra máquina ("máquina::nome") vai para o servidor daquela máquina', async () => {
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  messages = [{ ...base[3], card: { ...task, state: 'started', session: 'notebook::revisar-pr', opened: { machine: 'notebook' } } }];
+  await mount();
+  await until(() => expect(button(m.assistant_open_session())).toBeTruthy());
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/note/revisar-pr');
 });
 
 it('envia a mensagem do dono; falha mantém o texto', async () => {
@@ -225,7 +629,7 @@ it('reabrir mostra a última conversa na hora e relê em segundo plano', async (
   const gate = new Promise<void>((resolve) => { release = resolve; });
   routes['GET /api/assistant'] = () => gate.then(() => json({ ...status, running: true }));
   await mount();
-  expect(host.textContent).toContain(m.assistant_task_tag());
+  expect(host.textContent).toContain('Revisar o PR');
   expect(host.textContent).not.toContain(m.assistant_loading());
   await act(async () => release());
   await until(() => expect(host.textContent).toContain(m.assistant_running()));
@@ -317,19 +721,13 @@ it('trocar a máquina ativa não recomeça a busca nem desmonta a conversa', asy
   const reads = calls('/api/assistant').length;
   await act(async () => useServers.setState({ activeId: 'outra' }));
   expect(calls('/api/assistant')).toHaveLength(reads);
-  expect(host.textContent).toContain(m.assistant_task_tag());
+  expect(host.textContent).toContain('Revisar o PR');
 });
 
 it('Configurações abre a página do Assistente nas Configurações', async () => {
   await mount(); await opened();
   await act(async () => button(m.assistant_settings())!.click());
   expect(h.push).toHaveBeenCalledWith('/config/assistant');
-});
-
-it('Iniciar sem o cartão na memória (rota restaurada) volta ao Assistente', async () => {
-  clearPendingStart();
-  await act(async () => { root.render(createElement(AssistantStart)); });
-  expect(h.replace).toHaveBeenCalledWith('/assistant');
 });
 
 const typeIn = (value: string) => act(async () => {
@@ -506,18 +904,6 @@ it('tarefa que já virou sessão abre a sessão na máquina do Assistente', asyn
   expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
 });
 
-it('a sessão criada pelo Iniciar fica ligada ao cartão; criada em outra máquina, o cartão só é marcado', async () => {
-  routes['POST /api/assistant/cards/k1/start'] = () => json({ ...task, state: 'started' });
-  setPendingStart({ serverId: 'casa', card: task as never });
-  await act(async () => { root.render(createElement(AssistantStart)); });
-  await act(async () => h.created!('casa', 'revisar-pr'));
-  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(1));
-  expect(JSON.parse(String(calls('/api/assistant/cards/k1/start', 'POST')[0][1]?.body))).toEqual({ session: 'revisar-pr' });
-  await act(async () => h.created!('outra', 'revisar-pr'));
-  await until(() => expect(calls('/api/assistant/cards/k1/start', 'POST')).toHaveLength(2));
-  expect(calls('/api/assistant/cards/k1/start', 'POST')[1][1]?.body).toBeUndefined();
-});
-
 const draftSlot = () => {
   const slot = createAttachmentSlot();
   slot.attachments = [{ uri: 'file:///copias/foto.png', name: 'foto.png', mime: 'image/png', kind: 'image', size: 10 } as never];
@@ -609,7 +995,10 @@ it('o cartão da pendência lembra amanhã e dispensa como resolvida, relendo as
   expect(host.textContent).toContain('consegue fazer o vídeo?');
   expect(host.textContent).toContain(m.assistant_pending_last_not_yours());
   expect(host.textContent).toContain('para Ana: Opa Ana');
-  expect(host.textContent).toContain('/p/hangar · codex');
+  // A tarefa da pendência traz o contexto e a mesma lista de abertura do cartão solto.
+  expect(host.textContent).toContain('Gravar o vídeo do Assistente');
+  expect(host.textContent).toContain(m.assistant_suggest_row_machine());
+  expect(host.textContent).toContain('Codex · ');
   await act(async () => button(m.assistant_pending_remind())!.click());
   await until(() => expect(host.textContent).toContain(m.assistant_pending_snoozed({ when: pendingWhen('2026-12-17T12:00:00Z') })));
   expect(calls('/api/assistant/pendings/p1/snooze', 'POST').map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ until: 'tomorrow' }]);
@@ -672,4 +1061,25 @@ it('a pendência em andamento pela tarefa iniciada leva à sessão, já que o ca
   expect(open).toHaveLength(2);
   await act(async () => open[0].click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/PM-9');
+});
+
+it('a pendência cuja tarefa abriu noutra máquina abre a sessão naquela máquina', async () => {
+  withPendings();
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  ids.map = new Map([['note', 'notebook']]);
+  const started = { ...job, state: 'started', session: 'notebook::PM-9', opened: { machine: 'notebook' } };
+  messages = summary.map((x) => (x.id === 'c4' ? { ...x, card: started } : x));
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList().map((p) => (p.id === 'p1' ? { ...p, state: 'working' } : p)) });
+  await mount(); await pendingsShown();
+  await act(async () => buttons(m.assistant_open_session())[0].click());
+  expect(h.push).toHaveBeenCalledWith('/s/note/PM-9');
+});
+
+it('sem a conversa carregada, o cabeçalho conta cartões abertos pelo evento, não sugestões', async () => {
+  // O evento conta ações também: o texto é o de cartões.
+  routes['GET /api/assistant/messages'] = () => new Promise<Response>(() => {});
+  useAssistantLive.setState({ byServer: { casa: { openCards: 2, changes: 0, running: false, pendingsRev: 0 } } });
+  await mount();
+  await until(() => expect(host.textContent).toContain(m.assistant_open_cards({ count: 2 })));
+  expect(host.textContent).not.toContain(m.assistant_suggest_count_many({ n: 2 }));
 });

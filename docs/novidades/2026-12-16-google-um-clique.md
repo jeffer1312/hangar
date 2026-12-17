@@ -11,4 +11,4 @@ Conecte o Gmail, o Google Drive e o Google Agenda sem criar projeto no Google Cl
 
 Na autorização o Google mostra "O Google não verificou este app": é o app do Hangar, clique em "Acessar Hangar (não seguro)". No celular, o login do Google termina no computador.
 
-Se o Google recusar o login (conta de empresa que bloqueia apps, ou o limite de contas do app do Hangar), use o cartão "(projeto próprio)" do mesmo serviço: "Ver vídeo" mostra em poucos minutos como criar o seu projeto no Google.
+Se o Google recusar o login (conta de empresa que bloqueia apps, ou o limite de contas do app do Hangar), use "Usar meu próprio projeto do Google Cloud" no cartão do Google: um vídeo curto mostra como criar o seu projeto no Google.

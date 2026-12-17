@@ -4,7 +4,7 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
+use super::super::settings::{SettingsPage, full_column_width, settings_alert_banner};
 use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
+/// A partir desta largura os cartões da esquerda se dividem em duas colunas.
+const THREE_COLUMNS: f32 = 1240.;
 /// A gravação do texto espera a pessoa parar de digitar.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
 /// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
@@ -56,7 +58,7 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Budget, Watch, Ignore }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Quota, Watch, Ignore }
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
@@ -84,8 +86,8 @@ pub(super) struct PageUi {
     instructions_for: Option<String>,
     instructions_seq: u64,
     save: Save,
-    budget: Option<Entity<InputState>>,
-    budget_for: Option<String>,
+    quota: Option<Entity<InputState>>,
+    quota_for: Option<String>,
     new_time: Option<Entity<InputState>>,
     adding_time: bool,
     /// Horário recém-posto (entra) e o que está saindo, com quando.
@@ -112,7 +114,7 @@ pub(super) struct PageUi {
     reread: HashSet<String>,
     /// O que a última leitura pôs nos campos de texto: igual ao que está neles, não há rascunho da pessoa.
     instructions_shown: String,
-    budget_shown: String,
+    quota_shown: String,
     /// O campo do "Ignorar".
     ignore_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
@@ -168,6 +170,10 @@ fn settings_body(api_level: Option<u32>, settings: Option<&Settings>, patch: Val
     object.extend(patch.as_object()?.clone());
     Some(full)
 }
+
+/// O teto da confirmação de mover enquanto ela abre ou fecha; aberta, sem teto: numa coluna estreita o texto quebra em
+/// várias linhas e cortaria os botões.
+fn move_callout_cap(shown: f32) -> Option<f32> { (shown < 1.).then_some(90. * shown) }
 
 /// A dona religada depois de a troca falhar com `error`: religou, ficou desligada, ou a resposta da religada se perdeu.
 fn restored(back: Result<Value, Failure>, error: Failure) -> MoveFailure {
@@ -335,10 +341,17 @@ fn removable_chip(id: SharedString, content: impl IntoElement, label: String, re
             .on_click(remove))
 }
 
+/// A bolinha de escolha dos cartões de opção.
+pub(crate) fn radio_dot(on: bool) -> Div {
+    div().size(px(15.)).flex_shrink_0().rounded_full().border(px(1.5)).border_color(if on { theme::accent() } else { theme::border_strong() })
+        .flex().items_center().justify_center()
+        .when(on, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())))
+}
+
 fn hint(text: String) -> Div { div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
-/// Uma etiqueta de máquina; a de destaque ("roda aqui") entra com escala 0,9 virando opacidade.
-fn tag(text: String, accent: bool) -> Div {
+/// Uma etiqueta (máquina, tipo de ferramenta); a de destaque leva a cor dela.
+pub(crate) fn tag(text: String, accent: bool) -> Div {
     div().text_size(px(11.)).px(px(7.)).py(px(1.)).rounded_full().bg(s3()).border_1()
         .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
         .text_color(if accent { theme::accent_text() } else { theme::muted() }).child(text)
@@ -656,14 +669,14 @@ impl Hangar {
         if self.assistant.page.instructions.is_none() {
             // O exemplo fica fora do campo: o do kit não quebra a linha, e o do desenho ocupa três.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 16));
-            let budget = cx.new(|cx| InputState::new(window, cx).placeholder("0,50"));
+            let quota = cx.new(|cx| InputState::new(window, cx).placeholder("90"));
             let time = cx.new(|cx| InputState::new(window, cx).placeholder("16:00"));
             let subscriptions = vec![
                 cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::Change) {
                     this.instructions_changed(window, cx);
                 }),
-                cx.subscribe_in(&budget, window, |this: &mut Self, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.save_budget(cx);
+                cx.subscribe_in(&quota, window, |this: &mut Self, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_quota(cx);
                 }),
                 cx.subscribe_in(&time, window, |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.add_time(window, cx),
@@ -677,7 +690,7 @@ impl Hangar {
                 this.add_ignored(window, cx);
             }));
             let page = &mut self.assistant.page;
-            (page.instructions, page.budget, page.new_time, page.ignore_input, page._subscriptions) = (Some(input), Some(budget), Some(time), Some(ignore), subscriptions);
+            (page.instructions, page.quota, page.new_time, page.ignore_input, page._subscriptions) = (Some(input), Some(quota), Some(time), Some(ignore), subscriptions);
         }
         let Some((key, settings)) = self.page_machine().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
         // Outra máquina enche de novo; a mesma relida atualiza o campo que a pessoa não está mexendo.
@@ -693,17 +706,17 @@ impl Hangar {
             if action == Refresh::Replace { input.update(cx, |input, cx| input.set_value(settings.instructions.clone(), window, cx)); }
         }
         let page = &mut self.assistant.page;
-        if let Some(budget) = page.budget.clone() {
-            let server = money(settings.budget_usd);
-            let typed = budget.read(cx).value().to_string();
-            // "0,5" é o mesmo "0,50" que a leitura pôs: não é rascunho.
-            let current = parse_budget(&typed).map(money).unwrap_or(typed);
-            let action = if page.budget_for.as_ref() == Some(&key) { refresh(&current, &page.budget_shown, &server) } else {
-                page.budget_for = Some(key);
+        if let Some(quota) = page.quota.clone() {
+            let server = settings.quota_ceiling_pct.to_string();
+            let typed = quota.read(cx).value().to_string();
+            // "90%" é o mesmo "90" que a leitura pôs: não é rascunho.
+            let current = parse_quota(&typed).map(|v| v.to_string()).unwrap_or(typed);
+            let action = if page.quota_for.as_ref() == Some(&key) { refresh(&current, &page.quota_shown, &server) } else {
+                page.quota_for = Some(key);
                 Refresh::Replace
             };
-            if action != Refresh::Keep { page.budget_shown = server.clone(); }
-            if action == Refresh::Replace { budget.update(cx, |input, cx| input.set_value(server, window, cx)); }
+            if action != Refresh::Keep { page.quota_shown = server.clone(); }
+            if action == Refresh::Replace { quota.update(cx, |input, cx| input.set_value(server, window, cx)); }
         }
     }
 
@@ -745,13 +758,13 @@ impl Hangar {
         self.instructions_changed(window, cx);
     }
 
-    fn save_budget(&mut self, cx: &mut Context<Self>) {
-        let Some(input) = self.assistant.page.budget.clone() else { return };
-        let Some(current) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.budget_usd) else { return };
-        match parse_budget(&input.read(cx).value()) {
-            Some(value) if (value - current).abs() < 0.0001 => {}
-            Some(value) => self.patch_page(Field::Budget, json!({ "budget_usd": value }), After::Toast(tr("assistant_page_saved")), cx),
-            None => { self.assistant.page.fail(Field::Budget, tr("assistant_err_budget")); cx.notify(); }
+    fn save_quota(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.assistant.page.quota.clone() else { return };
+        let Some(current) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.quota_ceiling_pct) else { return };
+        match parse_quota(&input.read(cx).value()) {
+            Some(value) if value == current => {}
+            Some(value) => self.patch_page(Field::Quota, json!({ "quota_ceiling_pct": value }), After::Toast(tr("assistant_page_saved")), cx),
+            None => { self.assistant.page.fail(Field::Quota, tr("assistant_err_quota")); cx.notify(); }
         }
     }
 
@@ -939,30 +952,38 @@ impl Hangar {
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let wide = centered_column_width(f32::from(window.viewport_size().width)) >= TWO_COLUMNS;
+        let width = full_column_width(f32::from(window.viewport_size().width));
+        let wide = width >= TWO_COLUMNS;
+        let three = width >= THREE_COLUMNS;
         let on = self.assistant.owner.is_some();
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("assistant-page-reveal-{n}")),
             motion::PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
         let (r0, r1, r2) = (reveal(0, window, cx), reveal(1, window, cx), reveal(2, window, cx));
         let rise = |el: Div, t: f32| el.relative().opacity(t).top(px(8. * (1. - t)));
         let head = self.render_page_head(key, status, on, running, window, cx);
-        let stats = self.render_page_stats(status, wide, window, cx);
-        let left = div().flex().flex_col().gap(px(24.)).min_w_0()
+        let stats = self.render_page_stats(wide, window, cx);
+        let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
+        let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
+        let first = column()
             .child(self.render_page_instructions(status, window, cx))
-            .child(self.render_page_watch(status, window, cx))
+            .child(self.render_page_watch(status, window, cx));
+        let second = column()
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
             .child(card(ICON_SHIELD, tr("assistant_page_can_title"), Some(tr("assistant_page_can_sub")), None, div().flex().flex_col().gap(px(8.))
                 .child(permission("✓", tr("assistant_page_can_direct"), tr("assistant_page_can_direct_sub")))
                 .child(permission("◇", tr("assistant_page_can_suggest"), tr("assistant_page_can_suggest_sub")))));
+        // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
+        let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
+            else { column().child(first).child(second) };
         let right = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_when(status, cx))
             .child(self.render_page_model(status, cx))
             .child(self.render_page_activity(status, window, cx));
         let columns = if wide {
             div().flex().items_start().gap(px(24.))
-                .child(left.map(|mut el| { el.style().flex_grow = Some(1.6); el.style().flex_basis = Some(relative(0.).into()); el }))
-                .child(right.map(|mut el| { el.style().flex_grow = Some(1.); el.style().flex_basis = Some(relative(0.).into()); el }))
+                .child(grow(left, if three { 2. } else { 1.6 }))
+                .child(grow(right, 1.))
         } else { div().flex().flex_col().gap(px(24.)).child(left).child(right) };
         let dim = |el: Div| if on { el } else { el.opacity(0.45) };
         div().relative().w_full().flex().flex_col()
@@ -980,10 +1001,9 @@ impl Hangar {
         let mark = head_mark("assistant-page-ring", on, AssistantMark::new("assistant-page-mark", 34., mode).colors(theme::text(), theme::accent_text()), cx);
         let state = if on { tr("assistant_page_on") } else { tr("assistant_page_off") };
         let live = live_status(on, state);
-        let integrations: Vec<String> = status.integrations.iter().filter(|i| i.status == IntegrationState::Connected && i.used).map(|i| i.name.clone()).collect();
         let next = if running {
-            let reading = reading_list(&integrations, self.session_count() as u32);
-            let text = if reading.is_empty() { tr("assistant_reading_any") } else { tr("assistant_page_reading").replace("{lista}", &reading) };
+            let text = self.assistant.reading.as_deref()
+                .map_or_else(|| tr("assistant_reading_any"), |what| tr("assistant_page_reading").replace("{lista}", what));
             ShimmerText::new(text).id("assistant-page-reading").duration(Duration::from_millis(1400)).highlight_color(theme::text()).into_any_element()
         } else if on {
             div().child(next_round(status.next_run_at.as_deref(), Local::now()).unwrap_or_else(|| tr("assistant_no_round"))).into_any_element()
@@ -1011,7 +1031,7 @@ impl Hangar {
         page_head(mark, tr("assistant_title"), vec![meta.into_any_element()], vec![run_button.into_any_element(), open.into_any_element(), master])
     }
 
-    fn render_page_stats(&self, status: &Status, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_page_stats(&self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = &self.assistant.page;
         let overview = page.overview.ok();
         let days = overview.map(|o| o.days.as_slice()).unwrap_or_default();
@@ -1030,7 +1050,7 @@ impl Hangar {
             (tr("assistant_page_stat_sessions"), number(sum(|d| f64::from(d.sessions_opened)), false), series(|d| f64::from(d.sessions_opened)),
                 tr("assistant_page_stat_sessions_sub")),
             (tr("assistant_page_stat_cost"), number(sum(|d| d.cost_usd), true), series(|d| d.cost_usd),
-                tr("assistant_page_stat_cost_sub").replace("{valor}", &money(status.settings.budget_usd))),
+                tr("assistant_page_stat_cost_estimate")),
         ];
         let tiles: Vec<Div> = stats.into_iter().enumerate().map(|(n, (label, value, series, sub))| {
             let bars = spark(&format!("assistant-page-spark-{generation}-{n}"), &series, window, cx);
@@ -1096,8 +1116,8 @@ impl Hangar {
             let button = hold_button(SharedString::from(format!("assistant-page-note-{id}")), tr("assistant_page_hold"),
                 tr("assistant_page_hold_label").replace("{nota}", &note.text), level, holding, window, cx,
                 move |this: &mut Hangar, focus, window, cx| this.start_hold(id.clone(), focus, window, cx), |this: &mut Hangar, cx| this.stop_hold(cx));
-            let t = gone.unwrap_or(0.);
-            div().overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t)
+            // O teto de altura só na saída: parada, a nota mostra o texto inteiro, mesmo na coluna estreita.
+            div().when_some(gone, |el, t| el.overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t))
                 .child(div().flex().items_center().gap(px(10.))
                     .child(div().flex_1().min_w_0().py(px(10.)).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(note.text.clone()))
                     .child(button))
@@ -1125,9 +1145,7 @@ impl Hangar {
             let runs_here = on && m.key == owner_key;
             let tag_in = since_change(SharedString::from(format!("assistant-page-tag-{}", m.key)), runs_here as u64, motion::ASSISTANT_CHIP, window, cx);
             let color = if checked { theme::accent_text() } else { theme::muted() };
-            let radio = div().ml_auto().size(px(15.)).rounded_full().border(px(1.5)).border_color(if checked { theme::accent() } else { theme::border_strong() })
-                .flex().items_center().justify_center()
-                .when(checked, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())));
+            let radio = radio_dot(checked).ml_auto();
             let key = m.key.clone();
             press(SharedString::from(format!("assistant-page-machine-{}", m.key)), Look::Plain)
                 .role(Role::RadioButton).selected(checked).disabled(ready.is_none())
@@ -1156,7 +1174,8 @@ impl Hangar {
         let callout = (shown > 0.).then(|| {
             let text = moving.clone().map(|to| tr("assistant_page_move_ask").replace("{de}", &owner_label).replace("{para}", &to)).unwrap_or_default();
             let target = a.page.moving.clone();
-            div().overflow_hidden().max_h(px(90. * shown)).opacity(shown).mt(px(10. * shown))
+            let clip = |el: Div| match move_callout_cap(shown) { Some(cap) => el.overflow_hidden().max_h(px(cap)), None => el };
+            clip(div()).opacity(shown).mt(px(10. * shown))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.)).px(px(13.)).py(px(11.)).rounded(px(10.))
                     .border_1().border_color(theme::accent().opacity(0.35)).bg(theme::accent().opacity(0.07))
                     .text_size(px(13.)).text_color(theme::body_text())
@@ -1373,18 +1392,21 @@ impl Hangar {
                     }))
             }));
         let model_hint = match model { "opus" => tr("assistant_page_model_opus"), "haiku" => tr("assistant_page_model_haiku"), _ => tr("assistant_page_model_sonnet") };
-        let budget = self.assistant.page.budget.clone().map(|input| div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
+        // A máquina antiga ignora o teto de uso: gravar daria "Salvo" sem efeito.
+        let quota_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API);
+        let quota = self.assistant.page.quota.clone().filter(|_| quota_known).map(|input| div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
             .bg(theme::inset()).overflow_hidden()
-            .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_r_1().border_color(theme::border()).child("US$"))
-            .child(div().w(px(60.)).child(Input::new(&input).small().appearance(false).aria_label(tr("assistant_page_budget_label")))));
+            .child(div().w(px(48.)).child(Input::new(&input).small().appearance(false).aria_label(tr("assistant_page_quota_label"))))
+            .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_l_1().border_color(theme::border()).child("%")));
         card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
             .child(seg)
             .child(hint(model_hint))
-            .child(div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
+            .children(quota.map(|quota| div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_budget")))
-                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("assistant_page_budget_sub"))))
-                .children(budget)))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_quota")))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("assistant_page_quota_sub"))))
+                .child(quota)))
+            .child(hint(tr("assistant_page_account_note"))))
     }
 
     fn render_page_activity(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1452,8 +1474,8 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
-        activity_line, apply_patch, carried_settings, days_hint, hours_label, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr,
-        with_ignored, with_pending};
+        activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
+        settings_body, tr, with_ignored, with_pending};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1461,6 +1483,12 @@ mod tests {
     fn activity() -> Activity {
         Activity { round: "r".into(), at: "2026-12-16T11:00:00Z".into(), trigger: RoundTrigger::Schedule, status: RoundStatus::Done, posted: false,
             summary: false, cards: 0, actions: Vec::new(), integrations_read: Vec::new(), sessions_read: 0 }
+    }
+
+    #[test]
+    fn the_open_move_confirmation_grows_with_its_text() {
+        assert_eq!(move_callout_cap(1.), None, "aberta, a altura é a do conteúdo: os botões não são cortados");
+        assert_eq!(move_callout_cap(0.5), Some(45.), "abrindo ou fechando, o teto segue a animação");
     }
 
     #[test]
@@ -1479,7 +1507,7 @@ mod tests {
         assert_eq!(bold, tr("assistant_page_act_quiet"));
         assert!(rest.contains("Slack") && rest.contains('6'), "{rest}");
         let opened = Activity { trigger: RoundTrigger::Owner, actions: vec![RoundCall { tool: "new_session".into(),
-            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }) }], ..activity() };
+            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }), failed: false, unread: false, file: None }], ..activity() };
         let (bold, rest) = activity_line(&opened, &|id| id.into());
         assert_eq!(bold, tr("assistant_page_act_opened"));
         assert!(rest.contains("revisar-pr-1028") && rest.contains("Notebook"), "{rest}");
@@ -1500,13 +1528,13 @@ mod tests {
 
     #[test]
     fn moving_carries_the_owner_settings() {
-        let settings = Settings { times: vec!["08:00".into()], weekdays: vec![1, 2], model: "opus".into(), budget_usd: 0.8,
+        let settings = Settings { times: vec!["08:00".into()], weekdays: vec![1, 2], model: "opus".into(), quota_ceiling_pct: 80,
             instructions: "curto".into(), excluded_integrations: vec!["slack".into()], ..Settings::default() };
         let carried = carried_settings(&settings, &Settings::default());
         let moved = apply_patch(&Settings::default(), &carried).expect("vira configuração");
         assert_eq!((moved.times, moved.weekdays, moved.model, moved.instructions, moved.excluded_integrations),
             (settings.times, settings.weekdays, settings.model, settings.instructions, settings.excluded_integrations));
-        assert!((moved.budget_usd - 0.8).abs() < f64::EPSILON);
+        assert_eq!(moved.quota_ceiling_pct, 80);
         assert!(carried.get("enabled").is_none() && carried.get("notes").is_none(), "ligar é de quem liga; notas não vão pelo PUT");
         assert!(["beta", "enabled_at", "configured"].iter().all(|key| carried.get(key).is_none()), "o que o servidor controla fica");
     }
@@ -1548,13 +1576,13 @@ mod tests {
     fn an_error_stays_until_its_own_field_is_touched() {
         let mut page = PageUi::default();
         page.fail(Field::Model, "modelo".into());
-        page.fail(Field::Budget, "teto".into());
+        page.fail(Field::Quota, "teto".into());
         page.touch(Field::Times);
         assert_eq!(page.errors.len(), 2, "mexer em outro campo não apaga");
         page.fail(Field::Model, "modelo de novo".into());
         assert_eq!(page.errors.iter().filter(|(f, _)| *f == Field::Model).count(), 1, "um aviso por campo");
         page.touch(Field::Model);
-        assert_eq!(page.errors, vec![(Field::Budget, "teto".to_owned())]);
+        assert_eq!(page.errors, vec![(Field::Quota, "teto".to_owned())]);
     }
 
     #[test]
@@ -1570,7 +1598,7 @@ mod tests {
     #[test]
     fn an_old_server_gets_the_whole_settings_with_the_change_on_top() {
         let settings = Settings { enabled: true, configured: true, enabled_at: Some("2026-12-01T10:00:00Z".into()), times: vec!["08:00".into()],
-            weekdays: vec![1, 2], model: "opus".into(), budget_usd: 0.8, ..Settings::default() };
+            weekdays: vec![1, 2], model: "opus".into(), quota_ceiling_pct: 80, ..Settings::default() };
         let patch = json!({ "model": "haiku" });
         assert_eq!(settings_body(Some(48), Some(&settings), patch.clone()), Some(patch.clone()), "da 48 em diante, só a mudança");
         let full = settings_body(Some(47), Some(&settings), patch.clone()).expect("corpo inteiro");
@@ -1585,11 +1613,11 @@ mod tests {
 
     #[test]
     fn a_reply_keeps_the_writes_still_waiting() {
-        let saved = Settings { model: "opus".into(), budget_usd: 1.0, ..Settings::default() };
+        let saved = Settings { model: "opus".into(), quota_ceiling_pct: 70, ..Settings::default() };
         let pending = VecDeque::from([Write { field: Field::Model, patch: json!({ "model": "haiku" }), after: After::Toast(String::new()) }]);
         let shown = with_pending(saved, &pending);
         assert_eq!(shown.model, "haiku", "a resposta do orçamento não volta o modelo que ainda vai gravar");
-        assert!((shown.budget_usd - 1.0).abs() < f64::EPSILON);
+        assert_eq!(shown.quota_ceiling_pct, 70);
     }
 
     #[test]

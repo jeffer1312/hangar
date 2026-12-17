@@ -18,5 +18,7 @@ export const Pattern = tag('pattern');
 export const RadialGradient = tag('radialgradient');
 export const LinearGradient = tag('lineargradient');
 export const Stop = tag('stop');
+export const ClipPath = tag('clippath');
+export const Mask = tag('mask');
 export const SvgXml = tag('svg');
 export default Svg;

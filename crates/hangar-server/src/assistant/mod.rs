@@ -3,7 +3,11 @@
 pub mod enable;
 pub mod http;
 pub mod mcp;
+mod media;
+mod memory;
 pub mod round;
+pub mod suggest;
+mod web;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,13 +90,36 @@ pub struct RoundWrites {
     pub messages: usize,
     /// Id e texto da última mensagem gravada com `notify`: o push da rodada.
     pub notify: Option<(String, String)>,
-    /// As `integration_call` que falharam: (integração, motivo curto), uma por integração, a última vale.
+    /// As leituras que falharam (`integration_call`, `assistant_media` como `whatsapp`): (integração, motivo curto), uma
+    /// por integração, a última vale.
     pub read_failures: Vec<(String, String)>,
+    /// A mídia do WhatsApp que não foi lida, por arquivo (`media::file_key`), com o motivo: o `whatsapp` de
+    /// `read_failures` fica enquanto sobrar uma.
+    unread_media: Vec<(String, String)>,
+    /// O arquivo que cada `path` pedido ao `assistant_media` resolveu (`media::file_key`): vira `RoundCall::file`.
+    media_files: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
     /// Gravou fora da conversa (nota, pendência nova ou reaberta, ação direta do Hangar): a rodada não vira "nada novo"
     /// mesmo sem mensagem dela.
     pub acted: bool,
+}
+
+/// A fonte que a mídia que não abriu deixa sem ler, como o fim da rodada a nomeia.
+const MEDIA_SOURCE: &str = "whatsapp";
+
+impl RoundWrites {
+    /// O arquivo que o `path` destes argumentos do `assistant_media` resolveu na rodada.
+    pub fn media_file(&self, arguments: &serde_json::Value) -> Option<String> {
+        let path = arguments.get("path")?.as_str()?;
+        self.media_files.iter().find(|(asked, _)| asked == path).map(|(_, file)| file.clone())
+    }
+
+    /// Uma por fonte: a última falha vale.
+    fn failed(&mut self, source: &str, reason: &str) {
+        self.read_failures.retain(|(id, _)| id != source);
+        self.read_failures.push((source.to_owned(), reason.to_owned()));
+    }
 }
 
 struct Grant {
@@ -111,6 +138,9 @@ pub struct Assistant {
     /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
     stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
+    /// O que a rodada em curso lê agora (`reading_source`); muda `reading_changed`.
+    reading: Mutex<Option<String>>,
+    reading_changed: watch::Sender<u64>,
 }
 
 impl Default for Assistant {
@@ -122,6 +152,8 @@ impl Default for Assistant {
             pendings: Arc::new(watch::Sender::new(0)),
             stop: watch::Sender::new(0),
             dispatch: OnceLock::new(),
+            reading: Mutex::default(),
+            reading_changed: watch::Sender::new(0),
         }
     }
 }
@@ -145,6 +177,24 @@ impl Assistant {
     /// Uma pendência mudou sem mensagem nova (registro, fechar, adiar, dispensar).
     pub fn mark_pendings_changed(&self) {
         self.pendings.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// O que a rodada em curso lê agora ("Slack", "suas sessões"); `None` fora dela ou antes da primeira leitura.
+    pub fn reading(&self) -> Option<String> {
+        lock(&self.reading).clone()
+    }
+
+    /// Muda a cada troca de `reading`: a lista publica sem `messages_changed`.
+    pub fn reading_changed(&self) -> watch::Receiver<u64> {
+        self.reading_changed.subscribe()
+    }
+
+    pub(crate) fn set_reading(&self, source: Option<String>) {
+        let mut reading = lock(&self.reading);
+        if *reading != source {
+            *reading = source;
+            self.reading_changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     /// Para a rodada em curso (desligar o Assistente): ela termina `failed`, sem push. A seguinte roda normal.
@@ -192,6 +242,7 @@ impl Assistant {
     /// `None` = rodada desconhecida.
     pub fn end_round(&self, round_id: &str) -> Option<RoundWrites> {
         let slot = self.rounds().remove(round_id)?.writes;
+        self.set_reading(None);
         lock(&slot).take()
     }
 
@@ -251,12 +302,46 @@ impl Assistant {
         self.mark_changed();
     }
 
-    /// Uma `integration_call` da rodada falhou: o fim dela diz o que não leu no lugar do "Nada novo.".
+    /// Uma leitura da rodada falhou (`integration_call`, `assistant_media`): o fim dela diz o que não leu no lugar do
+    /// "Nada novo.".
     pub fn read_failed(&self, round_id: &str, integration: &str, reason: &str) {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
-            writes.read_failures.retain(|(id, _)| id != integration);
-            writes.read_failures.push((integration.to_owned(), reason.to_owned()));
+            writes.failed(integration, reason);
+        }
+    }
+
+    /// O `path` pedido ao `assistant_media` resolveu `file`.
+    pub(crate) fn media_asked(&self, round_id: &str, path: &str, file: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.media_files.retain(|(asked, _)| asked != path);
+            writes.media_files.push((path.to_owned(), file.to_owned()));
+        }
+    }
+
+    /// Uma mídia do WhatsApp não foi lida: o fim da rodada diz que o WhatsApp ficou sem ler até `file` abrir.
+    pub(crate) fn media_failed(&self, round_id: &str, file: &str, reason: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.unread_media.retain(|(f, _)| f != file);
+            writes.unread_media.push((file.to_owned(), reason.to_owned()));
+            writes.failed(MEDIA_SOURCE, reason);
+        }
+    }
+
+    /// A mídia `file` abriu: a falha dela sai do fim da rodada; a de outro arquivo fica.
+    pub(crate) fn media_read(&self, round_id: &str, file: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            if !writes.unread_media.iter().any(|(f, _)| f == file) {
+                return;
+            }
+            writes.unread_media.retain(|(f, _)| f != file);
+            match writes.unread_media.last().map(|(_, reason)| reason.clone()) {
+                Some(reason) => writes.failed(MEDIA_SOURCE, &reason),
+                None => writes.read_failures.retain(|(id, _)| id != MEDIA_SOURCE),
+            }
         }
     }
 

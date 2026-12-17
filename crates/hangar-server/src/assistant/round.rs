@@ -1,5 +1,6 @@
 //! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
 //! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,6 +21,9 @@ use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
 
 pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Freio de segurança por rodada (o gasto que o `claude -p` informa), longe do que uma rodada normal usa.
+pub(crate) const ROUND_SAFETY_USD: f64 = 5.0;
 /// Imagens do dono que seguem por rodada: o resto vira nota no pedido.
 const IMAGES_MAX: usize = 5;
 const MESSAGES_IN_PROMPT: usize = 30;
@@ -34,7 +38,6 @@ pub struct Attempt<'a> {
     pub model: &'a str,
     /// O pedido; com imagem do dono, o turno `stream-json` que as leva.
     pub input: cli::Input<'a>,
-    pub budget_usd: f64,
     /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
     pub account: Option<&'a str>,
     pub mcp_config: &'a Path,
@@ -74,7 +77,9 @@ impl Executor for Cli {
                 model: attempt.model,
                 input: attempt.input,
                 workdir,
-                budget_usd: attempt.budget_usd,
+                // A rodada usa a cota da conta e quem a segura é o teto de uso (`under_ceiling`); este freio só para a
+                // rodada que dispara em conta sem leitura de cota.
+                budget_usd: Some(ROUND_SAFETY_USD),
                 login: Login::Account(attempt.account.map(Path::new)),
                 tools: "",
                 mcp_config: Some(attempt.mcp_config),
@@ -145,6 +150,8 @@ fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
 enum Outcome {
     Done,
     Limited,
+    /// Nenhuma conta abaixo de `Settings::quota_ceiling_pct`, com ele.
+    OverCeiling(u32),
     Failed(String),
     Stopped,
 }
@@ -198,6 +205,8 @@ pub async fn run_round(
         Outcome::Done => (RoundStatus::Done, None),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
+        Outcome::OverCeiling(pct) => (RoundStatus::Limited, Some((MessageKind::System, format!(
+            "Todas as contas Claude estão acima de {pct}% de uso, o teto do Assistente. Ele tenta de novo no próximo horário.")))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
         Outcome::Failed(reason) => {
             let reason = reason.replace(&token, "[token]");
@@ -205,7 +214,14 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
-    let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter()
+        .map(|(_, mut call)| {
+            if call.tool == "assistant_media" {
+                call.file = writes.media_file(&call.arguments);
+            }
+            call
+        })
+        .collect();
     let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
@@ -235,6 +251,7 @@ pub async fn run_round(
     })
     .await;
     st.assistant.mark_changed();
+    let finished = finished.map(|round| super::http::with_steps(st, round));
     // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
     if !stopped && let Some((id, text)) = &writes.notify {
         match crate::push::send::Sender::from_state(st.clone()) {
@@ -259,7 +276,8 @@ struct Run<'a> {
     store: &'a Arc<Store>,
     round: &'a Round,
     token: &'a str,
-    calls: &'a Mutex<Vec<RoundCall>>,
+    /// Cada chamada com o `id` do `tool_use` dela.
+    calls: &'a Mutex<Vec<(String, RoundCall)>>,
     /// O gasto somado das tentativas, pela linha `result` de cada `claude -p`.
     cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
@@ -291,10 +309,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             (Vec::new(), 0)
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
-            store.dismissed_pendings(DISMISSED_IN_PROMPT)?))
+            store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
+            store.later_suggest_titles(DISMISSED_IN_PROMPT)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -349,6 +368,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         unopened: &attached.unopened,
         pendings: &pendings,
         dismissed: &dismissed,
+        never_suggest: &never_suggest,
+        later_suggest: &later_suggest,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -358,10 +379,25 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         Ok(path) => path,
         Err(e) => return Outcome::Failed(format!("arquivo do MCP da rodada: {}", e.kind())),
     };
+    // Sem o registro, o "lendo …" mostra o id da integração no lugar do nome.
+    let names: HashMap<String, String> = st.integrations.registry.list()
+        .map(|configs| configs.iter().map(|config| (config.id.clone(), config.name.clone())).collect())
+        .unwrap_or_default();
     let on_line = |line: &str| {
         let found = tool_calls(line);
-        if !found.is_empty() {
-            calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        if let Some(source) = found.iter().rev().find_map(|(_, call)| hangar_assistant::reading_source(call, &names)) {
+            st.assistant.set_reading(Some(source));
+        }
+        let answered = tool_results(line);
+        if !found.is_empty() || !answered.is_empty() {
+            let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.extend(found);
+            for (id, error) in answered {
+                if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
+                    call.failed = error.is_some();
+                    call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unread);
+                }
+            }
         }
         if let Some(spent) = result_cost(line) {
             let mut total = cost.lock().unwrap_or_else(PoisonError::into_inner);
@@ -371,7 +407,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     // Montado uma vez: as tentativas em outra conta levam a mesma linha.
     let turn = (!attached.blocks.is_empty()).then(|| cli::Turn::new(std::mem::take(&mut attached.blocks), &text));
     let input = turn.as_ref().map_or(cli::Input::Text(&text), cli::Input::Turn);
-    let mut current = crate::claude_p::order(&rows).swap_remove(0);
+    let Some(mut current) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().next() else {
+        return Outcome::OverCeiling(settings.quota_ceiling_pct);
+    };
     let mut tries = 0;
     loop {
         tries += 1;
@@ -380,14 +418,13 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             .run(Attempt {
                 model: &settings.model,
                 input,
-                budget_usd: settings.budget_usd,
                 account: current.as_deref(),
                 mcp_config: &config,
                 on_line: &on_line,
                 stop: stop.clone(),
             })
             .await;
-        let outcome = classify(result, settings.budget_usd);
+        let outcome = classify(result);
         if !matches!(outcome, Outcome::Limited) || tries == 2 {
             return outcome;
         }
@@ -406,12 +443,26 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 return Outcome::Failed(format!("cotas ilegíveis: {e}"));
             }
         };
-        let Some(next) = crate::claude_p::order(&rows).into_iter().find(|a| *a != current) else { return Outcome::Limited };
+        let Some(next) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().find(|a| *a != current) else { return Outcome::Limited };
         current = next;
     }
 }
 
-fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
+/// As contas na ordem de `claude_p::order` cujo uso (a janela geral mais cheia: 5 h ou semana) está abaixo do teto do
+/// dono. A conta sem leitura de cota passa: sem número, nada prova que ela passou do teto.
+fn under_ceiling(rows: &[Value], ceiling: u32) -> Vec<Option<String>> {
+    let now = crate::accounts::quotas::now();
+    let usage = |account: &Option<String>| {
+        let row = rows.iter().filter(|r| r["provedor"] == "claude").find(|r| match account {
+            None => r["ativa"] == true,
+            Some(id) => r["id"].as_str().map(|v| v.strip_prefix("claude:").unwrap_or(v)) == Some(id.as_str()),
+        })?;
+        hangar_quota_priority::general_usage(row["janelas"].as_array()?, now)
+    };
+    crate::claude_p::order(rows).into_iter().filter(|account| usage(account).is_none_or(|u| u < f64::from(ceiling))).collect()
+}
+
+fn classify(result: Result<Output, Failure>) -> Outcome {
     match result {
         Err(Failure::Start(reason)) => Outcome::Failed(reason),
         Err(Failure::Timeout) => Outcome::Failed(format!("passou de {} min e foi interrompida.", ROUND_TIMEOUT.as_secs() / 60)),
@@ -419,7 +470,7 @@ fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
         Ok(out) => match cli::classify(&out) {
             Ok(_) => Outcome::Done,
             Err(ModelError::Limited) => Outcome::Limited,
-            Err(ModelError::Budget { .. }) => Outcome::Failed(format!("chegou ao teto de US$ {budget_usd:.2} por rodada.")),
+            Err(ModelError::Budget { .. }) => Outcome::Failed(format!("passou do freio de segurança de US$ {ROUND_SAFETY_USD:.0} numa rodada.")),
             Err(ModelError::NoCredit) => Outcome::Failed("a conta está sem crédito.".into()),
             Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
                 Outcome::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))
@@ -438,8 +489,9 @@ fn result_cost(line: &str) -> Option<f64> {
     serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
 }
 
-/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.
-fn tool_calls(line: &str) -> Vec<RoundCall> {
+/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
+/// `tool_use`, que o resultado cita. Nasce `failed`: a chamada que fica sem resultado (rodada interrompida) não foi feita.
+fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     if !line.starts_with("{\"type\":\"assistant\"") {
         return Vec::new();
     }
@@ -451,9 +503,42 @@ fn tool_calls(line: &str) -> Vec<RoundCall> {
         .filter(|block| block["type"] == "tool_use")
         .filter_map(|block| {
             let name = block["name"].as_str()?;
-            Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
+            let id = block["id"].as_str().unwrap_or_default().to_owned();
+            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: true,
+                unread: false, file: None }))
         })
         .collect()
+}
+
+/// O `tool_use_id` de cada resultado e, no que voltou com erro (`is_error`), o código que abre o texto dele
+/// (`código: frase`, como o MCP do Assistente responde), sem ler o resto.
+fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
+    if !line.starts_with("{\"type\":\"user\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let id = block["tool_use_id"].as_str()?.to_owned();
+            Some((id, (block["is_error"] == true).then(|| error_code(&block["content"]))))
+        })
+        .collect()
+}
+
+/// O código antes do primeiro `:` do texto do erro; vazio quando o texto não abre com um.
+fn error_code(content: &Value) -> String {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str()).unwrap_or_default(),
+        _ => "",
+    };
+    let code = text.split_once(':').map_or("", |(code, _)| code);
+    let is_code = code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if is_code { code.to_owned() } else { String::new() }
 }
 
 /// Os anexos que a rodada leva: as imagens, os nomes delas e o que ficou de fora, com o motivo.

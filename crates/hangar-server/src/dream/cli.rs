@@ -60,7 +60,7 @@ impl ClaudeModel {
             model: call.model,
             input: Input::Text(&call.prompt),
             workdir: call.workdir,
-            budget_usd: call.budget_usd,
+            budget_usd: Some(call.budget_usd),
             login,
             tools: "Read,Write,Edit,Glob,Grep",
             mcp_config: None,
@@ -118,7 +118,8 @@ pub struct Spec<'a> {
     pub model: &'a str,
     pub input: Input<'a>,
     pub workdir: &'a Path,
-    pub budget_usd: f64,
+    /// `--max-budget-usd`; `None` roda sem teto em dólar.
+    pub budget_usd: Option<f64>,
     pub login: Login<'a>,
     /// `--tools`.
     pub tools: &'a str,
@@ -144,8 +145,10 @@ pub async fn run(
     let Some(mut command) = accounts.claude_command() else { return Err(Failure::Start("claude CLI não encontrado".into())) };
     // `stream-json` (que exige `--verbose`) solta cada passo na hora; a última linha é a mesma do `json`.
     command
-        .args(["-p", "--model", spec.model, "--output-format", "stream-json", "--verbose", "--max-budget-usd"])
-        .arg(format!("{:.4}", spec.budget_usd));
+        .args(["-p", "--model", spec.model, "--output-format", "stream-json", "--verbose"]);
+    if let Some(budget) = spec.budget_usd {
+        command.arg("--max-budget-usd").arg(format!("{budget:.4}"));
+    }
     match spec.mcp_config {
         None => command.args(["--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#]),
         Some(path) => command.args(["--setting-sources", "", "--strict-mcp-config", "--mcp-config"]).arg(path),

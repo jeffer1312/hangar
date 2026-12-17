@@ -527,6 +527,9 @@ pub fn veil() -> Hsla {
     tinted(if floating() { c.float_bg } else { c.bg }, 1. - appearance::get().transparency as f32 / 100. * 0.9)
 }
 
+/// Se a paleta desenhada agora é escura; num tema de paleta única pode divergir de `is_dark`, que é o pedido.
+pub fn palette_dark() -> bool { colors().dark }
+
 /// Opacidade do grão: no claro ele aparece muito mais.
 pub fn grain_opacity() -> f32 { if colors().dark { 0.05 } else { 0.03 } }
 
@@ -566,26 +569,33 @@ pub fn boxed() -> Hsla {
     hex(if floating() { c.float_boxed } else { c.boxed }, if see_through() { panel_alpha() * 0.9 } else { 1. })
 }
 pub fn inset() -> Hsla { let c = colors(); hex(c.inset, if see_through() { 0.55 } else { 1. }) }
-/// Painel do conteúdo das Configurações, irmão da navegação: translúcido como ela quando o fundo aparece. Opaco, fica um
+/// Quanto as Configurações tapam o fundo quando ele aparece: quase opacas, qualquer que seja a Solidez. Conversa e lista
+/// seguem com o vidro; formulário e texto miúdo sobre a imagem ficavam ilegíveis.
+const SETTINGS_ALPHA: f32 = 0.94;
+/// Navegação das Configurações: a cor da barra, quase opaca sobre o fundo.
+pub fn settings_nav() -> Hsla {
+    let c = colors();
+    tinted(if floating() { c.float_chrome } else { c.chrome }, if see_through() { SETTINGS_ALPHA } else { 1. })
+}
+/// Painel do conteúdo das Configurações, irmão da navegação: quase opaco como ela quando o fundo aparece. Opaco, fica um
 /// degrau ao lado da barra (no claro, mais perto do branco), para os cartões brancos se destacarem.
 pub fn settings_panel() -> Hsla {
-    if see_through() { return chrome(); }
+    if see_through() { return settings_nav(); }
     let c = colors();
     tinted(if c.dark { mix(c.bg, c.chrome, 0.35) } else { mix(c.chrome, c.bg, 0.5) }, 1.)
 }
 /// Faixa do cabeçalho e do rodapé fixos sobre o painel das Configurações.
 pub fn settings_header_bg() -> Hsla { if colors().dark { hsla(0., 0., 0., 0.14) } else { hsla(0., 0., 1., 0.65) } }
-/// Cartão dentro do painel das Configurações. Sobre o vidro é um degrau fixo acima dele, nunca cheio: a Solidez de quem
-/// está atrás continua valendo e o cartão não vira retângulo chapado sobre a imagem.
+/// Cartão dentro do painel das Configurações: a caixa da paleta, quase opaca como o painel quando o fundo aparece.
 pub fn settings_card() -> Hsla {
     let c = colors();
     if !see_through() { return hex(c.boxed, 1.); }
-    if c.dark { hex(c.line, 0.05) } else { hsla(0., 0., 1., 0.55) }
+    hex(if floating() { c.float_boxed } else { c.boxed }, SETTINGS_ALPHA)
 }
 pub fn settings_card_border() -> Hsla { if see_through() { hex(colors().line, 0.12) } else { border() } }
 /// Anel que recorta uma marca da linha de trás dentro do cartão: sobre o vidro o cartão é quase transparente e não
 /// cobriria a linha, então o anel usa a superfície cheia do painel.
-pub fn settings_card_ring() -> Hsla { if see_through() { surface() } else { settings_card() } }
+pub fn settings_card_ring() -> Hsla { settings_card() }
 /// Topo do cartão com o cabeçalho de seção, um tom acima das linhas.
 pub fn settings_section_head_bg() -> Hsla { hex(colors().line, 0.025) }
 

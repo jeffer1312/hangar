@@ -14,6 +14,7 @@ import {
   formatCommandArgs,
   hangarAppIntegrationInput,
   isGoogleHangarApp,
+  presetIntegrationInput,
   isUnknownIntegration,
   integrationFailureText,
   supportsIntegrationOAuth,
@@ -38,6 +39,18 @@ import {
   type IntegrationPreset,
   type IntegrationToolSummary,
   type IntegrationView,
+} from './integrations';
+import {
+  catalogCategories,
+  catalogGridPresets,
+  googleCardPresets,
+  groupIntegrations,
+  integrationNeedsAttention,
+  presetConnection,
+  presetGroup,
+  suggestIntegrationId,
+  youtubeThumbnailUrl,
+  youtubeVideoId,
 } from './integrations';
 
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
@@ -609,6 +622,30 @@ describe('integração pelo app do Hangar', () => {
     expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com' }, 'slack-app')).toBeNull();
   });
 
+  it('Google pelo projeto próprio leva o Client ID digitado ou as credenciais de outra integração', () => {
+    const own = { id: 'google-gmail', name: 'Gmail (projeto próprio)', url: 'https://gmailmcp.googleapis.com/mcp/v1self', default_scopes: ['a', 'b'] };
+    const base = {
+      id: 'google-gmail-2',
+      name: 'Gmail (projeto próprio)',
+      preset: 'google-gmail',
+      transport: { kind: 'remote_http', url: own.url, header_names: [] },
+      policy: 'read_free_ask_write',
+      pinned: false,
+      projects: [],
+    };
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: ' 123.apps ', clientSecret: ' GOCSPX ' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '123.apps', scopes: ['a', 'b'] },
+      secrets: { oauth_client_secret: 'GOCSPX' },
+    });
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: '123.apps', clientSecret: '  ' })).not.toHaveProperty('secrets');
+    expect(presetIntegrationInput(own, 'google-gmail-2', { reuseFrom: 'google-drive' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '', scopes: ['a', 'b'] },
+      reuse_google_credentials_from: 'google-drive',
+    });
+  });
+
   it('Google pelo app do Hangar só quando o login é o do app', () => {
     expect(isGoogleHangarApp('google-gmail-app', 'oauth_hangar_app')).toBe(true);
     expect(isGoogleHangarApp('google-gmail', 'oauth_manual_client')).toBe(false);
@@ -643,4 +680,101 @@ describe('integração pelo app do Hangar', () => {
       tools: [],
       account_label: 'Hangar Teste · contato',
     });  });
+});
+
+
+const view = (id: string, extra: Partial<IntegrationView> = {}): IntegrationView => ({
+  id, name: id, preset: id, enabled: true, transport: { kind: 'builtin', service: id }, auth: { kind: 'oauth_hangar_app' },
+  policy: 'read_free_ask_write', pinned: false, projects: [], allowed_tools: [], created_at: 1, updated_at: 1, status: 'ready', ...extra,
+});
+const preset = (id: string, category: string, extra: Partial<IntegrationPreset> = {}): IntegrationPreset => ({
+  id, name: id, category, description: `about ${id}`, url: 'https://x.test/mcp', url_editable: false, auth_kind: 'oauth_dcr',
+  default_scopes: [], requires_loopback_redirect: false, ...extra,
+});
+
+describe('página de integrações', () => {
+  it('agrupa Google primeiro, depois as categorias, e deixa sem título o que não tem rótulo', () => {
+    const presets = [
+      preset('slack-app', 'productivity'), preset('linear', 'dev'), preset('odd', 'future'),
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-drive', 'productivity', { group: 'google' }),
+    ];
+    const groups = groupIntegrations([
+      view('linear'), view('google-gmail-app'), view('custom', { preset: null }), view('slack-app'), view('odd'), view('google-drive'),
+    ], presets);
+    expect(groups.map((g) => [g.key, g.items.map((i) => i.id)])).toEqual([
+      ['google', ['google-gmail-app', 'google-drive']],
+      ['productivity', ['slack-app']],
+      ['dev', ['linear']],
+      [null, ['custom', 'odd']],
+    ]);
+    expect(groups[0].label).toBe(m.integrations_google_title());
+    expect(groups[1].label).toBe(m.integrations_category_productivity());
+    expect(groups[3].label).toBeNull();
+  });
+
+  it('grupo do preset vem do servidor e, sem ele, reconhece os seis do Google pelo id', () => {
+    expect(presetGroup({ id: 'google-gmail', group: 'outro' })).toBe('outro');
+    for (const id of ['google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app']) {
+      expect(presetGroup({ id })).toBe('google');
+    }
+    expect(presetGroup({ id: 'google-photos' })).toBeNull();
+    expect(presetGroup({ id: 'notion', group: null })).toBeNull();
+  });
+
+  it('pede atenção no login vencido e no login pendente com falha registrada, não no erro de conexão', () => {
+    expect(integrationNeedsAttention(view('a', { status: 'auth_expired' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'error' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'error', last_error: 'connection refused' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required', last_error: 'oauth discovery' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'disabled', last_error: 'x' }))).toBe(false);
+  });
+
+  it('grade do catálogo tira o Google e os escondidos e filtra por busca e categoria', () => {
+    const presets = [
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-gmail', 'productivity', { group: 'google' }),
+      preset('slack', 'productivity', { hidden: true }),
+      preset('notion', 'productivity'), preset('linear', 'dev'), preset('figma', 'design'),
+    ];
+    expect(catalogGridPresets(presets).map((p) => p.id)).toEqual(['notion', 'linear', 'figma']);
+    expect(catalogGridPresets(presets, { category: 'dev' }).map((p) => p.id)).toEqual(['linear']);
+    expect(catalogGridPresets(presets, { query: ' NOTI ' }).map((p) => p.id)).toEqual(['notion']);
+    expect(catalogCategories(presets)).toEqual(['productivity', 'dev', 'design']);
+  });
+
+  it('cartão do Google usa os de um clique e, sem eles, os de projeto próprio, na ordem do catálogo', () => {
+    const own = ['google-gmail', 'google-drive', 'google-calendar'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_manual_client' }));
+    const app = ['google-gmail-app', 'google-drive-app'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app' }));
+    const hidden = preset('google-calendar-app', 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app', hidden: true });
+    expect(googleCardPresets([...own, ...app, hidden])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
+    expect(googleCardPresets(own)).toMatchObject({ mode: 'own', presets: [{ id: 'google-gmail' }, { id: 'google-drive' }, { id: 'google-calendar' }] });
+    // Servidor antigo sem `group`: o id reconhece os do Google.
+    expect(googleCardPresets([preset('google-gmail-app', 'productivity', { auth_kind: 'oauth_hangar_app' })]))
+      .toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }] });
+    expect(googleCardPresets([preset('notion', 'productivity')])).toBeNull();
+  });
+
+  it('serviço conectado vence o login pendente, que vence o desligado', () => {
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' })]).kind).toBe('off');
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' }), view('y', { preset: 'gmail', status: 'auth_required' })]))
+      .toMatchObject({ kind: 'needs_login', integration: { id: 'y' } });
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('z', { preset: 'gmail' })]))
+      .toMatchObject({ kind: 'connected', integration: { id: 'z' } });
+    expect(presetConnection('gmail', []).kind).toBe('none');
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('e', { preset: 'gmail', status: 'error' })]))
+      .toMatchObject({ kind: 'broken', integration: { id: 'e' } });
+    expect(presetConnection('gmail', [view('f', { preset: 'gmail', status: 'auth_required', last_error: 'oauth discovery' })]).kind).toBe('broken');
+    expect(presetConnection('gmail', [view('e', { preset: 'gmail', status: 'error' }), view('z', { preset: 'gmail' })]).kind).toBe('connected');
+    expect(suggestIntegrationId('gmail', ['gmail', 'gmail-2'])).toBe('gmail-3');
+  });
+
+  it('tira o id e a miniatura só de link de vídeo do YouTube', () => {
+    expect(youtubeVideoId('https://youtu.be/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://www.youtube.com/watch?v=SbOWaGgGjTw&t=3')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://youtube.com/shorts/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('http://youtu.be/SbOWaGgGjTw')).toBeNull();
+    expect(youtubeVideoId('https://hangar.dev.br/video.mp4')).toBeNull();
+    expect(youtubeVideoId('https://youtu.be/curto')).toBeNull();
+    expect(youtubeThumbnailUrl('https://youtu.be/SbOWaGgGjTw')).toBe('https://i.ytimg.com/vi/SbOWaGgGjTw/hqdefault.jpg');
+  });
 });

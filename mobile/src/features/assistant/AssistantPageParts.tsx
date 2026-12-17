@@ -159,7 +159,7 @@ export function SavedIndicator({ state, text }: { state: SaveState; text: string
 }
 
 /** O que abre deslizando (a confirmação da troca): altura e opacidade juntas; o conteúdo sai do ar depois de fechar. */
-export function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
+export function Collapse({ open, children, style }: { open: boolean; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const reduced = useReducedMotion();
   const height = useSharedValue(0);
   const v = useSharedValue(open ? 1 : 0);
@@ -171,10 +171,11 @@ export function Collapse({ open, children }: { open: boolean; children: ReactNod
     const t = setTimeout(() => setMounted(false), reduced ? 0 : 260);
     return () => clearTimeout(t);
   }, [open, reduced, v]);
-  const anim = useAnimatedStyle(() => ({ height: height.value * v.value, opacity: v.value }));
+  // Aberto e ainda sem medida, fica na altura natural: o que já nasce aberto não pisca em zero.
+  const anim = useAnimatedStyle(() => ({ height: height.value > 0 ? height.value * v.value : v.value === 1 ? undefined : 0, opacity: v.value }));
   if (!mounted) return null;
   return (
-    <Animated.View style={[styles.clip, anim]}>
+    <Animated.View style={[styles.clip, style, anim]}>
       <View onLayout={(e: LayoutChangeEvent) => { height.value = e.nativeEvent.layout.height; }}>{children}</View>
     </Animated.View>
   );

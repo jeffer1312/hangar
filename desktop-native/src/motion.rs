@@ -140,6 +140,9 @@ pub const ASSISTANT_CHIP: Spec = Spec::new(180, EASE_OUT_WEB);
 pub const ASSISTANT_COLLAPSE: Spec = Spec::new(250, [0.77, 0., 0.175, 1.]);
 /// Rodada nova descendo na atividade.
 pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
+/// Os passos de "O que ele conferiu" entrando, cada um um pouco depois do anterior.
+pub const ASSISTANT_STEP_IN: Spec = Spec::new(280, EASE_OUT_WEB);
+pub const ASSISTANT_STEP_STAGGER: u64 = 30;
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".
@@ -148,13 +151,6 @@ pub const PAGE_HOLD: Duration = Duration::from_millis(1200);
 pub const PAGE_RING_PING: Duration = Duration::from_millis(2800);
 /// A faixa de apps: uma volta inteira.
 pub const ASSISTANT_MARQUEE: Duration = Duration::from_secs(40);
-/// Configurações › Memória: os pontos da marca respiram (cada um `MEMORY_NODE_LAG` depois do anterior) e os traços
-/// correm; sonhando, os dois andam mais rápido.
-pub const MEMORY_NODE_BREATHE: Duration = Duration::from_millis(3200);
-pub const MEMORY_NODE_BREATHE_RUNNING: Duration = Duration::from_millis(1100);
-pub const MEMORY_NODE_LAG: Duration = Duration::from_millis(400);
-pub const MEMORY_LINK_FLOW: Duration = Duration::from_millis(2400);
-pub const MEMORY_LINK_FLOW_RUNNING: Duration = Duration::from_millis(800);
 /// O ponto que corre pela faixa "Como funciona": uma passada inteira e a curva de cada trecho dela.
 pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
 /// A faixa "Como funciona" voltando e saindo.

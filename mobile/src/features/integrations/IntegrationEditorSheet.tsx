@@ -6,7 +6,6 @@ import {
   createIntegration,
   formatCommandArgs,
   hangarAppIntegrationInput,
-  isGoogleHangarApp,
   isUnknownIntegration,
   isValidIntegrationUrl,
   parseCommandArgs,
@@ -14,6 +13,7 @@ import {
   parseHeaders,
   parseLines,
   parseScopes,
+  suggestIntegrationId,
   updateIntegration,
   type AgentMcpServer,
   type AgentMcpValue,
@@ -34,7 +34,8 @@ import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
 import { useSettingsColors } from '../config/colors';
 import { InfoNotice } from '../config/InfoNotice';
-import { IntegrationPolicyRows, SetupGuideBlock } from './IntegrationRows';
+import { SetupGuideBlock } from './IntegrationRows';
+import { PolicyOptions } from './IntegrationPageParts';
 import { ImportedValueField } from './FoundAgentPieces';
 import { integrationErrorText } from './errors';
 import { Icon } from '../../ui/Icon';
@@ -46,16 +47,6 @@ type TransportKind = 'remote_http' | 'local_stdio';
 type AuthKind = IntegrationAuthConfig['kind'];
 
 const SLUG_RE = /^[a-z][a-z0-9-]{0,63}$/;
-
-function suggestPresetSlug(baseId: string, existingIds: string[]): string {
-  const used = new Set(existingIds);
-  if (!used.has(baseId)) return baseId;
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${baseId}-${i}`;
-    if (!used.has(candidate)) return candidate;
-  }
-  return baseId;
-}
 
 function headerErrorText(res: Extract<ParseHeadersResult, { ok: false }>): string {
   if (res.reason === 'invalid_name' || res.reason === 'reserved_name') {
@@ -113,7 +104,7 @@ export function IntegrationEditorSheet({
 }) {
   const [draft] = useState(() => (!editing && !preset && imported ? agentMcpEditorDraft(imported) : null));
   const initialSlug = useMemo(
-    () => (editing ? editing.id : preset ? suggestPresetSlug(preset.id, existingIds) : draft?.id ?? ''),
+    () => (editing ? editing.id : preset ? suggestIntegrationId(preset.id, existingIds) : draft?.id ?? ''),
     [editing, preset, existingIds, draft],
   );
   // Comando achado vale como o salvo: sem edição, o vetor do agente vai inteiro, sem passar pelo texto.
@@ -458,7 +449,6 @@ export function IntegrationEditorSheet({
     return (
       <MachineSheet title={title} onClose={onClose}>
         {preset?.id === 'slack-app' ? <InfoNotice text={m.integrations_slack_app_warning()} /> : null}
-        {preset && isGoogleHangarApp(preset.id, preset.auth_kind) ? <InfoNotice text={m.integrations_google_app_warning()} /> : null}
         <Notice text={apiError} error />
         <MachineGroup>
           <MachineRow
@@ -490,9 +480,7 @@ export function IntegrationEditorSheet({
   const settingsRows = (
     <>
       <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
-      <MachineGroup>
-        <IntegrationPolicyRows value={policy} onChange={setPolicy} disabled={busy} />
-      </MachineGroup>
+      <PolicyOptions value={policy} onChange={setPolicy} disabled={busy} label={m.integrations_field_policy()} />
 
       <MachineGroup>
         <MachineRow

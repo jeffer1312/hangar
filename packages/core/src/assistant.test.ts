@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
   assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
-  postAssistantMessage, putAssistantBeta, readsApp, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
+  dismissAssistantCard, getClientApiForServer, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
@@ -11,7 +11,7 @@ import type { Server } from './servers';
 const server = (id: string, extra: Partial<Server> = {}): Server => ({ id, label: id, baseUrl: `https://${id}.test`, token: `token-${id}`, ...extra });
 const status = (enabled: boolean, machine: string, extra: Partial<AssistantStatus['settings']> = {}): AssistantStatus => ({
   machine, running: false, next_run_at: null, integrations: [],
-  settings: { enabled, beta: true, configured: false, enabled_at: null, times: ['08:00'], weekdays: [1], model: 'sonnet', budget_usd: 0.5, notes: [], ...extra },
+  settings: { enabled, beta: true, configured: false, enabled_at: null, times: ['08:00'], weekdays: [1], model: 'sonnet', notes: [], ...extra },
 });
 
 beforeEach(() => {
@@ -171,6 +171,37 @@ it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async ()
   expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/cards/c1/start');
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ session: 'revisar-pr' });
   expect(fetch.mock.calls[1][1]?.body).toBeUndefined();
+});
+
+it('descartar, desfazer e mandar: a rota de cada um; o descarte leva o id que o Desfazer cita, e o Mandar sempre o destino', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await startAssistantCard(server('a'), 'c1', 'pmedico', { machine: 'notebook', account: '/h/.claude' });
+  await dismissAssistantCard(server('a'), 'c1', 'never', 'd1');
+  await restoreAssistantCard(server('a'), 'c1', 'd1');
+  await sendAssistantCard(server('a'), 'c2', 'memoria');
+  await sendAssistantCard(server('a'), 'c2', 'casa::memoria');
+  const calls = fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.body ? JSON.parse(String(init.body)) : undefined]);
+  expect(calls).toEqual([
+    ['/api/assistant/cards/c1/start', { session: 'pmedico', opened: { machine: 'notebook', account: '/h/.claude' } }],
+    ['/api/assistant/cards/c1/dismiss', { reason: 'never', dismissal: 'd1' }],
+    ['/api/assistant/cards/c1/restore', { dismissal: 'd1' }],
+    ['/api/assistant/cards/c2/send', { session: 'memoria' }],
+    ['/api/assistant/cards/c2/send', { session: 'casa::memoria' }],
+  ]);
+});
+
+it('a versão da API: a lida, 1 no servidor sem a rota, desconhecida sem resposta; só o anterior à 51 fica sem opened', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const host = new URL(String(input)).hostname;
+    if (host === 'down.test') throw new TypeError('fetch failed');
+    if (host === 'old.test') return new Response('{"detail":"Not Found"}', { status: 404 });
+    return new Response(JSON.stringify({ api: host === 'mid.test' ? 50 : 51 }), { status: 200 });
+  });
+  expect(await getClientApiForServer(server('new'))).toBe(51);
+  expect(await getClientApiForServer(server('mid'))).toBe(50);
+  expect(await getClientApiForServer(server('old'))).toBe(1);
+  expect(await getClientApiForServer(server('down'))).toBeNull();
+  expect([51, 50, 1, null].map(assistantTakesOpened)).toEqual([true, false, false, false]);
 });
 
 it('as pendências pedidas por id vêm em lotes de 200, juntas na ordem', async () => {

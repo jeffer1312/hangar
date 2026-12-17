@@ -32,7 +32,7 @@ vi.mock('../../stores/servers', async () => {
 
 import { useServers } from '../../stores/servers';
 import { AssistantPage } from './AssistantPage';
-import { applyAssistantEvent, formatBudget, useAssistantLive } from './model';
+import { applyAssistantEvent, useAssistantLive } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -40,7 +40,7 @@ const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', toke
 const at = '2026-12-15T11:00:00Z';
 type Settings = Record<string, unknown> & { enabled: boolean; beta: boolean };
 const baseSettings = (): Settings => ({ enabled: true, beta: true, configured: true, enabled_at: at, times: ['08:00', '14:00'], weekdays: [1, 2, 3, 4, 5],
-  model: 'sonnet', budget_usd: 0.5, notes: [{ id: 'n1', text: 'Avisos curtos, sem resumo.', at }], instructions: '', excluded_integrations: [] });
+  model: 'sonnet', quota_ceiling_pct: 90, notes: [{ id: 'n1', text: 'Avisos curtos, sem resumo.', at }], instructions: '', excluded_integrations: [] });
 const integrations = [
   { id: 'slack', name: 'Slack', logo: 'slack', status: 'connected', readable: true, used: true },
   { id: 'github', name: 'GitHub', logo: null, status: 'connected', readable: true, used: true },
@@ -214,13 +214,21 @@ it('falha ao gravar o horário aparece no cartão de horário, não sob as instr
   expect(host.textContent).not.toContain(m.assistant_page_saving());
 });
 
-it('teto que não grava volta ao valor salvo', async () => {
+it('teto de uso que não grava volta ao valor salvo', async () => {
   await mount(); await opened();
   failPut('casa.test');
-  await type(m.assistant_page_budget_label(), '2');
-  await act(async () => inputProps(m.assistant_page_budget_label()).onEndEditing());
+  await type(m.assistant_page_quota_label(), '80');
+  await act(async () => inputProps(m.assistant_page_quota_label()).onEndEditing());
   await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
-  expect(field(m.assistant_page_budget_label()).value).toBe(formatBudget(0.5));
+  expect(field(m.assistant_page_quota_label()).value).toBe('90');
+});
+
+it('teto de uso fora de 50 a 100 não grava', async () => {
+  await mount(); await opened();
+  await type(m.assistant_page_quota_label(), '30');
+  await act(async () => inputProps(m.assistant_page_quota_label()).onEndEditing());
+  await until(() => expect(host.textContent).toContain(m.assistant_settings_quota_invalid()));
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([]);
 });
 
 it('sair com texto não gravado grava pela fila, depois da gravação anterior', async () => {
@@ -296,10 +304,11 @@ it.each(['ok', 'error'] as const)('a visão geral da máquina anterior que chega
 
 it('máquina anterior à API 48 (sem `instructions`) recebe a configuração inteira com a mudança por cima', async () => {
   const { instructions: _i, excluded_integrations: _e, ...old } = states['casa.test'].settings;
-  states['casa.test'].settings = old as Settings;
+  // A máquina antiga ainda tem o teto em dólar, e o PUT dela sem ele voltaria ao padrão.
+  states['casa.test'].settings = { ...old, budget_usd: 1.5 } as Settings;
   await mount(); await opened();
   await act(async () => find(m.assistant_page_remove_time({ time: '14:00' }))!.click());
-  const full = { enabled: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5 };
+  const full = { enabled: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 1.5 };
   await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([full]));
 
   await act(async () => find(m.assistant_page_master())!.click());

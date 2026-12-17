@@ -6,12 +6,36 @@ import { ownUpdatableServers } from './updateAll';
 
 export type AssistantMessageKind = 'assistant' | 'owner' | 'quiet' | 'system';
 export type AssistantCardState = 'open' | 'started' | 'approved' | 'sent' | 'uncertain' | 'failed' | 'hidden';
+/** Por que o Assistente escolheu cada parte da frase de abertura (cada uma até 200 caracteres); vazio = sem motivo dito. */
+export interface AssistantTaskReasons { machine?: string | null; cwd?: string | null; agent?: string | null; account?: string | null }
+/** O cartão de tarefa. Campos novos ausentes em servidor antigo. `machine`: id da máquina onde abrir, `null` = a dona do
+ * Assistente; `account`: a conta como a lista do agente a identifica (Claude: o config dir; Codex: o id da conta), `null` =
+ * automática; `send_to`: sessão viva (`nome` ou `servidor::nome`) que recebe o pedido em vez de abrir outra. */
+export type AssistantTaskCard = {
+  type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[];
+  machine?: string | null; model?: string | null; effort?: string | null; account?: string | null; send_to?: string | null;
+  reasons?: AssistantTaskReasons;
+};
 export type AssistantCardBody =
-  | { type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[] }
+  | AssistantTaskCard
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
-/** `session`: a sessão que o Iniciar do cartão de tarefa abriu; servidor antigo não manda. */
-export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
+/** O que o Iniciar abriu de fato, gravado pelo cliente no `start` (`account` é a conta real, também quando foi automática). */
+export interface AssistantOpened {
+  machine?: string | null; cwd?: string | null; provider?: string | null; model?: string | null; effort?: string | null; account?: string | null;
+  /** A conta foi a automática: a frase mostra "· automática" ao lado dela. */
+  account_auto?: boolean;
+}
+/** "Já resolvi", "Agora não" e "Não me sugira isso". */
+export type AssistantDismissReason = 'done' | 'later' | 'never';
+/** `session`: a sessão que o Iniciar do cartão de tarefa abriu; `opened`: o que ela abriu de fato; `dismissed`: por que o dono
+ * descartou o cartão (estado `hidden`). Servidor antigo não manda os três. */
+export type AssistantCard = {
+  id: string; state: AssistantCardState; error: string | null; session?: string | null; opened?: AssistantOpened | null;
+  dismissed?: AssistantDismissReason | null;
+  /** O id do descarte atual (`hidden`), que o Desfazer cita; servidor antigo não manda. */
+  dismissal?: string | null;
+} & AssistantCardBody;
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
  * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
 export interface AssistantMessage {
@@ -57,10 +81,15 @@ export const IGNORED_ITEM_MAX = 80;
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
 export interface AssistantCall { tool: string; arguments: unknown }
-/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou. Servidor antigo não manda. */
+export type AssistantRoundStepApp = 'slack' | 'gmail' | 'calendar' | 'whatsapp' | 'hangar' | 'other';
+/** Uma linha de "O que ele conferiu" (`hangar_api::assistant::RoundStep`): título e detalhe já vêm escritos pelo servidor. */
+export interface AssistantRoundStep { app: AssistantRoundStepApp; title: string; detail: string | null }
+/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou; `steps`: o que ele
+ * conferiu, em frases do dia a dia (vazio em rodada antiga). Servidor antigo não manda os três. */
 export interface AssistantRound {
   id: string; trigger: AssistantRoundTrigger; since: string | null; started_at: string; finished_at: string | null;
   status: AssistantRoundStatus; account: string | null; calls: AssistantCall[]; actions?: AssistantCall[]; cost_usd?: number | null;
+  steps?: AssistantRoundStep[];
 }
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
@@ -71,7 +100,11 @@ export interface AssistantSettings {
   /** Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro. */
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
-  times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
+  times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
+  quota_ceiling_pct?: number;
+  /** Teto em dólar do servidor anterior ao teto de uso: só volta no `PUT` da máquina que substitui tudo. */
+  budget_usd?: number;
   /** O que o dono escreveu para ele seguir em toda rodada (até `MAX_INSTRUCTIONS`); servidor antigo não manda. */
   instructions?: string;
   /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
@@ -112,8 +145,11 @@ export interface AssistantStatus {
   integrations: AssistantIntegration[];
 }
 /** Evento `assistant` do SSE da lista. */
-/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. */
-export interface AssistantListEvent { messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number }
+/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. `reading`: o que a rodada
+ * em curso lê agora, texto pronto do servidor ("Slack", "suas sessões"). */
+export interface AssistantListEvent {
+  messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
+}
 
 const root = '/api/assistant';
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
@@ -169,9 +205,40 @@ export const assistantUploadUrlNative = (server: Server, file: string, width?: n
 export const hideAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
 export const approveAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), { method: 'POST' });
-/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta. */
-export const startAssistantCard = (server: Server, id: string, session?: string) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), session ? json('POST', { session }) : { method: 'POST' });
+/** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta e `opened`
+ * o que ela abriu de fato. Sem os dois o corpo fica vazio, como o servidor antigo espera. */
+export function startAssistantCard(server: Server, id: string, session?: string, opened?: AssistantOpened) {
+  const body = { ...(session ? { session } : {}), ...(opened ? { opened } : {}) };
+  return apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), Object.keys(body).length ? json('POST', body) : { method: 'POST' });
+}
+/** Some com o cartão (`hidden`). `done` resolve a pendência ligada; `never` põe o título entre os que ele não sugere de novo.
+ * `dismissal`: o id deste descarte (1 a 64 de `[A-Za-z0-9_-]`), que o Desfazer cita.
+ * Cartão que não está aberto: 409 `assistant_card_not_open`. Servidor antigo: 404. */
+export const dismissAssistantCard = (server: Server, id: string, reason: AssistantDismissReason, dismissal: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'dismiss'), json('POST', { reason, dismissal }));
+/** O Desfazer do descarte `dismissal`: o cartão volta a aberto e a pendência que o `done` resolveu reabre. Fora de `hidden`
+ * ou com outro descarte no lugar: 409 `assistant_card_not_dismissed`. */
+export const restoreAssistantCard = (server: Server, id: string, dismissal: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'restore'), json('POST', { dismissal }));
+/** "Mandar para": entrega o pedido (título, contexto e links) à `session` (`nome` ou `servidor::nome`, o destino que a tela
+ * mostra) e devolve o cartão `sent` (com `session` = quem recebeu), de volta a `open` com o `error` quando a sessão recusa,
+ * ou `uncertain` quando pode ter chegado. Durante a entrega o cartão fica `approved`. Cartão que não está aberto: 409
+ * `assistant_card_not_open`. */
+export const sendAssistantCard = (server: Server, id: string, session: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'send'), json('POST', { session }));
+/** A versão da API do servidor (`hangar_api::CLIENT_API`); servidor anterior à rota: 1. Sem resposta: `null`. */
+export async function getClientApiForServer(server: Server): Promise<number | null> {
+  try {
+    const read = await apiFetchForServer<{ api?: unknown }>(server, '/api/client-api');
+    return typeof read.api === 'number' ? read.api : null;
+  } catch (e) {
+    return (e as { status?: unknown } | null)?.status === 404 ? 1 : null;
+  }
+}
+/** O `start` com `opened` existe desde esta API; o servidor anterior recusa o corpo (400) com a sessão já criada. */
+export const ASSISTANT_OPENED_API = 51;
+/** Manda `opened` no `start` só ao servidor que se sabe novo: o de versão não lida pode ser anterior e recusar o corpo. */
+export const assistantTakesOpened = (api: number | null) => api !== null && api >= ASSISTANT_OPENED_API;
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
@@ -184,7 +251,7 @@ const assistantSettingsReplace = (stored: Pick<AssistantSettings, 'instructions'
 export function assistantSettingsBody(stored: AssistantSettings, patch: AssistantSettingsInput): AssistantSettingsInput {
   if (!assistantSettingsReplace(stored)) return patch;
   const { enabled, times, weekdays, model, budget_usd } = stored;
-  return { enabled, times, weekdays, model, budget_usd, ...patch };
+  return { enabled, times, weekdays, model, ...(budget_usd === undefined ? {} : { budget_usd }), ...patch };
 }
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));

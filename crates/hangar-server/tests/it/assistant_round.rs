@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::{Failure, Input};
@@ -70,6 +70,35 @@ fn two_accounts() -> Vec<Value> {
     ]
 }
 
+/// Uma conta com a janela de 5 h no `five` e a semana folgada.
+fn account(active: bool, id: &str, five: u32) -> Value {
+    json!({"provedor": "claude", "ativa": active, "estado": "lida", "id": id, "janelas": [{"rotulo": "5h", "pct": five}, {"rotulo": "7d", "pct": 40}]})
+}
+
+#[tokio::test]
+async fn assistant_round_skips_the_account_above_the_usage_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(vec![account(true, "claude:padrao", 95), account(false, &format!("claude:{OTHER_ACCOUNT}"), 20)], vec![(vec![SUCCESS], 0, "")]);
+
+    let (round, _) = round(&state, &fake).await;
+    assert_eq!(fake.accounts(), [Some(OTHER_ACCOUNT.to_owned())]);
+    assert_eq!(round.status, RoundStatus::Done);
+}
+
+#[tokio::test]
+async fn assistant_round_with_every_account_above_the_ceiling_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(vec![account(true, "claude:padrao", 92), account(false, &format!("claude:{OTHER_ACCOUNT}"), 91)], Vec::new());
+
+    let (round, last) = round(&state, &fake).await;
+    assert!(fake.accounts().is_empty(), "nenhuma tentativa");
+    assert_eq!(round.status, RoundStatus::Limited);
+    assert_eq!(last.kind, MessageKind::System);
+    assert!(last.text.contains("90%"), "{}", last.text);
+}
+
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap()
 }
@@ -86,7 +115,8 @@ async fn round(state: &Arc<AppState>, fake: &dyn Executor) -> (Round, Message) {
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let last = store.messages(None, 1).unwrap().pop().expect("a rodada deixa uma linha na conversa");
     assert_eq!(last.round.as_deref(), Some(round.id.as_str()));
-    assert_eq!(store.round(&round.id).unwrap(), round, "o fim da rodada fica gravado");
+    // O store não monta as linhas: quem serve a rodada é que as acrescenta.
+    assert_eq!(store.round(&round.id).unwrap(), Round { steps: Vec::new(), ..round.clone() }, "o fim da rodada fica gravado");
     (round, last)
 }
 
@@ -100,10 +130,30 @@ async fn assistant_round_without_a_post_is_quiet() {
     let (round, last) = round(&state, &fake).await;
     assert_eq!(round.status, RoundStatus::Done);
     assert_eq!(last.kind, MessageKind::Quiet);
-    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}) }],
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false, file: None }],
         "só a chamada do modelo, nunca o que a ferramenta devolveu");
     assert!(changed.has_changed().unwrap(), "o fim da rodada avisa quem segue o Assistente");
     assert_eq!(fake.accounts(), [None]);
+}
+
+#[tokio::test]
+async fn assistant_round_marks_the_call_whose_result_was_an_error_or_never_came() {
+    const MEDIA_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__assistant__assistant_media","input":{"path":"a.ogg"}}]}}"#;
+    const MEDIA_FAILED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"transcription_not_configured: x"}]}}"#;
+    const REFUSED_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"mcp__assistant__assistant_media","input":{"path":"doc.pdf"}}]}}"#;
+    const REFUSED: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":[{"type":"text","text":"assistant_media_kind: x"}]}]}}"#;
+    // Interrompida no meio: a chamada sem resultado não foi feita.
+    const PENDING_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"mcp__assistant__assistant_media","input":{"path":"b.ogg"}}]}}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, MEDIA_CALL, MEDIA_FAILED, REFUSED_CALL, REFUSED, PENDING_CALL, SUCCESS], 0, "")]);
+
+    let (round, _) = round(&state, &fake).await;
+    let marks: Vec<(&str, bool, bool)> = round.calls.iter().map(|call| (call.tool.as_str(), call.failed, call.unread)).collect();
+    assert_eq!(marks, [("integrations_list", false, false), ("assistant_media", true, true), ("assistant_media", true, false),
+        ("assistant_media", true, false)], "só a transcrição que falhou deixa a mídia sem ler; a recusa e a pendente só não contam");
+    assert_eq!(round.steps, [RoundStep { app: RoundStepApp::Whatsapp, title: "Conversas do WhatsApp".into(), detail: Some("não conseguiu ler".into()) }],
+        "nenhum áudio vira \"ouviu\"");
 }
 
 #[tokio::test]

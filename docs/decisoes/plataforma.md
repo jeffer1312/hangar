@@ -916,12 +916,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
   e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
   --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
-  `TMUX*` no ambiente. Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
+  `TMUX*` no ambiente. Roda na conta Claude da máquina (`claude_p::order`) só se o uso dela (a janela geral mais
+  cheia, 5 h ou semana) estiver abaixo de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); sem nenhuma abaixo, a
+  rodada fica `limited` com aviso e não tenta. O dono não configura teto em dólar; a rodada leva só o freio de segurança de US$ 5 (`ROUND_SAFETY_USD`) e o prazo.
+  [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026). Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
   rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
   `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A rodada tem as tools do Hangar que não pedem
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
   uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
   `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
   (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
@@ -966,6 +969,69 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
   da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
+  pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
+  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
+  máquina, conta da lista do agente da máquina escolhida (noutra, a lista de contas de lá; sem ela, recusa: o rótulo
+  gravado sem conferir não abre), esforço nos níveis que a criação de sessão aceita para o agente
+  (`check_effort`); conta omitida é a automática e agente omitido fica gravado como Claude. Com `send_to` (sessão
+  viva aqui ou no peer, conferida na lista de sessões dele) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa que prova que nada entrou na fila
+  da sessão (sessão inexistente, `/clear` em curso, máquina fora do `peers.json`) devolve o cartão a `open` com o erro,
+  para o dono trocar o destino ou iniciar; outra recusa (a escrita que cai depois de pôr o pedido na fila) e a rede que
+  cai com a outra máquina (`peer_transport`) o deixam `uncertain`, porque o pedido pode ter chegado. O corpo do `/send` sempre diz a sessão que a tela mostra no clique.
+  O Aprovar e o Mandar rodam numa tarefa própria: o cliente que desiste no meio não deixa o cartão em `approved`. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. A criação sem resposta fica como tentativa: o próximo Iniciar relê a lista da máquina e, achando a sessão de mesmo nome e pasta, não marca o cartão (nada prova que é a deste pedido) e pede ao dono conferir nela. Descartar é
+  `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
+  das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer, cita o id do descarte (`dismissal`, dado pelo cliente no
+  `dismiss`) e só reabre a pendência que o `done` daquele cartão fechou (`resolved_by_card`), enquanto nenhum envio
+  ligado a ela a confirmou depois.
+- **O Assistente abre a foto e o áudio do WhatsApp só pela pasta de mídia do pacote.** `assistant_media` recebe o
+  `media_path` que `whatsapp_read`/`whatsapp_search` devolveram e só abre arquivo que, resolvido (symlink e `..`), fica
+  em `~/.hangar/whatsapp/media/` desta máquina, com extensão da lista fechada (`hangar_assistant::media`) e até 25 MB;
+  nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
+  bloco de imagem reduzido como os anexos do dono (`local_policy::image_bytes`, recusada ao abrir acima de 5 MB), com a
+  leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
+  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. Áudio só nas
+  extensões que a transcrição na nuvem aceita (`opus` e `oga` seguem com o nome `.ogg`, mesmo contêiner; AAC e AMR
+  soltos ficam fora, porque só o provedor local converte). O caminho é conferido como arquivo comum antes de abrir (FIFO
+  ou dispositivo prenderia a thread). A falha da transcrição (a do provedor, ou texto vazio como
+  `assistant_media_empty_transcript`) entra no fim da rodada como leitura do `whatsapp` que não deu ("Não consegui ler
+  …" no lugar do "Nada novo."), e um áudio ouvido depois na mesma rodada a apaga; a recusa (caminho, tipo, tamanho) é
+  pedido errado do modelo, que a resposta já corrige, e não entra; vale o tipo do arquivo que abriu, não a extensão
+  pedida. Sem o pacote WhatsApp instalado (`mcp::whatsapp_enabled`), nada abre (`assistant_media_not_installed`):
+  desinstalar revoga a leitura sem apagar a mídia. A chamada marca leitura de terceiros antes de abrir, como
+  as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
+- **O Assistente lê a Memória do Hangar e páginas públicas sem abrir sessão.** `assistant_memory_search` e
+  `assistant_memory_read` leem só as camadas Pessoal e Conhecimento, com a memória ligada (`assistant_memory_disabled`
+  fora disso); a do projeto pede a sessão que trabalha nele. `assistant_memory_save` grava só na camada Pessoal e só com a ordem citada do dono (regra da ordem do dono acima). `assistant_web_read` abre só o link que o dono escreveu numa mensagem da rodada, idêntico (consulta inclusive), porque o pedido já traz texto de terceiros e um endereço montado pelo modelo levaria dado do dono para fora; ele busca
+  no servidor só `http`/`https` de endereço público: resolve o nome, recusa loopback, rede privada, enlace, CGNAT
+  (Tailscale) e o resto de `nav_requests::local_or_network`, conecta no endereço conferido (`resolve_to_addrs`, sem
+  proxy), confere de novo cada redirecionamento (até 5), com prazo de 15 s e teto de 2 MB, e devolve título, descrição
+  (`og:`/`description`, o que sobra de página montada por JavaScript) e texto. O endereço vem do modelo, que pode ter
+  lido texto de terceiros: sem a recusa, um e-mail levaria a rodada à porta do próprio servidor, ao roteador ou a um
+  serviço da rede do dono. A página marca leitura de terceiros antes de buscar, como o WhatsApp, e a falha dela vira a
+  linha "não conseguiu ler" da rodada. [Motivo](#assistente-lê-a-memória-e-páginas-da-web-17122026).
+- **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
+  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
+  a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
+  feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
+  `fleet_search`, e o áudio que a transcrição não ouviu, `RoundCall::unread`, pelo código do erro; a recusa do caminho
+  não) vira a linha do mesmo app com o detalhe "não conseguiu ler", depois das outras: uma linha por
+  coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
+  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. A falha sai quando a mesma
+  leitura dá certo depois: mesma tool e mesmo conteúdo (conversa e janela do WhatsApp, argumentos da integração menos o
+  tamanho da página, o arquivo que o servidor resolveu, `RoundCall::file`). O áudio fica sem ler com qualquer código da
+  transcrição (`transcription::model::ERROR_CODES`, inclusive os do Whisper local). O título é
+  texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
+  técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
+  (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
+  e o app da integração, do logo do preset dela (`brand_for`, o mesmo da tela do Assistente) ou, sem integração
+  configurada com aquele id, do próprio id (`IntegrationLogo::from_integration_id`). As datas da Agenda caem no dia do
+  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; o `-from:` do Gmail é
+  "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
+  contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
+  agenda não vira "Propôs".
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -1137,6 +1203,39 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
+
+A rodada roda num `claude -p` na conta Claude da máquina, não em chave de API, e saía com `--max-budget-usd 0.50`.
+Na assinatura esse valor não é cobrado: é o custo que o CLI estima, e a rodada parava no meio antes de agir (o dono
+viu o Assistente desistir de tarefas simples). O que pesa na conta é a cota: a janela de 5 h e a semana.
+
+- **Decisão.** Sai o teto em dólar (`Settings::budget_usd` e o `--max-budget-usd` da rodada; o sonho mantém o dele).
+  Entra `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100): a rodada só usa conta cuja janela geral mais cheia está
+  abaixo dele, na ordem de `claude_p::order`, e a troca por limite também respeita o teto. Sem nenhuma abaixo, a
+  rodada fica `limited` com a mensagem do teto e não chama o CLI. Conta sem leitura de cota passa, e por ela a rodada
+  segue com `--max-budget-usd 5` como freio de segurança (dez vezes o antigo, longe de uma rodada normal), além do prazo. As telas dizem que ele usa a conta Claude e gasta da cota; o "Gasto na semana" continua, como
+  estimativa.
+
+## Assistente lê a memória e páginas da web (17/12/2026)
+
+O dono perguntou ao Assistente se ele lia a Memória do Hangar, e ele respondeu que não: a memória só atende sessão de
+projeto (`memory::for_agent` resolve o projeto pela identidade do pane), e a rodada não tem pane nem projeto. Na mesma
+manhã o dono mandou um link do x.com e o Assistente, sem navegador nem leitor de página, montou um cartão para abrir uma
+sessão só para ler o post. As duas leituras entraram como tools do MCP do Assistente: a memória fica nas camadas Pessoal e
+Conhecimento, que valem em todo projeto, e a página é buscada pelo servidor com a recusa de endereço interno, porque o
+endereço é escolhido pelo modelo e a rodada lê e-mail, Slack e WhatsApp de terceiros. A gravação entrou depois, com a
+ordem citada do dono ("Ordem do dono passa da trava do Assistente"). Na revisão do PR, a página passou a abrir só o link
+exato que o dono mandou: com qualquer endereço, um texto injetado faria o modelo pendurar nomes de sessão e pasta na
+consulta de um link.
+
+## Assistente ouve o áudio e conta a rodada em português (17/12/2026)
+
+Caso real: um áudio da Sandy no WhatsApp pedia ajuste de preço, e a rodada só tinha o `media_path`: o modelo não via a
+foto nem ouvia o áudio e pedia ao dono que descrevesse. A rodada roda só com as tools do MCP do Assistente, então a
+leitura entrou como tool própria, presa à pasta de mídia do pacote, em vez de dar leitura de arquivo ao `claude -p`. Na
+mesma entrega, o "nada novo · esconder" abria as chamadas cruas (`sessions({...})`, `integration_call(...)`), que o
+dono não lê; as frases passaram a ser montadas no servidor para os dois clientes dizerem o mesmo.
 
 ## Assistente proativo (15/12/2026)
 
@@ -9058,3 +9157,13 @@ qualquer porta de loopback, menos as do próprio servidor); e o IP do Tailscale 
 que serve só a rota da página e só com o bilhete dela, e o `browser_open` remoto troca o caminho relativo por
 esse endereço; o resto que o túnel não alcança volta com o motivo e o caminho certo, e o aviso de outra máquina
 e os guias do MCP dizem o mesmo.
+
+## Ordem do dono passa da trava do Assistente (17/12/2026)
+
+Com a trava de terceiros, toda ação da rodada depois de ler Slack, WhatsApp, página ou outra sessão virava cartão,
+inclusive o que o dono tinha acabado de mandar na conversa ("salva na memória", "manda pra sessão X", "responde o
+fulano no Slack"). O dono pediu que a ordem dele saia direto e que a trava continue para o resto. A distinção não pode
+ser só do modelo, que pode ser convencido por um texto lido: o modelo cita o trecho da mensagem do dono e o servidor só
+aceita se ele estiver nas mensagens do dono que a rodada responde. Texto de terceiros não está lá. O risco que sobra é o
+conteúdo da ação (a resposta escrita depois de ler a conversa do outro), aceito pelo dono. Mensagem no WhatsApp
+continua sempre em cartão, por pedido dele.
