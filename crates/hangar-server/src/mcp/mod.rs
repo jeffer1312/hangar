@@ -146,7 +146,7 @@ fn inactive_reason_for(tool: &Tool, flags: FeatureFlags) -> Option<InactiveReaso
     }
 }
 
-fn whatsapp_enabled(st: &AppState) -> bool {
+pub(crate) fn whatsapp_enabled(st: &AppState) -> bool {
     match st.whatsapp.get() {
         Some(wa) => wa.is_installed(),
         None => hangar_optional_skills::whatsapp_installed(&st.accounts.env.home),

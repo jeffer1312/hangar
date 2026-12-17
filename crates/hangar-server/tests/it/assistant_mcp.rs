@@ -84,6 +84,8 @@ impl Scene {
         state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
         state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
         state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        // O WhatsApp da cena, não o da pasta pessoal de quem roda o teste.
+        assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&root)).is_ok());
         let state = Arc::new(state);
         let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -106,6 +108,15 @@ impl Scene {
             created_at: 1.0,
             updated_at: 1.0,
         }).unwrap()
+    }
+
+    /// O pacote WhatsApp da cena instalado: registro e programa no disco.
+    fn install_whatsapp(&self) {
+        let service = self._dir.path().join(".hangar/whatsapp-service");
+        let binary = service.join("bin/v1/hangar-whatsapp");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"ok").unwrap();
+        std::fs::write(service.join("install.json"), json!({"tag": "v1", "binary": binary}).to_string()).unwrap();
     }
 
     fn upstream_calls(&self) -> Vec<String> {
@@ -369,6 +380,10 @@ async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
     let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
     let mut round = RoundClient::open(scene.addr, &token).await;
     assert!(round.tools().await.iter().any(|t| t == "assistant_media"));
+    // Sem o WhatsApp instalado, nem a mídia que ficou na pasta abre: desinstalar revoga a leitura.
+    let uninstalled = round.call("assistant_media", json!({"path": "a.ogg"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
     let refused = round.call("assistant_media", json!({"path": "/etc/passwd"})).await;
     assert!(failure(&refused).starts_with("assistant_media_kind:"), "{refused}");
     let missing = round.call("assistant_media", json!({"path": "nao-existe.ogg"})).await;

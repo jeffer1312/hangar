@@ -131,6 +131,10 @@ fn transcription_name(path: &Path) -> String {
     }
 }
 
+pub(crate) fn not_installed() -> MediaError {
+    MediaError::refused("assistant_media_not_installed", "O WhatsApp não está instalado nesta máquina: a mídia dele não abre.")
+}
+
 fn not_transcribed(code: String, detail: String) -> MediaError {
     MediaError::NotTranscribed {
         message: format!("O áudio não foi transcrito ({detail}). Diga ao dono que não deu para ouvir este áudio."),

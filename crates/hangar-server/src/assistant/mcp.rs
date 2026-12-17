@@ -367,10 +367,15 @@ impl Handler {
                 // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
                 round.mark_third_party_read();
                 let dir = super::media::media_dir(&st.accounts.env.home);
-                let reply = super::media::reply(dir, a.path, |bytes, name| async move {
-                    crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
-                })
-                .await;
+                // Desinstalar o WhatsApp guarda a mídia mas revoga a leitura: o arquivo que ficou não abre.
+                let reply = if crate::mcp::whatsapp_enabled(st) {
+                    super::media::reply(dir, a.path, |bytes, name| async move {
+                        crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
+                    })
+                    .await
+                } else {
+                    Err(super::media::not_installed())
+                };
                 // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
                 super::media::note_read(&st.assistant, &round.id, reply.as_ref().map(|(kind, _)| *kind));
                 reply.map(|(_, result)| result).map_err(|error| {
