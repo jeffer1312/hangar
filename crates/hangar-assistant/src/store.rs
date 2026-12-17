@@ -529,10 +529,11 @@ impl Store {
             actions: Vec::new(),
             cost_usd: None,
             last_owner_message: None,
+            steps: Vec::new(),
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
-            let body = serde_json::to_string(&round)?;
+            let body = round_body(&round)?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
                 params![round.id, now.timestamp(), body],
@@ -611,7 +612,7 @@ impl Store {
             {
                 advance_mark(tx, ANSWERED_MARK, message)?;
             }
-            Ok(round)
+            read_round(tx, id)
         })
     }
 
@@ -1229,6 +1230,16 @@ fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
     parse(&body)
 }
 
+/// O corpo gravado da rodada, sem `steps`: quem serve a rodada as monta (`round_steps`), com o fuso e as integrações
+/// de agora.
+fn round_body(round: &Round) -> Result<String, Error> {
+    let mut body = serde_json::to_value(round)?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("steps");
+    }
+    Ok(body.to_string())
+}
+
 fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
     let running: Vec<Round> = read_bodies(
         tx,
@@ -1245,7 +1256,7 @@ fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Er
 }
 
 fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {
-    let body = serde_json::to_string(round)?;
+    let body = round_body(round)?;
     tx.execute(
         "UPDATE rounds SET body=?2 WHERE id=?1",
         params![round.id, body],

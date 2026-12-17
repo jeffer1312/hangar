@@ -16140,5 +16140,8 @@
   "assistant_suggest_toast_many": "{n} suggestions dismissed",
   "assistant_suggest_start_failed": "Session {session} already opened, but the card wasn't marked: {error}. Starting again only marks the card.",
   "assistant_suggest_machine_unavailable": "unavailable",
-  "native_assistant_sug_unavailable": "The target session isn't available. Pick another one to send to."
+  "native_assistant_sug_unavailable": "The target session isn't available. Pick another one to send to.",
+  "assistant_round_checked": "What it checked",
+  "assistant_round_quiet_result": "Nothing needs you since the last round.",
+  "assistant_round_technical": "Technical details"
 }

@@ -11,6 +11,7 @@ import {
   assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
   groupAssistantPendings, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
   type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
+  type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
@@ -22,8 +23,10 @@ import { openTextLink } from '../../chat/openTextLink';
 import { superficie } from '../../theme/superficie';
 import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
+import { Icon, type IconName } from '../../ui/Icon';
 import { ASSISTANT_GLOW } from './AssistantMark';
-import { Button } from './AssistantPageParts';
+import { AppLogo } from './AssistantApps';
+import { Button, Disclosure } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
 import { LaunchBlock, SuggestionCard, launchCard, type SuggestionHandlers } from './SuggestionCard';
@@ -62,15 +65,16 @@ const PENDING_SECTION: Record<AssistantPendingKind, () => string> = {
 const pendingStatus = (p: AssistantPending) => assistantPendingStatus(p, (at) => pendingWhen(at));
 
 // A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
-// deslocamento negativo começa abaixo do lugar e sobe.
-export const enterUp = (delay: number): EntryExitAnimationFunction => () => {
+// deslocamento negativo começa abaixo do lugar e sobe, e o positivo começa acima e desce.
+// Com reduzir movimento fica só o esmaecer.
+export const enterUp = (delay: number, { distance = -14, duration = 450, slide = 500, curve = [0.2, 0.8, 0.2, 1] as readonly [number, number, number, number], reduced = false } = {}): EntryExitAnimationFunction => () => {
   'worklet';
-  const easing = Easing.bezier(0.2, 0.8, 0.2, 1);
+  const easing = Easing.bezier(curve[0], curve[1], curve[2], curve[3]);
   return {
-    initialValues: { opacity: 0, transform: [{ translateY: -14 }] },
+    initialValues: { opacity: 0, transform: [{ translateY: reduced ? 0 : distance }] },
     animations: {
-      opacity: withDelay(delay, withTiming(1, { duration: 450, easing })),
-      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: 500, easing })) }],
+      opacity: withDelay(delay, withTiming(1, { duration, easing })),
+      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: slide, easing })) }],
     },
   };
 };
@@ -91,7 +95,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
         <Text style={styles.quietText}>{[m.assistant_quiet({ time: hhmm(new Date(message.at)) }), quietOpen(message.open_pendings),
           id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
       </Pressable>
-      {roundOpen ? <RoundCalls round={round} /> : null}
+      {roundOpen ? <RoundCalls round={round} pendingsOpen={!!message.open_pendings} /> : null}
     </View>;
   }
   if (message.kind === 'owner') return message.attachments?.length
@@ -497,12 +501,59 @@ function FilteredFooter({ list }: { list: readonly AssistantFiltered[] }) {
   </View>;
 }
 
-function RoundCalls({ round }: { round?: RoundView }) {
+const callsText = (round: AssistantRound) =>
+  round.calls.length ? round.calls.map((x) => `${x.tool}(${JSON.stringify(x.arguments ?? {})})`).join('\n') : m.assistant_round_no_calls();
+
+function RoundCalls({ round, pendingsOpen }: { round?: RoundView; pendingsOpen: boolean }) {
+  if (round && typeof round === 'object' && !('error' in round) && round.steps?.length) return <RoundSteps round={round} steps={round.steps} pendingsOpen={pendingsOpen} />;
   const text = !round || round === 'loading' ? m.assistant_loading()
     : round === 'gone' ? m.assistant_round_gone()
     : 'error' in round ? round.error
-    : round.calls.length ? round.calls.map((x) => `${x.tool}(${JSON.stringify(x.arguments ?? {})})`).join('\n') : m.assistant_round_no_calls();
+    : callsText(round);
   return <Text selectable style={styles.calls}>{text}</Text>;
+}
+
+// O WhatsApp não tem logo no app; ele e o próprio Hangar vão de ícone.
+const STEP_LOOK: Record<AssistantRoundStepApp, { logo: AssistantIntegrationLogo } | { icon: IconName; color: (theme: Theme) => string }> = {
+  slack: { logo: 'slack' }, gmail: { logo: 'gmail' }, calendar: { logo: 'googlecalendar' },
+  whatsapp: { icon: 'MessageCircle', color: (t) => t.tokens.status.success },
+  hangar: { icon: 'SquareTerminal', color: (t) => t.tokens.accent.base },
+  other: { icon: 'Wrench', color: (t) => t.tokens.text.secondary },
+};
+// Cascata curta ao abrir.
+const STEP_ENTER = { distance: 4, duration: 280, slide: 280, curve: [0.23, 1, 0.32, 1] as readonly [number, number, number, number] };
+
+/** "O que ele conferiu": os passos da rodada em palavras do dia a dia; as chamadas cruas ficam nos detalhes técnicos.
+ * Com pendência aberta não diz "Nada pedindo você": a linha da rodada já conta quantas esperam. */
+function RoundSteps({ round, steps, pendingsOpen }: { round: AssistantRound; steps: readonly AssistantRoundStep[]; pendingsOpen: boolean }) {
+  const { theme } = useUnistyles();
+  const reduced = useReducedMotion();
+  const ok = theme.tokens.status.success;
+  return <Animated.View entering={enterUp(0, { ...STEP_ENTER, reduced })} style={styles.stepsBox}>
+    <Text style={styles.stepsHead} accessibilityRole="header">{m.assistant_round_checked()}</Text>
+    {steps.map((s, i) => <Animated.View key={i} entering={enterUp(Math.min(i + 1, 5) * 30, { ...STEP_ENTER, reduced })} style={styles.step}>
+      <StepIcon app={s.app} />
+      <View style={styles.stepTexts}>
+        <Text style={styles.stepTitle}>{s.title}</Text>
+        {s.detail ? <Text style={styles.stepDetail}>{s.detail}</Text> : null}
+      </View>
+    </Animated.View>)}
+    {pendingsOpen ? null : <View style={[styles.stepResult, { backgroundColor: withAlpha(ok, 0.08) }]}>
+      <Icon name="Check" size={16} color={ok} />
+      <Text style={[styles.stepResultText, { color: ok }]}>{m.assistant_round_quiet_result()}</Text>
+    </View>}
+    <View style={styles.tech}>
+      <Disclosure title={m.assistant_round_technical()}><Text selectable style={styles.calls}>{callsText(round)}</Text></Disclosure>
+    </View>
+  </Animated.View>;
+}
+
+function StepIcon({ app }: { app: AssistantRoundStepApp }) {
+  const { theme } = useUnistyles();
+  // App que o servidor ainda não conhece cai no ícone genérico.
+  const look = STEP_LOOK[app] ?? STEP_LOOK.other;
+  if ('logo' in look) return <AppLogo logo={look.logo} size={30} />;
+  return <View style={styles.stepTile}><Icon name={look.icon} size={17} color={look.color(theme)} /></View>;
 }
 
 /** "● ● ● lendo Slack, Gmail…" enquanto a rodada corre. */
@@ -557,6 +608,20 @@ const styles = StyleSheet.create((theme) => ({
   quietText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   calls: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.primary,
     backgroundColor: withAlpha(theme.tokens.text.primary, 0.06), borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
+  stepsBox: { alignSelf: 'stretch', borderWidth: 1, borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.lg,
+    backgroundColor: superficie(theme), padding: theme.base.space[1.5], gap: theme.base.space[0.5] },
+  stepsHead: { fontSize: theme.base.text.xxs, letterSpacing: 0.6, textTransform: 'uppercase', color: theme.tokens.text.muted,
+    paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2], paddingBottom: theme.base.space[1] },
+  step: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2] },
+  stepTile: { width: 30, height: 30, borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: theme.tokens.border.subtle,
+    backgroundColor: theme.tokens.bg.base, alignItems: 'center', justifyContent: 'center' },
+  stepTexts: { flex: 1, minWidth: 0 },
+  stepTitle: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  stepDetail: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  stepResult: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
+    paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], marginTop: theme.base.space[1] },
+  stepResultText: { flexShrink: 1, fontSize: theme.base.text.sm },
+  tech: { paddingHorizontal: theme.base.space[3] },
   card: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.lg, padding: theme.base.space[3], gap: theme.base.space[1.5], backgroundColor: superficie(theme) },
   tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },

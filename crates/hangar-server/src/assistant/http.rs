@@ -2,6 +2,7 @@
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
 //! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
 //! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, Round, RoundStatus, RoundTrigger,
     Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -221,7 +222,8 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         }
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
-            with_store(st, move |store| Ok(json!(store.round(&id)?))).await
+            let round = with_store(st, move |store| store.round(&id)).await?;
+            Ok(json!(with_steps(st, round)))
         }
         ("PUT", ["settings"]) => {
             // Campo ausente fica como está gravado: o cliente manda só o que mudou, e o antigo não apaga o que não conhece.
@@ -320,6 +322,30 @@ fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Inte
     }).collect()
 }
 
+/// O logo de uma integração configurada: o da marca do preset dela ou do endereço (`brand_for`).
+fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
+    let url = match &config.transport {
+        Transport::RemoteHttp { url, .. } => Some(url.as_str()),
+        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
+    };
+    brand_for(config.preset.as_deref(), url).and_then(|brand| IntegrationLogo::from_icon(&brand.icon))
+}
+
+/// A rodada com as linhas de "O que ele conferiu" (`Round::steps`), montadas agora: no fuso da máquina e com cada
+/// integração configurada e o logo do preset dela, para a de id que não diz o serviço (`trabalho` com preset do Slack)
+/// e a que parece outro (`slack-export` de outro preset).
+pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
+    let logos: HashMap<String, Option<IntegrationLogo>> = match st.integrations.registry.list() {
+        Ok(configs) => configs.iter().map(|config| (config.id.clone(), logo_of(config))).collect(),
+        Err(error) => {
+            tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
+            HashMap::new()
+        }
+    };
+    round.steps = hangar_assistant::round_steps(&round.calls, &round.actions, super::round::local_zone(), &logos);
+    round
+}
+
 async fn integrations(st: &AppState) -> Vec<Integration> {
     let configs = match st.integrations.registry.list() {
         Ok(configs) => configs,
@@ -330,16 +356,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     };
     // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
     let rows = configs.into_iter().map(|config| async move {
-        let url = match &config.transport {
-            Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-            Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
-        };
-        let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| match brand.icon.as_str() {
-            "gmail" => Some(IntegrationLogo::Gmail),
-            "googlecalendar" => Some(IntegrationLogo::GoogleCalendar),
-            "slack" => Some(IntegrationLogo::Slack),
-            _ => None,
-        });
+        let logo = logo_of(&config);
         // O ✓ é o mesmo teste do liga-sozinho: a integração que a rodada lê.
         let (status, reads) = checked::assistant_reads(st, &config, false).await;
         let status = match status {

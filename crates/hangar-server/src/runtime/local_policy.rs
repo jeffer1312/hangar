@@ -411,17 +411,22 @@ pub(crate) enum ImageSkip {
 
 /// A imagem aberta como bloco `image` em base64, até `IMAGE_CAP`; `shrink` reduz a grande (o `claude -p` sem terminal
 /// paga cada pixel no contexto).
-pub(crate) fn image_block(mut file: std::fs::File, mime: &'static str, shrink: bool) -> Result<Value, ImageSkip> {
+pub(crate) fn image_block(file: std::fs::File, mime: &'static str, shrink: bool) -> Result<Value, ImageSkip> {
     use base64::Engine;
+    let (data, mime) = image_bytes(file, mime, shrink)?;
+    Ok(json!({"type": "image", "source": {"type": "base64", "media_type": mime,
+        "data": base64::engine::general_purpose::STANDARD.encode(&data)}}))
+}
+
+/// A imagem lida até `IMAGE_CAP` e, com `shrink`, reduzida: os bytes e o mime deles.
+pub(crate) fn image_bytes(mut file: std::fs::File, mime: &'static str, shrink: bool) -> Result<(Vec<u8>, &'static str), ImageSkip> {
     let mut data = Vec::new();
     file.by_ref().take(IMAGE_CAP + 1).read_to_end(&mut data).map_err(ImageSkip::Unreadable)?;
     let size = file.metadata().map_err(ImageSkip::Unreadable)?.len();
     if data.len() as u64 > IMAGE_CAP {
         return Err(ImageSkip::TooLarge(size.max(data.len() as u64)));
     }
-    let (data, mime) = if shrink { shrunk(data, mime) } else { (data, mime) };
-    Ok(json!({"type": "image", "source": {"type": "base64", "media_type": mime,
-        "data": base64::engine::general_purpose::STANDARD.encode(&data)}}))
+    Ok(if shrink { shrunk(data, mime) } else { (data, mime) })
 }
 
 /// Lado maior até `IMAGE_EDGE`; fica o original quando não decodifica, passa dos limites, é GIF ou não diminui.

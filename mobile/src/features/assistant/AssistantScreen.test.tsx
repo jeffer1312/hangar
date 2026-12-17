@@ -175,6 +175,37 @@ it('a linha "nada novo" mostra as chamadas da rodada; rodada apagada mostra só 
   await until(() => expect(host.textContent).toContain(m.assistant_round_gone()));
 });
 
+it('a rodada com passos mostra "O que ele conferiu" e o resultado; as chamadas cruas só nos detalhes técnicos', async () => {
+  messages = [base[1]];
+  routes['GET /api/assistant/rounds/r1'] = () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
+    calls: [{ tool: 'search_messages', arguments: { query: 'to:me' } }],
+    steps: [{ app: 'slack', title: 'Mensagens no Slack para você', detail: 'desde 15/12' }, { app: 'hangar', title: 'Sessões abertas', detail: null }] });
+  await mount();
+  const quiet = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(m.assistant_quiet_show()));
+  await until(() => expect(quiet()).toBeTruthy());
+  await act(async () => { quiet()!.click(); });
+  await until(() => expect(host.textContent).toContain('Mensagens no Slack para você'));
+  expect(host.textContent).toContain(m.assistant_round_checked());
+  expect(host.textContent).toContain('desde 15/12');
+  expect(host.textContent).toContain('Sessões abertas');
+  expect(host.textContent).toContain(m.assistant_round_quiet_result());
+  expect(host.textContent).not.toContain('search_messages(');
+  await act(async () => { button(m.assistant_round_technical())!.click(); });
+  expect(host.textContent).toContain('search_messages({"query":"to:me"})');
+});
+
+it('com pendência aberta a rodada não diz "Nada pedindo você"', async () => {
+  messages = [{ ...base[1], open_pendings: 2 }];
+  routes['GET /api/assistant/rounds/r1'] = () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
+    calls: [], steps: [{ app: 'hangar', title: 'Sessões abertas', detail: null }] });
+  await mount();
+  const quiet = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(m.assistant_quiet_show()));
+  await until(() => expect(quiet()).toBeTruthy());
+  await act(async () => { quiet()!.click(); });
+  await until(() => expect(host.textContent).toContain('Sessões abertas'));
+  expect(host.textContent).not.toContain(m.assistant_round_quiet_result());
+});
+
 it('aprovar troca o cartão pelo estado devolvido; ocultar cartão que já não está aberto relê a conversa sem erro', async () => {
   const other = { ...action, id: 'k6', preview: 'text: "Outro."' };
   messages = [...base, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];

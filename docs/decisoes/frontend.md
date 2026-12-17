@@ -22,6 +22,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
+  chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
+  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
+  [Motivo](#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026).
 - **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
   publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
   registro. Importar o arquivo local antigo nunca sobrepõe um padrão publicado ou removido.
@@ -267,6 +271,15 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
+
+As linhas que contam a rodada do Assistente ("Mensagens no Slack para você", "depois de 15/12") são montadas no
+servidor a partir das chamadas e chegam aos clientes como frase pronta, fora do Paraglide. O Assistente fala
+português: as mensagens dele, o resumo e o fim da rodada já são texto do servidor. Traduzir essas linhas exigiria
+mandar dados estruturados (app, tipo de busca, datas, contagens) e escrever as frases e os plurais duas vezes, no
+desktop nativo e no Expo, para um texto que fica ao lado de mensagens que não se traduzem. Se o Assistente passar a
+falar outro idioma, as linhas acompanham pelo servidor.
 
 ## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
 

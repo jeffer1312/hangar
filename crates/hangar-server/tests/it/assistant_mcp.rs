@@ -81,9 +81,13 @@ impl Scene {
         cfg.listen = addr;
         let mut state = AppState::new(cfg);
         state.hangar_dir = root.clone();
+        // A pasta de mídia do WhatsApp é a da cena, não a de quem roda o teste.
+        state.accounts = crate::dictation_timing::isolated_accounts(&root);
         state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
         state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
         state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        // O WhatsApp da cena, não o da pasta pessoal de quem roda o teste.
+        assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&root)).is_ok());
         let state = Arc::new(state);
         let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
         let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -106,6 +110,15 @@ impl Scene {
             created_at: 1.0,
             updated_at: 1.0,
         }).unwrap()
+    }
+
+    /// O pacote WhatsApp da cena instalado: registro e programa no disco.
+    fn install_whatsapp(&self) {
+        let service = self._dir.path().join(".hangar/whatsapp-service");
+        let binary = service.join("bin/v1/hangar-whatsapp");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"ok").unwrap();
+        std::fs::write(service.join("install.json"), json!({"tag": "v1", "binary": binary}).to_string()).unwrap();
     }
 
     fn upstream_calls(&self) -> Vec<String> {
@@ -351,7 +364,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
     for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
         ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({})),
-        ("remote_list", json!({})), ("remote_status", json!({}))] {
+        ("remote_list", json!({})), ("remote_status", json!({})), ("assistant_media", json!({"path": "/etc/passwd"}))] {
         let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
         let mut round = RoundClient::open(scene.addr, &token).await;
         round.call(name, arguments).await;
@@ -359,7 +372,52 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
         assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
-    assert_eq!(cards().len(), 11);
+    assert_eq!(cards().len(), 12);
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(round.tools().await.iter().any(|t| t == "assistant_media"));
+    // Sem o WhatsApp instalado, nem a mídia que ficou na pasta abre: desinstalar revoga a leitura.
+    let uninstalled = round.call("assistant_media", json!({"path": "a.ogg"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
+    let refused = round.call("assistant_media", json!({"path": "/etc/passwd"})).await;
+    assert!(failure(&refused).starts_with("assistant_media_kind:"), "{refused}");
+    let missing = round.call("assistant_media", json!({"path": "nao-existe.ogg"})).await;
+    let missing = failure(&missing);
+    assert!(missing.starts_with("assistant_media_missing: "), "{missing}");
+    // Fora da pasta ou da lista é pedido errado do modelo e não conta; o WhatsApp não instalado deixa a mídia sem ler.
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert_eq!(writes.read_failures.iter().map(|(source, _)| source.as_str()).collect::<Vec<_>>(), ["whatsapp"], "{:?}", writes.read_failures);
+    scene.shutdown().await;
+}
+
+/// A mídia pedida antes de existir (sem o WhatsApp) e aberta depois por outro caminho é o mesmo arquivo: a leitura
+/// apaga a falha, e a rodada guarda o arquivo que cada caminho resolveu.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_media_opened_later_by_another_path_clears_its_failure() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let uninstalled = round.call("assistant_media", json!({"path": "a.png"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
+    let media = scene._dir.path().join(".hangar/whatsapp/media");
+    std::fs::create_dir_all(&media).unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    std::fs::write(media.join("a.png"), png).unwrap();
+    let opened = round.call("assistant_media", json!({"path": "./a.png"})).await;
+    assert_eq!(opened["content"][0]["type"], "image", "{opened}");
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert!(writes.read_failures.is_empty(), "{:?}", writes.read_failures);
+    let real = media.join("a.png").canonicalize().unwrap().to_string_lossy().into_owned();
+    assert_eq!([writes.media_file(&json!({"path": "a.png"})), writes.media_file(&json!({"path": "./a.png"}))], [Some(real.clone()), Some(real)]);
     scene.shutdown().await;
 }
 

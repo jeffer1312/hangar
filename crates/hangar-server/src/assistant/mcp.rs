@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{CardBody, Filtered, Message, MessageKind, RoundCall, RoundTrigger};
-use hangar_assistant::{Change, Store, Track};
+use hangar_assistant::{Change, HangarToolKind as Kind, Store, Track, hangar_tool_kind};
 use hangar_integrations::{
     DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, format_arguments_preview,
 };
@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use super::media::MediaError;
 use super::{ActiveRound, RoundWrites};
 use crate::mcp::identity::Origin;
 use crate::mcp::integrations as checked;
@@ -44,27 +45,6 @@ pub(crate) const HANGAR: &str = "Hangar";
 
 const PROPOSED: &str = "não executou: a rodada não foi pedida pelo dono, ou já leu texto de terceiros (integrações, \
 WhatsApp, conversa de outra sessão ou arquivo); virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Read,
-    Act,
-    /// Lê texto de terceiros: o que a rodada fizer depois pode ter vindo dele.
-    External,
-}
-
-/// As tools do Hangar que a rodada recebe. As de fora pedem uma sessão que chama (navegador, grupo, cofre, memória do
-/// projeto, interromper a própria filha) ou já existem no próprio Assistente (integrações). Conversa de outra sessão,
-/// arquivo (inclusive nome de arquivo e de branch) e busca na frota trazem o que essas sessões leram da web, de e-mail
-/// ou do Slack: contam como terceiros.
-const HANGAR_TOOLS: [(&str, Kind); 17] = [
-    ("sessions", Kind::Read), ("machines", Kind::Read), ("hangar_help", Kind::Read),
-    ("new_session", Kind::Act), ("send", Kind::Act), ("close_session", Kind::Act), ("session_rename", Kind::Act),
-    ("session_description", Kind::Act), ("scheduled_tasks", Kind::Act),
-    ("session_read", Kind::External), ("fleet_search", Kind::External), ("remote_read", Kind::External),
-    ("remote_list", Kind::External), ("remote_status", Kind::External),
-    ("whatsapp_chats", Kind::External), ("whatsapp_read", Kind::External), ("whatsapp_search", Kind::External),
-];
 
 /// Os modos que pedem aprovação ao dono, por agente, e a superfície em que existem (Codex com terminal recusa modo pedido).
 const ASK_MODES: [(&str, &[&str], Option<bool>); 2] = [("claude", &["default", "plan"], None), ("codex", &["Ask for approval"], Some(true))];
@@ -96,13 +76,7 @@ fn asks_approval(name: &str, mut raw: JsonObject) -> Option<JsonObject> {
 }
 
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
-pub(crate) fn hangar_action(name: &str) -> bool { HANGAR_TOOLS.contains(&(name, Kind::Act)) }
-
-/// O que a chamada faz; `None` = não é tool do Hangar. Listar a agenda só lê.
-fn hangar_kind(name: &str, raw: &JsonObject) -> Option<Kind> {
-    let kind = HANGAR_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
-    Some(if name == "scheduled_tasks" && raw.get("action").and_then(Value::as_str) == Some("list") { Kind::Read } else { kind })
-}
+pub(crate) fn hangar_action(name: &str) -> bool { hangar_tool_kind(name, None) == Some(Kind::Act) }
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
 
@@ -149,6 +123,9 @@ card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", f
             json!({"integration": text, "tool": text, "arguments": object}), &["integration", "tool", "arguments"]),
         tool("assistant_remember", "Guarda uma nota pedida pelo dono nesta conversa.", false,
             json!({"note": text}), &["note"]),
+        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem do WhatsApp pelo media_path que whatsapp_read ou \
+whatsapp_search devolveu: a foto volta como imagem, o áudio volta transcrito. Só a pasta de mídia do WhatsApp desta máquina. \
+O conteúdo é de terceiros.", true, json!({"path": text}), &["path"]),
     ]
 });
 
@@ -195,7 +172,7 @@ impl ServerHandler for Handler {
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
         let mut tools = TOOLS.clone();
-        tools.extend(crate::mcp::active_catalog(&self.st).into_iter().filter(|tool| HANGAR_TOOLS.iter().any(|(name, _)| tool.name == *name)));
+        tools.extend(crate::mcp::active_catalog(&self.st).into_iter().filter(|tool| hangar_tool_kind(&tool.name, None).is_some()));
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -245,6 +222,11 @@ struct NoteArgs {
     note: String,
 }
 
+#[derive(Deserialize)]
+struct MediaArgs {
+    path: String,
+}
+
 /// A rodada do token, que o `gate` pôs no pedido.
 fn active_round(context: &RequestContext<RoleServer>) -> Option<ActiveRound> {
     context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<ActiveRound>()).cloned()
@@ -268,7 +250,7 @@ pub(crate) fn access(config: &IntegrationConfig, tool: &DiscoveredTool) -> Optio
 
 impl Handler {
     async fn call(&self, round: &ActiveRound, name: &str, raw: JsonObject) -> Result<CallToolResult, String> {
-        if let Some(kind) = hangar_kind(name, &raw) {
+        if let Some(kind) = hangar_tool_kind(name, raw.get("action").and_then(Value::as_str)) {
             return Box::pin(self.hangar(round, name, kind, raw)).await;
         }
         let st = &*self.st;
@@ -380,6 +362,37 @@ impl Handler {
                 let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments))?;
                 Ok(dict(card_reply(self.write_card(round, card).await?)))
             }
+            "assistant_media" => {
+                let a: MediaArgs = parse(raw)?;
+                // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
+                round.mark_third_party_read();
+                let dir = super::media::media_dir(&st.accounts.env.home);
+                let file = super::media::file_key(&dir, &a.path);
+                st.assistant.media_asked(&round.id, &a.path, &file);
+                // Desinstalar o WhatsApp guarda a mídia mas revoga a leitura: o arquivo que ficou não abre.
+                let reply = if crate::mcp::whatsapp_enabled(st) {
+                    super::media::reply(dir, a.path, |bytes, name| async move {
+                        crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
+                    })
+                    .await
+                } else {
+                    Err(super::media::not_installed())
+                };
+                // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
+                super::media::note_read(&st.assistant, &round.id, &file, reply.as_ref().map(|_| ()));
+                reply.map(|(_, result)| result).map_err(|error| {
+                    match &error {
+                        MediaError::Refused { code, io, .. } => {
+                            tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, kind = io.map(tracing::field::debug),
+                                "o Assistente pediu mídia que não abre");
+                        }
+                        MediaError::NotTranscribed { code, .. } => {
+                            tracing::warn!(code = "assistant_media_transcription_failed", round = %round.id, reason = %code, "o áudio do WhatsApp não foi transcrito");
+                        }
+                    }
+                    format!("{}: {}", error.code(), error.message())
+                })
+            }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
@@ -417,7 +430,7 @@ impl Handler {
                 if round.read_third_party() {
                     return self.propose_hangar(round, name, raw).await;
                 }
-                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()) };
+                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 let result = self.tools.call_as_assistant(name, raw).await;
                 if result.is_error != Some(true) {
                     self.record_done(round, call).await;

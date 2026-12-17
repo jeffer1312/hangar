@@ -15,6 +15,8 @@ mod onboarding;
 mod pending;
 #[path = "assistant_suggestion.rs"]
 mod suggestion;
+#[path = "assistant_round.rs"]
+mod round_steps;
 // A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
 #[path = "settings/assistant_page.rs"]
 mod page;
@@ -75,6 +77,8 @@ pub(super) struct Assistant {
     rounds: HashMap<String, Remote<Option<Round>>>,
     /// Faixas de rodadas sem novidade abertas, pela primeira mensagem de cada uma.
     quiet_open: HashSet<String>,
+    /// Rodadas com os "Detalhes técnicos" abertos, pelo id da rodada.
+    round_tech_open: HashSet<String>,
     /// O markdown de cada mensagem, refeito só quando o texto muda.
     texts: HashMap<String, (String, Entity<TextViewState>)>,
     /// Ações em voo: id do cartão, `send`, `run`, `enable` ou `note:<id>`.
@@ -330,10 +334,6 @@ fn state_text(card: &Card) -> Option<String> {
 /// O agente do cartão entre os que o diálogo conhece.
 pub(super) fn known_provider(provider: &str) -> Option<&'static str> {
     super::create::PROVIDERS.into_iter().find(|p| *p == provider)
-}
-
-fn call_text(call: &hangar_api::assistant::RoundCall) -> String {
-    format!("{}({})", call.tool, serde_json::to_string(&call.arguments).unwrap_or_default())
 }
 
 impl Hangar {
@@ -1169,7 +1169,7 @@ impl Hangar {
         (thumbs, files)
     }
 
-    /// Rodadas sem novidade seguidas: uma faixa só, no cartão da faixa do grupo, que abre e mostra as chamadas de cada uma.
+    /// Rodadas sem novidade seguidas: uma faixa só, no cartão da faixa do grupo, que abre e mostra o que cada uma conferiu.
     fn render_assistant_quiet(&mut self, run: &[&Message], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let key = run[0].id.clone();
         let times: Vec<String> = run.iter().map(|m| when(&m.at)).collect();
@@ -1195,23 +1195,16 @@ impl Hangar {
             .flex().flex_col().py(px(4.)).border_t_1().border_color(theme::border())
             .children(run.iter().map(|m| {
                 let text = if m.text.trim().is_empty() { tr("assistant_quiet") } else { m.text.trim().to_owned() };
-                let lines: Vec<String> = match m.round.as_ref().and_then(|r| self.assistant.rounds.get(r)) {
-                    None if m.round.is_none() => Vec::new(),
-                    None => vec![tr("loading")],
-                    Some(remote) => match &remote.value {
-                        None => vec![tr("loading")],
-                        Some(Err(error)) => vec![error.clone()],
-                        Some(Ok(None)) => vec![tr("assistant_round_gone")],
-                        Some(Ok(Some(round))) if round.calls.is_empty() => vec![tr("assistant_round_no_calls")],
-                        Some(Ok(Some(round))) => round.calls.iter().map(call_text).collect(),
-                    },
+                let remote = m.round.as_ref().and_then(|r| self.assistant.rounds.get(r));
+                let body = match round_steps::round_body(m.round.as_deref(), remote) {
+                    round_steps::RoundBody::Lines(lines) => div().flex().flex_col().gap(px(3.)).children(round_steps::raw_lines(lines)),
+                    round_steps::RoundBody::Steps(round) => self.render_round_steps(round, round_steps::quiet_result_shown(m.open_pendings), window, cx),
                 };
                 div().flex().flex_col().gap(px(3.)).mx(px(4.)).px(px(8.)).py(px(7.))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
                         .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(when(&m.at))).child("·")
                         .child(div().min_w_0().truncate().child(text)))
-                    .children(lines.into_iter().map(|line| div().pl(px(4.)).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint())
-                        .whitespace_normal().child(line)))
+                    .child(body)
             })));
         in_column(super::linked_children::linked_frame().child(header).children(list)).py_1().into_any_element()
     }
