@@ -1256,9 +1256,12 @@ impl Hangar {
                 return;
             }
         };
+        // O diálogo não tem nível para o Antigravity: o esforço do cartão vai à parte, direto na criação.
+        let agy = launch.provider.as_deref() == Some("antigravity");
         let choices = create::TaskChoices { provider: launch.provider.as_deref().and_then(known_provider), account: launch.account.clone(),
-            model: launch.model.clone(), effort: launch.effort.clone(), cwd: launch.cwd.clone() };
-        self.open_assistant_task(create::AssistantTask { server, card: card.id.clone(), prompt }, place, choices, window, cx);
+            model: launch.model.clone(), effort: launch.effort.clone().filter(|_| !agy), cwd: launch.cwd.clone() };
+        let task = create::AssistantTask { server, card: card.id.clone(), prompt, agy_effort: launch.effort.clone().filter(|_| agy) };
+        self.open_assistant_task(task, place, choices, window, cx);
     }
 
     /// A criação com a pasta da frase; sem pasta, nada (o próximo Iniciar abre o diálogo).

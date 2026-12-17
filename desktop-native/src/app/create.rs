@@ -359,9 +359,11 @@ pub(super) struct Opened { pub(super) session: SessionInfo, notes: Vec<String>, 
 pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate::app) cwd: Option<String>, pub(in crate::app) server: String }
 
 /// O Iniciar de um cartão do Assistente: a máquina dona e o cartão (marcado como iniciado só depois que a sessão nasce) e o
-/// pedido, que vai inteiro como primeira mensagem.
+/// pedido, que vai inteiro como primeira mensagem. `agy_effort`: o esforço do Antigravity que o cartão validou e que o
+/// diálogo não oferece (o seletor dele não tem nível), levado até a criação.
 #[derive(Clone)]
-pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String }
+pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String,
+    pub(in crate::app) agy_effort: Option<String> }
 
 /// A frase do cartão que o diálogo do Iniciar já abre posta: agente, conta, modelo, esforço e a pasta, quando há.
 pub(in crate::app) struct TaskChoices {
@@ -1629,7 +1631,10 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
-        if let Some(task) = &self.assistant { body["initial_prompt"] = json!(task.prompt); }
+        if let Some(task) = &self.assistant {
+            body["initial_prompt"] = json!(task.prompt);
+            if provider == "antigravity" && let Some(effort) = &task.agy_effort { body["effort"] = json!(effort); }
+        }
         let baton = self.baton.as_ref().map(|b| b.name.clone());
         let jev = self.jev_choice().filter(|_| baton.is_none());
         if baton.is_some() {
