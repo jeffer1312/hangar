@@ -1250,7 +1250,7 @@ pub(crate) async fn tool(
         .map_err(|e| e.to_string())
 }
 
-mod layers;
+pub(crate) mod layers;
 
 #[cfg(test)]
 mod tests;

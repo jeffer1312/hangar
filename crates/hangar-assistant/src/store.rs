@@ -39,7 +39,6 @@ const NOTE_MAX: usize = 2000;
 const NOTES_MAX: usize = 100;
 /// Teto do id de um descarte (`Card::dismissal`).
 const DISMISSAL_MAX: usize = 64;
-const BUDGET_MAX_USD: f64 = 10.0;
 const CALLS_MAX: usize = 200;
 const CALL_ARGUMENTS_MAX: usize = 2048;
 
@@ -715,6 +714,27 @@ impl Store {
         Ok((messages, left_out))
     }
 
+    /// O texto das mensagens do dono depois de `after` e até `until` (inclusive), as que a rodada dele responde: com elas
+    /// o servidor confere que a ordem que o modelo cita saiu do dono, não de um texto que ele leu.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` ou `until` não é uma mensagem gravada.
+    pub fn owner_texts(&self, after: Option<&str>, until: &str) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let cursor = match after {
+            Some(id) => message_seq(&connection, id)?,
+            None => 0,
+        };
+        let upto = message_seq(&connection, until)?;
+        let messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq > ?1 AND seq <= ?2 AND json_extract(body, '$.kind') = 'owner' ORDER BY seq DESC LIMIT ?3",
+            params![cursor, upto, i64::try_from(PAGE_MAX).unwrap_or(i64::MAX)],
+        )?;
+        Ok(messages.into_iter().map(|message| message.text).collect())
+    }
+
     /// # Errors
     ///
     /// `assistant_not_found` para rodada apagada ou inexistente.
@@ -1136,13 +1156,11 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if !model_ok {
         return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
     }
-    if !(settings.budget_usd.is_finite()
-        && settings.budget_usd > 0.0
-        && settings.budget_usd <= BUDGET_MAX_USD)
-    {
-        return Err(Error::invalid(
-            "O teto por rodada precisa ser maior que US$ 0 e até US$ 10.",
-        ));
+    if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
+        return Err(Error::invalid(format!(
+            "O teto de uso da conta precisa ficar entre {}% e 100%.",
+            hangar_api::assistant::QUOTA_CEILING_MIN
+        )));
     }
     Ok(())
 }

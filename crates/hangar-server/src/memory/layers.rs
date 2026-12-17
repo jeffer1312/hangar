@@ -113,7 +113,7 @@ pub(super) fn edit_draft(store: &Store, note: SaveInput) -> Result<Draft, Error>
 }
 
 /// Qualifica `note.id`, `notes[].id` e os links que apontam para o mesmo store.
-pub(super) fn qualify_response(result: &mut Value, which: Layer) {
+pub(crate) fn qualify_response(result: &mut Value, which: Layer) {
     if let Some(note) = result.get_mut("note") {
         qualify_hit(note, which);
     }
@@ -154,7 +154,7 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
 
 /// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto e só no espaço que
 /// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido.
-pub(super) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
+pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
     let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
     for note in notes.iter_mut() {
         note["layer"] = json!(Layer::Project.name());

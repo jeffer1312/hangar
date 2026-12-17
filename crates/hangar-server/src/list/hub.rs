@@ -866,23 +866,25 @@ fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Op
     tx.send_replace(Arc::new(next));
 }
 
-/// O Assistente e os avisos de mudança dele (`Assistant::changed` e `Assistant::pendings_changed`).
-struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64> }
+/// O Assistente e os avisos de mudança dele (`Assistant::changed`, `pendings_changed` e `reading_changed`).
+struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64>,
+    reading: watch::Receiver<u64> }
 
 /// Lista aberta antes da primeira do dono: até a ligação, o produtor o procura a cada volta.
 fn bind_assistant(hub: &ListHub, feed: &mut Option<AssistantFeed>) {
     if feed.is_none() {
         *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed(),
-            pendings: assistant.pendings_changed() });
+            pendings: assistant.pendings_changed(), reading: assistant.reading_changed() });
     }
 }
 
-/// `true` = mensagem nova; `false` = só pendência mudou.
+/// `true` = mensagem nova; `false` = só pendência ou o que a rodada lê mudou.
 async fn assistant_changed(feed: &mut Option<AssistantFeed>) -> bool {
     if let Some(feed) = feed {
         tokio::select! {
             Ok(()) = feed.changed.changed() => return true,
             Ok(()) = feed.pendings.changed() => return false,
+            Ok(()) = feed.reading.changed() => return false,
             else => {}
         }
     }
@@ -921,7 +923,8 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     };
     last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
-    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running, open_pendings, pendings_rev };
+    let reading = running.then(|| feed.assistant.reading()).flatten();
+    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running, open_pendings, pendings_rev, reading };
     next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
     last.assistant_published = true;
@@ -1753,7 +1756,7 @@ mod tests {
 
     fn assistant_feed(dir: &Path) -> AssistantFeed {
         let assistant = Arc::new(crate::assistant::Assistant::default());
-        AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), assistant, dir: dir.into() }
+        AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), reading: assistant.reading_changed(), assistant, dir: dir.into() }
     }
 
     #[tokio::test(start_paused = true)]

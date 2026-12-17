@@ -1,5 +1,6 @@
 //! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
 //! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,6 +21,9 @@ use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
 
 pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Freio de segurança por rodada (o gasto que o `claude -p` informa), longe do que uma rodada normal usa.
+pub(crate) const ROUND_SAFETY_USD: f64 = 5.0;
 /// Imagens do dono que seguem por rodada: o resto vira nota no pedido.
 const IMAGES_MAX: usize = 5;
 const MESSAGES_IN_PROMPT: usize = 30;
@@ -34,7 +38,6 @@ pub struct Attempt<'a> {
     pub model: &'a str,
     /// O pedido; com imagem do dono, o turno `stream-json` que as leva.
     pub input: cli::Input<'a>,
-    pub budget_usd: f64,
     /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
     pub account: Option<&'a str>,
     pub mcp_config: &'a Path,
@@ -74,7 +77,9 @@ impl Executor for Cli {
                 model: attempt.model,
                 input: attempt.input,
                 workdir,
-                budget_usd: attempt.budget_usd,
+                // A rodada usa a cota da conta e quem a segura é o teto de uso (`under_ceiling`); este freio só para a
+                // rodada que dispara em conta sem leitura de cota.
+                budget_usd: Some(ROUND_SAFETY_USD),
                 login: Login::Account(attempt.account.map(Path::new)),
                 tools: "",
                 mcp_config: Some(attempt.mcp_config),
@@ -145,6 +150,8 @@ fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
 enum Outcome {
     Done,
     Limited,
+    /// Nenhuma conta abaixo de `Settings::quota_ceiling_pct`, com ele.
+    OverCeiling(u32),
     Failed(String),
     Stopped,
 }
@@ -198,6 +205,8 @@ pub async fn run_round(
         Outcome::Done => (RoundStatus::Done, None),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
+        Outcome::OverCeiling(pct) => (RoundStatus::Limited, Some((MessageKind::System, format!(
+            "Todas as contas Claude estão acima de {pct}% de uso, o teto do Assistente. Ele tenta de novo no próximo horário.")))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
         Outcome::Failed(reason) => {
             let reason = reason.replace(&token, "[token]");
@@ -370,8 +379,15 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         Ok(path) => path,
         Err(e) => return Outcome::Failed(format!("arquivo do MCP da rodada: {}", e.kind())),
     };
+    // Sem o registro, o "lendo …" mostra o id da integração no lugar do nome.
+    let names: HashMap<String, String> = st.integrations.registry.list()
+        .map(|configs| configs.iter().map(|config| (config.id.clone(), config.name.clone())).collect())
+        .unwrap_or_default();
     let on_line = |line: &str| {
         let found = tool_calls(line);
+        if let Some(source) = found.iter().rev().find_map(|(_, call)| hangar_assistant::reading_source(call, &names)) {
+            st.assistant.set_reading(Some(source));
+        }
         let answered = tool_results(line);
         if !found.is_empty() || !answered.is_empty() {
             let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -391,7 +407,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     // Montado uma vez: as tentativas em outra conta levam a mesma linha.
     let turn = (!attached.blocks.is_empty()).then(|| cli::Turn::new(std::mem::take(&mut attached.blocks), &text));
     let input = turn.as_ref().map_or(cli::Input::Text(&text), cli::Input::Turn);
-    let mut current = crate::claude_p::order(&rows).swap_remove(0);
+    let Some(mut current) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().next() else {
+        return Outcome::OverCeiling(settings.quota_ceiling_pct);
+    };
     let mut tries = 0;
     loop {
         tries += 1;
@@ -400,14 +418,13 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             .run(Attempt {
                 model: &settings.model,
                 input,
-                budget_usd: settings.budget_usd,
                 account: current.as_deref(),
                 mcp_config: &config,
                 on_line: &on_line,
                 stop: stop.clone(),
             })
             .await;
-        let outcome = classify(result, settings.budget_usd);
+        let outcome = classify(result);
         if !matches!(outcome, Outcome::Limited) || tries == 2 {
             return outcome;
         }
@@ -426,12 +443,26 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 return Outcome::Failed(format!("cotas ilegíveis: {e}"));
             }
         };
-        let Some(next) = crate::claude_p::order(&rows).into_iter().find(|a| *a != current) else { return Outcome::Limited };
+        let Some(next) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().find(|a| *a != current) else { return Outcome::Limited };
         current = next;
     }
 }
 
-fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
+/// As contas na ordem de `claude_p::order` cujo uso (a janela geral mais cheia: 5 h ou semana) está abaixo do teto do
+/// dono. A conta sem leitura de cota passa: sem número, nada prova que ela passou do teto.
+fn under_ceiling(rows: &[Value], ceiling: u32) -> Vec<Option<String>> {
+    let now = crate::accounts::quotas::now();
+    let usage = |account: &Option<String>| {
+        let row = rows.iter().filter(|r| r["provedor"] == "claude").find(|r| match account {
+            None => r["ativa"] == true,
+            Some(id) => r["id"].as_str().map(|v| v.strip_prefix("claude:").unwrap_or(v)) == Some(id.as_str()),
+        })?;
+        hangar_quota_priority::general_usage(row["janelas"].as_array()?, now)
+    };
+    crate::claude_p::order(rows).into_iter().filter(|account| usage(account).is_none_or(|u| u < f64::from(ceiling))).collect()
+}
+
+fn classify(result: Result<Output, Failure>) -> Outcome {
     match result {
         Err(Failure::Start(reason)) => Outcome::Failed(reason),
         Err(Failure::Timeout) => Outcome::Failed(format!("passou de {} min e foi interrompida.", ROUND_TIMEOUT.as_secs() / 60)),
@@ -439,7 +470,7 @@ fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
         Ok(out) => match cli::classify(&out) {
             Ok(_) => Outcome::Done,
             Err(ModelError::Limited) => Outcome::Limited,
-            Err(ModelError::Budget { .. }) => Outcome::Failed(format!("chegou ao teto de US$ {budget_usd:.2} por rodada.")),
+            Err(ModelError::Budget { .. }) => Outcome::Failed(format!("passou do freio de segurança de US$ {ROUND_SAFETY_USD:.0} numa rodada.")),
             Err(ModelError::NoCredit) => Outcome::Failed("a conta está sem crédito.".into()),
             Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
                 Outcome::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))

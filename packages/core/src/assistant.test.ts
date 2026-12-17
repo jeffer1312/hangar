@@ -11,7 +11,7 @@ import type { Server } from './servers';
 const server = (id: string, extra: Partial<Server> = {}): Server => ({ id, label: id, baseUrl: `https://${id}.test`, token: `token-${id}`, ...extra });
 const status = (enabled: boolean, machine: string, extra: Partial<AssistantStatus['settings']> = {}): AssistantStatus => ({
   machine, running: false, next_run_at: null, integrations: [],
-  settings: { enabled, beta: true, configured: false, enabled_at: null, times: ['08:00'], weekdays: [1], model: 'sonnet', budget_usd: 0.5, notes: [], ...extra },
+  settings: { enabled, beta: true, configured: false, enabled_at: null, times: ['08:00'], weekdays: [1], model: 'sonnet', notes: [], ...extra },
 });
 
 beforeEach(() => {
