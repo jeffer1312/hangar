@@ -113,3 +113,32 @@ it('trocar a busca entre palavras e sentido relê o estado dos lugares sem sair 
   expect(await page.change({ enabled: true, semantic: true })).toBe(true);
   await vi.waitFor(() => expect(container.textContent).toBe('indexing'));
 });
+
+it('releitura durante a troca de modo não impede reler os lugares quando a gravação confirma', async () => {
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: false });
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'off', indexed: 0, total: 10 } });
+  h.stats.mockResolvedValue({});
+  h.activity.mockResolvedValue({ items: [] });
+  function RaceProbe() {
+    page = useMemoryPage(server);
+    const state = page.places.kind === 'ok' ? page.places.data.semantic?.state ?? 'none' : page.places.kind;
+    const generation = page.config.kind === 'ok' ? page.config.data.generation : page.config.kind;
+    return createElement('span', null, `${state} ${generation}`);
+  }
+  const container = mount(createElement(RaceProbe));
+  await vi.waitFor(() => expect(container.textContent).toBe('off 1'));
+
+  let confirm!: (config: unknown) => void;
+  h.settings.mockReturnValueOnce(new Promise((resolve) => { confirm = resolve; }));
+  const saved = page.change({ enabled: true, semantic: true });
+  // A releitura lê o ajuste já gravado, mas os lugares de antes da gravação.
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 2, semantic: true });
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'off', indexed: 0, total: 10 } });
+  void page.load();
+  await vi.waitFor(() => expect(container.textContent).toBe('off 2'));
+
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'indexing', indexed: 2, total: 10 } });
+  confirm({ enabled: true, generation: 2, semantic: true });
+  expect(await saved).toBe(true);
+  await vi.waitFor(() => expect(container.textContent).toBe('indexing 2'));
+});

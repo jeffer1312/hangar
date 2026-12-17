@@ -105,7 +105,8 @@ export function useMemoryPage(server: Server | null) {
       const current = configRef.current;
       if (current.kind === 'ok' && current.data.enabled === next.enabled) {
         setConfig({ kind: 'ok', data: next });
-        if (next.enabled && current.data.semantic !== next.semantic) loadData(server);
+        // Uma releitura no meio da gravação pode já ter trazido o modo novo sem os lugares dele.
+        if (next.enabled && patch.semantic !== undefined) loadData(server);
       } else {
         apply(server, next);
       }
