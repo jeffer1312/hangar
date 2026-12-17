@@ -1,5 +1,5 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { Pressable, ScrollView, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   useAnimatedStyle, useReducedMotion, useSharedValue, withTiming,
 } from 'react-native-reanimated';
@@ -147,23 +147,45 @@ export function Pill({ label, onPress, primary, disabled }: { label: string; onP
   );
 }
 
-/** Segmentado do mock (ordem das notas): trilho no fundo e a escolhida mais clara, com sombra. */
-export function Seg<T extends string>({ options, value, onChange, label }: {
-  options: ReadonlyArray<{ v: T; label: string }>; value: T; onChange: (v: T) => void; label: string;
+/**
+ * Segmentado do mock (ordem das notas): trilho no fundo e a escolhida mais clara, com sombra. `compact` é o Chave | Conta
+ * de dentro da linha; `value` `null` deixa nenhum aceso (os escolhidos estão de jeitos diferentes).
+ */
+export function Seg<T extends string>({ options, value, onChange, label, compact, disabled }: {
+  options: ReadonlyArray<{ v: T; label: string }>; value: T | null; onChange: (v: T) => void; label: string; compact?: boolean; disabled?: boolean;
 }) {
   const p = usePalette();
+  const reduced = useReducedMotion();
   return (
-    <View style={[styles.seg, { backgroundColor: p.s2 }]} accessibilityRole="radiogroup" accessibilityLabel={label}>
+    <View style={[compact ? [styles.mini, { backgroundColor: p.canvas, borderColor: p.line }] : [styles.seg, { backgroundColor: p.s2 }],
+      disabled && styles.disabled]} accessibilityRole="radiogroup" accessibilityLabel={label}>
       {options.map((o) => {
         const on = o.v === value;
         return (
-          <Pressable key={o.v} onPress={() => { if (!on) { haptic.selection(); onChange(o.v); } }} accessibilityRole="radio"
-            accessibilityLabel={o.label} accessibilityState={{ selected: on }}
-            style={[styles.segBtn, on && [styles.segOn, { backgroundColor: p.s3 }]]}>
+          <Pressable key={o.v} onPress={() => { if (!on) { haptic.selection(); onChange(o.v); } }} disabled={disabled} accessibilityRole="radio"
+            accessibilityLabel={o.label} accessibilityState={{ checked: on, selected: on, disabled: !!disabled }}
+            hitSlop={compact ? { top: 8, bottom: 8, left: 2, right: 2 } : undefined}
+            style={({ pressed }) => [compact ? [styles.miniBtn, on && { backgroundColor: p.s3, borderColor: p.line2 }]
+              : [styles.segBtn, on && [styles.segOn, { backgroundColor: p.s3 }]], pressed && !on && !reduced && styles.segPressed]}>
             <Text style={[styles.segText, { color: on ? p.ink : p.sub }]} numberOfLines={1}>{o.label}</Text>
           </Pressable>
         );
       })}
+    </View>
+  );
+}
+
+/** Campo de busca das listas da página: lupa e o texto, que se apaga pelo botão do próprio campo. */
+export function SearchBox({ value, onChange, placeholder, style }: {
+  value: string; onChange: (text: string) => void; placeholder: string; style?: StyleProp<ViewStyle>;
+}) {
+  const p = usePalette();
+  return (
+    <View style={[styles.search, { backgroundColor: p.s2 }, style]}>
+      <Icon name="Search" size={16} color={p.ter} />
+      <TextInput value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={p.ter}
+        autoCapitalize="none" autoCorrect={false} clearButtonMode="while-editing" returnKeyType="search"
+        accessibilityLabel={placeholder} style={[styles.searchInput, { color: p.ink }]} />
     </View>
   );
 }
@@ -305,9 +327,16 @@ const styles = StyleSheet.create((theme) => ({
   disabled: { opacity: 0.45 },
   pillCell: { flex: 1 },
   seg: { flexDirection: 'row', padding: theme.base.space[0.5], borderRadius: theme.base.radius.sm },
+  segPressed: { transform: [{ scale: 0.96 }] },
   segBtn: { flex: 1, minHeight: 32, paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm - 2, alignItems: 'center', justifyContent: 'center' },
   segOn: { shadowColor: '#000000', shadowOpacity: 0.4, shadowRadius: 3, shadowOffset: { width: 0, height: 1 } },
   segText: { fontSize: theme.base.text.xs },
+  mini: { flexDirection: 'row', padding: theme.base.space[0.5], gap: theme.base.space[0.5], borderRadius: theme.base.radius.sm, borderWidth: 1 },
+  miniBtn: { minHeight: 28, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm - 3, borderWidth: 1, borderColor: 'transparent',
+    alignItems: 'center', justifyContent: 'center' },
+  search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
+    paddingHorizontal: theme.base.space[3], minHeight: 40 },
+  searchInput: { flex: 1, fontSize: theme.base.text.sm, paddingVertical: theme.base.space[2] },
   chips: { gap: theme.base.space[1.5], paddingVertical: theme.base.space[1] },
   chip: { minHeight: 32, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, justifyContent: 'center' },
   chipText: { fontSize: theme.base.text.xs },

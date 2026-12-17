@@ -63,7 +63,7 @@ pub(in crate::dream) fn project_id(value: &str) -> Option<&str> {
 }
 
 /// Camada revisada como projeto, pelo ID fixo dela.
-fn layer_of(pid: &str) -> Option<Layer> {
+pub(in crate::dream) fn layer_of(pid: &str) -> Option<Layer> {
     Layer::from_id(project_id(pid)?)
 }
 
@@ -92,6 +92,14 @@ fn unsaved(config: &Config, pid: &str) -> ProjectState {
     }
 }
 
+/// A entrada gravada de `pid`, criada com a escolha de partida quando ainda não existe.
+fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str) -> &'a mut ProjectState {
+    state
+        .projects
+        .entry(pid.into())
+        .or_insert_with(|| unsaved(config, pid))
+}
+
 /// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
 /// acompanham a beta: são revisadas enquanto algum projeto for (`listed` traz os que ainda não
 /// escolheram), salvo se o dono as desligou.
@@ -113,10 +121,11 @@ fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> boo
 
 /// IDs que o acervo lista hoje, camadas incluídas.
 pub(in crate::dream) fn listed_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
-    Ok(projects(dir, generation)?
-        .into_iter()
-        .map(|(id, ..)| id)
-        .collect())
+    projects(dir, generation).map(|list| ids_of(&list))
+}
+
+fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
+    list.iter().map(|(id, ..)| id.clone()).collect()
 }
 
 /// Entrada nova com o que a tela mostra para `pid` hoje: mudar só o modo não liga nem desliga.
@@ -134,11 +143,11 @@ pub(in crate::dream) fn current(
 
 /// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:
 /// só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
-pub(in crate::dream) fn freeze_new(state: &mut State, previous: &Config, listed: &[String]) -> bool {
+pub(in crate::dream) fn freeze_new(state: &mut State, previous: &ProjectState, listed: &[String]) -> bool {
     let mut frozen = false;
     for id in listed.iter().filter(|id| layer_of(id).is_none()) {
         if !state.projects.contains_key(id) {
-            state.projects.insert(id.clone(), previous.new_project());
+            state.projects.insert(id.clone(), previous.clone());
             frozen = true;
         }
     }
@@ -226,7 +235,7 @@ pub(in crate::dream) fn status(
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     let list = projects(dir, generation)?;
-    let ids: Vec<String> = list.iter().map(|(id, ..)| id.clone()).collect();
+    let ids = ids_of(&list);
     for (id, label, path) in list {
         let enabled = dreaming(state, config, &id, &ids);
         let info = state
@@ -359,7 +368,7 @@ pub(super) async fn execute(
 ) -> Result<(), String> {
     let st = ctx.st;
     let all = projects(&st.hangar_dir, generation)?;
-    let ids: Vec<String> = all.iter().map(|(id, ..)| id.clone()).collect();
+    let ids = ids_of(&all);
     let mut list: Vec<(String, String)> = all
         .into_iter()
         .filter(|(id, ..)| {
@@ -387,7 +396,7 @@ pub(super) async fn execute(
             fallback: &fallback,
             ..*ctx
         };
-        match review(&active, state, &id, generation, idx, &model).await {
+        match review(&active, state, &id, &ids, generation, idx, &model).await {
             Ok(notes) => progress::project(idx, |p| {
                 p.status = if notes.is_some() {
                     Status::Done
@@ -398,11 +407,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                state
-                    .projects
-                    .entry(id.clone())
-                    .or_insert_with(|| unsaved(ctx.config, &id))
-                    .last_error = Some(code.clone());
+                entry_for(state, ctx.config, &id).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -429,17 +434,13 @@ async fn review(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
+    listed: &[String],
     generation: u64,
     idx: usize,
     model: &dyn Model,
 ) -> Result<Option<NoteCounts>, String> {
     let dir = &ctx.st.hangar_dir;
-    // Só a camada depende dos outros projetos para saber se sonha.
-    let listed = match layer_of(pid) {
-        Some(_) => listed_ids(dir, generation)?,
-        None => Vec::new(),
-    };
-    if !dreaming(state, ctx.config, pid, &listed) {
+    if !dreaming(state, ctx.config, pid, listed) {
         return Ok(None);
     }
     let ps = state
@@ -669,11 +670,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            state
-                .projects
-                .entry(pid.into())
-                .or_insert_with(|| unsaved(ctx.config, pid))
-                .last_run_id = Some(ctx.run_id.into());
+            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -686,10 +683,7 @@ async fn review(
         }
     }
     state.cursors.extend(cursors);
-    let entry = state
-        .projects
-        .entry(pid.into())
-        .or_insert_with(|| unsaved(ctx.config, pid));
+    let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
     // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
     if record.places.iter().any(|p| p.written) {

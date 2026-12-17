@@ -184,18 +184,25 @@ export function Collapse({ open, children, style }: { open: boolean; children: R
   );
 }
 
+/** Seta de abrir: aponta para a direita e gira para baixo quando aberto. */
+export function DisclosureChevron({ open, size = 13, color }: { open: boolean; size?: number; color?: string }) {
+  const p = usePalette();
+  const reduced = useReducedMotion();
+  const turn = useSharedValue(open ? 1 : 0);
+  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: reduced ? 0 : 150 }); }, [open, reduced, turn]);
+  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
+  return <Animated.View style={arrow}><Icon name="ChevronRight" size={size} color={color ?? p.sub} /></Animated.View>;
+}
+
 /** O `details` do mock: a seta gira e o conteúdo aparece embaixo. */
 export function Disclosure({ title, initial = false, children }: { title: string; initial?: boolean; children: ReactNode }) {
   const p = usePalette();
   const [open, setOpen] = useState(initial);
-  const turn = useSharedValue(initial ? 1 : 0);
-  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: 150 }); }, [open, turn]);
-  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
   return (
     <View style={[styles.details, { borderTopColor: p.line }]}>
       <Pressable onPress={() => { haptic.selection(); setOpen((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: open }}
         accessibilityLabel={title} hitSlop={8} style={styles.summary}>
-        <Animated.View style={arrow}><Icon name="ChevronRight" size={13} color={p.sub} /></Animated.View>
+        <DisclosureChevron open={open} />
         <Text style={[styles.summaryText, { color: p.sub }]}>{title}</Text>
       </Pressable>
       {open ? <Animated.View>{children}</Animated.View> : null}

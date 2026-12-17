@@ -4,10 +4,10 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::memory_dream::{self as mem, Field};
-use super::super::page_kit::{Day, Look, card, day_label, glide, marked, money, parse_local, press, s2, s3, svg_icon, toggle, toggle_scaled, toggle_tri};
+use super::super::page_kit::{Day, Look, card, day_label, marked, money, parse_local, press, s2, seg, seg_option, svg_icon, toggle, toggle_scaled, toggle_tri};
 use super::super::private_memory::Mark;
-use super::notes::{ICON_SEARCH, focus_ring};
-use super::places::home_short;
+use super::notes::{focus_ring, search_field};
+use super::places::{home_short, shorten};
 use gpui_kit::base::Button as Press;
 use super::settings::{bar, hint, radio, set_row};
 use chrono::{Local, TimeZone};
@@ -26,8 +26,6 @@ pub(super) struct DreamUi {
     filter: DreamFilter,
     extra: usize,
     query_seen: String,
-    /// Desde qual linha e quando o "Mostrar mais" trouxe as novas.
-    grew: Option<(usize, Instant)>,
     /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.
     seen: Option<(String, f64, Option<f64>, String)>,
 }
@@ -248,12 +246,12 @@ impl Hangar {
         let query = search.read(cx).value().trim().to_lowercase();
         // Busca ou filtro novos voltam a lista às 8 primeiras.
         let ui = &mut self.settings_ui.memory_page.dream;
-        if ui.query_seen != query { (ui.query_seen, ui.extra, ui.grew) = (query.clone(), 0, None); }
-        let (filter, limit, grew) = (ui.filter, FIRST_ROWS + ui.extra, ui.grew);
+        if ui.query_seen != query { (ui.query_seen, ui.extra) = (query.clone(), 0); }
+        let (filter, limit) = (ui.filter, FIRST_ROWS + ui.extra);
         let visible = visible_projects(&status.projects, &query, filter);
         let filtered = !query.is_empty() || filter != DreamFilter::All;
         let bulk_busy = busy.contains("projects");
-        let ids: Vec<String> = visible.iter().map(|p| p.id.clone()).collect();
+        let ids: Rc<[String]> = visible.iter().map(|p| p.id.clone()).collect();
         let count = ids.len();
         let visible_on = visible.iter().filter(|p| p.enabled).count();
         // "Todos os projetos": o interruptor de três estados liga tudo o que está à vista, menos quando já está tudo ligado.
@@ -262,7 +260,7 @@ impl Hangar {
         let (weak, all_dream, all_ids) = (cx.entity().downgrade(), dream.clone(), ids.clone());
         let all_switch = toggle_tri("memory-dream-all".into(), all, bulk_busy || count == 0, tr("memory_page_dream_all_switch"), 0.8, window, cx,
             move |next, window, cx| {
-                let (dream, ids) = (all_dream.clone(), all_ids.clone());
+                let (dream, ids) = (all_dream.clone(), all_ids.to_vec());
                 let done = tr(if next { "memory_page_dream_done_all_on" } else { "memory_page_dream_done_all_off" }).replace("{n}", &ids.len().to_string());
                 let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "projects", done, window, cx,
                     move |d, window, cx| d.update_projects("projects".into(), ids, Some(next), None, window, cx)));
@@ -272,7 +270,7 @@ impl Hangar {
             let (dream, ids) = (dream.clone(), ids.clone());
             seg_option(SharedString::from(format!("memory-dream-all-{mode}")), tr(label), pressed, bulk_busy || count == 0, window, cx)
                 .when(!pressed, |el| el.on_click(cx.listener(move |this, _, window, cx| {
-                    let ids = ids.clone();
+                    let ids = ids.to_vec();
                     let key = if mode == "key" { "memory_page_dream_done_all_key" } else { "memory_page_dream_done_all_account" };
                     let done = tr(key).replace("{n}", &ids.len().to_string());
                     this.memory_dream_change(&dream, "projects", done, window, cx,
@@ -284,9 +282,8 @@ impl Hangar {
         let all_sub = tr("memory_page_dream_all_sub").replace("{on}", &visible_on.to_string()).replace("{total}", &count.to_string());
         let all_row = bulk_row(all_title, all_sub, all_seg, all_switch);
         // "Projetos novos": os dois campos da configuração, para o projeto que aparecer sem escolha gravada.
-        let config = dream.read(cx).config.clone();
         let busy_config = busy.contains("config");
-        let (new_on, new_mode) = config.as_ref().map_or((false, "key".to_owned()), |c| (c.new_projects_enabled, c.new_projects_mode.clone()));
+        let (new_on, new_mode) = dream.read(cx).config.as_ref().map_or((false, "key".to_owned()), |c| (c.new_projects_enabled, c.new_projects_mode.clone()));
         let (weak, new_dream) = (cx.entity().downgrade(), dream.clone());
         let new_switch = toggle_scaled("memory-dream-new".into(), new_on, busy_config, tr("memory_page_dream_new_switch"), 0.8, window, cx,
             move |next, window, cx| {
@@ -316,39 +313,30 @@ impl Hangar {
             .child(div().mt(px(1.)).flex_shrink_0().child(svg_icon(ICON_INFO, 14., theme::faint())))
             .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, strong)))));
         // A busca e o filtro.
-        let focused = search.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let search_box = div().flex_1().min_w(px(140.)).flex().items_center().gap(px(6.)).px(px(10.)).py(px(5.)).rounded(px(9.)).bg(theme::page_backdrop())
-            .shadow(focus_ring(focused))
-            .child(svg_icon(ICON_SEARCH, 14., theme::faint()))
-            .child(div().flex_1().min_w_0().text_size(px(12.5)).child(Input::new(&search).appearance(false).xsmall().aria_label(tr("memory_page_dream_filter"))));
+        let search_box = search_field(&search, tr("memory_page_dream_filter"), true, window, cx);
         let filters = seg([(DreamFilter::All, "memory_page_dream_filter_all"), (DreamFilter::On, "memory_page_dream_filter_on"), (DreamFilter::Off, "memory_page_dream_filter_off")]
             .into_iter().map(|(choice, label)| {
                 let pressed = filter == choice;
                 seg_option(SharedString::from(format!("memory-dream-filter-{choice:?}")), tr(label), pressed, false, window, cx)
                     .when(!pressed, |el| el.on_click(cx.listener(move |this, _, _, cx| {
                         let ui = &mut this.settings_ui.memory_page.dream;
-                        (ui.filter, ui.extra, ui.grew) = (choice, 0, None);
+                        (ui.filter, ui.extra) = (choice, 0);
                         cx.notify();
                     })))
                     .into_any_element()
             }).collect::<Vec<_>>());
         let tools = div().mt(px(4.)).mb(px(2.)).flex().flex_wrap().items_center().gap(px(8.)).child(search_box).child(filters);
-        // As linhas: as que o "Mostrar mais" acabou de trazer entram acendendo, sem empurrar as de cima.
+        // As linhas: as que o "Mostrar mais" trouxe entram acendendo, sem empurrar as de cima.
         let repeated = repeated_names(&status.projects);
-        let growth = grew.filter(|_| !cx.reduce_motion()).map(|(from, at)| {
-            let t = motion::PAGE_TOGGLE.ease(motion::PAGE_TOGGLE.raw(at));
-            if t < 1. { motion::request_frame(window, cx); }
-            (from, t)
-        });
         let shown = visible.len().min(limit);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (n, project) in visible.iter().take(shown).enumerate() {
             let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(home_short)).flatten();
             let row = self.render_dream_project_row(dream, status, project, path, busy, bulk_busy, n + 1 < shown, window, cx);
-            let row = match growth {
-                Some((from, t)) if n >= from && t < 1. => div().relative().opacity(t).top(px(-4. * (1. - t))).child(row),
-                _ => row,
-            };
+            let row = if n >= FIRST_ROWS {
+                let t = motion::enter(SharedString::from(format!("memory-dream-row-{n}")), motion::PAGE_TOGGLE, window, cx);
+                div().relative().opacity(t).top(px(-4. * (1. - t))).child(row)
+            } else { row };
             rows.push(row.into_any_element());
         }
         let rest = visible.len().saturating_sub(shown);
@@ -361,7 +349,6 @@ impl Hangar {
                 .child(tr("memory_page_dream_more").replace("{n}", &rest.to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let ui = &mut this.settings_ui.memory_page.dream;
-                    ui.grew = Some((shown, Instant::now()));
                     ui.extra += MORE_ROWS;
                     cx.notify();
                 }))
@@ -487,13 +474,13 @@ const MODES: [(&str, &str, &str); 2] = [("key", "memory_page_dream_mode_key", "m
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum DreamFilter { #[default] All, On, Off }
 
-/// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta.
+/// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta; `query` já vem aparada e em minúsculas.
 fn visible_projects<'a>(projects: &'a [mem::Project], query: &str, filter: DreamFilter) -> Vec<&'a mem::Project> {
-    let query = query.trim().to_lowercase();
+    let home = if query.is_empty() { String::new() } else { std::env::var("HOME").unwrap_or_default() };
     projects.iter()
         .filter(|p| match filter { DreamFilter::All => true, DreamFilter::On => p.enabled, DreamFilter::Off => !p.enabled })
-        .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query)
-            || p.path.as_deref().is_some_and(|path| home_short(path).to_lowercase().contains(&query)))
+        .filter(|p| query.is_empty() || p.name.to_lowercase().contains(query)
+            || p.path.as_deref().is_some_and(|path| shorten(&home, path).to_lowercase().contains(query)))
         .collect()
 }
 
@@ -513,24 +500,6 @@ fn shared_mode<'a>(visible: &[&'a mem::Project]) -> Option<&'a str> {
 fn repeated_names(projects: &[mem::Project]) -> HashSet<&str> {
     let mut seen = HashSet::new();
     projects.iter().filter(|p| !seen.insert(p.name.as_str())).map(|p| p.name.as_str()).collect()
-}
-
-/// O segmento pequeno (Chave/Conta, Todos/Ligados/Desligados).
-fn seg(options: Vec<AnyElement>) -> Div {
-    div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
-        .children(options)
-}
-
-/// Uma opção do segmento: a marcada acende devagar no lugar da anterior; apertada, cede um pouco.
-fn seg_option(id: SharedString, label: String, pressed: bool, disabled: bool, window: &mut Window, cx: &App) -> Press {
-    let lit = glide(SharedString::from(format!("{id}-lit")), if pressed { 1. } else { 0. }, motion::PAGE_TOGGLE, window, cx);
-    Press::new(id).selected(pressed).disabled(disabled).px(px(9.)).py(px(3.)).rounded(px(6.)).text_size(px(12.)).whitespace_nowrap()
-        .text_color(if pressed { theme::text() } else { theme::muted() })
-        .bg(s3().opacity(lit)).border_1().border_color(theme::border_strong().opacity(lit))
-        .when(disabled, |el| el.opacity(0.5))
-        .when(!disabled, |el| el.cursor_pointer().hover(|s| s.text_color(theme::text())).active(|s| s.opacity(0.8)))
-        .focus_visible(|s| s.border_color(theme::accent_focus()))
-        .child(label)
 }
 
 /// A caixa de "Todos os projetos" e de "Projetos novos": título, a linha de baixo, quem paga e o interruptor.
@@ -575,7 +544,7 @@ mod tests {
         assert_eq!(ids(visible_projects(&all, "", DreamFilter::All)), ["a", "b", "c", "d"]);
         assert_eq!(ids(visible_projects(&all, "", DreamFilter::On)), ["a", "d"]);
         assert_eq!(ids(visible_projects(&all, "", DreamFilter::Off)), ["b", "c"]);
-        assert_eq!(ids(visible_projects(&all, "PROMED", DreamFilter::All)), ["b", "c"]);
+        assert_eq!(ids(visible_projects(&all, "promed", DreamFilter::All)), ["b", "c"]);
         // A pasta também conta na busca, para separar os dois "promedico".
         assert_eq!(ids(visible_projects(&all, "projetos", DreamFilter::All)), ["c"]);
         assert!(visible_projects(&all, "promedico", DreamFilter::On).is_empty());

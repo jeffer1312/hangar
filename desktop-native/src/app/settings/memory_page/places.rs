@@ -15,8 +15,12 @@ const FIRST_PROJECTS: usize = 6;
 
 /// O caminho com a pasta pessoal desta máquina trocada por "~".
 pub(super) fn home_short(path: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match path.strip_prefix(home.as_str()) {
+    shorten(&std::env::var("HOME").unwrap_or_default(), path)
+}
+
+/// O `home_short` com a pasta pessoal já lida, para quem encurta muitas de uma vez.
+pub(super) fn shorten(home: &str, path: &str) -> String {
+    match path.strip_prefix(home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
         _ => path.to_owned(),
     }

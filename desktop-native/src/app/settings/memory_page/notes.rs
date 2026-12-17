@@ -5,7 +5,7 @@ use super::super::page_kit::{Day, Look, day_label, parse_local, press, s2, s3, s
 use super::explorer::{Busy, KINDS, PlaceKey, Sort};
 use super::places::{ICON_FOLDER, home_short};
 
-pub(super) const ICON_SEARCH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
+const ICON_SEARCH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
 const ICON_CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg>"#;
 
 /// O anel de 1 px que o desenho põe no lugar da borda, sem mexer no tamanho.
@@ -18,6 +18,16 @@ pub(super) fn focus_ring(focused: bool) -> Vec<BoxShadow> {
     if !focused { return vec![ring(theme::border_strong())]; }
     let accent = theme::accent();
     vec![ring(accent), BoxShadow { color: accent.opacity(0.18), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false }]
+}
+
+/// O campo de busca com a lupa e o anel de foco; `compact` é o menor, da lista do Sonho.
+pub(super) fn search_field(input: &Entity<InputState>, aria: String, compact: bool, window: &mut Window, cx: &App) -> Div {
+    let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
+    let (min_w, gap, py, radius, text) = if compact { (140., 6., 5., 9., 12.5) } else { (180., 8., 6., 10., 13.) };
+    div().flex_1().min_w(px(min_w)).flex().items_center().gap(px(gap)).px(px(10.)).py(px(py)).rounded(px(radius)).bg(theme::page_backdrop())
+        .shadow(focus_ring(focused))
+        .child(svg_icon(ICON_SEARCH, 14., theme::faint()))
+        .child(div().flex_1().min_w_0().text_size(px(text)).child(Input::new(input).appearance(false).xsmall().aria_label(aria)))
 }
 
 /// A etiqueta do tipo da nota, com a cor de cada tipo.
@@ -197,11 +207,7 @@ impl Hangar {
         });
         let team_tools = team.then(|| self.render_memory_team_tools(cx));
         let ex = &self.settings_ui.memory_page.explorer;
-        let search_focused = search_in.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let search = div().flex_1().min_w(px(180.)).flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.)).rounded(px(10.)).bg(theme::page_backdrop())
-            .shadow(focus_ring(search_focused))
-            .child(svg_icon(ICON_SEARCH, 14., theme::faint()))
-            .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&search_in).appearance(false).xsmall().aria_label(tr("memory_page_search"))));
+        let search = search_field(&search_in, tr("memory_page_search"), false, window, cx);
         let sort = ex.sort;
         let weak = cx.entity().downgrade();
         let sorter = Button::new("memory-explorer-sort").ghost().small()

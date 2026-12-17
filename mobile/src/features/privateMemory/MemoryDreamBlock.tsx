@@ -8,12 +8,12 @@ import {
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
-import { Collapse, usePalette } from '../assistant/AssistantPageParts';
+import { Collapse, DisclosureChevron, usePalette } from '../assistant/AssistantPageParts';
 import { hhmm } from '../assistant/model';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { ProgressCard } from '../dream/ProgressCard';
 import type { useDream } from '../dream/useDream';
-import { DreamProjectsBlock, ExpandChevron } from './DreamProjectsBlock';
+import { DreamProjectsBlock } from './DreamProjectsBlock';
 import { ChoiceSheet, InputSheet, useSheet } from './MemorySheets';
 import { Foot, Group, Row, Section, StateRow, Switch, Value } from './pageParts';
 import { capFillPercent, usd } from './memoryPageModel';
@@ -118,7 +118,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         <Row title={m.mobile_memory_dream_projects()}
           label={`${m.mobile_memory_dream_projects()}, ${m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })}`}
           right={<><Value text={m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })} />
-            <ExpandChevron open={projectsOpen} /></>}
+            <DisclosureChevron open={projectsOpen} size={17} color={p.ter} /></>}
           onPress={() => setProjectsOpen((v) => !v)} />
       </Group> : null}
       {status.projects.length ? <Collapse open={projectsOpen}><DreamProjectsBlock d={d} /></Collapse> : null}

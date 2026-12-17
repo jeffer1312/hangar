@@ -234,7 +234,9 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let (saved, reconcile_key) = match super::with_config_lock(|| -> Result<(Config, bool), Response> {
+    let app = st.clone();
+    let locked = tokio::task::spawn_blocking(move || super::with_config_lock(|| -> Result<(Config, bool), Response> {
+        let st = &app;
         let mut config = match config_with_key(st) {
             Ok(c) => c,
             Err(e) => return Err(failure(&e)),
@@ -265,7 +267,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Some(v) = patch.user_memory {
             config.user_memory = v;
         }
-        let previous = config.clone();
+        let previous = config.new_project();
         if let Some(v) = patch.new_projects_enabled {
             config.new_projects_enabled = v;
         }
@@ -275,16 +277,19 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Err(field) = config.validate() {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
         }
-        if (config.new_projects_enabled, config.new_projects_mode) != (previous.new_projects_enabled, previous.new_projects_mode) {
+        if (config.new_projects_enabled, config.new_projects_mode) != (previous.enabled, previous.mode) {
             freeze_new_projects(st, &previous)?;
         }
         if let Err(e) = config.save(&Paths::of(st).config()) {
             return Err(failure(&format!("dream_io: {e}")));
         }
         Ok((config, reconcile))
-    }) {
-        Ok(res) => res,
-        Err(resp) => return resp,
+    }))
+    .await;
+    let (saved, reconcile_key) = match locked {
+        Ok(Ok(res)) => res,
+        Ok(Err(resp)) => return resp,
+        Err(_) => return failure("dream_io"),
     };
     if reconcile_key {
         let state = st.clone();
@@ -306,7 +311,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
 }
 
 /// Os projetos listados sem escolha gravada ficam com a que valia antes da troca dos projetos novos.
-fn freeze_new_projects(st: &AppState, previous: &Config) -> Result<(), Response> {
+fn freeze_new_projects(st: &AppState, previous: &ProjectState) -> Result<(), Response> {
     if let Some(busy) = round_running() {
         return Err(busy);
     }
@@ -531,22 +536,26 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
         Ok(p) => p,
         Err(r) => return r,
     };
-    let path = Paths::of(st).state();
-    let (mut state, _) = match patch_projects(st, std::slice::from_ref(&id), patch.enabled, patch.mode, patch.alias_of.is_some()) {
-        Ok(done) => done,
-        Err(r) => return r,
-    };
-    if let Some(target) = patch.alias_of {
-        if target.is_empty() || target == id {
-            state.aliases.remove(&id);
-        } else {
-            state.aliases.insert(id, target);
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let (mut state, _) = match patch_projects(&app, std::slice::from_ref(&id), patch.enabled, patch.mode, patch.alias_of.is_some()) {
+            Ok(done) => done,
+            Err(r) => return r,
+        };
+        if let Some(target) = patch.alias_of {
+            if target.is_empty() || target == id {
+                state.aliases.remove(&id);
+            } else {
+                state.aliases.insert(id, target);
+            }
         }
-    }
-    match state.save(&path) {
-        Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
-    }
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
 }
 
 /// Aplica `enabled`/`mode` a cada ID sobre uma só leitura do estado e devolve quantos mudaram
@@ -557,16 +566,21 @@ fn patch_projects(st: &AppState, ids: &[String], enabled: Option<bool>, mode: Op
     if ids.iter().any(|id| private::project_id(id).is_some() != memory.enabled) || (memory.enabled && aliasing) {
         return Err(error(409, "dream_memory_changed", "projeto fora do acervo ativo"));
     }
-    let fresh: Vec<ProjectState> = if memory.enabled {
+    // Calculado antes do laço: a camada depende das escolhas dos outros projetos, que o laço muda.
+    let missing: Vec<&String> = ids.iter().filter(|id| !state.projects.contains_key(*id)).collect();
+    let mut fresh: BTreeMap<&str, ProjectState> = BTreeMap::new();
+    if memory.enabled && !missing.is_empty() {
         let config = load_config(st).map_err(|e| failure(&e))?;
-        let listed = private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
-        ids.iter().map(|id| private::current(&state, &config, id, &listed)).collect()
-    } else {
-        vec![ProjectState::default(); ids.len()]
-    };
+        let listed = if missing.iter().any(|id| private::layer_of(id).is_some()) {
+            private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?
+        } else {
+            Vec::new()
+        };
+        fresh = missing.iter().map(|id| (id.as_str(), private::current(&state, &config, id, &listed))).collect();
+    }
     let mut changed = 0;
-    for (id, fresh) in ids.iter().zip(fresh) {
-        let entry = state.projects.entry(id.clone()).or_insert(fresh);
+    for id in ids {
+        let entry = state.projects.entry(id.clone()).or_insert_with(|| fresh.remove(id.as_str()).unwrap_or_default());
         let before = (entry.enabled, entry.mode);
         if let Some(v) = enabled {
             entry.enabled = v;
@@ -603,14 +617,19 @@ async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
     let mut ids = patch.ids;
     ids.sort();
     ids.dedup();
-    let (state, changed) = match patch_projects(st, &ids, patch.enabled, patch.mode, false) {
-        Ok(done) => done,
-        Err(r) => return r,
-    };
-    match state.save(&Paths::of(st).state()) {
-        Ok(()) => ok(json!({"ok": true, "changed": changed})),
-        Err(e) => failure(&format!("dream_io: {e}")),
-    }
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let (state, changed) = match patch_projects(&app, &ids, patch.enabled, patch.mode, false) {
+            Ok(done) => done,
+            Err(r) => return r,
+        };
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true, "changed": changed})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
 }
 
 #[derive(Deserialize)]

@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { intlLocale, memoryPlaceName, projectPlace, tildePath, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { Icon } from '../../ui/Icon';
 import { TourAnchor } from '../tour/TourAnchor';
 import { usePalette } from '../assistant/AssistantPageParts';
-import { Badge, Foot, Group, LinkRow, Row, Section, SectionCount, StateRow, Value } from './pageParts';
+import { Badge, Foot, Group, LinkRow, Row, SearchBox, Section, SectionCount, StateRow, Value } from './pageParts';
 import { filterProjects } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
@@ -65,12 +64,7 @@ function Projects({ projects, team, onOpen }: { projects: MemoryProject[]; team:
         <Text style={[styles.shText, { color: p.sub }]} accessibilityRole="header">{m.mobile_memory_projects()}</Text>
         <SectionCount text={projects.length.toLocaleString(locale)} />
       </View>
-      {projects.length ? <View style={[styles.search, { backgroundColor: p.s2 }]}>
-        <Icon name="Search" size={16} color={p.ter} />
-        <TextInput value={query} onChangeText={setQuery} placeholder={m.mobile_memory_projects_filter()} placeholderTextColor={p.ter}
-          autoCapitalize="none" autoCorrect={false} clearButtonMode="while-editing" returnKeyType="search"
-          accessibilityLabel={m.mobile_memory_projects_filter()} style={[styles.input, { color: p.ink }]} />
-      </View> : null}
+      {projects.length ? <SearchBox value={query} onChange={setQuery} placeholder={m.mobile_memory_projects_filter()} style={styles.search} /> : null}
       {!projects.length ? <StateRow text={m.mobile_memory_projects_none()} />
         : !found.length ? <StateRow text={m.mobile_memory_projects_no_match()} />
         : <Group>
@@ -92,7 +86,5 @@ const styles = StyleSheet.create((theme) => ({
   projects: { marginTop: theme.base.space[4] },
   sh: { flexDirection: 'row', justifyContent: 'space-between', marginHorizontal: theme.base.space[1], marginBottom: theme.base.space[1.5] },
   shText: { fontSize: theme.base.text.xs },
-  search: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[3], marginBottom: theme.base.space[2], minHeight: 40 },
-  input: { flex: 1, fontSize: theme.base.text.sm, paddingVertical: theme.base.space[2] },
+  search: { marginBottom: theme.base.space[2] },
 }));

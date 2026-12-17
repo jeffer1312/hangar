@@ -80,6 +80,22 @@ it('chama cada rota no servidor escolhido com o token dele', async () => {
   }
 });
 
+it('servidor antigo sem a rota em lote recebe um pedido por projeto, em sequência', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('{"detail":"Not Found"}', { status: 404 }))
+    .mockResolvedValueOnce(new Response('{"ok":true}'))
+    .mockResolvedValueOnce(new Response('{"ok":true}'));
+  expect(await putDreamProjects(server, ['memory:a', 'memory:b'], { enabled: false })).toEqual({ ok: true, changed: 2 });
+  expect(fetch.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))])).toEqual([
+    ['https://dream.test/api/dream/projects', 'PUT', { ids: ['memory:a', 'memory:b'], enabled: false }],
+    ['https://dream.test/api/dream/project?id=memory%3Aa', 'PUT', { enabled: false }],
+    ['https://dream.test/api/dream/project?id=memory%3Ab', 'PUT', { enabled: false }],
+  ]);
+  fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_running', msg: 'dream_running', params: {} } }), { status: 409 }));
+  await expect(putDreamProjects(server, ['memory:a'], { mode: 'key' })).rejects.toMatchObject({ status: 409 });
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
 it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe', () => {
   expect(dreamErrorText('dream_memory_changed: vps, notebook')).toBe(m.dream_error_dream_memory_changed({ detail: 'vps, notebook' }));
   expect(dreamErrorText('dream_running')).toBe(m.dream_error_dream_running());

@@ -3,6 +3,7 @@ import { apiEnv, type EventSourceLike } from './apiEnv';
 import { baseOf } from './rota';
 import type { Server } from './servers';
 import { fmtWhen } from './format';
+import { isMissingRoute } from './pluginUi';
 import * as m from './paraglide/messages';
 
 export interface DreamConfig {
@@ -63,7 +64,7 @@ export interface DreamRunProject { project: string; at: string; cost_usd: number
 export interface DreamRun { run_id: string; projects: DreamRunProject[] }
 export interface DreamUndoResult { project: string; machine: string; root: string; ok: boolean; error: string | null }
 export interface DreamProjectPatch { enabled?: boolean; mode?: DreamMode; alias_of?: string }
-export interface DreamProjectsPatch { enabled?: boolean; mode?: DreamMode }
+export type DreamProjectsPatch = Omit<DreamProjectPatch, 'alias_of'>;
 /** Uma rodada na página da memória; `at` em segundos Unix. */
 export interface DreamRunSummary { run_id: string; at: number; projects: number; cost_usd: number; notes: { new: number; changed: number; removed: number } }
 export interface DreamRuns { runs: DreamRunSummary[]; month: DreamMonth; month_cap_usd: number | null }
@@ -81,9 +82,17 @@ export const getDreamRun = (server: Server, runId: string) => apiFetchForServer<
 export const undoDreamRun = (server: Server, runId: string, project?: string) => apiFetchForServer<{ results: DreamUndoResult[] }>(server,
   `/api/dream/runs/${encodeURIComponent(runId)}/undo${project ? `?project=${encodeURIComponent(project)}` : ''}`, { method: 'POST' });
 export const putDreamProject = (server: Server, id: string, patch: DreamProjectPatch) => apiFetchForServer<{ ok: true }>(server, `/api/dream/project?id=${encodeURIComponent(id)}`, json('PUT', patch));
-/** Mesma mudança em vários projetos numa gravação só; `changed` = quantos mudaram de fato. */
-export const putDreamProjects = (server: Server, ids: string[], patch: DreamProjectsPatch) =>
-  apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects', json('PUT', { ids, ...patch }));
+/** Mesma mudança em vários projetos numa gravação só; `changed` = quantos mudaram de fato. Servidor
+ *  antigo, sem a rota em lote: um pedido por projeto, em sequência, e `changed` conta todos. */
+export async function putDreamProjects(server: Server, ids: string[], patch: DreamProjectsPatch): Promise<{ ok: true; changed: number }> {
+  try {
+    return await apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects', json('PUT', { ids, ...patch }));
+  } catch (e) {
+    if (!isMissingRoute(e)) throw e;
+  }
+  for (const id of ids) await putDreamProject(server, id, patch);
+  return { ok: true, changed: ids.length };
+}
 export const dismissDreamSuggestion = (server: Server, index: number) => apiFetchForServer<{ ok: true }>(server, '/api/dream/suggestions/dismiss', json('POST', { index }));
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>

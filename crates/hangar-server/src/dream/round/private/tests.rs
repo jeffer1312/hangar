@@ -123,12 +123,12 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             paths: &paths,
             generation,
         };
-        let counts = review(&ctx, &mut saved, &project, generation, 0, &Review)
+        let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
             .await
             .unwrap();
         assert_eq!(counts.unwrap().new, 1);
         assert!(
-            review(&ctx, &mut saved, &project, generation, 0, &Review)
+            review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
                 .await
                 .unwrap()
                 .is_none()
@@ -252,7 +252,7 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     };
     let model = EditingModel(store);
     assert_eq!(
-        review(&ctx, &mut saved, &project, generation, 0, &model)
+        review(&ctx, &mut saved, &project, &[], generation, 0, &model)
             .await
             .unwrap_err(),
         "dream_memory_changed"
@@ -308,7 +308,7 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
             ..draft.clone()
         })
         .unwrap();
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &Review)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
         .await
         .unwrap()
         .unwrap();
@@ -543,7 +543,7 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
         paths: &paths,
         generation,
     };
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &ConsolidateModel)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &ConsolidateModel)
         .await
         .unwrap()
         .unwrap();
@@ -645,7 +645,7 @@ async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_not
         paths: &paths,
         generation,
     };
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &PromoteModel)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &PromoteModel)
         .await
         .unwrap()
         .unwrap();
@@ -912,7 +912,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         ..first
     };
     assert_eq!(
-        review(&first, &mut saved, &project, generation, 0, &Review)
+        review(&first, &mut saved, &project, &[], generation, 0, &Review)
             .await
             .unwrap()
             .unwrap()
@@ -929,7 +929,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         .unwrap();
     // A segunda rodada lê a nota nova e não muda nada: o Desfazer continua na primeira.
     assert_eq!(
-        review(&second, &mut saved, &project, generation, 0, &Empty)
+        review(&second, &mut saved, &project, &[], generation, 0, &Empty)
             .await
             .unwrap()
             .unwrap(),
@@ -1157,7 +1157,7 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
         paths: &paths,
         generation,
     };
-    review(&ctx, &mut saved, &project, generation, 0, &ElevateModel).await.unwrap().unwrap();
+    review(&ctx, &mut saved, &project, &[], generation, 0, &ElevateModel).await.unwrap().unwrap();
     saved.save(&paths.state()).unwrap();
 
     let moved = personal.get("decisions/sem-emojis").unwrap();
@@ -1316,7 +1316,7 @@ async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
         generation,
     };
     let model = EditsTheRule(memory_root.clone());
-    assert!(review(&ctx, &mut saved, &project, generation, 0, &model).await.is_err());
+    assert!(review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.is_err());
     assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
 }
 

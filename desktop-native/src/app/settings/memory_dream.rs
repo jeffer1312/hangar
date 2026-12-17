@@ -237,8 +237,6 @@ pub(super) struct DreamPage {
     pub(in crate::app::settings) unconfirmed: Vec<String>,
     /// A marca de ocupado da última gravação que o servidor recusou: o aviso do pé diz "não salvou" em vez do feito.
     pub(in crate::app::settings) failed: Option<String>,
-    /// A configuração antes da troca otimista de "Projetos novos": volta se o servidor recusar.
-    config_rollback: Option<Config>,
     inputs: Vec<(Field, Entity<InputState>)>,
     /// "Filtrar projetos" da lista do Sonho.
     pub(in crate::app::settings) search: Entity<InputState>,
@@ -376,7 +374,6 @@ impl DreamPage {
             field_error: None,
             unconfirmed: Vec::new(),
             failed: None,
-            config_rollback: None,
             inputs,
             search,
             _subscriptions: subscriptions,
@@ -668,12 +665,15 @@ impl DreamPage {
 
     /// Grava na máquina da tela. Erro de campo fica ao lado dele; o do interruptor, num aviso.
     pub(in crate::app::settings) fn save(&mut self, body: Value, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_config(body, field, None, window, cx);
+    }
+
+    /// O `save`; com `before`, a tela volta a ela se o servidor recusar.
+    fn send_config(&mut self, body: Value, field: Option<Field>, before: Option<Config>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy.insert("config".into()) {
             return;
         }
-        if self.failed.as_deref() == Some("config") {
-            self.failed = None;
-        }
+        self.failed.take_if(|f| *f == "config");
         if field.is_some() {
             self.field_error = None;
         }
@@ -687,7 +687,6 @@ impl DreamPage {
                 this.busy.remove("config");
                 match result {
                     Ok(config) => {
-                        this.config_rollback = None;
                         if let Some(target) = this.targets.iter_mut().find(|t| t.active) {
                             target.config = Some(config.clone());
                         }
@@ -700,7 +699,7 @@ impl DreamPage {
                         this.show_config(window, cx);
                     }
                     Err(error) => {
-                        if let Some(before) = this.config_rollback.take() {
+                        if let Some(before) = before {
                             this.config = Some(before);
                         }
                         if field.is_none() {
@@ -770,9 +769,7 @@ impl DreamPage {
         if !self.busy.insert(busy.clone()) {
             return;
         }
-        if self.failed.as_ref() == Some(&busy) {
-            self.failed = None;
-        }
+        self.failed.take_if(|f| *f == busy);
         let api = self.dreamer_api();
         run(
             &self.runtime,
@@ -815,9 +812,7 @@ impl DreamPage {
         if ids.is_empty() || !self.busy.insert(busy.clone()) {
             return;
         }
-        if self.failed.as_ref() == Some(&busy) {
-            self.failed = None;
-        }
+        self.failed.take_if(|f| *f == busy);
         let before = self.status.as_mut().map(|s| patch_projects(&mut s.projects, &ids, enabled, mode)).unwrap_or_default();
         let mut patch = serde_json::Map::new();
         if let Some(on) = enabled {
@@ -859,8 +854,7 @@ impl DreamPage {
             config.new_projects_mode = mode.into();
             body.insert("new_projects_mode".into(), json!(mode));
         }
-        self.config_rollback = Some(before);
-        self.save(Value::Object(body), None, window, cx);
+        self.send_config(Value::Object(body), None, Some(before), window, cx);
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1815,24 +1809,22 @@ const PROJECTS_BATCH: usize = 1000;
 /// um por vez, em fila: cada gravação dele lê e grava o estado inteiro, e duas juntas perderiam uma.
 async fn send_projects(api: Api, ids: Vec<String>, patch: serde_json::Map<String, Value>) -> Result<(), Failure> {
     if ids.len() > 1 {
-        let mut old_server = false;
         for chunk in ids.chunks(PROJECTS_BATCH) {
             let mut body = patch.clone();
             body.insert("ids".into(), json!(chunk));
             match api.server_send(reqwest::Method::PUT, &["dream", "projects"], Some(Value::Object(body)), 30).await {
-                Err(error) if error.status == Some(404) => {
-                    old_server = true;
-                    break;
-                }
+                Err(error) if error.status == Some(404) => return send_one_by_one(&api, &ids, &patch).await,
                 Err(error) => return Err(error),
                 Ok(_) => {}
             }
         }
-        if !old_server {
-            return Ok(());
-        }
+        return Ok(());
     }
-    for id in &ids {
+    send_one_by_one(&api, &ids, &patch).await
+}
+
+async fn send_one_by_one(api: &Api, ids: &[String], patch: &serde_json::Map<String, Value>) -> Result<(), Failure> {
+    for id in ids {
         api.server_send_query(reqwest::Method::PUT, &["dream", "project"], &[("id", id.as_str())], Some(Value::Object(patch.clone())), 30).await?;
     }
     Ok(())
@@ -1859,9 +1851,10 @@ pub(in crate::app::settings) fn patch_projects(projects: &mut [Project], ids: &[
 
 /// Devolve os projetos ao que eram antes da troca recusada.
 pub(in crate::app::settings) fn restore_projects(projects: &mut [Project], before: Vec<(String, bool, String)>) {
-    for (id, enabled, mode) in before {
-        if let Some(p) = projects.iter_mut().find(|p| p.id == id) {
-            (p.enabled, p.mode) = (enabled, mode);
+    let mut before: HashMap<String, (bool, String)> = before.into_iter().map(|(id, enabled, mode)| (id, (enabled, mode))).collect();
+    for p in projects {
+        if let Some(was) = before.remove(&p.id) {
+            (p.enabled, p.mode) = was;
         }
     }
 }

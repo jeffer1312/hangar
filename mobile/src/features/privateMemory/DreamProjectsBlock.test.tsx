@@ -52,7 +52,8 @@ describe('bloco Projetos que sonham', () => {
   it('"Sonhar todos" misto liga os visíveis na hora e volta atrás quando o servidor recusa', async () => {
     let fail!: (e: unknown) => void;
     api.many.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
-    const d = fakeDream([project('a', true), project('b', false), project('c', false)]);
+    // "a" já sonhou: só quem nunca sonhou diz que sonha na próxima noite.
+    const d = fakeDream([project('a', true, { last_dream_at: '2026-12-01T03:00:00Z' }), project('b', false), project('c', false)]);
     const c = await show(d);
     const all = byLabel(c, 'Sonhar todos')[0];
     expect(all.getAttribute('aria-checked')).toBe('mixed');
