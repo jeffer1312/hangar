@@ -127,8 +127,10 @@ impl Driver {
     }
 
     fn update(&mut self, update: &Value) -> Vec<String> {
+        // Só a ferramenta `schedule` (título "Run schedule", com `DurationSeconds`): ler o esquema da tool `scheduled_tasks`
+        // do MCP também tem "schedule" no título.
         let schedule = update["sessionUpdate"] == "tool_call"
-            && (update["rawInput"].get("DurationSeconds").is_some() || update["title"].as_str().is_some_and(|t| t.contains("schedule")));
+            && (update["rawInput"].get("DurationSeconds").is_some() || update["title"] == "Run schedule");
         match (&self.session, schedule, self.cancelled.is_none()) {
             (Some(session), true, true) => {
                 self.cancelled = Some(update["title"].as_str().unwrap_or("schedule").to_owned());
@@ -360,6 +362,14 @@ mod tests {
         driver.feed(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled"}}"#);
         let out = Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() };
         assert!(matches!(classify(&out), Classified::Failed(reason) if reason.contains("agendar")));
+    }
+
+    #[test]
+    fn reading_the_scheduled_tasks_schema_is_not_the_schedule_tool() {
+        let mut driver = driver();
+        opened(&mut driver);
+        let read = driver.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c3","title":"File ../hangar/.gemini/antigravity-cli/mcp/assistant/scheduled_tasks.json","kind":"read","status":"in_progress","rawInput":{"Path":"/h/.gemini/antigravity-cli/mcp/assistant/scheduled_tasks.json"}}}}"#);
+        assert!(read.is_empty(), "ler o esquema não cancela o turno");
     }
 
     #[test]
