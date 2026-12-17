@@ -43,23 +43,32 @@ jobs:
           Write-Host "exe: $exe"
           $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           Write-Host "cdb: $cdb"
+          if (-not $cdb) { Write-Host "::warning::cdb.exe ausente: travada sai sem pilha" }
+          $pkg = Join-Path (Get-Location) 'hangar-server'
+          $env:CARGO_MANIFEST_DIR = $pkg
+          $env:CARGO_PKG_NAME = 'hangar-server'
+          $env:_NT_SYMBOL_PATH = Split-Path $exe
+          function Dump($procId) { if ($cdb) { $j = Start-Job { param($c, $p) & $c -p $p -c ".reload /f ; ~*kn 80 ; qd" 2>&1 } -ArgumentList $cdb.FullName, $procId; if (Wait-Job $j -Timeout 300) { Receive-Job $j | Write-Host } else { Write-Host "cdb travou em $procId"; Stop-Job $j } } }
           $hangs = 0
           $fails = 0
           for ($i = 1; $i -le 14; $i++) {
             $out = Join-Path $env:RUNNER_TEMP "run-$i.txt"
-            $p = Start-Process -FilePath $exe -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $p = Start-Process -FilePath $exe -WorkingDirectory $pkg -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
             $null = $p.Handle
             if (-not $p.WaitForExit(600000)) {
               $hangs++
               Write-Host "=== HANG on iteration $i (pid $($p.Id))"
               Get-Content $out | Select-String 'running for over|FAILED' | Write-Host
-              Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id } | Format-Table ProcessId, Name, CommandLine -AutoSize | Out-String -Width 400 | Write-Host
-              if ($cdb) { & $cdb.FullName -p $p.Id -c ".reload /f ; ~*kn 80 ; qd" 2>&1 | Write-Host }
+              $kids = Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id }
+              $kids | Format-Table ProcessId, Name, CommandLine -AutoSize | Out-String -Width 400 | Write-Host
+              Write-Host "=== stacks of the test process"
+              Dump $p.Id
+              foreach ($k in $kids) { Write-Host "=== stacks of child $($k.ProcessId) $($k.Name)"; Dump $k.ProcessId }
               Stop-Process -Id $p.Id -Force
               break
             } else {
               Write-Host "iteration $i exit $($p.ExitCode)"
-              if ($p.ExitCode -ne 0) { $fails++; Get-Content $out | Select-String 'FAILED|panicked' | Write-Host }
+              if ($p.ExitCode -ne 0) { $fails++; Get-Content $out | Select-String 'FAILED|panicked' | Write-Host; Get-Content "$out.err" | Select-Object -Last 30 | Write-Host }
             }
           }
           Write-Host "hangs: $hangs fails: $fails"
