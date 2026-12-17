@@ -233,6 +233,9 @@ fn new_dismissal() -> String {
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// O `start` leva `opened` só ao servidor que se sabe novo.
+fn sends_opened(api_level: Option<u32>) -> bool { api_level.is_some_and(|level| level >= OPENED_API) }
+
 /// O cartão relido depois de um descarte sem resposta clara.
 #[derive(Debug, PartialEq)]
 enum Reread { Mine, Open, Elsewhere, Missing }
@@ -1291,10 +1294,8 @@ impl Hangar {
         cx.notify();
     }
 
-    /// O servidor dono aceita `opened` no `start`; sem a versão lida, manda como antes.
-    fn suggestion_sends_opened(&self) -> bool {
-        self.assistant_owner().and_then(|m| m.api_level).is_none_or(|level| level >= OPENED_API)
-    }
+    /// O servidor dono aceita `opened` no `start`; sem a versão lida, só a sessão: o anterior recusaria o corpo.
+    fn suggestion_sends_opened(&self) -> bool { sends_opened(self.assistant_owner().and_then(|m| m.api_level)) }
 
     /// O Iniciar de novo de um cartão cuja sessão já nasceu: só o `start`, com a sessão e o que abriu.
     fn mark_suggestion_started(&mut self, id: &str, created: Created, cx: &mut Context<Self>) {
@@ -1564,7 +1565,7 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, new_dismissal, open_count_text, open_suggestions, opened_of,
-        quick_body, reread_dismissal, send_target, session_account, session_name, session_place, settle_start, stack_undo, start_body, started_session,
+        quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place, settle_start, stack_undo, start_body, started_session,
         suggested_folders};
     use std::collections::HashSet;
     use crate::api::dto::SessionInfo;
@@ -1816,6 +1817,7 @@ mod tests {
 
     #[test]
     fn assistant_suggestion_start_sends_opened_only_to_a_server_that_takes_it() {
+        assert_eq!([Some(51), Some(50), None].map(sends_opened), [true, false, false], "versão não lida: só a sessão");
         let created = Created { session: "casa::repo".into(), opened: Opened { model: Some("opus".into()), ..Opened::default() } };
         assert_eq!(start_body(&created, false), json!({ "session": "casa::repo" }));
         assert_eq!(start_body(&created, true)["opened"]["model"], "opus");

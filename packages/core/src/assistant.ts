@@ -225,8 +225,8 @@ export async function getClientApiForServer(server: Server): Promise<number | nu
 }
 /** O `start` com `opened` existe desde esta API; o servidor anterior recusa o corpo (400) com a sessão já criada. */
 export const ASSISTANT_OPENED_API = 51;
-/** Manda `opened` no `start`, menos para o servidor que se sabe anterior a ele. */
-export const assistantTakesOpened = (api: number | null) => api === null || api >= ASSISTANT_OPENED_API;
+/** Manda `opened` no `start` só ao servidor que se sabe novo: o de versão não lida pode ser anterior e recusar o corpo. */
+export const assistantTakesOpened = (api: number | null) => api !== null && api >= ASSISTANT_OPENED_API;
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));

@@ -201,7 +201,7 @@ it('a versão da API: a lida, 1 no servidor sem a rota, desconhecida sem respost
   expect(await getClientApiForServer(server('mid'))).toBe(50);
   expect(await getClientApiForServer(server('old'))).toBe(1);
   expect(await getClientApiForServer(server('down'))).toBeNull();
-  expect([51, 50, 1, null].map(assistantTakesOpened)).toEqual([true, false, false, true]);
+  expect([51, 50, 1, null].map(assistantTakesOpened)).toEqual([true, false, false, false]);
 });
 
 it('as pendências pedidas por id vêm em lotes de 200, juntas na ordem', async () => {
