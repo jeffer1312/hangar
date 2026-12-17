@@ -36,15 +36,18 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
             _ => { outcome.skipped += 1; continue; }
         }
         let marker = dir.join(ALIVE);
-        let _held = match fs::symlink_metadata(&marker) {
+        let held = match fs::symlink_metadata(&marker) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
                 // A trava de transação do contador: ocupada, alguém está escrevendo nele agora.
                 let Ok(transaction) = fs::File::open(dir.join("state.lock")) else { continue };
                 if transaction.try_lock().is_err() { continue; }
-                // Sob a trava: um `attach` no Unix pode ter criado o marcador, ou o dono gravado o contador, desde a primeira olhada.
-                if fs::symlink_metadata(&marker).is_ok() || !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
-                Some(transaction)
+                if !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
+                // O marcador passa a ser nosso: um `attach` no Unix que chegou antes já o criou e a pasta fica; o que
+                // chegar depois o acha tomado e falha como se a pasta já tivesse saído.
+                let Ok(claim) = fs::OpenOptions::new().write(true).create_new(true).open(&marker) else { continue };
+                if claim.try_lock().is_err() { continue; }
+                vec![transaction, claim]
             }
             _ => {
                 if !aged(&marker, now, MIN_AGE) { continue; }
@@ -52,9 +55,14 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
                 // recém-criado de outro processo pode segurá-la por um instante: a órfã espera a próxima subida.
                 let Ok(alive) = fs::File::open(&marker) else { continue };
                 if alive.try_lock().is_err() { continue; }
-                Some(alive)
+                vec![alive]
             }
         };
+        // No Windows arquivo aberto só sai da pasta quando fecha; que ninguém a usa já está conferido.
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(not(windows))]
+        let _held = held;
         match fs::remove_dir_all(&dir) {
             Ok(()) => outcome.removed += 1,
             Err(error) => { outcome.failed += 1; outcome.first_failure.get_or_insert((dir, error.kind())); }

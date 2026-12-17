@@ -6831,8 +6831,11 @@ que um pai lhe passa: nada cria pasta nova. As antigas ficaram: 127 nesta máqui
 todas de 29/10 a 10/11, só com `state.json` e `state.lock`, e quem abre a `~/.hangar` acha que é
 vírus. Os 7 dias cobrem a volta para uma versão que ainda sobe pelo Python: o contador dela muda a
 cada falha de login. Antes de apagar, a varredura pega a trava exclusiva do `state.lock` (a mesma de
-cada transação do contador) e a segura até o fim; ocupada, a pasta fica. Sob a trava confere de novo
-o marcador (um `attach` no Unix o cria) e a idade do `state.json`.
+cada transação do contador) e a segura até o fim; ocupada, a pasta fica. Sob ela confere de novo a
+idade do `state.json` e cria o próprio `state.alive` (só se ainda não existe) com trava exclusiva:
+um `attach` no Unix que chegou antes já criou o marcador e a pasta fica; o que chegar depois o acha
+tomado e falha como se a pasta já tivesse saído. No Windows a varredura solta as travas antes de
+apagar, porque lá arquivo aberto só sai da pasta quando fecha; não foi conferido numa máquina Windows.
 
 **Risco aceito.** Fora de uma transação o dono não segura nada na pasta. Uma versão antiga que sobe
 pelo Python, viva há 7 dias sem login errado, perde o contador se um servidor novo subir na mesma
