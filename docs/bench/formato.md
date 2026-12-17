@@ -268,3 +268,7 @@ variante quando prova ser igual nos dois commits: as mesmas variantes na partida
 família de rotas da partida que ganha uma rota nova cai inteira em `passing` (a rota nova deixa de dar nota e
 passa a contar só como regressão). Limite: o `it.each` do Vitest não marca a variante no nome; o gerador junta essas
 famílias pela regex `family` do `generator.toml` e grava o curinga, que o `--validate` respeita depois.
+
+Id da solução que não aparece na partida (erro de coleta: o arquivo de teste importa o que a tarefa cria e nem
+carrega) faz o `--validate` rodar também a partida com os testes como eram antes da tarefa; o arquivo de teste que a
+tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.

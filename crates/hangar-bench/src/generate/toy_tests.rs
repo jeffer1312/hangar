@@ -5,6 +5,7 @@ use std::process::Command;
 
 use super::config::Generator;
 use super::draft;
+use super::interface;
 use super::scan::{self, Range, Verdict};
 use super::review;
 use crate::suite::{Case, Suite};
@@ -209,4 +210,61 @@ fn draft_of_the_merge_validates_and_turns_the_route_family_into_a_wildcard() {
     assert!(patch.contains("b/soma.txt") && !patch.contains("tests/"), "{patch}");
     assert_eq!((info.new, info.passing), (1, 1));
     assert_eq!(review::known(&toy.suite).unwrap().get(&merge.commit).map(String::as_str), Some("drafts/5"));
+}
+
+/// A sessão da interface acha o pedido, os testes e a solução nos caminhos que o pedido dela cita.
+#[test]
+fn the_interface_session_finds_the_request_the_tests_and_the_solution() {
+    let toy = toy();
+    let scan = scan_toy(&toy);
+    let merge = scan.candidates().find(|candidate| candidate.id == "5").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    runtime().block_on(draft::draft(&toy.suite, "app", &toy.generator.repos["app"], &toy.clone, merge, work.path())).unwrap();
+    let case = Case::load(&toy.suite.dir.join("drafts").join("5"), &toy.suite).unwrap();
+    let side = work.path().join("copia").join("_interface");
+    interface::fill_side(&case, &side).unwrap();
+    let prompt = interface::prompt();
+    for (cited, file) in [("_interface/prompt.md", "prompt.md"), ("_interface/solution.patch", "solution.patch"), ("_interface/tests/", "tests/tests/test_soma.sh")] {
+        assert!(prompt.contains(cited), "o pedido não cita {cited}");
+        assert!(side.join(file).is_file(), "falta {file}");
+    }
+    assert_eq!(std::fs::read_to_string(side.join("prompt.md")).unwrap(), std::fs::read_to_string(case.dir.join("prompt.md")).unwrap());
+}
+
+/// O arquivo de teste antigo passa a ler o que a tarefa cria: na partida ele não carrega (erro de coleta) e o teste
+/// que já existia some junto. Ele vai para os já passando, não para os novos.
+#[test]
+fn an_old_test_lost_to_a_collection_error_is_not_new() {
+    let root = tempfile::tempdir().unwrap();
+    let clone = root.path().join("app");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q"]);
+    write(&clone, &[("tests/run.sh", RUN), ("tests/lib.sh", LIB), ("soma.txt", "certo\n"), ("tests/test_conta.sh", SOMA_TEST)]);
+    commit(&clone, "base");
+    let loads = "[ -f desconto.txt ] || { emit test_conta.sh 1; return 0; }\n";
+    let desconto = "[ \"$(cat desconto.txt)\" = certo ]; emit test_desconto $?\n";
+    write(&clone, &[("desconto.txt", "certo\n"), ("tests/test_conta.sh", &format!("{loads}{SOMA_TEST}{desconto}"))]);
+    commit(&clone, "Desconto (#9)");
+    let suite_dir = root.path().join("suite");
+    write(&suite_dir, &[
+        ("suite.toml", "format = 1\nname = \"toy\"\n[repos.app]\n"),
+        (
+            "generator.toml",
+            concat!(
+                "format = 1\n[repos.app]\nhelpers = [\"tests/lib.sh\"]\nid_pattern = \"\\\\(#(\\\\d+)\\\\)\"\n",
+                "[[repos.app.grade]]\ntests = [\"tests/test_*.sh\"]\ncommand = \"sh tests/run.sh {junit} {tests}\"\n",
+            ),
+        ),
+    ]);
+    let suite = super::config::suite_at(&suite_dir).unwrap();
+    let generator = Generator::load(&suite).unwrap();
+    let toy = Toy { _root: root, clone, suite, generator };
+    let scan = scan_toy(&toy);
+    let candidate = scan.candidates().find(|candidate| candidate.id == "9").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (id, info) = runtime().block_on(draft::draft(&toy.suite, "app", &toy.generator.repos["app"], &toy.clone, candidate, work.path())).unwrap();
+    let case = Case::load(&toy.suite.dir.join("drafts").join(id), &toy.suite).unwrap();
+    assert_eq!(case.tests.new, ["tests.toy::test_desconto"]);
+    assert_eq!(case.tests.passing, ["tests.toy::test_soma"]);
+    assert!(info.warnings.iter().any(|warning| warning.contains("tests.toy::test_soma")), "{:?}", info.warnings);
 }
