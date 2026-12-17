@@ -715,7 +715,7 @@ fn read_api(runtime: &Runtime, api: &Api) -> tokio::task::JoinHandle<Option<u32>
 
 pub(crate) fn mark_seen(runtime: &Runtime, api: Api, device: String, through: u64) {
     runtime.spawn(async move {
-        let body = serde_json::json!({"device": device, "through": through});
+        let body = serde_json::json!({"device": device, "through": through, "app": confirm::NEWS_APP_LEVEL});
         if let Err(error) = api.server_send(reqwest::Method::POST, &["update", "arrived", "seen"], Some(body), 20).await {
             crate::log_line(&format!("update news: marcar visto falhou: {}", error.detail));
         }
@@ -761,7 +761,7 @@ impl Updater {
         self.arrived.due = false;
         self.arrived.reading = true;
         let task = { let (api, device) = (api.clone(), device.clone());
-            self.runtime.spawn(async move { api.server_read(&["update", "arrived"], &[("device", &device)], 20).await }) };
+            self.runtime.spawn(async move { confirm::read_arrived(&api, &device).await }) };
         cx.spawn(async move |this, cx| {
             let read = task.await.unwrap_or_else(|e| Err(Failure::local(e.to_string())));
             let Ok(open) = this.update(cx, |this, _| this.receive_arrived(read)) else { return };

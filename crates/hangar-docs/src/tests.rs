@@ -62,6 +62,18 @@ fn news_item_keeps_the_update_card() {
         "platforms": "all", "try_it": null, "animation": "r"}));
 }
 
+/// `app` de 1 a 99 sai no cartão; outro valor ignora o arquivo; vídeo pede pelo menos o nível 1.
+#[test]
+fn news_item_carries_the_app_level() {
+    let level = |extra: &str| news_item("2026-01-01-x", &news("melhoria", extra, "C."), "linux").map(|(_, item)| item.get("app").cloned());
+    let video = "video: https://hangar.dev.br/v.mp4\nprevia: https://hangar.dev.br/p.mp4\ncapa: https://hangar.dev.br/c.jpg\nduracao: 1:23\n";
+    assert_eq!(level(""), Some(None));
+    assert_eq!(level("app: 2\n"), Some(Some(json!(2))));
+    assert_eq!(level(video), Some(Some(json!(1))));
+    assert_eq!(level(&format!("app: 3\n{video}")), Some(Some(json!(3))));
+    for bad in ["app: 0\n", "app: dois\n", "app: +1\n", "app: 100\n"] { assert_eq!(level(bad), None, "{bad}"); }
+}
+
 #[test]
 fn history_orders_and_fills_the_new_fields() {
     let tmp = root();

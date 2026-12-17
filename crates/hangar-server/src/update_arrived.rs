@@ -89,31 +89,37 @@ pub(crate) async fn blocking<T: Send + 'static>(home: &Path, work: impl FnOnce(&
     tokio::task::spawn_blocking(move || work(&home)).await.map_err(io::Error::other)?
 }
 
-/// `GET /api/update/arrived?device=<id>`: o que o aparelho ainda não viu. A primeira leitura grava o
-/// aparelho; o convidado com login também lê, e só grava a marca do aparelho dele.
+/// `GET /api/update/arrived?device=<id>&app=<nível>`: o que o aparelho ainda não viu e o app dele sabe
+/// mostrar; app sem `app` é nível 0. A primeira leitura grava o aparelho; o convidado com login também
+/// lê, e só grava a marca do aparelho dele.
 pub async fn unseen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let guest = guest_id(&request);
     if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
-    let device = Query::<HashMap<String, String>>::try_from_uri(request.uri()).ok()
-        .and_then(|Query(mut query)| query.remove("device")).and_then(|device| device_key(guest.as_deref(), device));
+    let mut query = Query::<HashMap<String, String>>::try_from_uri(request.uri()).map(|Query(query)| query).unwrap_or_default();
+    let device = query.remove("device").and_then(|device| device_key(guest.as_deref(), device));
+    let app = match query.get("app").map(|level| level.parse::<u64>()) {
+        None => 0,
+        Some(Ok(level)) => level,
+        Some(Err(_)) => return bad_device(),
+    };
     let Some(device) = device else { return bad_device() };
-    match blocking(&state.accounts.env.home, move |home| hangar_update_news::unseen(home, &device)).await {
+    match blocking(&state.accounts.env.home, move |home| hangar_update_news::unseen(home, &device, app)).await {
         Ok(found) => json_response(StatusCode::OK, json!({"news": by_kind(found.news), "through": found.through})),
         Err(error) => unavailable(&error),
     }
 }
 
 #[derive(serde::Deserialize)]
-struct Seen { device: String, through: u64 }
+struct Seen { device: String, through: u64, #[serde(default)] app: u64 }
 
-/// `POST /api/update/arrived/seen` com `{device, through}`: o cursor do aparelho avança, nunca volta.
+/// `POST /api/update/arrived/seen` com `{device, through, app?}`: o cursor do aparelho avança, nunca volta.
 pub async fn seen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let guest = guest_id(&request);
     if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
     let body = to_bytes(request.into_body(), 4 * 1024).await.ok()
         .and_then(|raw| serde_json::from_slice::<Seen>(&raw).ok());
-    let Some((device, through)) = body.and_then(|Seen { device, through }| Some((device_key(guest.as_deref(), device)?, through))) else { return bad_device() };
-    match blocking(&state.accounts.env.home, move |home| hangar_update_news::mark_seen(home, &device, through)).await {
+    let Some((device, through, app)) = body.and_then(|Seen { device, through, app }| Some((device_key(guest.as_deref(), device)?, through, app))) else { return bad_device() };
+    match blocking(&state.accounts.env.home, move |home| hangar_update_news::mark_seen(home, &device, through, app)).await {
         Ok(cursor) => json_response(StatusCode::OK, json!({"through": cursor})),
         Err(error) => unavailable(&error),
     }
