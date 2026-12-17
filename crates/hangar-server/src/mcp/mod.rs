@@ -515,8 +515,8 @@ mod tests {
         }
     }
 
-    /// O cliente corta instruções longas; o teto deixa folga e as assinaturas, que o corte leva
-    /// primeiro, ficam depois de todo o índice.
+    /// O cliente corta instruções longas; o teto fica abaixo do corte e as assinaturas, que o corte
+    /// leva primeiro, ficam depois de todo o índice.
     #[test]
     fn the_index_fits_the_cap_with_everything_on_and_signatures_come_last() {
         let all = build_instructions(ALL_ON);

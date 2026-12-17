@@ -1196,8 +1196,8 @@ assinaturas de `remote_list`, `remote_status` e `hangar_help`. Com tudo ligado (
 memória (~1.200 caracteres) virou o tópico `memory`. "Agenda: `scheduled_tasks`" mandava "marca na minha
 agenda" para tarefa agendada em vez do Google Agenda; o índice e o tópico agora dizem "hora marcada", e
 `hangar_help("agenda")` abre o tópico das integrações, que nomeia Gmail, Drive, Google Agenda e Slack. O bloco
-Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para 4.334 caracteres (~2.490
-para ~1.200 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
+Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para 4.494 caracteres (~2.490
+para ~1.250 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
 do que os agentes sabem das ferramentas.
 
 ## Envelope de leitura da bancada (17/12/2026)
