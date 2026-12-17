@@ -141,6 +141,30 @@ fn a_call_that_failed_is_not_told_as_done() {
 }
 
 #[test]
+fn a_read_that_failed_stays_as_a_line_of_its_app() {
+    let calls = vec![
+        call("whatsapp_read", json!({"chat": "Sandy"})),
+        call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"})),
+        failed("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/b.ogg"})),
+        failed("whatsapp_search", json!({"query": "preço"})),
+        failed("integration_call", json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "to:me after:2026-12-15"}})),
+        failed("integration_call", json!({"integration": "google-gmail-app", "tool": "get_thread", "arguments": {}})),
+        failed("session_read", json!({"alvo": "hangar-voz"})),
+        failed("fleet_search", json!({"query": "x"})),
+        // Não é leitura: segue fora.
+        failed("machines", json!({})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![
+        // Só o áudio que deu certo conta.
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+        line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("não conseguiu ler")),
+        line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("não conseguiu ler")),
+        line(RoundStepApp::Hangar, "Sessões abertas", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
 fn the_integration_app_comes_from_its_preset_id() {
     let calls = vec![
         integration("slack-app-2", "search_messages", json!({"query": "to:me"})),

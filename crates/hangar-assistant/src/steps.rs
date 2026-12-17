@@ -12,6 +12,12 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 /// Preparação da rodada, sem nada a contar ao dono.
 const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
+/// Leituras cuja falha vira linha: o dono vê a fonte que ficou sem conferir. O `integration_call` do Assistente só lê.
+const READS: [&str; 6] = ["integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search"];
+
+/// O detalhe da linha de uma leitura que falhou.
+const UNREAD: &str = "não conseguiu ler";
+
 #[derive(Default)]
 struct Slack {
     to_me: bool,
@@ -80,18 +86,24 @@ impl Seen {
 }
 
 /// Monta as linhas a partir das chamadas (`Round::calls`) e das ações diretas (`Round::actions`). A chamada que falhou
-/// não conta. Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o fuso da
-/// máquina, que decide o dia de cada data da Agenda; `logos` é o logo de cada integração configurada pelo preset dela,
-/// para o id que não começa pelo nome do preset (sem ele, vale `IntegrationLogo::from_integration_id`).
+/// não conta como feita; a leitura que falhou (`READS`) vira, depois das outras, a linha do mesmo app com o detalhe
+/// "não conseguiu ler". Argumento que o store cortou (vira texto JSON) não quebra: a linha sai sem o detalhe. `zone` é o
+/// fuso da máquina, que decide o dia de cada data da Agenda; `logos` é o logo de cada integração configurada pelo preset
+/// dela, para o id que não começa pelo nome do preset (sem ele, vale `IntegrationLogo::from_integration_id`).
 #[must_use]
 pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: &HashMap<String, IntegrationLogo>) -> Vec<RoundStep> {
-    let calls: Vec<&RoundCall> = calls.iter().filter(|call| !call.failed).collect();
-    let mut seen = Seen::default();
+    let (mut seen, mut unread) = (Seen::default(), Seen::default());
     let mut proposed_hangar = 0usize;
-    for call in &calls {
-        read_call(&mut seen, call, &mut proposed_hangar, zone, logos);
+    for call in calls {
+        if !call.failed {
+            read_call(&mut seen, call, &mut proposed_hangar, zone, logos);
+        } else if READS.contains(&call.tool.as_str()) {
+            read_call(&mut unread, call, &mut 0, zone, logos);
+        }
     }
+    let calls: Vec<&RoundCall> = calls.iter().filter(|call| !call.failed).collect();
     let mut steps: Vec<RoundStep> = seen.order.iter().map(|slot| line(&seen, slot)).collect();
+    steps.extend(unread.order.iter().map(|slot| RoundStep { detail: Some(UNREAD.to_owned()), ..line(&unread, slot) }));
     // A tool do Hangar que não agiu direto virou cartão para o dono aprovar.
     proposed_hangar = proposed_hangar.saturating_sub(actions.iter().filter(|a| acts(&a.tool, &a.arguments)).count());
     // A ação repetida conta ("Agendou 2 tarefas"): as linhas não somem por serem iguais.
