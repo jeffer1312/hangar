@@ -310,7 +310,7 @@ fn sentence_box(text: String) -> Div {
 
 fn prose(id: String, body: String, cx: &App) -> Div {
     div().min_w_0().text_size(px(14.5)).line_height(relative(1.65)).text_color(theme::body_text())
-        .child(gpui_kit::base::TextView::markdown(SharedString::from(id), body).selectable(true).scrollable(false).style(theme::conversation_markdown(cx)))
+        .child(gpui_kit::base::TextView::markdown(SharedString::from(id), body).selectable(true).scrollable(false).on_link_click(super::open_web_link).style(theme::conversation_markdown(cx)))
 }
 
 /// Na pele Terminal, o clique no controle não chega ao corpo, que recolheria a ferramenta.
