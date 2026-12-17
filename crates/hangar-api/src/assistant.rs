@@ -397,6 +397,10 @@ pub struct Settings {
     /// Uso da conta Claude (janela de 5 h ou semana, a mais cheia) a partir do qual a rodada não roda nela; de
     /// `QUOTA_CEILING_MIN` a 100.
     pub quota_ceiling_pct: u32,
+    /// O teto em dólar do servidor anterior ao teto de uso: o app o devolve no `PUT` inteiro da máquina antiga, que zeraria
+    /// sem ele. O servidor de agora não usa o campo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
     /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
     pub notes: Vec<Note>,
     /// O que o dono escreveu para o Assistente seguir, depois das regras do Hangar, em toda rodada.
@@ -417,6 +421,8 @@ pub struct Settings {
 
 /// O menor `Settings::quota_ceiling_pct` aceito.
 pub const QUOTA_CEILING_MIN: u32 = 50;
+/// A API do servidor em que a configuração ganhou `quota_ceiling_pct`: antes dela o teto de uso não existe lá.
+pub const QUOTA_API: u32 = 53;
 
 /// Teto de `Settings::ignored` e do tamanho de cada item.
 pub const IGNORED_MAX: usize = 50;
@@ -619,6 +625,7 @@ impl Default for Settings {
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
             quota_ceiling_pct: 90,
+            budget_usd: None,
             notes: Vec::new(),
             instructions: String::new(),
             excluded_integrations: Vec::new(),

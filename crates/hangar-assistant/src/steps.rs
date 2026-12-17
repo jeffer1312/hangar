@@ -130,7 +130,9 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
         (count("assistant_pending_track"), "Anotou", "pendência", "pendências"),
         (count("assistant_pending_resolve"), "Fechou", "pendência", "pendências"),
         (count("assistant_suggest_task"), "Sugeriu", "tarefa", "tarefas"),
-        (count("assistant_propose_action") + proposed_hangar, "Propôs", "ação", "ações"),
+        // A proposta que saiu direto por ordem do dono (`integration_send`) já é linha de ação, não proposta.
+        (count("assistant_propose_action").saturating_sub(actions.iter().filter(|a| a.tool == "integration_send").count()) + proposed_hangar,
+            "Propôs", "ação", "ações"),
         (count("assistant_remember"), "Guardou", "nota", "notas"),
         (count("assistant_memory_save"), "Guardou na Memória", "nota", "notas"),
     ];
@@ -403,6 +405,8 @@ fn action_title(action: &RoundCall, n: usize) -> Option<String> {
             (None, n) => format!("Mandou {n} recados a sessões"),
         },
         "close_session" => named("Fechou a sessão", "alvo"),
+        "integration_send" => times(format!("Fez em {}: {}", text(args, "app").unwrap_or("uma integração"),
+            text(args, "tool").map_or_else(|| "uma ação".to_owned(), |tool| humanize(tool).to_lowercase()))),
         "session_rename" => named("Renomeou a sessão para", "new_name"),
         "session_description" => times("Atualizou a descrição de uma sessão".to_owned()),
         "scheduled_tasks" => match (action_arg(args), n) {

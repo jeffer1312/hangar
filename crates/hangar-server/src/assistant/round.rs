@@ -206,7 +206,7 @@ pub async fn run_round(
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
         Outcome::OverCeiling(pct) => (RoundStatus::Limited, Some((MessageKind::System, format!(
-            "Todas as contas Claude estão acima de {pct}% de uso, o teto do Assistente. Ele volta quando uma baixar.")))),
+            "Todas as contas Claude estão acima de {pct}% de uso, o teto do Assistente. Ele tenta de novo no próximo horário.")))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
         Outcome::Failed(reason) => {
             let reason = reason.replace(&token, "[token]");

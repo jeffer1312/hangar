@@ -402,6 +402,15 @@ fn a_configured_id_that_looks_like_another_service_keeps_its_own_preset() {
 }
 
 #[test]
+fn an_owner_ordered_send_is_a_done_line_not_a_proposal() {
+    let calls = vec![call("assistant_propose_action", json!({"integration": "slack-app", "tool": "send_message", "arguments": {}}))];
+    let actions = vec![call("integration_send", json!({"app": "Slack", "integration": "slack-app", "tool": "send_message", "arguments": {}}))];
+    let titles: Vec<String> = steps(&calls, &actions).into_iter().map(|s| s.title).collect();
+    assert!(titles.contains(&"Fez em Slack: send message".to_owned()), "{titles:?}");
+    assert!(!titles.iter().any(|t| t.starts_with("Propôs")), "{titles:?}");
+}
+
+#[test]
 fn the_running_round_names_what_it_reads_now() {
     let names = HashMap::from([("trabalho".to_owned(), "Slack da empresa".to_owned())]);
     let source = |c: RoundCall| reading_source(&c, &names);

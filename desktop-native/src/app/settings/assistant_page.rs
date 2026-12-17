@@ -1387,18 +1387,20 @@ impl Hangar {
                     }))
             }));
         let model_hint = match model { "opus" => tr("assistant_page_model_opus"), "haiku" => tr("assistant_page_model_haiku"), _ => tr("assistant_page_model_sonnet") };
-        let quota = self.assistant.page.quota.clone().map(|input| div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
+        // A máquina antiga ignora o teto de uso: gravar daria "Salvo" sem efeito.
+        let quota_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API);
+        let quota = self.assistant.page.quota.clone().filter(|_| quota_known).map(|input| div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
             .bg(theme::inset()).overflow_hidden()
             .child(div().w(px(48.)).child(Input::new(&input).small().appearance(false).aria_label(tr("assistant_page_quota_label"))))
             .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_l_1().border_color(theme::border()).child("%")));
         card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
             .child(seg)
             .child(hint(model_hint))
-            .child(div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
+            .children(quota.map(|quota| div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_quota")))
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("assistant_page_quota_sub"))))
-                .children(quota))
+                .child(quota)))
             .child(hint(tr("assistant_page_account_note"))))
     }
 

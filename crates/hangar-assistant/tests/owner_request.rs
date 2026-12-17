@@ -1,7 +1,7 @@
 //! A ordem do dono que libera a ação direta: o trecho citado tem de estar numa mensagem dele.
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::MessageKind;
-use hangar_assistant::{Store, order_words, owner_asked};
+use hangar_assistant::{Store, mentions, order_words, owner_asked};
 
 fn texts(all: &[&str]) -> Vec<String> {
     all.iter().map(|t| (*t).to_owned()).collect()
@@ -18,6 +18,19 @@ fn the_quote_must_be_in_what_the_owner_wrote_and_name_the_action() {
     assert!(!owner_asked("salva", &owner, memory), "curto demais casaria com qualquer coisa");
     assert!(!owner_asked("manda pra sessão hangar-2", &[], send), "sem mensagem do dono não há ordem");
     assert!(!owner_asked("manda pra sessão hangar-2", &owner, order_words("tool_desconhecida")), "ação sem palavras nunca sai direto");
+}
+
+#[test]
+fn a_question_about_the_subject_is_not_an_order() {
+    let owner = texts(&["qual sessão travou no slack hoje?", "responde o João no Slack dizendo que amanhã eu vejo"]);
+    let slack = ["slack".to_owned()];
+    let write = order_words("integration_write");
+    let quiet = "qual sessão travou no slack hoje?";
+    assert!(mentions(quiet, &slack) && !owner_asked(quiet, &owner, write), "pergunta não manda escrever");
+    assert!(!owner_asked(quiet, &owner, order_words("new_session")), "nem abrir sessão");
+    let order = "responde o João no Slack";
+    assert!(mentions(order, &slack) && owner_asked(order, &owner, write));
+    assert!(!owner_asked("a resposta do João", &texts(&["a resposta do João chegou?"]), write), "verbo dentro de outra palavra não conta");
 }
 
 fn at(stamp: &str) -> DateTime<Utc> {

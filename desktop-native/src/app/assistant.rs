@@ -191,7 +191,6 @@ fn parse_times(text: &str) -> Option<Vec<String>> {
     (!times.is_empty()).then_some(times)
 }
 
-/// "0,50" ou "0.5" → 0.5; zero, negativo ou texto é `None`.
 /// O teto de uso digitado ("90" ou "90%"), de `QUOTA_CEILING_MIN` a 100.
 fn parse_quota(text: &str) -> Option<u32> {
     text.trim().trim_end_matches('%').trim().parse::<u32>().ok().filter(|v| (hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(v))
@@ -1338,13 +1337,15 @@ impl Hangar {
             let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
-        let quota = tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string());
+        // A máquina antiga não tem o teto de uso: o rodapé não promete uma pausa que ela não faz.
+        let quota = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API)
+            .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
         let cards = suggestion::footer_count_text(self.suggestion_open_count(), event);
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
-            .child(item(IconName::Gauge, quota))
+            .children(quota.map(|quota| item(IconName::Gauge, quota)))
             .child(div().flex_1())
             .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
     }

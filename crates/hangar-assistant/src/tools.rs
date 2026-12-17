@@ -33,20 +33,29 @@ pub fn hangar_tool_kind(name: &str, action: Option<&str>) -> Option<HangarToolKi
 /// Trecho mais curto que isso casaria com quase qualquer mensagem do dono.
 const OWNER_QUOTE_MIN: usize = 8;
 
-/// As palavras que a ordem do dono precisa ter para cada ação: o trecho citado tem de falar da ação, não basta ser
-/// uma frase qualquer dele ("bom dia" não manda salvar nada). A integração usa o nome dela (`integration_words`).
+/// O verbo que a ordem do dono precisa ter para cada ação: o trecho citado tem de mandar fazer, não só falar do assunto
+/// ("qual sessão travou no slack?" não manda escrever no Slack nem abrir sessão). `integration_write` vale para a
+/// escrita numa integração, que também precisa do nome dela (`mentions`).
 #[must_use]
 pub fn order_words(tool: &str) -> &'static [&'static str] {
     match tool {
-        "assistant_memory_save" => &["memória", "memoria", "lembr", "guard", "salv", "anot", "grav"],
-        "send" => &["manda", "mande", "envia", "envie", "avisa", "avise", "respond", "fala", "fale", "diz", "diga", "pergunt", "pede", "peça", "peca"],
-        "new_session" => &["sessão", "sessao", "abre", "abra", "abrir", "cria", "crie", "inicia", "começa", "comeca"],
-        "close_session" => &["fecha", "feche", "encerr"],
-        "session_rename" => &["nome", "renome"],
-        "session_description" => &["descri"],
-        "scheduled_tasks" => &["agend", "lembr", "tarefa", "todo dia", "toda semana", "amanhã", "amanha"],
+        "assistant_memory_save" => &["salva ", "salve ", "salvar ", "guarda ", "guarde ", "guardar ", "anota ", "anote ", "anotar ", "grava ", "grave ", "gravar "],
+        "send" | "integration_write" => &["manda ", "mande ", "mandar ", "envia ", "envie ", "enviar ", "avisa ", "avise ", "avisar ", "responde ", "responda ",
+            "responder ", "posta ", "poste ", "postar ", "publica ", "publique ", "publicar ", "escreve ", "escreva ", "escrever "],
+        "new_session" => &["abre ", "abra ", "abrir ", "cria ", "crie ", "criar ", "inicia ", "inicie ", "iniciar "],
+        "close_session" => &["fecha ", "feche ", "fechar ", "encerra ", "encerre ", "encerrar "],
+        "session_rename" => &["renomeia ", "renomeie ", "renomear ", "muda o nome", "troca o nome", "mude o nome", "troque o nome"],
+        "session_description" => &["muda a descrição", "troca a descrição", "atualiza a descrição", "mude a descrição", "troque a descrição"],
+        "scheduled_tasks" => &["agende ", "agendar ", "agenda pra", "agenda para", "me lembra ", "me lembre ", "cancela a tarefa", "apaga a tarefa"],
         _ => &[],
     }
+}
+
+/// O trecho cita uma destas palavras (o nome da integração), sem diferença de caixa.
+#[must_use]
+pub fn mentions(quote: &str, words: &[String]) -> bool {
+    let quote = quote.to_lowercase();
+    words.iter().any(|word| quote.contains(&word.to_lowercase()))
 }
 
 /// A ordem que o modelo cita (`owner_request`) está, palavra por palavra, numa mensagem que o dono escreveu e a rodada
@@ -56,7 +65,9 @@ pub fn order_words(tool: &str) -> &'static [&'static str] {
 pub fn owner_asked(quote: &str, owner_texts: &[String], words: &[&str]) -> bool {
     let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let quote = plain(quote);
+    // Espaço antes e o do fim de cada verbo: palavra inteira ("posta" não casa em "resposta"), também no começo e no fim.
+    let padded = format!(" {quote} ");
     quote.chars().count() >= OWNER_QUOTE_MIN
-        && words.iter().any(|word| quote.contains(&word.to_lowercase()))
+        && words.iter().any(|word| padded.contains(&format!(" {}", word.to_lowercase())))
         && owner_texts.iter().any(|text| plain(text).contains(&quote))
 }
