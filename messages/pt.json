@@ -13409,7 +13409,7 @@
   "memory_semantic_indexing": "Preparando {indexed} de {total} itens. A busca por texto continua disponível.",
   "memory_semantic_ready": "Texto e significado · {indexed} de {total} itens prontos.",
   "memory_semantic_paused": "Envios suspensos com a captura. A busca usa texto local.",
-  "memory_semantic_suspended": "Busca por significado suspensa neste projeto. Para retomar, escolha Só texto e depois Texto e significado de novo. A busca por texto continua disponível.",
+  "memory_semantic_suspended": "Busca pelo sentido suspensa. Para retomar, escolha Pelas palavras e depois Pelo sentido de novo. A busca pelas palavras continua disponível.",
   "memory_semantic_quota": "Cota do OpenRouter esgotada. A busca por texto continua disponível.",
   "memory_semantic_invalid_key": "O OpenRouter recusou a chave do servidor. A busca por texto continua disponível.",
   "memory_semantic_confirm": "Autorizar e ativar",
