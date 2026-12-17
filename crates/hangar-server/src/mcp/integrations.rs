@@ -274,6 +274,103 @@ impl From<SendError> for String {
     }
 }
 
+/// Sessão de outra máquina do dono numa chamada repassada (C1): a dona confere repasse e projeto com estes dados.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct PeerCaller {
+    pub server_id: String,
+    pub session: String,
+    #[serde(default)]
+    pub project_paths: Vec<String>,
+    #[serde(default)]
+    pub origin: PeerOrigin,
+}
+
+/// Quem pediu na outra máquina. O Assistente segue só lendo; a voz de lá escreve pelo cartão daqui.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PeerOrigin {
+    #[default]
+    Session,
+    Assistant,
+    Voice,
+}
+
+/// De onde vem a chamada, para as conferências de compartilhamento e projeto.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// Sessão desta máquina; `None` para a voz sem sessão e o Assistente.
+    Local(Option<&'a str>),
+    /// A trava de sessão compartilhada já rodou na máquina que chama.
+    Peer(&'a PeerCaller),
+}
+
+impl<'a> Scope<'a> {
+    fn local_session(self) -> Option<&'a str> {
+        match self {
+            Self::Local(session) => session,
+            Self::Peer(_) => None,
+        }
+    }
+}
+
+/// Quem pediu a chamada.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller<'a> {
+    /// Sessão, voz ou Assistente desta máquina.
+    Local {
+        server_id: &'a str,
+        headers: &'a HeaderMap,
+        name: &'a str,
+        origin: Origin,
+        session: Option<&'a str>,
+    },
+    /// `awaiting` avisa quando o cartão abre (`true`) e quando ele é respondido (`false`).
+    Peer {
+        caller: &'a PeerCaller,
+        awaiting: &'a (dyn Fn(bool) + Send + Sync),
+    },
+}
+
+impl<'a> Caller<'a> {
+    fn scope(self) -> Scope<'a> {
+        match self {
+            Self::Local { session, .. } => Scope::Local(session),
+            Self::Peer { caller, .. } => Scope::Peer(caller),
+        }
+    }
+
+    fn origin(self) -> Option<Origin> {
+        match self {
+            Self::Local { origin, .. } => Some(origin),
+            Self::Peer { caller, .. } => (caller.origin == PeerOrigin::Assistant).then_some(Origin::Assistant),
+        }
+    }
+}
+
+/// Repasse e projeto de uma chamada de outra máquina, conferidos só aqui, na dona.
+pub(crate) fn ensure_peer_allowed(config: &IntegrationConfig, caller: &PeerCaller) -> Result<(), SendError> {
+    if !config.share.includes(&caller.server_id) {
+        return Err(SendError::Stale(format!(
+            "integration_not_shared: a integração '{}' não está disponível para a máquina '{}'",
+            config.id, caller.server_id
+        )));
+    }
+    if !config.projects.is_empty() && !paths_match_projects(&caller.project_paths, &config.projects) {
+        return Err(SendError::Stale(format!(
+            "integration_project_denied: a sessão '{}' de '{}' não pertence aos projetos permitidos pela integração '{}'",
+            caller.session, caller.server_id, config.id
+        )));
+    }
+    Ok(())
+}
+
+async fn ensure_scope_allowed(st: &AppState, config: &IntegrationConfig, scope: Scope<'_>) -> Result<(), SendError> {
+    match scope {
+        Scope::Local(session) => ensure_project_allowed(st, config, session).await,
+        Scope::Peer(caller) => ensure_peer_allowed(config, caller),
+    }
+}
+
 /// A recusa da escrita direta pelo Assistente: a escrita dele vira cartão.
 pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
     format!(
@@ -723,6 +820,27 @@ pub(crate) async fn execute_checked_call(
     caller_name: &str,
     origin: Origin,
     target_session: Option<&str>,
+    config: IntegrationConfig,
+    tool_name: &str,
+    args_value: Value,
+    reason: Option<String>,
+    confirmed: Option<bool>,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<CallToolResult, String> {
+    let caller = Caller::Local { server_id, headers, name: caller_name, origin, session: target_session };
+    // No heap: o núcleo dentro do future de quem chama estourava a pilha da thread do tokio no build de debug.
+    Box::pin(checked_call(st, api, caller, config, tool_name, args_value, reason, confirmed, from_pinned_alias, external_started))
+        .await
+}
+
+/// Núcleo da chamada de uma ferramenta: admissão, cartão quando é escrita e envio. Serve à sessão desta máquina
+/// e à chamada repassada por outra máquina do dono.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn checked_call(
+    st: &AppState,
+    api: &Router,
+    caller: Caller<'_>,
     mut config: IntegrationConfig,
     tool_name: &str,
     args_value: Value,
@@ -731,6 +849,7 @@ pub(crate) async fn execute_checked_call(
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
+    let scope = caller.scope();
     // Sincroniza leitura inicial com mutações administrativas (ex.: `AllowAlways` provisório antes de commit).
     config = {
         let _admin_guard = st.integrations.lock_integration(&config.id).await;
@@ -753,7 +872,7 @@ pub(crate) async fn execute_checked_call(
         Some(found) => found,
         None => {
             check_local_auth_state(st, &config).await?;
-            let tools = discover_tools_checked(st, api, &config.id, target_session).await?;
+            let tools = discover_tools_checked(st, api, &config.id, scope.local_session()).await?;
             tools.into_iter().find(|t| t.name == tool_name).ok_or_else(|| {
                 format!(
                     "integration_tool_not_found: ferramenta '{tool_name}' não encontrada na integração '{}'",
@@ -771,7 +890,7 @@ pub(crate) async fn execute_checked_call(
     );
     // O Assistente só lê; a escrita dele vira cartão para o dono aprovar. O `/mcp/assistant/` já recusa antes; esta
     // segunda conferência fica para quem chegar aqui por outro caminho.
-    if origin == Origin::Assistant && access != ToolAccess::Read {
+    if caller.origin() == Some(Origin::Assistant) && access != ToolAccess::Read {
         return Err(assistant_read_only(&discovered.name, &config.id));
     }
 
@@ -785,7 +904,7 @@ pub(crate) async fn execute_checked_call(
         }
         ToolAccess::Read | ToolAccess::AllowedAlways => {}
         ToolAccess::AskWrite => {
-            if origin == Origin::Voice {
+            if let Caller::Local { origin: Origin::Voice, headers, session: target_session, .. } = caller {
                 let voice_token = headers
                     .get("x-hangar-voice")
                     .and_then(|v| v.to_str().ok())
@@ -825,12 +944,18 @@ pub(crate) async fn execute_checked_call(
                 waited_for_approval = true;
             } else {
                 check_local_auth_state(st, &config).await?;
-                let origin_label = truncate_preview_chars(
-                    &format_origin(&server_id_or_local(st, server_id), caller_name)
-                        .replace('\0', ""),
-                    256,
-                );
-                let session_key = resolve_approval_session_key(st, headers, caller_name).await;
+                let (origin_label, session_key) = match caller {
+                    Caller::Local { server_id, headers, name, .. } => (
+                        format_origin(&server_id_or_local(st, server_id), name),
+                        resolve_approval_session_key(st, headers, name).await,
+                    ),
+                    Caller::Peer { caller, .. } => (
+                        format_origin(&caller.server_id, &caller.session),
+                        format!("peer:{}", format_origin(&caller.server_id, &caller.session)),
+                    ),
+                };
+                let origin_label = truncate_preview_chars(&origin_label.replace('\0', ""), 256);
+                let session_key = truncate_preview_chars(&session_key.replace('\0', ""), 256);
                 let effective_reason = reason
                     .as_deref()
                     .map(str::trim)
@@ -860,7 +985,14 @@ pub(crate) async fn execute_checked_call(
                     )
                     .map_err(map_approval_error)?;
 
-                match waiter.wait().await {
+                let awaiting = match caller {
+                    Caller::Peer { awaiting, .. } => Some(awaiting),
+                    Caller::Local { .. } => None,
+                };
+                awaiting.inspect(|notify| notify(true));
+                let resolution = waiter.wait().await;
+                awaiting.inspect(|notify| notify(false));
+                match resolution {
                     ApprovalResolution::AllowOnce | ApprovalResolution::AllowAlways => {}
                     ApprovalResolution::Denied => {
                         return Err(format!(
@@ -887,10 +1019,10 @@ pub(crate) async fn execute_checked_call(
     }
 
     let integration_id = config.id.clone();
-    let output = admit_and_send(
+    let output = admit_and_send_scoped(
         st,
         api,
-        target_session,
+        scope,
         config,
         &discovered,
         args_value,
@@ -919,6 +1051,24 @@ pub(crate) async fn admit_and_send(
     st: &AppState,
     api: &Router,
     target_session: Option<&str>,
+    config: IntegrationConfig,
+    tool: &DiscoveredTool,
+    args_value: Value,
+    expected_config_fp: [u8; 32],
+    approved: bool,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<McpCallOutput, SendError> {
+    let scope = Scope::Local(target_session);
+    Box::pin(admit_and_send_scoped(st, api, scope, config, tool, args_value, expected_config_fp, approved, from_pinned_alias, external_started))
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_and_send_scoped(
+    st: &AppState,
+    api: &Router,
+    scope: Scope<'_>,
     mut config: IntegrationConfig,
     tool: &DiscoveredTool,
     args_value: Value,
@@ -927,6 +1077,7 @@ pub(crate) async fn admit_and_send(
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
 ) -> Result<McpCallOutput, SendError> {
+    let target_session = scope.local_session();
     check_local_auth_state(st, &config).await?;
 
     // Revalidação obrigatória na admissão de todo envio (com ou sem cartão): impede TOCTOU de
@@ -953,7 +1104,7 @@ pub(crate) async fn admit_and_send(
             config.id
         )));
     }
-    ensure_project_allowed(st, &config, target_session).await?;
+    ensure_scope_allowed(st, &config, scope).await?;
     let admitted_access = classify_tool_access(
         config.policy,
         &config.allowed_tools,
@@ -1006,7 +1157,7 @@ pub(crate) async fn admit_and_send(
                         // mantendo a trava até a requisição entrar na fila do transporte.
                         let admin_guard = st.integrations.lock_integration(&guard_id).await;
                         let fresh_pre = load_integration(st, &guard_id)?;
-                        ensure_project_allowed(st, &fresh_pre, target_session).await?;
+                        ensure_scope_allowed(st, &fresh_pre, scope).await?;
                         // Revalida compartilhamento após `ensure_project_allowed` e relê a política de forma
                         // síncrona após o último await antes do envio externo.
                         if let Some(session_name) = target_session {

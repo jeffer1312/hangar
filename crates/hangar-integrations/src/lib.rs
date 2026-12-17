@@ -32,8 +32,8 @@ pub use client::{
 };
 pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, unwrap_external_result, wrap_external_result};
 pub use model::{
-    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
-    ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationShare, IntegrationStatus,
+    PermissionPolicy, ShareMode, ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
     validate_config_and_secrets,
 };
 pub use oauth::{

@@ -2280,6 +2280,7 @@ mod tests {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         }
     }
 

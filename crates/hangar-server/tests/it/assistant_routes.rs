@@ -182,6 +182,7 @@ impl Scene {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         }).unwrap()
     }
 
@@ -513,6 +514,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
         account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
+        share: Default::default(),
     }).unwrap();
     let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
     scene.state.integrations.tools_cache.set("gmail", vec![read]);

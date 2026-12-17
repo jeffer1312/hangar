@@ -17,7 +17,7 @@ use crate::model::{IntegrationConfig, Transport, canonicalize_url_for_fingerprin
 const MAX_ID_BYTES: usize = 64;
 /// Entradas que o próprio Hangar registra nos agentes; importá-las criaria um laço.
 const HANGAR_OWNED: [&str; 2] = ["hangar", "hangar-computer-control"];
-const RESERVED_IDS: [&str; 3] = ["catalog", "oauth", "approvals"];
+const RESERVED_IDS: [&str; 7] = ["catalog", "oauth", "approvals", "calls", "import", "remote", "shared"];
 const SCHEMES: [&str; 3] = ["Bearer ", "Basic ", "Token "];
 /// Cabeçalhos que o cliente MCP monta sozinho; a integração recusa salvá-los como extra.
 const RESERVED_HEADERS: [&str; 4] = ["accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];

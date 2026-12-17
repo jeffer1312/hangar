@@ -98,6 +98,7 @@ fn remote_config(
         account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
     }
 }
 
@@ -3701,6 +3702,7 @@ fn slack_app_config(id: &str) -> IntegrationConfig {
         account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
     }
 }
 

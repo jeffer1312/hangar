@@ -774,6 +774,7 @@ impl TestScene {
             account_label: None,
             created_at: 100.0,
             updated_at: 100.0,
+            share: Default::default(),
         })
     }
 
@@ -990,6 +991,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "unpinned".into(),
@@ -1008,6 +1010,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "disabled".into(),
@@ -1026,6 +1029,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "slow".into(),
@@ -1044,6 +1048,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
 
         let mut session = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1144,6 +1149,7 @@ async fn mcp_pinned_fallback_works_after_restart_without_prior_list_tools() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         let mut mcp_a = McpClient::open(scene_a.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
         let long_mcp_name = mcp_a
@@ -1199,6 +1205,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "disabled-int".into(),
@@ -1217,6 +1224,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "bearer-missing".into(),
@@ -1235,6 +1243,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "oauth-local-exp".into(),
@@ -1253,6 +1262,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene
             .state
@@ -1298,6 +1308,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene
             .state
@@ -1447,6 +1458,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         let mut bad_mcp =
             McpClient::open(bad_keys_scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1493,6 +1505,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1637,6 +1650,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
                 account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
+                share: Default::default(),
             })
             .unwrap();
         let _ = mcp
@@ -1820,6 +1834,7 @@ async fn project_filter_body() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "only-path".into(),
@@ -1838,6 +1853,7 @@ async fn project_filter_body() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "only-wt".into(),
@@ -1856,6 +1872,7 @@ async fn project_filter_body() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
 
         // Sessão em `proj/sub`: casa com `only-slug` e `only-path`, não com `only-wt`.
@@ -1988,6 +2005,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "ro-int".into(),
@@ -2006,6 +2024,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "all-int".into(),
@@ -2024,6 +2043,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -2257,6 +2277,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "scoped-ask".into(),
@@ -2275,6 +2296,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
         scene.register(IntegrationConfig {
             id: "global-ro".into(),
@@ -2293,6 +2315,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
         });
 
         let voice = voice_signature(SECRET).unwrap();

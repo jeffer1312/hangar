@@ -40,6 +40,7 @@ fn gmail_instance(id: &str, name: &str, url: &str) -> IntegrationConfig {
         account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
     }
 }
 
@@ -76,6 +77,7 @@ fn domain_types_serialize_as_snake_case_and_validate_boundaries() {
         account_label: None,
         created_at: 10.0,
         updated_at: 10.0,
+        share: Default::default(),
     };
     local.validate().expect("stdio local válido deve passar");
 

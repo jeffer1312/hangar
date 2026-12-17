@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use hangar_core::fs::{chmod, lock_file, read_replaced, replace};
 
 use crate::model::{
-    AuthConfig, IntegrationConfig, PermissionPolicy, Transport, ValidationError, valid_tool_name,
+    AuthConfig, IntegrationConfig, IntegrationShare, PermissionPolicy, Transport, ValidationError,
+    valid_tool_name,
 };
 
 const FORMAT_VERSION: u32 = 1;
@@ -41,6 +42,7 @@ pub struct IntegrationUpdate {
     pub pinned: Option<bool>,
     pub projects: Option<Vec<String>>,
     pub allowed_tools: Option<BTreeSet<String>>,
+    pub share: Option<IntegrationShare>,
     pub updated_at: Option<f64>,
 }
 
@@ -165,6 +167,9 @@ impl IntegrationRegistry {
             }
             if let Some(projects) = change.projects {
                 next.projects = projects;
+            }
+            if let Some(share) = change.share {
+                next.share = share;
             }
             if let Some(allowed_tools) = change.allowed_tools {
                 next.allowed_tools = allowed_tools;

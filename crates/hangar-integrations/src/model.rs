@@ -21,6 +21,10 @@ const MAX_ARG_BYTES: usize = 4096;
 const MAX_CLIENT_ID_BYTES: usize = 512;
 const MAX_PROJECT_BYTES: usize = 4096;
 const MAX_TOOL_NAME_BYTES: usize = 256;
+const MAX_SHARE_MACHINES: usize = 64;
+const MAX_SERVER_ID_BYTES: usize = 128;
+/// Segmentos de `/api/integrations/<x>` que não são id de integração.
+pub(crate) const ROUTE_WORDS: [&str; 4] = ["calls", "import", "remote", "shared"];
 
 /// Erro de validação de domínio ao criar ou atualizar uma integração.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +38,7 @@ pub enum ValidationError {
     InvalidAllowedTool,
     InvalidTimestamp,
     InvalidAccountLabel,
+    InvalidShare,
 }
 
 /// Configuração persistida de uma integração MCP (sempre livre de segredos).
@@ -60,6 +65,39 @@ pub struct IntegrationConfig {
     pub account_label: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
+    /// Outras máquinas do dono que usam esta integração por repasse; o token fica só nesta.
+    #[serde(default)]
+    pub share: IntegrationShare,
+}
+
+/// Repasse da integração às outras máquinas do dono, por `server_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationShare {
+    #[serde(default)]
+    pub mode: ShareMode,
+    #[serde(default)]
+    pub machines: Vec<String>,
+}
+
+/// `All` é o padrão: integração gravada antes do campo existir passa a valer para todas as máquinas do dono.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareMode {
+    #[default]
+    All,
+    None,
+    Only,
+}
+
+impl IntegrationShare {
+    /// A máquina `server_id` usa esta integração por repasse.
+    pub fn includes(&self, server_id: &str) -> bool {
+        match self.mode {
+            ShareMode::All => true,
+            ShareMode::None => false,
+            ShareMode::Only => self.machines.iter().any(|machine| machine == server_id),
+        }
+    }
 }
 
 /// Transporte de comunicação com o servidor MCP externo.
@@ -247,6 +285,11 @@ impl IntegrationConfig {
         if self.allowed_tools.iter().any(|tool| !valid_tool_name(tool)) {
             return Err(ValidationError::InvalidAllowedTool);
         }
+        if self.share.machines.len() > MAX_SHARE_MACHINES
+            || self.share.machines.iter().any(|machine| !valid_bounded_text(machine, MAX_SERVER_ID_BYTES))
+        {
+            return Err(ValidationError::InvalidShare);
+        }
         if !self.created_at.is_finite() || !self.updated_at.is_finite() {
             return Err(ValidationError::InvalidTimestamp);
         }
@@ -262,6 +305,11 @@ impl IntegrationConfig {
     /// outro que não o do preset: o token iria para outro servidor.
     pub fn validate_for_write(&self, previous: Option<&IntegrationConfig>) -> Result<(), ValidationError> {
         self.validate()?;
+        // Palavras das rotas entre máquinas: só barram id novo. A integração antiga com esse id segue lendo, editável e
+        // removível: a rota nova só usa o método que o item não tem.
+        if previous.is_none_or(|previous| previous.id != self.id) && ROUTE_WORDS.contains(&self.id.as_str()) {
+            return Err(ValidationError::InvalidId);
+        }
         if let (Transport::RemoteHttp { url, .. }, Some(preset_url)) = (&self.transport, self.hangar_app_mcp_url())
             && url != preset_url
             && previous.is_none_or(|previous| !matches!(&previous.transport, Transport::RemoteHttp { url: old, .. } if old == url))
@@ -401,6 +449,7 @@ impl fmt::Display for ValidationError {
             Self::InvalidAllowedTool => write!(f, "nome de ferramenta inválido"),
             Self::InvalidTimestamp => write!(f, "timestamp inválido"),
             Self::InvalidAccountLabel => write!(f, "rótulo da conta inválido"),
+            Self::InvalidShare => write!(f, "lista de máquinas do repasse inválida"),
         }
     }
 }
@@ -689,4 +738,42 @@ fn valid_port(port: &str) -> bool {
     !port.is_empty()
         && port.chars().all(|ch| ch.is_ascii_digit())
         && port.parse::<u16>().is_ok_and(|value| value > 0)
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn config_saved_before_share_existed_is_shared_with_every_machine() {
+        let old = serde_json::json!({
+            "id": "gmail", "name": "Gmail", "enabled": true,
+            "transport": {"kind": "remote_http", "url": "https://mcp.example.com/mcp"},
+            "auth": {"kind": "none"}, "created_at": 1.0, "updated_at": 1.0
+        });
+        let config: IntegrationConfig = serde_json::from_value(old).unwrap();
+        assert_eq!(config.share.mode, ShareMode::All);
+        assert!(config.share.includes("notebook"));
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn share_only_lists_machines_and_none_shares_with_nobody() {
+        let only: IntegrationShare =
+            serde_json::from_value(serde_json::json!({"mode": "only", "machines": ["notebook"]})).unwrap();
+        assert!(only.includes("notebook"));
+        assert!(!only.includes("desktop"));
+        let none = IntegrationShare { mode: ShareMode::None, machines: vec!["notebook".into()] };
+        assert!(!none.includes("notebook"));
+    }
+
+    #[test]
+    fn route_words_are_refused_as_new_ids() {
+        let config: IntegrationConfig = serde_json::from_value(serde_json::json!({
+            "id": "shared", "name": "x", "transport": {"kind": "remote_http", "url": "https://a.example.com/mcp"},
+            "auth": {"kind": "none"}, "created_at": 1.0, "updated_at": 1.0
+        }))
+        .unwrap();
+        assert_eq!(config.validate_for_write(None), Err(ValidationError::InvalidId));
+    }
 }

@@ -331,6 +331,7 @@ fn gmail(state: &AppState, id: &str, auth: AuthConfig) {
         account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
+        share: Default::default(),
     }).unwrap();
     let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
     state.integrations.tools_cache.set(id, vec![read]);

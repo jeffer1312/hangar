@@ -1,6 +1,7 @@
 //! Serviço de integrações MCP externas no servidor (catálogo, segredos, OAuth, cliente e aprovações).
 
 pub mod agent_files;
+pub mod calls;
 pub mod http;
 pub mod keyring;
 
@@ -38,6 +39,8 @@ pub struct IntegrationsService {
     /// Confirmações de uso único emitidas para chamadas de escrita pela voz, indexadas por
     /// `(voice_token, target_session, integration_id, tool_name, args_hash)`.
     voice_confirmations: Mutex<HashMap<VoiceConfirmationKey, Instant>>,
+    /// Chamadas que outras máquinas do dono repassaram para cá.
+    pub calls: calls::RemoteCalls,
 }
 
 impl IntegrationsService {
@@ -127,6 +130,7 @@ impl IntegrationsService {
             last_cancel_warnings: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             voice_confirmations: Mutex::new(HashMap::new()),
+            calls: calls::RemoteCalls::default(),
         }
     }
 

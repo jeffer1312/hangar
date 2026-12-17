@@ -193,6 +193,7 @@ fn existing(id: &str, url: &str) -> IntegrationConfig {
         account_label: None,
         created_at: 0.0,
         updated_at: 0.0,
+        share: Default::default(),
     }
 }
 
