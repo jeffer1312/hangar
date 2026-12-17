@@ -353,6 +353,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     }
     let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
+    // Os canais marcados só valem com um Slack ligado e dentro do Assistente, como a lista da página.
+    let slack = st.integrations.registry.list().is_ok_and(|configs| configs.iter().any(|config| config.enabled
+        && super::http::logo_of(config) == Some(hangar_api::assistant::IntegrationLogo::Slack) && !settings.excluded_integrations.contains(&config.id)));
     let text = prompt(&Context {
         trigger: round.trigger,
         since,
@@ -370,6 +373,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         dismissed: &dismissed,
         never_suggest: &never_suggest,
         later_suggest: &later_suggest,
+        slack,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,

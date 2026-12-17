@@ -221,7 +221,7 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
       readOnly={readOnly} onPress={() => open('target')} label={m.assistant_suggest_token_target({ value: sendTo })} />
   </Field> : <>
     <Field label={m.assistant_suggest_row_machine()}>
-      <Token icon={<Icon name="Monitor" size={14} color={c.muted} />} value={machineName} sub={own ? ` · ${m.assistant_suggest_this_machine()}` : undefined}
+      <Token icon={<Icon name="Monitor" size={14} color={c.muted} />} value={machineName} sub={own ? ` · ${m.assistant_suggest_assistant_machine()}` : undefined}
         edited={is('machine')} readOnly={readOnly}
         onPress={() => open('machine')} label={m.assistant_suggest_token_machine({ value: machineName })} />
     </Field>
@@ -244,8 +244,9 @@ export function LaunchBlock({ card, handlers, dismissable = false }: { card: Ass
 
   const bornOn = serverId ?? handlers.ownerServerId;
   const sessionName = splitSessionRef((started ? card.session : sendTo) ?? '').name;
-  const status = started && card.session ? m.assistant_suggest_status_started({ session: sessionName })
-    : sent ? m.assistant_suggest_status_sent({ session: sessionName })
+  // Sem o nome da sessão, a frase sem ele, como no desktop.
+  const status = started ? sessionName ? m.assistant_suggest_status_started({ session: sessionName }) : m.assistant_suggest_status_started_plain()
+    : sent ? sessionName ? m.assistant_suggest_status_sent({ session: sessionName }) : m.assistant_suggest_status_sent_plain()
     : isOpen ? sends ? m.assistant_suggest_status_send() : m.assistant_suggest_status_open() : '';
   const action = started && card.session ? <OpenButton label={m.assistant_open_session()}
       onPress={() => openRef(card.session!, bornOn, handlers.ownerServerId, identities)} />

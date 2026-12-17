@@ -561,6 +561,8 @@ impl Hangar {
                 }
                 // A resposta é o gravado até esta; o que ainda espera na fila continua na tela.
                 self.reapply_pending_writes(&key);
+                // Ligar ou desligar o Slack em "Ele usa" muda o que a lista de canais responde: ela relê.
+                if field == Field::Apps { self.assistant.page.channels_for = None; }
                 match after {
                     After::Toast(text) => self.page_toast(text, cx),
                     After::Instructions(at) if self.assistant.page.instructions_seq == at => {
@@ -579,9 +581,12 @@ impl Hangar {
                 if let After::Instructions(_) = after { page.save = Save::Failed; }
                 // A tela mostrou a mudança antes da resposta: relida quando a fila acabar, volta ao que está gravado.
                 page.reread.insert(key.clone());
-                if let Some((channel, follow)) = undo
-                    && let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == key) {
-                    status.settings.watched_channels = undo_channel(&status.settings.watched_channels, channel, follow);
+                if let Some((channel, follow)) = undo {
+                    // As gravações seguintes levam a lista com o toque recusado: sem desfazê-lo nelas, a próxima resposta o traz de volta.
+                    if let Some(pending) = self.assistant.page.writes.get_mut(&key) { undo_pending_channel(pending, &channel, follow); }
+                    if let Some(Machine { status: Probe::Ready(status), .. }) = self.assistant.machines.iter_mut().find(|m| m.key == key) {
+                        status.settings.watched_channels = undo_channel(&status.settings.watched_channels, channel, follow);
+                    }
                 }
             }
         }
@@ -1627,6 +1632,14 @@ fn not_listed<'a>(channels: &[SlackChannel], watched: &'a [WatchedChannel]) -> V
 }
 
 /// A lista de agora sem o efeito de um toque recusado: só aquele canal volta, os toques seguintes ficam.
+/// Desfaz o toque recusado nas listas das gravações de canais que ainda esperam na fila.
+fn undo_pending_channel(pending: &mut VecDeque<Write>, channel: &WatchedChannel, follow: bool) {
+    for write in pending.iter_mut().filter(|w| w.field == Field::Channels) {
+        let Ok(list) = serde_json::from_value::<Vec<WatchedChannel>>(write.patch["watched_channels"].clone()) else { continue };
+        write.patch = json!({ "watched_channels": undo_channel(&list, channel.clone(), follow) });
+    }
+}
+
 fn undo_channel(list: &[WatchedChannel], channel: WatchedChannel, follow: bool) -> Vec<WatchedChannel> {
     let mut list: Vec<WatchedChannel> = list.iter().filter(|w| w.id != channel.id).cloned().collect();
     if !follow { list.push(channel); }
@@ -1652,7 +1665,7 @@ fn capitalize(text: &str) -> String {
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
         activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
-        settings_body, tr, with_ignored, with_pending, arrival_order, channels_shown, not_listed, undo_channel, with_channel};
+        settings_body, tr, with_ignored, with_pending, arrival_order, channels_shown, not_listed, undo_channel, undo_pending_channel, with_channel};
     use hangar_api::assistant::{SlackChannel, WATCHED_MAX, WatchedChannel};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
@@ -1787,6 +1800,22 @@ mod tests {
         assert!(full.get("notes").is_none(), "notas não vão pelo PUT");
         assert!(settings_body(None, Some(&settings), patch.clone()).is_some_and(|body| body.get("enabled").is_some()), "versão não lida conta como antiga");
         assert!(settings_body(Some(47), None, patch).is_none(), "sem a configuração lida, o servidor antigo não recebe nada");
+    }
+
+    #[test]
+    fn a_refused_channel_touch_does_not_come_back_with_the_next_reply() {
+        let ch = |id: &str| WatchedChannel { id: id.into(), name: id.into() };
+        let write = |list: &[&str], touched: &str| Write { field: Field::Channels, patch: json!({ "watched_channels": list.iter().map(|id| ch(id)).collect::<Vec<_>>() }),
+            after: After::Toast(String::new()), undo: Some((ch(touched), true)) };
+        // Três toques: a, b e c; cada gravação leva a lista de quando foi feita.
+        let mut pending = VecDeque::from([write(&["a"], "a"), write(&["a", "b"], "b"), write(&["a", "b", "c"], "c")]);
+        let refused = pending.pop_front().and_then(|w| w.undo).expect("o toque do a");
+        undo_pending_channel(&mut pending, &refused.0, refused.1);
+        // O servidor gravou o b sem o a; o c ainda espera.
+        pending.pop_front();
+        let saved = Settings { watched_channels: vec![ch("b")], ..Settings::default() };
+        let shown: Vec<String> = with_pending(saved, &pending).watched_channels.into_iter().map(|c| c.id).collect();
+        assert_eq!(shown, ["b", "c"], "o a recusado não volta marcado");
     }
 
     #[test]

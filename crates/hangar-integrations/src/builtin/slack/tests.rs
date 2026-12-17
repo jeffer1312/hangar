@@ -377,6 +377,8 @@ async fn list_channels_and_user_info_keep_the_short_fields() {
     assert_eq!(user["display_name"], "contato");
     let requests = double.recorded();
     assert_eq!(form_value(&requests[0], "types"), Some("public_channel,private_channel"));
+    assert_eq!(form_value(&requests[0], "limit"), Some("1000"));
+    assert_eq!(form_value(&requests[0], "exclude_archived"), Some("true"));
     assert_eq!(form_value(&requests[1], "user"), Some("U42"));
 }
 

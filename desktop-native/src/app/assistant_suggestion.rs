@@ -795,7 +795,7 @@ impl Hangar {
             let key = machines.key(launch.machine.as_deref());
             let provider = launch.provider.clone().unwrap_or_else(|| "claude".into());
             let own = key.as_deref().is_some_and(|k| machines.is_owner(k));
-            let machine_sub = own.then(|| format!("· {}", shared("assistant_suggest_this_machine")));
+            let machine_sub = own.then(|| format!("· {}", shared("assistant_suggest_assistant_machine")));
             let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx),
                 machine_sub, changed.contains(&Token::Machine), cx);
             let folder = launch.cwd.as_deref().map(basename).filter(|f| !f.is_empty()).map_or_else(|| tr("assistant_sug_pick_folder"), str::to_owned);

@@ -881,7 +881,8 @@ function ChannelsCard({ place, settings, persist, setSettings, error, setError, 
         : status === 409 && code === 'assistant_slack_excluded' ? { kind: 'excluded' } : { kind: 'error', text: errorText(e) });
     }
   }, [server]);
-  useEffect(() => { void read(); }, [read]);
+  // Ligar ou desligar o Slack em "Ele usa" muda a resposta: relê na troca e de novo quando a gravação volta.
+  useEffect(() => { void read(); }, [read, settings.excluded_integrations]);
   // Voltando da tela de integrações (o Slack pode ter sido conectado): relê.
   const focused = useIsFocused();
   const wasFocused = useRef(focused);

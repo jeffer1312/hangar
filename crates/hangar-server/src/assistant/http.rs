@@ -334,7 +334,7 @@ fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Inte
 }
 
 /// O logo de uma integração configurada: o da marca do preset dela ou do endereço (`brand_for`).
-fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
+pub(super) fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
     let url = match &config.transport {
         Transport::RemoteHttp { url, .. } => Some(url.as_str()),
         Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
@@ -357,7 +357,7 @@ pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
     round
 }
 
-/// Páginas de `conversations.list` lidas para a lista dos canais (cada uma traz até 100).
+/// Páginas de `conversations.list` lidas para a lista dos canais (cada uma traz até 1000).
 const SLACK_CHANNEL_PAGES: usize = 10;
 
 /// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: sem

@@ -262,8 +262,9 @@ export function assistantSettingsBody(stored: AssistantSettings, patch: Assistan
 }
 /** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
 /** Sem Slack ligado ao Assistente: 404 `assistant_slack_missing`; leitura que falha: 503 `assistant_slack_unreadable`. */
+/** Até dez páginas do Slack numa chamada só: o prazo padrão de 8 s corta workspace grande. */
 export const getAssistantSlackChannels = (server: Server) =>
-  apiFetchForServer<{ integration: string; channels: AssistantSlackChannel[]; complete: boolean }>(server, `${root}/slack/channels`);
+  apiFetchForServer<{ integration: string; channels: AssistantSlackChannel[]; complete: boolean }>(server, `${root}/slack/channels`, undefined, 30_000);
 export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Desligado: 409 `assistant_disabled`. */
