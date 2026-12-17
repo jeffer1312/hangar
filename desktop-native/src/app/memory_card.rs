@@ -303,7 +303,7 @@ fn title(text: String) -> Div {
 fn sentence_box(text: String) -> Div {
     div().mt(px(12.)).px(px(13.)).py(px(9.)).border_l_2().border_color(theme::accent()).bg(theme::accent().opacity(0.08))
         .rounded_tr(px(9.)).rounded_br(px(9.)).flex().flex_col().gap(px(2.))
-        .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text())
+        .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent())
             .child(tr("tool_memory_in_one_sentence").to_uppercase()))
         .child(div().text_size(px(14.5)).line_height(relative(1.55)).text_color(theme::text()).whitespace_normal().child(text))
 }
