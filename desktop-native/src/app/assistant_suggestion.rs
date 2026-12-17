@@ -216,6 +216,13 @@ fn stack_undo(undo: Option<Undo>, owner: &str, dismissed: Dismissed, seq: u64) -
     Undo { owner: owner.to_owned(), cards, seq }
 }
 
+/// O aviso depois de uma restauração de `card` que terminou: sai o erro dela, e o aviso que o mostrava passa ao de outra
+/// restauração que ainda falha, ou some. O aviso de outra origem fica.
+fn notice_after_restore(notice: Option<String>, errors: &mut HashMap<String, String>, card: &str) -> Option<String> {
+    let Some(mine) = errors.remove(card) else { return notice };
+    if notice.as_deref() == Some(mine.as_str()) { errors.values().next().cloned() } else { notice }
+}
+
 /// Tira do aviso o descarte que o servidor já desfez (ou que não é mais o atual); o aviso vazio sai.
 fn drop_restored(undo: Option<Undo>, card: &str, dismissal: &str) -> Option<Undo> {
     let mut undo = undo?;
@@ -376,6 +383,8 @@ pub(in crate::app) struct Suggest {
     created: HashMap<String, Created>,
     /// Criações sem confirmação, pelo cartão.
     unsure: HashMap<String, Attempt>,
+    /// O erro do Desfazer que falhou, pelo cartão: a restauração que termina tira só o dela do aviso.
+    restore_errors: HashMap<String, String>,
     /// Quando o Iniciar deu certo, para o ✓ do botão.
     done: HashMap<String, Instant>,
 }
@@ -1551,21 +1560,26 @@ impl Hangar {
                 match restored.map(serde_json::from_value::<Card>) {
                     Ok(Ok(updated)) => {
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
+                        this.settle_restore_notice(card);
                         this.assistant_replace_card(updated);
                     }
                     Ok(Err(error)) => {
                         eprintln!("[assistente] resposta ilegível ao restaurar o cartão {card}: {error}");
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
+                        this.settle_restore_notice(card);
                         this.load_assistant_messages(cx);
                     }
                     // Este descarte já não é o atual do cartão: não há o que desfazer, e a conversa relida mostra como ficou.
                     Err(error) if error.code.as_deref() == Some(NOT_DISMISSED) => {
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
+                        this.settle_restore_notice(card);
                         this.load_assistant_messages(cx);
                     }
                     // O que falhou fica no aviso, com a janela reaberta para tentar de novo.
                     Err(error) => {
-                        this.assistant.notice = Some(Self::assistant_failure(&error));
+                        let text = Self::assistant_failure(&error);
+                        this.assistant.suggest.restore_errors.insert(card.to_owned(), text.clone());
+                        this.assistant.notice = Some(text);
                         if let Some(undo) = this.assistant.suggest.undo.as_mut() {
                             this.assistant.suggest.undo_seq += 1;
                             undo.seq = this.assistant.suggest.undo_seq;
@@ -1578,6 +1592,10 @@ impl Hangar {
             });
         }
         cx.notify();
+    }
+
+    fn settle_restore_notice(&mut self, card: &str) {
+        self.assistant.notice = notice_after_restore(self.assistant.notice.take(), &mut self.assistant.suggest.restore_errors, card);
     }
 
     /// "Abrir sessão" / "Ver na sessão": `máquina::nome` abre naquela máquina; só o nome, na `machine` do cartão (id de
@@ -1634,10 +1652,10 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
-        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, new_dismissal, open_count_text, open_suggestions, opened_of,
-        quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place, settle_start, stack_undo, start_body, started_session,
-        suggested_folders};
-    use std::collections::HashSet;
+        edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, new_dismissal, notice_after_restore,
+        open_count_text, open_suggestions, opened_of, quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
+        settle_start, stack_undo, start_body, started_session, suggested_folders};
+    use std::collections::{HashMap, HashSet};
     use crate::api::dto::SessionInfo;
     use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Opened, TaskReasons};
     use serde_json::json;
@@ -1886,6 +1904,16 @@ mod tests {
         assert_eq!(model_query("codex", Some("work")), [("provider", "codex".to_owned()), ("codex_account", "work".to_owned())]);
         assert_eq!(model_query("claude", Some("/h/.claude-b")), [("provider", "claude".to_owned()), ("config_dir", "/h/.claude-b".to_owned())]);
         assert_eq!(model_query("claude", None), [("provider", "claude".to_owned())]);
+    }
+
+    #[test]
+    fn assistant_suggestion_finished_restore_clears_only_its_own_notice() {
+        let mut errors = HashMap::from([("k1".to_owned(), "caiu k1".to_owned()), ("k2".to_owned(), "caiu k2".to_owned())]);
+        let notice = notice_after_restore(Some("caiu k1".into()), &mut errors, "k1");
+        assert_eq!(notice.as_deref(), Some("caiu k2"), "o aviso passa ao erro que ainda vale");
+        assert_eq!(notice_after_restore(Some("caiu k2".into()), &mut errors, "k2"), None);
+        let mut none = HashMap::new();
+        assert_eq!(notice_after_restore(Some("outro".into()), &mut none, "k1").as_deref(), Some("outro"), "aviso de outra origem fica");
     }
 
     #[test]
