@@ -341,6 +341,53 @@ it('descarte sem resposta que não gravou devolve o cartão relido', async () =>
   expect(button(m.assistant_suggest_undo())).toBeUndefined();
 });
 
+it('descarte sem resposta relê a janela da tarefa, mesmo fora da página mais nova, e mantém o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  let hidden: unknown = null;
+  // Gravado o descarte, a página mais nova já não traz a tarefa: só a janela antes da mensagem seguinte a ela.
+  routes['GET /api/assistant/messages'] = (_init, url) => json({ messages: !hidden ? messages : url?.searchParams.get('before') === 'm5' ? [hidden] : [base[4]] });
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    hidden = { ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } };
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').some(([url]) => new URL(String(url)).searchParams.get('before') === 'm5')).toBe(true));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('descarte sem resposta cuja releitura falha confere o cartão na conversa relida e mantém o Desfazer', async () => {
+  definirSemPrazo(() => true);
+  let failRead = false;
+  routes['GET /api/assistant/messages'] = () => {
+    if (failRead) { failRead = false; return json({ detail: { code: 'boom', msg: 'x' } }, 400); }
+    return json({ messages });
+  };
+  routes['POST /api/assistant/cards/k1/dismiss'] = (init) => {
+    const { reason, dismissal } = JSON.parse(String(init?.body));
+    messages = [...base.slice(0, 3), { ...base[3], card: { ...task, state: 'hidden', dismissed: reason, dismissal } }, base[4]];
+    failRead = true;
+    throw new TypeError('Network request failed');
+  };
+  routes['POST /api/assistant/cards/k1/restore'] = () => json(task);
+  await mount(); await opened_();
+  await act(async () => button(m.assistant_suggest_dismiss())!.click());
+  const later = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith(m.assistant_suggest_dismiss_later()));
+  await act(async () => later!.click());
+  await until(() => expect(calls('/api/assistant/messages').length).toBeGreaterThan(2));
+  await until(() => expect(host.textContent).toContain(m.assistant_suggest_toast_later()));
+  expect(button(m.assistant_suggest_undo())).toBeTruthy();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => button(m.assistant_suggest_undo())!.click());
+  await until(() => expect(calls('/api/assistant/cards/k1/restore', 'POST')).toHaveLength(1));
+  await until(() => expect(button(m.assistant_start())).toBeTruthy());
+});
+
 it('o cartão iniciado mostra o padrão que abriu, não o modelo sugerido', async () => {
   const opened = { machine: null, cwd: '/p/hangar', provider: 'claude', model: null, effort: null, account: '/h/.claude-x', account_auto: true };
   messages = [{ ...base[3], card: { ...task, model: 'opus', effort: 'max', state: 'started', session: 'hangar', opened } }];

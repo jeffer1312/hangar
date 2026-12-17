@@ -44,6 +44,9 @@ import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
+/** O último estado do cartão `id` numa página da conversa. */
+const cardIn = (messages: AssistantMessage[], id: string) =>
+  messages.map((x) => x.card).filter((c): c is AssistantCard => c?.id === id).at(-1) ?? null;
 // Anexos que sobem ao mesmo tempo: muitos grandes juntos estrangulam a rede do celular.
 const UPLOADS_AT_ONCE = 2;
 // Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
@@ -563,6 +566,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // entram no mesmo aviso, que recomeça a contar, e o Desfazer devolve todos.
   const [undo, setUndo] = useState<UndoState | null>(null);
   const dismissing = useRef(new Map<string, Promise<boolean>>());
+  // O cartão relido na janela da conversa que o contém: a tarefa carregada por `older()` não está na página mais nova.
+  const readCard = useCallback(async (id: string): Promise<AssistantCard | null> => {
+    const list = messagesRef.current ?? [];
+    const at = list.findIndex((x) => x.card?.id === id);
+    const next = at >= 0 ? list[at + 1] : undefined;
+    const page = await getAssistantMessages(server, next ? { before: next.id, limit: PAGE } : { limit: PAGE });
+    return cardIn(page.messages, id);
+  }, [server]);
   const dismiss = useCallback((card: AssistantTaskSuggestion, reason: AssistantDismissReason) => {
     setNotice('');
     dismissedHere.current.add(card.id);
@@ -572,8 +583,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const run = dismissAssistantCard(server, card.id, reason, dismissal).then((next) => { applyCard(next); return true; }, async (e: unknown) => {
       // Sem resposta, o descarte pode ter gravado: o cartão relido diz se o escondido é este antes de devolver o aberto.
       const answered = errorStatus(e) !== undefined;
-      const found = answered ? undefined : await getAssistantMessages(server, { limit: PAGE })
-        .then((page) => page.messages.map((x) => x.card).filter((c): c is AssistantCard => c?.id === card.id).at(-1) ?? null, () => undefined);
+      const found = answered ? undefined : await readCard(card.id).catch(() => undefined);
       const seen = dismissalReread(found, dismissal);
       const dropUndo = () => setUndo((u) => {
         const items = u?.items.filter((x) => x.card.id !== card.id) ?? [];
@@ -590,8 +600,13 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       if (found) applyCard(found);
       // Recusa clara: nada mudou no servidor. O cartão que já não está aberto, ou que a releitura não achou, vem da conversa.
       else if (answered && errorCode(e) !== 'assistant_card_not_open') applyCard(card);
-      // O item fica no Desfazer até a conversa relida chegar: antes disso o cartão sumiria sem volta nem aviso.
-      else await load();
+      // O item fica no Desfazer até a conversa relida chegar: antes disso o cartão sumiria sem volta nem aviso. A conversa
+      // relida também diz se o descarte gravou; só este descarte, pelo id, mantém o Desfazer.
+      else {
+        const latest = await load();
+        const again = latest ? (cardIn(latest, card.id) ?? await readCard(card.id).catch(() => undefined)) : undefined;
+        if (again && dismissalReread(again, dismissal) === 'mine' && again.dismissal === dismissal) { applyCard(again); return true; }
+      }
       dropUndo();
       if (seen === 'other') return false;
       haptic.error();
@@ -599,7 +614,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       return false;
     });
     dismissing.current.set(card.id, run);
-  }, [server, applyCard, load]);
+  }, [server, applyCard, load, readCard]);
   const restore = useCallback(async () => {
     const u = undo;
     if (!u) return;
