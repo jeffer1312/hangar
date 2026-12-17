@@ -594,15 +594,24 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
 }
 
 /// O fim do cartão pela resposta da tool. A rede que cai com a outra máquina (`peer_transport`) pode ter entregado:
-/// incerto, nunca de volta a aberto, que convidaria a mandar de novo. A tarefa recusada volta a `open`: nada chegou à
-/// sessão, e o dono troca o destino e manda de novo.
+/// incerto, nunca de volta a aberto, que convidaria a mandar de novo. A tarefa volta a `open` só com a recusa que prova que
+/// nada ficou na sessão: a escrita que falha depois de pôr o pedido na fila também é recusa, e repetir duplicaria.
 fn ended(body: &CardBody, refused: bool, failure: Option<&str>) -> CardState {
     match (refused, failure) {
         (false, _) => CardState::Sent,
         (true, Some("peer_transport")) => CardState::Uncertain,
-        (true, _) if matches!(body, CardBody::Task { .. }) => CardState::Open,
+        (true, failure) if matches!(body, CardBody::Task { .. }) => {
+            if nothing_queued(failure) { CardState::Open } else { CardState::Uncertain }
+        }
         (true, _) => CardState::Failed,
     }
+}
+
+/// As recusas do envio que vêm antes de qualquer linha entrar na fila da sessão. Sem código, a tool recusou antes de chamar
+/// rota: toda rota que responde fora de 2xx marca o dela.
+fn nothing_queued(failure: Option<&str>) -> bool {
+    matches!(failure, None | Some("self_target" | "server_id_missing" | "erro_sessao_inexistente" | "erro_aguarde_clear"
+        | "peer_unknown" | "peer_old_version" | "peer_identity_mismatch"))
 }
 
 /// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco
@@ -821,8 +830,10 @@ mod tests {
         let action = CardBody::Action { integration: "hangar".into(), tool: "send".into(), arguments: Value::Null, preview: String::new(),
             config_fingerprint: String::new() };
         assert_eq!(ended(&task, false, None), CardState::Sent);
-        assert_eq!(ended(&task, true, Some("peer_refused")), CardState::Open, "recusa declarada: nada chegou");
+        assert_eq!(ended(&task, true, Some("erro_sessao_inexistente")), CardState::Open, "a sessão não existe: nada chegou");
         assert_eq!(ended(&task, true, None), CardState::Open);
+        assert_eq!(ended(&task, true, Some("erro_envio_falhou")), CardState::Uncertain, "a escrita pode ter caído com a linha na fila");
+        assert_eq!(ended(&task, true, Some("peer_refused")), CardState::Uncertain, "recusa de lá sem código conhecido");
         assert_eq!(ended(&task, true, Some("peer_transport")), CardState::Uncertain, "a outra máquina pode ter gravado");
         assert_eq!(ended(&action, true, Some("peer_transport")), CardState::Uncertain);
         assert_eq!(ended(&action, true, Some("peer_unknown")), CardState::Failed);
