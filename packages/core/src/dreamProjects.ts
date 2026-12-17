@@ -13,12 +13,16 @@ export function withDreamChanges(projects: DreamProject[], changes: Record<strin
   return projects.map((p) => (changes[p.id] ? { ...p, ...changes[p.id] } : p));
 }
 
-/** O que a pessoa vê: filtro de ligados/desligados e busca no nome e na pasta. */
+/** O que a pessoa vê: filtro de ligados/desligados e busca no nome e na pasta, em ordem do nome e depois da pasta. */
 export function visibleDreamProjects(projects: DreamProject[], filter: DreamFilter, query: string): DreamProject[] {
   const q = query.trim().toLowerCase();
   return projects.filter((p) => (filter === 'all' || (filter === 'on') === p.enabled)
-    && (!q || `${p.name} ${p.path ?? ''}`.toLowerCase().includes(q)));
+    && (!q || `${p.name} ${p.path ?? ''}`.toLowerCase().includes(q)))
+    .sort((a, b) => byText(a.name.toLowerCase(), b.name.toLowerCase()) || byText(a.path ?? '', b.path ?? ''));
 }
+
+// Comparação por código, sem localeCompare: a mesma ordem do desktop (Rust).
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Estado do "Todos": quantos sonham, o interruptor em três estados e o modo só quando todos usam o mesmo. */
 export function dreamAllSummary(visible: DreamProject[]) {

@@ -70,7 +70,8 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
     <View style={styles.block}>
       <View style={[styles.card, { backgroundColor: p.s2, borderColor: p.line }]}>
         <View style={styles.cardTexts}>
-          <Text style={[styles.cardTitle, { color: p.ink }]}>{filtered ? m.mobile_memory_dream_all_filtered({ n: visible.length }) : m.mobile_memory_dream_all_title()}</Text>
+          <Text style={[styles.cardTitle, { color: p.ink }]}>{!filtered ? m.mobile_memory_dream_all_title() : visible.length === 1 ? m.mobile_memory_dream_all_filtered_one()
+            : m.mobile_memory_dream_all_filtered({ n: visible.length })}</Text>
           <Text style={[styles.cardSub, { color: p.ter }]}>{m.mobile_memory_dream_all_sub({ on: all.on, total: all.total })}</Text>
         </View>
         <Seg compact options={modeOptions()} value={all.mode} label={m.dream_mode()} disabled={!ids.length}
@@ -130,7 +131,7 @@ function ProjectRow({ project, path, line, error, onOpen, onMode, onEnabled }: {
       <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={[project.name, path, line].filter(Boolean).join('. ')}
         style={({ pressed }) => [styles.rowTexts, pressed && { opacity: 0.6 }]}>
         <Text style={[styles.rowName, { color: p.ink }]} numberOfLines={1}>{project.name}</Text>
-        {path ? <Text style={[styles.rowPath, { color: p.ter }]} numberOfLines={1} ellipsizeMode="middle">{path}</Text> : null}
+        {path ? <Text style={[styles.rowPath, { color: p.ter }]} numberOfLines={1} ellipsizeMode="head">{path}</Text> : null}
         <Text style={[styles.rowLine, { color: error ? p.danger : p.ter }]} numberOfLines={2}>{line}</Text>
       </Pressable>
       <Seg compact options={modeOptions()} value={project.mode} label={`${project.name}: ${m.dream_mode()}`} onChange={onMode} />

@@ -130,6 +130,14 @@ fn plain_line(line: &str) -> String {
         }
         if let Some(after) = ["**", "__", "~~"].iter().find_map(|m| rest.strip_prefix(m)) { rest = after; continue; }
         if c == '`' { rest = &rest[1..]; continue; }
+        // _ênfase_ e *ênfase* de um caractere só saem quando abrem ou fecham palavra; o _ de snake_case fica.
+        if c == '_' || c == '*' {
+            let before = s[..s.len() - rest.len()].chars().next_back();
+            let after = rest[1..].chars().next();
+            let opens = !before.is_some_and(char::is_alphanumeric) && after.is_some_and(|a| !a.is_whitespace());
+            let closes = before.is_some_and(|b| !b.is_whitespace()) && !after.is_some_and(char::is_alphanumeric);
+            if opens || closes { rest = &rest[1..]; continue; }
+        }
         out.push(c);
         rest = &rest[c.len_utf8()..];
     }
@@ -355,6 +363,7 @@ let x = 1;
 ```\n1. Veja [o guia](https://x.dev) e ![fig](a.png)"), "Veja o guia e fig");
         assert_eq!(plain_preview("> citado ~~velho~~"), "citado velho");
         assert_eq!(plain_preview("#tag e snake_case_name"), "#tag e snake_case_name");
+        assert_eq!(plain_preview("Um _itálico_ e *outro*, com my_var e 2 * 3"), "Um itálico e outro, com my_var e 2 * 3");
         assert_eq!(plain_preview("- [x] feito"), "feito");
         assert_eq!(plain_preview("---\n  "), "");
     }

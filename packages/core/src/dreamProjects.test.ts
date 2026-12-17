@@ -15,6 +15,12 @@ describe('projetos que sonham', () => {
     expect(visibleDreamProjects(list, 'all', 'nada')).toEqual([]);
   });
 
+  it('ordena pelo nome sem olhar maiúscula e desempata pela pasta', () => {
+    const list = [project('z', false, { name: 'zeta' }), project('p2', false, { name: 'promedico', path: '/home/x/sistemas/promedico' }),
+      project('A', false, { name: 'Alfa' }), project('p1', false, { name: 'promedico', path: '/home/x/legado/promedico' })];
+    expect(visibleDreamProjects(list, 'all', '').map((p) => p.id)).toEqual(['A', 'p1', 'p2', 'z']);
+  });
+
   it('o "Todos" fica em três estados e só acende o modo comum a todos', () => {
     expect(dreamAllSummary([project('a', false), project('b', false)])).toMatchObject({ on: 0, checked: false, mode: 'key' });
     expect(dreamAllSummary([project('a', true), project('b', false, { mode: 'account' })])).toMatchObject({ on: 1, total: 2, checked: 'mixed', mode: null });

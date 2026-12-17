@@ -278,7 +278,11 @@ impl Hangar {
                 })))
                 .into_any_element()
         }).collect::<Vec<_>>());
-        let all_title = if filtered { tr("memory_page_dream_all_filtered").replace("{n}", &count.to_string()) } else { tr("memory_page_dream_all_title") };
+        let all_title = match (filtered, count) {
+            (false, _) => tr("memory_page_dream_all_title"),
+            (true, 1) => tr("memory_page_dream_all_filtered_one"),
+            (true, n) => tr("memory_page_dream_all_filtered").replace("{n}", &n.to_string()),
+        };
         let all_sub = tr("memory_page_dream_all_sub").replace("{on}", &visible_on.to_string()).replace("{total}", &count.to_string());
         let all_row = bulk_row(all_title, all_sub, all_seg, all_switch);
         // "Projetos novos": os dois campos da configuração, para o projeto que aparecer sem escolha gravada.
@@ -313,7 +317,8 @@ impl Hangar {
             .child(div().mt(px(1.)).flex_shrink_0().child(svg_icon(ICON_INFO, 14., theme::faint())))
             .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, strong)))));
         // A busca e o filtro.
-        let search_box = search_field(&search, tr("memory_page_dream_filter"), true, window, cx);
+        // Base em px: a de 0% vira o tamanho do conteúdo ao medir e joga o filtro para a linha de baixo.
+        let search_box = search_field(&search, tr("memory_page_dream_filter"), true, window, cx).flex_basis(px(140.));
         let filters = seg([(DreamFilter::All, "memory_page_dream_filter_all"), (DreamFilter::On, "memory_page_dream_filter_on"), (DreamFilter::Off, "memory_page_dream_filter_off")]
             .into_iter().map(|(choice, label)| {
                 let pressed = filter == choice;
@@ -331,7 +336,7 @@ impl Hangar {
         let shown = visible.len().min(limit);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (n, project) in visible.iter().take(shown).enumerate() {
-            let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(home_short)).flatten();
+            let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(folder_line)).flatten();
             let row = self.render_dream_project_row(dream, status, project, path, busy, bulk_busy, n + 1 < shown, window, cx);
             let row = if n >= FIRST_ROWS {
                 let t = motion::enter(SharedString::from(format!("memory-dream-row-{n}")), motion::PAGE_TOGGLE, window, cx);
@@ -452,7 +457,8 @@ impl Hangar {
             .child(div().flex().items_center().gap(px(10.)).text_size(px(13.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().truncate().text_color(if project.enabled { theme::text() } else { theme::muted() }).child(project.name.clone()))
-                    .children(path.map(|p| div().mt(px(1.)).truncate().font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint()).child(p)))
+                    // O fim da pasta é o que separa dois projetos de mesmo nome: corta no começo.
+                    .children(path.map(|p| div().mt(px(1.)).overflow_hidden().whitespace_nowrap().text_ellipsis_start().font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint()).child(p)))
                     .child(div().text_size(px(12.)).text_color(if active { theme::accent_text() } else { theme::faint() }).truncate().child(last)))
                 .child(mode_seg)
                 .child(switch))
@@ -474,14 +480,36 @@ const MODES: [(&str, &str, &str); 2] = [("key", "memory_page_dream_mode_key", "m
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum DreamFilter { #[default] All, On, Off }
 
-/// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta; `query` já vem aparada e em minúsculas.
+/// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta, em ordem alfabética do nome e depois da
+/// pasta; `query` já vem aparada e em minúsculas.
 fn visible_projects<'a>(projects: &'a [mem::Project], query: &str, filter: DreamFilter) -> Vec<&'a mem::Project> {
     let home = if query.is_empty() { String::new() } else { std::env::var("HOME").unwrap_or_default() };
-    projects.iter()
+    let mut out: Vec<_> = projects.iter()
         .filter(|p| match filter { DreamFilter::All => true, DreamFilter::On => p.enabled, DreamFilter::Off => !p.enabled })
         .filter(|p| query.is_empty() || p.name.to_lowercase().contains(query)
             || p.path.as_deref().is_some_and(|path| shorten(&home, path).to_lowercase().contains(query)))
-        .collect()
+        .collect();
+    out.sort_by_cached_key(|p| (p.name.to_lowercase(), p.path.clone()));
+    out
+}
+
+/// A pasta com a pasta pessoal trocada por "~"; a do projeto pode ser de outra máquina, então vale qualquer
+/// `/home/<pessoa>`, `/Users/<pessoa>` ou `C:\Users\<pessoa>`, como no `tildePath` do core.
+fn folder_line(path: &str) -> String {
+    let short = home_short(path);
+    if short != path { return short; }
+    let windows = path.len() > 9 && path.as_bytes()[0].is_ascii_alphabetic() && path[1..].to_ascii_lowercase().starts_with(":\\users\\");
+    let (rest, sep) = match (path.strip_prefix("/home/").or_else(|| path.strip_prefix("/Users/")), windows) {
+        (Some(rest), _) => (rest, '/'),
+        (None, true) => (&path[9..], '\\'),
+        _ => return path.to_owned(),
+    };
+    match rest.find(sep) {
+        Some(0) => path.to_owned(),
+        Some(at) => format!("~{}", &rest[at..]),
+        None if !rest.is_empty() => "~".to_owned(),
+        None => path.to_owned(),
+    }
 }
 
 /// "Sonhar todos": desligado quando nenhum à vista sonha, ligado quando todos sonham, misto (None) no meio.
@@ -507,7 +535,7 @@ fn bulk_row(title: String, sub: String, seg: Div, switch: AnyElement) -> Div {
     div().mb(px(8.)).flex().items_center().gap(px(10.)).px(px(12.)).py(px(10.)).rounded(px(10.)).bg(s2()).border_1().border_color(theme::settings_card_border())
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().truncate().text_size(px(13.)).text_color(theme::text()).child(title))
-            .child(div().mt(px(1.)).truncate().text_size(px(12.)).text_color(theme::faint()).child(sub)))
+            .child(div().mt(px(1.)).whitespace_normal().text_size(px(12.)).text_color(theme::faint()).child(sub)))
         .child(seg)
         .child(switch)
 }
@@ -520,7 +548,7 @@ pub(super) fn divider(text: String) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{DreamFilter, all_state, repeated_names, shared_mode, visible_projects};
+    use super::{DreamFilter, all_state, folder_line, repeated_names, shared_mode, visible_projects};
     use super::super::super::memory_dream::{Project, patch_projects, restore_projects};
 
     fn project(id: &str, name: &str, enabled: bool, mode: &str, path: Option<&str>) -> Project {
@@ -541,10 +569,11 @@ mod tests {
     fn the_filter_and_the_search_decide_what_all_projects_changes() {
         let all = sample();
         let ids = |v: Vec<&Project>| v.into_iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(visible_projects(&all, "", DreamFilter::All)), ["a", "b", "c", "d"]);
+        // Ordem do nome, sem olhar maiúscula, e a pasta desempata os nomes iguais.
+        assert_eq!(ids(visible_projects(&all, "", DreamFilter::All)), ["a", "d", "c", "b"]);
         assert_eq!(ids(visible_projects(&all, "", DreamFilter::On)), ["a", "d"]);
-        assert_eq!(ids(visible_projects(&all, "", DreamFilter::Off)), ["b", "c"]);
-        assert_eq!(ids(visible_projects(&all, "promed", DreamFilter::All)), ["b", "c"]);
+        assert_eq!(ids(visible_projects(&all, "", DreamFilter::Off)), ["c", "b"]);
+        assert_eq!(ids(visible_projects(&all, "promed", DreamFilter::All)), ["c", "b"]);
         // A pasta também conta na busca, para separar os dois "promedico".
         assert_eq!(ids(visible_projects(&all, "projetos", DreamFilter::All)), ["c"]);
         assert!(visible_projects(&all, "promedico", DreamFilter::On).is_empty());
@@ -561,6 +590,23 @@ mod tests {
         assert_eq!(shared_mode(&pick(&["a", "b"])), Some("key"));
         assert_eq!(shared_mode(&pick(&["a", "c"])), None);
         assert_eq!(shared_mode(&[]), None);
+    }
+
+    #[test]
+    fn the_name_order_ignores_case() {
+        let all = vec![project("a", "zeta", true, "key", None), project("b", "Alfa", true, "key", None), project("c", "beta", true, "key", None)];
+        let names: Vec<_> = visible_projects(&all, "", DreamFilter::All).into_iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Alfa", "beta", "zeta"]);
+    }
+
+    #[test]
+    fn the_folder_line_trades_any_home_for_a_tilde() {
+        assert_eq!(folder_line("/home/ana/sistemas/legado/promedico"), "~/sistemas/legado/promedico");
+        assert_eq!(folder_line("/Users/ana/promedico"), "~/promedico");
+        assert_eq!(folder_line("C:\\Users\\ana\\promedico"), "~\\promedico");
+        assert_eq!(folder_line("/home/ana"), "~");
+        assert_eq!(folder_line("/srv/promedico"), "/srv/promedico");
+        assert_eq!(folder_line("/home/"), "/home/");
     }
 
     #[test]

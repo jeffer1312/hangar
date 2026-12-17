@@ -82,12 +82,14 @@ describe('bloco Projetos que sonham', () => {
     await press(allModes[1] as HTMLElement);
     expect(api.many).toHaveBeenCalledWith(server, ['b', 'c'], { mode: 'account' });
 
+    await type(c, 'c');
+    expect(c.textContent).toContain('O projeto filtrado');
     await type(c, 'zzz');
     expect(c.textContent).toContain('Nenhum projeto com esse nome');
   });
 
-  it('mostra 8, depois mais 20; a pasta aparece só no nome repetido', async () => {
-    const list = Array.from({ length: 30 }, (_, i) => project(`p${String(i).padStart(2, '0')}`, false));
+  it('mostra 8 em ordem do nome, depois mais 20; a pasta aparece só no nome repetido', async () => {
+    const list = Array.from({ length: 30 }, (_, i) => project(`z${String(i).padStart(2, '0')}`, false));
     list[0] = project('x1', false, { name: 'promedico', path: '/home/eu/sistemas/promedico' });
     list[1] = project('x2', false, { name: 'promedico', path: '/home/eu/Projetos/promedico' });
     list[2] = project('x3', false, { name: 'unico', path: '/home/eu/unico' });
@@ -95,6 +97,7 @@ describe('bloco Projetos que sonham', () => {
     expect(c.textContent).toContain('~/sistemas/promedico');
     expect(c.textContent).toContain('~/Projetos/promedico');
     expect(c.textContent).not.toContain('~/unico');
+    expect(c.textContent!.indexOf('~/Projetos/promedico')).toBeLessThan(c.textContent!.indexOf('~/sistemas/promedico'));
     expect(byLabel(c, 'Mostrar mais 22')).toHaveLength(1);
     await press(byLabel(c, 'Mostrar mais 22')[0]);
     expect(byLabel(c, 'Mostrar mais 2')).toHaveLength(1);
