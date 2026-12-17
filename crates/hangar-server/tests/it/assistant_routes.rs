@@ -654,11 +654,13 @@ async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session
     let (status, refused) = scene.call(Method::POST, &path("send"), Some(json!({"session": ""}))).await;
     assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "{refused}");
     assert_eq!(store.card(&card).unwrap().state, CardState::Open, "a recusa não gasta o cartão");
+    // Sem o registro de sessões a rota da sessão responde 503, recusa sem a prova de que nada entrou na fila: o cartão
+    // fica incerto e não aceita outro Mandar (a sessão inexistente de verdade reabre, coberto em `assistant::http`).
     let (status, failed) = scene.call(Method::POST, &path("send"), Some(json!({"session": "nao-existe"}))).await;
-    assert_eq!((status, &failed["state"], &failed["session"]), (200, &json!("open"), &Value::Null), "{failed}");
+    assert_eq!((status, &failed["state"]), (200, &json!("uncertain")), "{failed}");
     assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
     let (status, again) = scene.call(Method::POST, &path("send"), Some(json!({"session": "outra-que-nao-existe"}))).await;
-    assert_eq!((status, &again["state"]), (200, &json!("open")), "o Mandar recusado pode ser repetido: {again}");
+    assert_eq!(status, 409, "o incerto não manda de novo: {again}");
     scene.shutdown().await;
 }
 
