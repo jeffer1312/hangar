@@ -25,6 +25,11 @@ pub(crate) fn hosted_media(url: &str) -> bool {
 
 const ICON_PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>"#;
 
+const KEY_CONTEXT: &str = "NewsVideo";
+
+/// Enter no vídeo abre o player: sem isto o aviso em volta toma a tecla como "confirmar" e fecha.
+pub(crate) fn key_bindings() -> [KeyBinding; 1] { [KeyBinding::new("enter", NoAction, Some(KEY_CONTEXT))] }
+
 fn play_icon(size: f32) -> Icon { Icon::default().data(ICON_PLAY).size(px(size)).text_color(white()) }
 
 /// A prévia no lugar da animação: largura do cartão, 16:9. Fora da área visível do aviso, ou com um player aberto por
@@ -81,11 +86,43 @@ pub(crate) fn slot(id: &str, title: &str, video: &NewsVideo, runtime: Option<&to
                 .group_hover(group.clone(), move |s| s.bg(accent))
                 .child(div().ml(px(2.)).child(play_icon(20.))))))
         .child(pill);
-    Press::new(group.clone()).group(group).relative().w_full().aspect_ratio(16. / 9.).rounded(px(8.)).cursor_pointer()
+    Press::new(group.clone()).group(group).key_context(KEY_CONTEXT).relative().w_full().aspect_ratio(16. / 9.).rounded(px(8.)).cursor_pointer()
         .accessibility_label(label)
         .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
         .on_click(open)
         .child(content)
         .child(measure)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, FocusHandle, Window, div, prelude::*};
+    use gpui_kit::base::{Button as Press, actions::Confirm};
+
+    struct InDialog { focus: FocusHandle, opened: bool, confirmed: bool }
+
+    impl Render for InDialog {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().key_context("Dialog").on_action(cx.listener(|this, _: &Confirm, _, _| this.confirmed = true))
+                .child(Press::new("video").key_context(super::KEY_CONTEXT).track_focus(&self.focus)
+                    .on_click(cx.listener(|this, _, _, _| this.opened = true)).child("video"))
+        }
+    }
+
+    #[gpui::test]
+    fn enter_on_a_news_video_inside_a_dialog_opens_it_instead_of_confirming(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| { gpui_kit::init(cx); cx.bind_keys(super::key_bindings()); });
+        let (view, cx) = cx.add_window_view(|_, cx| InDialog { focus: cx.focus_handle(), opened: false, confirmed: false });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            view.read(cx).focus.clone().focus(window, cx);
+            let _ = window.draw(cx);
+        });
+        // O clique de teclado do botão sai na tecla solta; o "confirmar" do aviso, na apertada.
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false, physical_digit: None });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        view.read_with(cx, |view, _| assert!(view.opened && !view.confirmed, "opened {} confirmed {}", view.opened, view.confirmed));
+    }
 }

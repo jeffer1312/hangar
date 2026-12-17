@@ -1814,6 +1814,7 @@ impl Hangar {
             KeyBinding::new("shift-tab", NoAction, Some("PageFullscreen")),
             // Num campo de texto o Ctrl+W apaga a palavra, como no readline; fechar sessão fica fora dele.
             KeyBinding::new("ctrl-w", gpui_kit::base::input::DeleteToPreviousWordStart, Some("Input"))]);
+        cx.bind_keys(crate::news::video_key_bindings());
         let settings_ui = settings::SettingsUi::new(window, cx);
         let root_focus = cx.focus_handle();
         cx.on_focus_lost(window, |this: &mut Self, window, cx| this.machines_focus_lost(window, cx)).detach();
