@@ -5,7 +5,7 @@ onde: todos
 experimente: Em Configurações › Assistente, no cartão "Onde ele pensa", toque em "Escolher a ordem" e adicione uma conta.
 animacao: assistente-motores
 ancora: settings-assistant-engines
-app: 2
+app: 3
 ---
 
 Você escolhe em quais contas o Assistente roda e em que ordem: Claude, Codex ou Antigravity, cada uma no modelo que quiser.

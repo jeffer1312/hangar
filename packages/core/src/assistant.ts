@@ -140,7 +140,7 @@ export interface AssistantSettings {
  * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
 /** A API em que a configuração ganhou `engines` (`hangar_api::assistant::ENGINES_API`). */
-export const ASSISTANT_ENGINES_API = 56;
+export const ASSISTANT_ENGINES_API = 57;
 /** `hangar_api::assistant::ENGINES_MAX`. */
 export const ASSISTANT_ENGINES_MAX = 8;
 /** `integration`: o Slack de onde veio (o que `GET /slack/channels` devolve); sem ela, vale para o Slack em uso. */

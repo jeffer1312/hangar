@@ -542,7 +542,7 @@ impl EngineProvider {
 }
 
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
-pub const ENGINES_API: u32 = 56;
+pub const ENGINES_API: u32 = 57;
 /// Teto de `Settings::engines`.
 pub const ENGINES_MAX: usize = 8;
 
