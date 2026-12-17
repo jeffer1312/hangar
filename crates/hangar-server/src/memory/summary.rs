@@ -1240,15 +1240,26 @@ impl ApiRefusal {
     }
 }
 
-fn classify_api_refusal(status: u16, body: &[u8]) -> Option<ApiRefusal> {
+fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiRefusal> {
+    let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
-        401 | 403 => Some(ApiRefusal::Auth),
+        401 => Some(ApiRefusal::Auth),
+        403 => {
+            // No OpenRouter, HTTP 403 também é usado para moderação por entrada: não pausa a chave inteira.
+            if provider == "openrouter" {
+                let body_text = text();
+                if body_text.contains("moderation") || body_text.contains("flagged") {
+                    return None;
+                }
+            }
+            Some(ApiRefusal::Auth)
+        }
         402 => Some(ApiRefusal::Billing),
         400 => {
-            let text = std::str::from_utf8(body).unwrap_or("").to_ascii_lowercase();
-            (text.contains("credit balance")
-                || text.contains("insufficient credits")
-                || text.contains("purchase credits"))
+            let body_text = text();
+            (body_text.contains("credit balance")
+                || body_text.contains("insufficient credits")
+                || body_text.contains("purchase credits"))
             .then_some(ApiRefusal::Billing)
         }
         _ => None,
@@ -1329,7 +1340,7 @@ async fn record_api_error(
 ) -> Error {
     let status = response.status().as_u16();
     let err_body = read_error_prefix(response).await;
-    if let Some(refusal) = classify_api_refusal(status, &err_body) {
+    if let Some(refusal) = classify_api_refusal(provider, status, &err_body) {
         api_pause(provider, key_hash);
         tracing::warn!(
             status,
@@ -1675,13 +1686,23 @@ mod tests {
     #[test]
     fn api_refusal_classifies_billing_and_auth_without_caching_transient_errors() {
         let low_credit = br#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#;
-        assert_eq!(classify_api_refusal(400, low_credit), Some(ApiRefusal::Billing));
-        assert_eq!(classify_api_refusal(402, b"{}"), Some(ApiRefusal::Billing));
-        assert_eq!(classify_api_refusal(401, b"{}"), Some(ApiRefusal::Auth));
-        assert_eq!(classify_api_refusal(403, b"{}"), Some(ApiRefusal::Auth));
-        assert_eq!(classify_api_refusal(400, br#"{"error":{"message":"invalid prompt"}}"#), None);
-        assert_eq!(classify_api_refusal(429, b"{}"), None);
-        assert_eq!(classify_api_refusal(500, b"{}"), None);
+        assert_eq!(classify_api_refusal("anthropic", 400, low_credit), Some(ApiRefusal::Billing));
+        // Corte no meio de UTF-8 multibyte continua classificando pelo texto válido.
+        let mut truncated = low_credit.to_vec();
+        truncated.extend_from_slice(&[0xC3]);
+        assert_eq!(classify_api_refusal("anthropic", 400, &truncated), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal("openrouter", 402, b"{}"), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal("anthropic", 401, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal("anthropic", 403, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Key disabled"}}"#), Some(ApiRefusal::Auth));
+        // Moderação por entrada no OpenRouter (403) não pausa a chave inteira.
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your chosen model requires moderation and your input was flagged"}}"#),
+            None
+        );
+        assert_eq!(classify_api_refusal("anthropic", 400, br#"{"error":{"message":"invalid prompt"}}"#), None);
+        assert_eq!(classify_api_refusal("anthropic", 429, b"{}"), None);
+        assert_eq!(classify_api_refusal("anthropic", 500, b"{}"), None);
     }
 
     #[test]

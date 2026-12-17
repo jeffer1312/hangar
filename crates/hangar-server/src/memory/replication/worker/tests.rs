@@ -913,11 +913,18 @@ fn unavailable_gate_reports_once_per_window_and_resets_when_peer_recovers() {
     // Outro peer ou outro código reporta de forma independente.
     assert!(gate.should_report("desktop", "memory_sync_unavailable", t + Duration::from_secs(45)));
     assert!(gate.should_report("notebook", "memory_depot_unavailable", t + Duration::from_secs(45)));
+    // Rodada mista no mesmo peer (1 vínculo Ok e 1 ainda falhando no mesmo código) mantém o freio.
+    let ok = HashSet::from(["notebook".to_owned()]);
+    let failed = HashSet::from([("notebook".to_owned(), "memory_sync_unavailable")]);
+    gate.clear_recovered(&ok, &failed);
+    assert!(!gate.should_report("notebook", "memory_sync_unavailable", t + Duration::from_secs(90)));
+    // Já o código sem falha nessa rodada (`memory_depot_unavailable`) foi limpo e volta a avisar se cair.
+    assert!(gate.should_report("notebook", "memory_depot_unavailable", t + Duration::from_secs(90)));
     // Depois da janela longa volta a avisar.
     assert!(gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT));
     assert!(!gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT + Duration::from_secs(45)));
-    // Recuperação limpa o estado do peer: nova queda avisa na hora.
-    gate.clear_peer("notebook");
+    // Recuperação completa do peer limpa o estado: nova queda avisa na hora.
+    gate.clear_recovered(&ok, &HashSet::new());
     assert!(gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT + Duration::from_secs(46)));
     assert!(!gate.should_report("desktop", "memory_sync_unavailable", t + Duration::from_secs(90)));
 }

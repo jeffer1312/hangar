@@ -116,6 +116,7 @@ describe('fila de falhas recentes', () => {
 
   it('isExpectedHttp filtra só os contratos esperados de cada rota', () => {
     expect(isExpectedHttp('GET', '/api/fs/branches', 404, 'erro_criacao_sessao')).toBe(true);
+    expect(isExpectedHttp('GET', '/hangar/api/fs/branches', 404, 'erro_criacao_sessao')).toBe(true);
     expect(isExpectedHttp('GET', '/api/cotas/sugestao', 404)).toBe(true);
     expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_not_linked')).toBe(true);
     expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_unlinked')).toBe(true);

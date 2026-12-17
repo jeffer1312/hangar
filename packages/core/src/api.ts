@@ -254,13 +254,16 @@ export function rotaGenerica(path: string): string {
 }
 
 /** Respostas HTTP não-2xx que são contrato normal de "ausente" ou "fora de escopo" (espelha o nativo
- *  `is_expected_http`) e não devem entrar no diário nem nas falhas recentes como erro. */
-export function isExpectedHttp(method: string, genericPath: string, status: number, code?: string): boolean {
-  if (method === 'GET' && genericPath === '/api/fs/branches' && status === 404) return true;
-  if (method === 'GET' && genericPath === '/api/cotas/sugestao' && status === 404) return true;
-  if (method === 'GET' && genericPath === '/api/orgs/invites' && status === 409
+ *  `is_expected_http`) e não devem entrar no diário nem nas falhas recentes como erro.
+ *  Recebe o caminho bruto (sem query string, antes de `rotaGenerica`). */
+export function isExpectedHttp(method: string, rawPath: string, status: number, code?: string): boolean {
+  const at = rawPath.indexOf('/api/');
+  const path = at >= 0 ? rawPath.slice(at) : rawPath;
+  if (method === 'GET' && path === '/api/fs/branches' && status === 404) return true;
+  if (method === 'GET' && path === '/api/cotas/sugestao' && status === 404) return true;
+  if (method === 'GET' && path === '/api/orgs/invites' && status === 409
     && (code === 'connect_not_linked' || code === 'connect_unlinked')) return true;
-  if (method === 'PUT' && genericPath === '/api/sessions/prewarm' && status === 422
+  if (method === 'PUT' && path === '/api/sessions/prewarm' && status === 422
     && code === 'erro_prewarm_nao_suportado') return true;
   return false;
 }

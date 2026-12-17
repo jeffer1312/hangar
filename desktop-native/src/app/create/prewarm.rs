@@ -23,6 +23,12 @@ fn account(want: &Want) -> (String, Value) {
     (want.machine.clone(), want.body.get("config_dir").cloned().unwrap_or(Value::Null))
 }
 
+/// Recusas determinísticas deste pedido (fora de escopo, rota ausente, pasta inválida): não adianta
+/// renovar a cada 30 s. Exclui 4xx transitórios (`401` na rotação de token, `408`, `409` de corrida/lock e `429`).
+fn is_permanent_refusal(status: Option<u16>) -> bool {
+    matches!(status, Some(400 | 403 | 404 | 405 | 422))
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Step { Idle, Put, Release }
 
@@ -238,9 +244,7 @@ impl NewSession {
                         if error.code.as_deref() == Some("erro_conta_sem_login") {
                             let now = this.prewarm.born.elapsed();
                             this.prewarm.plan.refuse(&want, now);
-                        } else if error.status.is_some_and(|s| (400..500).contains(&s))
-                            && error.code.as_deref() != Some("erro_prewarm_solta")
-                        {
+                        } else if is_permanent_refusal(error.status) {
                             this.prewarm.plan.refuse_request(&want);
                         }
                         None
@@ -373,6 +377,18 @@ mod tests {
         assert_eq!(plan.step(None, t + RECHECK * 11), Step::Release);
         assert_eq!(plan.step(other.clone(), t + RECHECK * 11 + TICK), Step::Idle);
         assert_eq!(plan.step(other, t + RECHECK * 11 + TICK + DEBOUNCE), Step::Put);
+    }
+
+    #[test]
+    fn only_deterministic_4xx_statuses_stop_prewarm_renewal() {
+        for status in [400, 403, 404, 405, 422] {
+            assert!(is_permanent_refusal(Some(status)), "{status}");
+        }
+        // 401 (rotação de token), 408, 409 (lock/corrida de nome) e 429 seguem tentando.
+        for status in [401, 408, 409, 429, 500, 503] {
+            assert!(!is_permanent_refusal(Some(status)), "{status}");
+        }
+        assert!(!is_permanent_refusal(None));
     }
 
     #[test]

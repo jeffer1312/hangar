@@ -43,9 +43,10 @@ impl UnavailableGate {
         true
     }
 
-    /// O peer voltou a responder: uma queda futura avisa imediatamente.
-    fn clear_peer(&mut self, peer: &str) {
-        self.reported.retain(|(p, _), _| p != peer);
+    /// Limpa entradas de peers que voltaram a responder na rodada sem voltar a falhar no mesmo código.
+    fn clear_recovered(&mut self, ok_peers: &HashSet<String>, failed: &HashSet<(String, &'static str)>) {
+        self.reported
+            .retain(|(peer, code), _| !ok_peers.contains(peer) || failed.contains(&(peer.clone(), *code)));
     }
 
     fn clear(&mut self) {
@@ -94,6 +95,8 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let mut key = None;
             // Sem depósito, cada vínculo com uma máquina fora do ar esperaria o prazo inteiro.
             let mut offline = HashSet::new();
+            let mut ok_peers = HashSet::new();
+            let mut failed_codes: HashSet<(String, &'static str)> = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
                 if link.relay.is_none() && offline.contains(link.local.peer()) {
                     continue;
@@ -105,7 +108,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
                             Ok(more) => {
-                                unavailable.clear_peer(link.local.peer());
+                                ok_peers.insert(link.local.peer().to_owned());
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
@@ -126,6 +129,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         } else {
                             "memory_depot_unavailable"
                         };
+                        failed_codes.insert((link.local.peer().to_owned(), code));
                         if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
                             crate::problem_gate::report_hidden(
                                 &st.diag,
@@ -152,6 +156,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     );
                 }
             }
+            unavailable.clear_recovered(&ok_peers, &failed_codes);
         }
     })
 }
