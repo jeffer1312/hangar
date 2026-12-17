@@ -1371,3 +1371,83 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
     assert_eq!(store.get("geral/cache-local").unwrap().title, "Usar cache local");
     assert!(matches!(store.get("decisions/cache-local"), Err(Error::NotFound)));
 }
+
+#[tokio::test]
+async fn dream_private_all_projects_and_batch_toggle() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    Config {
+        machine: "local".into(),
+        ..Config::default()
+    }
+    .save(&paths.config())
+    .unwrap();
+    settings::set(&app.hangar_dir, true).unwrap();
+
+    let key_a = "a".repeat(64);
+    let key_b = "b".repeat(64);
+    let proj_a = format!("{PREFIX}{key_a}");
+    let proj_b = format!("{PREFIX}{key_b}");
+    for key in [&key_a, &key_b] {
+        Store::new(&app.hangar_dir.join("memory/private").join(key))
+            .save(Draft {
+                title: "nota".into(),
+                body: "conteúdo".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+
+    // Por padrão, nenhum projeto nasce habilitado e all_projects é falso.
+    let (code, body) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["all_projects"], false);
+    assert!(body["projects"].as_array().unwrap().iter().all(|p| p["enabled"] == false));
+
+    // Ligar all_projects inclui projetos existentes e novos sem alterar a seleção individual salva.
+    let (code, cfg) = call(&app, "PUT", "/api/dream/config", json!({"all_projects": true})).await;
+    assert_eq!(code, 200, "{cfg}");
+    assert_eq!(cfg["all_projects"], true);
+
+    let key_c = "c".repeat(64);
+    Store::new(&app.hangar_dir.join("memory/private").join(&key_c))
+        .save(Draft {
+            title: "novo".into(),
+            body: "projeto novo".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+
+    let (code, body) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["all_projects"], true);
+    let list = body["projects"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|p| p["enabled"] == true));
+
+    // Voltar para escolha individual restaura o que estava salvo (nenhum ligado).
+    let (code, cfg) = call(&app, "PUT", "/api/dream/config", json!({"all_projects": false})).await;
+    assert_eq!(code, 200, "{cfg}");
+    assert_eq!(cfg["all_projects"], false);
+    let (_, body) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert!(body["projects"].as_array().unwrap().iter().all(|p| p["enabled"] == false));
+
+    // Marcar todos em lote liga apenas projetos não pausados.
+    let root = app.hangar_dir.join("memory");
+    settings::pause(&root, &key_c, true).unwrap();
+    let (code, batch) = call(&app, "PUT", "/api/dream/projects", json!({"enabled": true})).await;
+    assert_eq!(code, 200, "{batch}");
+    assert_eq!(batch["updated"], 2);
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&proj_a].enabled);
+    assert!(saved.projects[&proj_b].enabled);
+    assert!(!saved.projects.contains_key(&format!("{PREFIX}{key_c}")));
+
+    // Desmarcar todos em lote desliga todos os projetos privados.
+    let (code, batch) = call(&app, "PUT", "/api/dream/projects", json!({"enabled": false})).await;
+    assert_eq!(code, 200, "{batch}");
+    let (_, body) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert!(body["projects"].as_array().unwrap().iter().all(|p| p["enabled"] == false));
+}

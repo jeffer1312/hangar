@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
   dismissDreamSuggestion, dreamErrorText, dreamFactsText, dreamLastText, dreamRowState, intlLocale, memoryDayText, parseDreamCap, putDreamConfig,
-  startDream, validDreamHour, type DreamConfigPatch, type DreamRunSummary,
+  putDreamProjects, startDream, validDreamHour, type DreamConfigPatch, type DreamRunSummary,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
@@ -27,6 +27,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
   const router = useRouter();
   const p = usePalette();
   const machineSheet = useSheet<true>();
+  const scopeSheet = useSheet<true>();
   const fieldSheet = useSheet<Field>();
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [dreamBound, setDreamBound] = useState(false);
@@ -70,6 +71,9 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
       projects: last.projects === 1 ? m.mobile_memory_projects_one() : m.mobile_memory_projects_many({ n: last.projects }) })
     : status.last_round_at ? m.mobile_memory_dream_last_short({ when: whenText(Date.parse(status.last_round_at) / 1000) }) : m.mobile_memory_dream_never();
   const dreaming = status.projects.filter((x) => x.enabled).length;
+  const supportsScope = typeof status.all_projects === 'boolean';
+  const allProjects = status.all_projects === true;
+  const setAllProjects = (enabled: boolean) => (dreamer ? d.act(() => putDreamProjects(dreamer, enabled)) : Promise.resolve(false));
   const problems = [...unconfirmed, ...servers.filter((s) => d.failures[s.id]).map((s) => `${s.label}: ${d.failures[s.id]}`)];
   const spent = status.month.key_usd;
   const cap = config.month_cap_usd;
@@ -92,17 +96,29 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         <Row title={m.dream_hour()} chevron disabled={busy} right={<Value text={config.hour} />} onPress={() => fieldSheet.show('hour')} />
         <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
           right={<Value text={config.machine ? d.labelOf(config.machine) : '—'} />} onPress={() => machineSheet.show(true)} />
+        {supportsScope ? <Row title={m.mobile_memory_dream_scope()} chevron disabled={busy}
+          right={<Value text={allProjects ? m.mobile_memory_dream_scope_all() : m.mobile_memory_dream_scope_choose()} />}
+          onPress={() => scopeSheet.show(true)} /> : null}
         {status.projects.length ? <Row title={m.mobile_memory_dream_projects()} chevron
-          right={<Value text={m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })} />}
+          right={<Value text={allProjects ? m.mobile_memory_dream_projects_all({ total: status.projects.length })
+            : m.mobile_memory_dream_projects_count({ on: dreaming, total: status.projects.length })} />}
           onPress={() => setProjectsOpen((v) => !v)} /> : null}
       </Group>
       {status.projects.length ? <Collapse open={projectsOpen}>
+        {supportsScope && !allProjects ? <Group style={styles.gap}>
+          {dreaming < status.projects.length ? <Row title={m.mobile_memory_dream_select_all()} disabled={busy}
+            right={<Value tone="link" text={m.mobile_memory_dream_projects_all({ total: status.projects.length })} />}
+            onPress={() => void setAllProjects(true)} /> : null}
+          {dreaming > 0 ? <Row title={m.mobile_memory_dream_clear_all()} disabled={busy}
+            onPress={() => void setAllProjects(false)} /> : null}
+        </Group> : null}
         <Group style={styles.gap}>
           {status.projects.map((x) => {
             // Com a rodada no ar (ou recém-acabada), a linha diz o que o sonho está fazendo com o projeto.
             const row = dreamRowState(d.progress ?? d.finished, x.id);
             const error = row?.tone === 'error' ? row.text : !row && x.last_error ? dreamErrorText(x.last_error) : '';
             return <Row key={x.id} title={x.name} chevron
+              right={!allProjects ? <Value tone={x.enabled ? 'ok' : undefined} text={x.enabled ? m.mobile_memory_dream_project_on() : m.mobile_memory_dream_project_off()} /> : undefined}
               description={error || [dreamFactsText(x.machines.map(d.labelOf).join(', '), x.new_sessions, x.id),
                 row?.text ?? dreamLastText(x.last_dream_at, x.last_cost_usd)].filter(Boolean).join('\n')}
               onPress={() => router.push({ pathname: '/config/memoria-project', params: { id: x.id } } as never)} />;
@@ -143,6 +159,12 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id],
           selected: !!config.machine && configs[s.id]?.this_machine === config.machine }))}
         onPick={chooseMachine} /> : null}
+      {scopeSheet.value ? <ChoiceSheet open={scopeSheet.open} onClose={scopeSheet.close} onGone={scopeSheet.gone} title={m.mobile_memory_dream_scope()}
+        options={[
+          { id: 'all', title: m.mobile_memory_dream_scope_all_title(), subtitle: m.mobile_memory_dream_scope_all_sub(), selected: allProjects },
+          { id: 'choose', title: m.mobile_memory_dream_scope_choose_title(), subtitle: m.mobile_memory_dream_scope_choose_sub(), selected: !allProjects },
+        ]}
+        onPick={(id) => void put({ all_projects: id === 'all' })} /> : null}
       {field ? <InputSheet open={fieldSheet.open} onClose={fieldSheet.close} onGone={fieldSheet.gone} title={fieldTitle[field]}
         hint={field === 'month_cap_usd' ? m.dream_month_cap_hint() : field === 'api_key' ? m.dream_key_hint() : undefined}
         value={fieldValue[field]} placeholder={field === 'api_key' ? config.api_key || undefined : field === 'hour' ? '01:00' : undefined}

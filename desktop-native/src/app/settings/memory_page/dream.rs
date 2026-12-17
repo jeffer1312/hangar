@@ -221,22 +221,80 @@ impl Hangar {
     fn render_dream_projects(&mut self, dream: &Entity<DreamPage>, status: &super::super::memory_dream::Status, busy: &HashSet<String>,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let open = self.settings_ui.memory_page.dream.projects_open;
+        let total = status.projects.len();
         let on = status.projects.iter().filter(|p| p.enabled).count();
+        let supports_scope = status.all_projects.is_some();
+        let all_projects = status.all_projects == Some(true);
+        let scope_busy = busy.contains("projects:all") || busy.contains("projects:batch");
+        let summary_label = if all_projects {
+            tr("memory_page_dream_projects_all").replace("{total}", &total.to_string())
+        } else {
+            tr("memory_page_dream_projects").replace("{n}", &on.to_string()).replace("{total}", &total.to_string())
+        };
         let summary = div().id("memory-dream-projects").flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).cursor_pointer()
             .hover(|s| s.text_color(theme::text()))
             .child(div().w(px(10.)).flex().justify_center().child(if open { "⌄" } else { "›" }))
-            .child(tr("memory_page_dream_projects").replace("{n}", &on.to_string()).replace("{total}", &status.projects.len().to_string()))
+            .child(summary_label)
             .on_click(cx.listener(|this, _, _, cx| {
                 let ui = &mut this.settings_ui.memory_page.dream;
                 ui.projects_open = !ui.projects_open;
                 cx.notify();
             }));
+        let scope_seg = supports_scope.then(|| {
+            div().flex().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
+                .children([(true, "all", "memory_page_dream_scope_all", "memory_page_dream_all_on"),
+                    (false, "choose", "memory_page_dream_scope_choose", "memory_page_dream_all_off")]
+                    .into_iter().map(|(value, slug, label, done)| {
+                        let pressed = all_projects == value;
+                        let dream = dream.clone();
+                        div().id(SharedString::from(format!("memory-dream-scope-{slug}"))).px(px(9.)).py(px(3.)).rounded(px(6.)).text_size(px(12.))
+                            .text_color(if pressed { theme::text() } else { theme::muted() })
+                            .when(pressed, |el| el.bg(s3()).border_1().border_color(theme::border_strong()))
+                            .when(!pressed, |el| el.border_1().border_color(transparent_black()))
+                            .when(!pressed && !scope_busy, |el| el.cursor_pointer().hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.memory_dream_change(&dream, "projects:all", tr(done), window, cx,
+                                        move |d, window, cx| d.set_all_projects(value, window, cx));
+                                })))
+                            .child(tr(label))
+                    }))
+        });
+        let header = div().flex().items_center().justify_between().gap(px(10.)).child(summary).children(scope_seg);
         let dream_page = dream.read(cx);
         let running = dream_page.dreaming();
         let now = Local::now();
-        let list = open.then(|| div().mt(px(6.)).flex().flex_col().children(status.projects.iter().map(|project| {
+        let list = open.then(|| {
+            let top_bar = if all_projects {
+                Some(div().mb(px(6.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("memory_page_dream_all_hint")))
+            } else if supports_scope && total > 0 {
+                let mut actions: Vec<AnyElement> = Vec::new();
+                if on < total {
+                    let dream = dream.clone();
+                    let el = link("memory-dream-select-all", tr("memory_page_dream_select_all"))
+                        .when(scope_busy, |el| el.opacity(0.45).cursor_default())
+                        .when(!scope_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.memory_dream_change(&dream, "projects:batch", tr("memory_page_dream_all_marked"), window, cx,
+                                move |d, window, cx| d.set_all_projects_enabled(true, window, cx));
+                        })));
+                    actions.push(el.into_any_element());
+                }
+                if on > 0 {
+                    let dream = dream.clone();
+                    let el = link("memory-dream-clear-all", tr("memory_page_dream_clear_all"))
+                        .when(scope_busy, |el| el.opacity(0.45).cursor_default())
+                        .when(!scope_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.memory_dream_change(&dream, "projects:batch", tr("memory_page_dream_all_cleared"), window, cx,
+                                move |d, window, cx| d.set_all_projects_enabled(false, window, cx));
+                        })));
+                    actions.push(el.into_any_element());
+                }
+                (!actions.is_empty()).then(|| div().mb(px(4.)).flex().items_center().gap(px(14.)).children(actions))
+            } else {
+                None
+            };
+            div().mt(px(6.)).flex().flex_col().children(top_bar).children(status.projects.iter().map(|project| {
             let key = format!("project:{}", project.id);
-            let row_busy = busy.contains(&key);
+            let row_busy = busy.contains(&key) || scope_busy;
             let live = dream_page.row_state(&project.id);
             let error = match live { Some(p) => p.error.clone(), None => project.last_error.clone() };
             let when = project.last_dream_at.as_deref().and_then(parse_local).map(|at| day_label(at, now, Day::Ago));
@@ -266,14 +324,16 @@ impl Hangar {
                                 })))
                             .child(tr(label))
                     }));
-            let (weak, switch_dream, id, name, switch_key) = (cx.entity().downgrade(), dream.clone(), project.id.clone(), project.name.clone(), key.clone());
-            let switch = toggle_scaled(SharedString::from(format!("memory-dream-project-{}", project.id)), project.enabled, row_busy,
-                format!("{}, {}", tr("memory_page_dream_switch"), project.name), 0.8, window, cx, move |next, window, cx| {
-                    let (dream, id, name, key) = (switch_dream.clone(), id.clone(), name.clone(), switch_key.clone());
-                    let done = tr(if next { "memory_page_dream_project_on" } else { "memory_page_dream_project_off" }).replace("{projeto}", &name);
-                    let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, &key, done, window, cx,
-                        move |d, window, cx| d.update_project(&id, json!({ "enabled": next }), window, cx)));
-                });
+            let switch = (!all_projects).then(|| {
+                let (weak, switch_dream, id, name, switch_key) = (cx.entity().downgrade(), dream.clone(), project.id.clone(), project.name.clone(), key.clone());
+                toggle_scaled(SharedString::from(format!("memory-dream-project-{}", project.id)), project.enabled, row_busy,
+                    format!("{}, {}", tr("memory_page_dream_switch"), project.name), 0.8, window, cx, move |next, window, cx| {
+                        let (dream, id, name, key) = (switch_dream.clone(), id.clone(), name.clone(), switch_key.clone());
+                        let done = tr(if next { "memory_page_dream_project_on" } else { "memory_page_dream_project_off" }).replace("{projeto}", &name);
+                        let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, &key, done, window, cx,
+                            move |d, window, cx| d.update_project(&id, json!({ "enabled": next }), window, cx)));
+                    })
+            });
             // O que existia em cada projeto e o desenho não mostra fica em links pequenos embaixo da linha.
             let mut links: Vec<AnyElement> = Vec::new();
             if let Some(run) = project.last_run_id.clone() {
@@ -324,12 +384,13 @@ impl Hangar {
                         .child(div().truncate().text_color(if project.enabled { theme::text() } else { theme::muted() }).child(project.name.clone()))
                         .child(div().text_size(px(12.)).text_color(if active { theme::accent_text() } else { theme::faint() }).truncate().child(last)))
                     .child(seg)
-                    .child(switch))
+                    .children(switch))
                 .children(error.map(|e| div().mt(px(4.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal()
                     .child(mem::error_text(&e))))
                 .when(!links.is_empty(), |el| el.child(div().mt(px(4.)).flex().flex_wrap().gap_x(px(12.)).children(links)))
-        })));
-        div().mt(px(14.)).pt(px(12.)).border_t_1().border_color(theme::settings_card_border()).flex().flex_col().child(summary).children(list)
+        }))
+        });
+        div().mt(px(14.)).pt(px(12.)).border_t_1().border_color(theme::settings_card_border()).flex().flex_col().child(header).children(list)
     }
 }
 

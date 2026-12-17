@@ -153,7 +153,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     // esconderia as sessões dele. O que já foi lido sai por projeto, em `dream_one`.
     // Sessão adiada entra mesmo fora da janela, senão a que esperou mais some sem ser lida.
     let window = now - Duration::days(budget::FIRST_DREAM_DAYS);
-    let since = state.projects.values().filter(|p| p.enabled).flat_map(|p| p.deferred.values()).min().map_or(window, |t| (*t).min(window));
+    let since = state.projects.values().filter(|p| config.all_projects || p.enabled).flat_map(|p| p.deferred.values()).min().map_or(window, |t| (*t).min(window));
     let mut sessions = collect_sessions(st, &me, since).await?;
     let waiting: HashSet<String> = state.projects.values().flat_map(|p| p.deferred.keys().cloned()).collect();
     sessions.retain(|(machine, s)| s.mtime >= window || waiting.contains(&format!("{machine}/{}", s.path)));
@@ -165,7 +165,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let groups: Vec<(String, Vec<(String, SessionRef)>)> = groups
         .into_iter()
         .filter(|(pid, _)| opts.project.as_ref().is_none_or(|p| p == pid))
-        .filter(|(pid, _)| state.projects.get(pid).is_none_or(|p| p.enabled))
+        .filter(|(pid, _)| config.all_projects || state.projects.get(pid).is_none_or(|p| p.enabled))
         .collect();
     let mut listed: Vec<(String, String)> = groups.iter().map(|(pid, _)| (pid.clone(), project_name(pid).to_string())).collect();
     let user_listed = config.user_memory;

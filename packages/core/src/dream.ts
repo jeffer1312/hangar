@@ -16,6 +16,8 @@ export interface DreamConfig {
   machine: string;
   /** Passada que escreve o arquivo global de preferências; nasce desligada. */
   user_memory: boolean;
+  /** Quando ligado, todos os projetos (atuais e futuros) entram no sonho. */
+  all_projects?: boolean;
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
@@ -30,6 +32,7 @@ export interface DreamMonth { month: string; key_usd: number; account_usd: numbe
 export interface DreamSuggestion { text: string; conflicts_with: string }
 export interface DreamStatus {
   private_memory?: boolean;
+  all_projects?: boolean;
   projects: DreamProject[]; month: DreamMonth; running: string | null; progress?: DreamProgress | null; suggestions: DreamSuggestion[]; last_round_at: string | null;
 }
 export type DreamProjectStage = 'queued' | 'reading' | 'analyzing' | 'organizing' | 'writing' | 'done' | 'failed' | 'skipped' | 'stopped';
@@ -76,6 +79,8 @@ export const getDreamRun = (server: Server, runId: string) => apiFetchForServer<
 export const undoDreamRun = (server: Server, runId: string, project?: string) => apiFetchForServer<{ results: DreamUndoResult[] }>(server,
   `/api/dream/runs/${encodeURIComponent(runId)}/undo${project ? `?project=${encodeURIComponent(project)}` : ''}`, { method: 'POST' });
 export const putDreamProject = (server: Server, id: string, patch: DreamProjectPatch) => apiFetchForServer<{ ok: true }>(server, `/api/dream/project?id=${encodeURIComponent(id)}`, json('PUT', patch));
+export const putDreamProjects = (server: Server, enabled: boolean) =>
+  apiFetchForServer<{ ok: true; updated: number }>(server, '/api/dream/projects', json('PUT', { enabled }));
 export const dismissDreamSuggestion = (server: Server, index: number) => apiFetchForServer<{ ok: true }>(server, '/api/dream/suggestions/dismiss', json('POST', { index }));
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>

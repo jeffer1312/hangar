@@ -35,7 +35,9 @@ export default function MemoriaProject() {
       <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions, project.id)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
       {project.last_error ? <Notice text={dreamErrorText(project.last_error)} error /> : null}
       <MachineGroup>
-        <SwitchRow title={m.dream_project_enabled()} value={project.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} />
+        <SwitchRow title={m.dream_project_enabled()}
+          description={status?.all_projects ? m.mobile_memory_dream_project_all_hint() : undefined}
+          value={project.enabled} disabled={busy || status?.all_projects === true} onChange={(enabled) => void patch({ enabled })} />
         <PickerRow title={m.dream_mode()} value={project.mode === 'key' ? m.dream_mode_key() : m.dream_mode_account()} disabled={busy}
           options={modes.map((o) => ({ ...o, selected: o.id === project.mode }))} onPick={(mode) => void patch({ mode: mode as 'key' | 'account' })} />
         {project.needs_confirm ? <PickerRow title={m.dream_confirm_pair()} description={m.dream_confirm_pair_hint()} value="—" disabled={busy}

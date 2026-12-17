@@ -35,6 +35,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/api/dream/runs/{id}/calls/{n}", "GET"),
     ("/api/dream/runs/{id}/undo", "POST"),
     ("/api/dream/project", "PUT"),
+    ("/api/dream/projects", "PUT"),
     ("/api/dream/suggestions/dismiss", "POST"),
     ("/api/dream/inventory", "GET"),
     ("/api/dream/transcript", "GET"),
@@ -93,6 +94,7 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
         ("POST", "/api/dream/stop") => stop(),
         ("GET", "/api/dream/runs") => runs(&st, &query).await,
         ("PUT", "/api/dream/project") => put_project(&st, &query, req).await,
+        ("PUT", "/api/dream/projects") => put_projects(&st, req).await,
         ("POST", "/api/dream/suggestions/dismiss") => dismiss(&st, req).await,
         ("GET", "/api/dream/inventory") => serve_inventory(&st, &query).await,
         ("GET", "/api/dream/transcript") => serve_transcript(&st, &query).await,
@@ -189,6 +191,7 @@ fn config_json(st: &AppState, config: &Config) -> Value {
         "month_cap_usd": config.month_cap_usd,
         "machine": config.machine,
         "user_memory": config.user_memory,
+        "all_projects": config.all_projects,
         "this_machine": this_machine(st),
     })
 }
@@ -212,6 +215,7 @@ struct ConfigPatch {
     month_cap_usd: Option<Option<f64>>,
     machine: Option<String>,
     user_memory: Option<bool>,
+    all_projects: Option<bool>,
 }
 
 mod double_option {
@@ -257,6 +261,9 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Some(v) = patch.user_memory {
             config.user_memory = v;
         }
+        if let Some(v) = patch.all_projects {
+            config.all_projects = v;
+        }
         if let Err(field) = config.validate() {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
         }
@@ -294,14 +301,16 @@ async fn status(st: &Arc<AppState>) -> Response {
     };
     let me = this_machine(st);
     // O teto acompanha o gasto do mês para quem mostra os dois.
-    let cap = load_config(st).ok().and_then(|c| c.month_cap_usd);
+    let cfg = load_config(st).ok();
+    let all_projects = cfg.as_ref().is_some_and(|c| c.all_projects);
+    let cap = cfg.and_then(|c| c.month_cap_usd);
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if memory.enabled {
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
-            private::status(&dir, memory.generation, &state, &me).map(|projects| (state,projects))
+            private::status(&dir, memory.generation, &state, &me, all_projects).map(|projects| (state,projects))
         }).await {
-            Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
+            Ok(Ok((state,projects))) => status_response(state,projects,false,cap,all_projects),
             _ => failure("dream_io"),
         };
     }
@@ -346,20 +355,20 @@ async fn status(st: &Arc<AppState>) -> Response {
                 "name": id.rsplit(['/', ':']).next().unwrap_or(id),
                 "machines": machines.get(id).cloned().unwrap_or_default(),
                 "new_sessions": new_sessions.as_ref().map(|n| n.get(id).copied().unwrap_or(0)),
-                "enabled": p.enabled, "mode": p.mode, "last_dream_at": p.last_dream_at,
+                "enabled": all_projects || p.enabled, "mode": p.mode, "last_dream_at": p.last_dream_at,
                 "last_cost_usd": p.last_cost_usd, "last_run_id": p.last_run_id, "last_error": p.last_error,
                 "needs_confirm": id.starts_with("dir:"),
             })
         })
         .collect();
-    status_response(state,projects,true,cap)
+    status_response(state,projects,true,cap,all_projects)
 }
 
-fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
+fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool, cap: Option<f64>, all_projects: bool) -> Response {
     if !legacy { state.suggestions.clear(); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
-    let mut response = json!({"projects": projects, "month": state.month, "month_cap_usd": cap, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
+    let mut response = json!({"projects": projects, "all_projects": all_projects, "month": state.month, "month_cap_usd": cap, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
         "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)});
     if !legacy { response["private_memory"] = json!(true); }
     ok(response)
@@ -516,6 +525,76 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
     }
     match state.save(&path) {
         Ok(()) => ok(json!({"ok": true})),
+        Err(e) => failure(&format!("dream_io: {e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct ProjectsBatchPatch {
+    enabled: bool,
+}
+
+/// Liga ou desliga de uma vez todos os projetos conhecidos no acervo ativo.
+async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
+    if let Some(busy) = round_running() {
+        return busy;
+    }
+    let patch: ProjectsBatchPatch = match body(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let path = Paths::of(st).state();
+    let mut state = match load_state(st) {
+        Ok(s) => s,
+        Err(e) => return failure(&e),
+    };
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
+    let updated = if memory.enabled {
+        let dir = st.hangar_dir.clone();
+        let ids = match tokio::task::spawn_blocking(move || private::project_ids(&dir, memory.generation)).await {
+            Ok(Ok(ids)) => ids,
+            Ok(Err(e)) => return failure(&e),
+            Err(_) => return failure("dream_io"),
+        };
+        let mut count = 0usize;
+        for id in ids {
+            let entry = state.projects.entry(id).or_insert_with(|| hangar_dream::state::ProjectState {
+                enabled: patch.enabled,
+                ..Default::default()
+            });
+            entry.enabled = patch.enabled;
+            count += 1;
+        }
+        if !patch.enabled {
+            for (id, entry) in &mut state.projects {
+                if private::project_id(id).is_some() {
+                    entry.enabled = false;
+                }
+            }
+        }
+        count
+    } else {
+        let mut ids: std::collections::BTreeSet<String> = state
+            .projects
+            .keys()
+            .filter(|id| !state.aliases.contains_key(*id) && private::project_id(id).is_none())
+            .cloned()
+            .collect();
+        for (key, entry) in &state.roots {
+            let machine = key.split('/').next().unwrap_or_default();
+            let pid = round::project_key(&state, &entry.project, machine);
+            if !state.aliases.contains_key(&pid) && private::project_id(&pid).is_none() {
+                ids.insert(pid);
+            }
+        }
+        let count = ids.len();
+        for id in ids {
+            state.projects.entry(id).or_default().enabled = patch.enabled;
+        }
+        count
+    };
+    match state.save(&path) {
+        Ok(()) => ok(json!({"ok": true, "updated": updated})),
         Err(e) => failure(&format!("dream_io: {e}")),
     }
 }

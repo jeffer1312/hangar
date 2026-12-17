@@ -385,3 +385,37 @@ async fn runs_since_sum_the_written_notes_once_and_tolerate_a_record_without_pla
     let (status, _) = call(&st, "GET", "/api/dream/runs?since=ontem", Value::Null).await;
     assert_eq!(status, 422);
 }
+
+#[tokio::test]
+async fn legacy_all_projects_and_batch_toggle() {
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let mut saved = hangar_dream::state::State::default();
+    saved.projects.insert("git:a/one".into(), hangar_dream::state::ProjectState { enabled: false, ..Default::default() });
+    saved.projects.insert("git:a/two".into(), hangar_dream::state::ProjectState { enabled: true, ..Default::default() });
+    saved.save(&super::Paths::of(&st).state()).unwrap();
+
+    let (status, body) = call(&st, "PUT", "/api/dream/config", json!({"all_projects": true})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["all_projects"], true);
+
+    let (status, body) = call(&st, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["all_projects"], true);
+    assert!(body["projects"].as_array().unwrap().iter().all(|p| p["enabled"] == true));
+
+    let (status, _) = call(&st, "PUT", "/api/dream/config", json!({"all_projects": false})).await;
+    assert_eq!(status, 200);
+    let (status, batch) = call(&st, "PUT", "/api/dream/projects", json!({"enabled": false})).await;
+    assert_eq!(status, 200, "{batch}");
+    assert_eq!(batch["updated"], 2);
+    let (_, body) = call(&st, "GET", "/api/dream/status", Value::Null).await;
+    assert!(body["projects"].as_array().unwrap().iter().all(|p| p["enabled"] == false));
+
+    *super::RUNNING.lock().unwrap() = Some("20261217-010000-abcd".into());
+    let (status, body) = call(&st, "PUT", "/api/dream/projects", json!({"enabled": true})).await;
+    *super::RUNNING.lock().unwrap() = None;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_running", "{body}");
+}

@@ -475,7 +475,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/cotas", "cotas"), ("/api/cotas/sugestao", "cotas.sugestao"), ("/api/credenciais", "credenciais"),
     ("/api/diag", "diag"), ("/api/diag/arquivo", "diag.arquivo"),
     ("/api/dictation/transcribe", "dictation.transcribe"), ("/api/ditado/relimpar", "ditado.relimpar"),
-    ("/api/dream/config", "dream.config"), ("/api/dream/project", "dream.project"), ("/api/dream/run", "dream.run"),
+    ("/api/dream/config", "dream.config"), ("/api/dream/project", "dream.project"), ("/api/dream/projects", "dream.projects"), ("/api/dream/run", "dream.run"),
     ("/api/memory", "memory"), ("/api/memory/config", "memory.config"), ("/api/memory/places", "memory.places"),
     ("/api/memory/place", "memory.place"),
     ("/api/memory/stats", "memory.stats"), ("/api/memory/activity", "memory.activity"),

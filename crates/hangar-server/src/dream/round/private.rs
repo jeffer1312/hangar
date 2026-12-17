@@ -81,9 +81,13 @@ fn layers_first(list: &mut [(String, String)]) {
     list.sort_by_key(|(id, _)| layer_of(id).is_none());
 }
 
-/// Projeto com o Sonho ligado. As camadas acompanham a beta: são revisadas enquanto algum projeto
-/// for, salvo se o dono as desligou.
-fn dreaming(state: &State, pid: &str) -> bool {
+/// Projeto com o Sonho ligado. Com `all_projects`, todos os projetos não pausados (atuais e novos)
+/// e as camadas entram; sem ele, só o que foi marcado, e as camadas acompanham enquanto algum
+/// projeto estiver ligado (salvo se o dono as desligou).
+fn dreaming(all_projects: bool, state: &State, pid: &str) -> bool {
+    if all_projects {
+        return true;
+    }
     let saved = state.projects.get(pid);
     if layer_of(pid).is_none() {
         return saved.is_some_and(|p| p.enabled);
@@ -93,6 +97,20 @@ fn dreaming(state: &State, pid: &str) -> bool {
             .projects
             .iter()
             .any(|(id, p)| p.enabled && project_id(id).is_some() && layer_of(id).is_none())
+}
+
+/// Garante a entrada do projeto em `state.projects` sem ligar na seleção individual um projeto
+/// que só sonhou por causa de `all_projects`.
+fn project_entry<'a>(state: &'a mut State, pid: &str) -> &'a mut hangar_dream::state::ProjectState {
+    let default_enabled = layer_of(pid).is_some();
+    state.projects.entry(pid.into()).or_insert_with(|| hangar_dream::state::ProjectState {
+        enabled: default_enabled,
+        ..Default::default()
+    })
+}
+
+pub(in crate::dream) fn project_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
+    Ok(projects(dir, generation)?.into_iter().map(|(id, _)| id).collect())
 }
 
 fn name(dir: &Path, id: &str) -> String {
@@ -168,11 +186,12 @@ pub(in crate::dream) fn status(
     generation: u64,
     state: &State,
     machine: &str,
+    all_projects: bool,
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     for (id, label) in projects(dir, generation)? {
         let saved = state.projects.get(&id);
-        let enabled = dreaming(state, &id);
+        let enabled = dreaming(all_projects, state, &id);
         let info = saved.cloned().unwrap_or_default();
         let pending = enabled
             .then(|| {
@@ -299,7 +318,7 @@ pub(super) async fn execute(
     let st = ctx.st;
     let mut list = projects(&st.hangar_dir, generation)?;
     list.retain(|(id, _)| {
-        opts.project.as_ref().is_none_or(|p| p == id) && dreaming(state, id)
+        opts.project.as_ref().is_none_or(|p| p == id) && dreaming(ctx.config.all_projects, state, id)
     });
     layers_first(&mut list);
     progress::begin(ctx.run_id, list.clone());
@@ -331,7 +350,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                state.projects.entry(id).or_default().last_error = Some(code.clone());
+                project_entry(state, &id).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -362,7 +381,7 @@ async fn review(
     idx: usize,
     model: &dyn Model,
 ) -> Result<Option<NoteCounts>, String> {
-    if !dreaming(state, pid) {
+    if !dreaming(ctx.config.all_projects, state, pid) {
         return Ok(None);
     }
     let ps = state.projects.get(pid).cloned().unwrap_or_default();
@@ -589,7 +608,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            state.projects.entry(pid.into()).or_default().last_run_id = Some(ctx.run_id.into());
+            project_entry(state, pid).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -602,7 +621,7 @@ async fn review(
         }
     }
     state.cursors.extend(cursors);
-    let entry = state.projects.entry(pid.into()).or_default();
+    let entry = project_entry(state, pid);
     entry.last_dream_at = Some(ctx.now);
     // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
     if record.places.iter().any(|p| p.written) {

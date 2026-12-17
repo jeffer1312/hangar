@@ -66,6 +66,8 @@ pub(in crate::app::settings) struct Suggestion {
 pub(in crate::app::settings) struct Status {
     #[serde(default)]
     pub(in crate::app::settings) private_memory: bool,
+    #[serde(default)]
+    pub(in crate::app::settings) all_projects: Option<bool>,
     pub(in crate::app::settings) projects: Vec<Project>,
     #[serde(default)]
     pub(in crate::app::settings) month: Month,
@@ -770,6 +772,14 @@ impl DreamPage {
     pub(in crate::app::settings) fn update_project(&mut self, id: &str, body: Value, window: &mut Window, cx: &mut Context<Self>) {
         let query = vec![("id".to_owned(), id.to_owned())];
         self.act(format!("project:{id}"), reqwest::Method::PUT, path(&["dream", "project"]), query, Some(body), |_, _, _, _| {}, window, cx);
+    }
+
+    pub(in crate::app::settings) fn set_all_projects(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.act("projects:all".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(json!({ "all_projects": all })), |_, _, _, _| {}, window, cx);
+    }
+
+    pub(in crate::app::settings) fn set_all_projects_enabled(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.act("projects:batch".into(), reqwest::Method::PUT, path(&["dream", "projects"]), Vec::new(), Some(json!({ "enabled": enabled })), |_, _, _, _| {}, window, cx);
     }
 
     /// Desfaz só o projeto da linha: a rodada da noite cobre vários.
