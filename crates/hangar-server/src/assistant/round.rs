@@ -205,7 +205,14 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
-    let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|(_, call)| call).collect();
+    let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter()
+        .map(|(_, mut call)| {
+            if call.tool == "assistant_media" {
+                call.file = writes.media_file(&call.arguments);
+            }
+            call
+        })
+        .collect();
     let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
@@ -467,7 +474,7 @@ fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
             let name = block["name"].as_str()?;
             let id = block["id"].as_str().unwrap_or_default().to_owned();
             Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: true,
-                unread: false }))
+                unread: false, file: None }))
         })
         .collect()
 }

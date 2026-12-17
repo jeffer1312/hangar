@@ -251,6 +251,7 @@ fn store_drops_rounds_older_than_30_days() {
         arguments: serde_json::json!({"query": "after:2026-10-31"}),
         failed: false,
         unread: false,
+        file: None,
     }];
     let done = store
         .finish_round(
@@ -345,6 +346,7 @@ fn store_finish_round_keeps_200_calls_with_short_arguments() {
             arguments: serde_json::json!({"text": "x".repeat(5000)}),
             failed: false,
             unread: false,
+            file: None,
         })
         .collect();
     let done = store

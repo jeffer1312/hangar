@@ -372,6 +372,10 @@ pub struct RoundCall {
     /// leu. A recusa de um pedido errado do modelo não marca.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// `assistant_media`: o arquivo que o servidor resolveu do caminho pedido. Dois caminhos que dão no mesmo arquivo
+    /// (relativo, absoluto, apelido) são a mesma leitura, sem resolver de novo ao ler a rodada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

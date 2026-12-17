@@ -94,6 +94,8 @@ pub struct RoundWrites {
     /// A mídia do WhatsApp que não foi lida, por arquivo (`media::file_key`), com o motivo: o `whatsapp` de
     /// `read_failures` fica enquanto sobrar uma.
     unread_media: Vec<(String, String)>,
+    /// O arquivo que cada `path` pedido ao `assistant_media` resolveu (`media::file_key`): vira `RoundCall::file`.
+    media_files: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
     /// Gravou fora da conversa (nota, pendência nova ou reaberta, ação direta do Hangar): a rodada não vira "nada novo"
@@ -105,6 +107,12 @@ pub struct RoundWrites {
 const MEDIA_SOURCE: &str = "whatsapp";
 
 impl RoundWrites {
+    /// O arquivo que o `path` destes argumentos do `assistant_media` resolveu na rodada.
+    pub fn media_file(&self, arguments: &serde_json::Value) -> Option<String> {
+        let path = arguments.get("path")?.as_str()?;
+        self.media_files.iter().find(|(asked, _)| asked == path).map(|(_, file)| file.clone())
+    }
+
     /// Uma por fonte: a última falha vale.
     fn failed(&mut self, source: &str, reason: &str) {
         self.read_failures.retain(|(id, _)| id != source);
@@ -274,6 +282,15 @@ impl Assistant {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
             writes.failed(integration, reason);
+        }
+    }
+
+    /// O `path` pedido ao `assistant_media` resolveu `file`.
+    pub(crate) fn media_asked(&self, round_id: &str, path: &str, file: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.media_files.retain(|(asked, _)| asked != path);
+            writes.media_files.push((path.to_owned(), file.to_owned()));
         }
     }
 

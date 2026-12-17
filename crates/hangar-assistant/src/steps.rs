@@ -49,8 +49,8 @@ struct Sessions {
     searched: bool,
 }
 
-/// Os arquivos abertos, cada um uma vez. O tipo é o da extensão pedida: `RoundCall` não guarda o do arquivo que abriu
-/// (um apelido `.jpg` da pasta que aponta para um áudio conta como foto).
+/// Os arquivos abertos, cada um uma vez (`media_file`). O tipo é o da extensão pedida: `RoundCall` não guarda o do
+/// arquivo que abriu (um apelido `.jpg` da pasta que aponta para um áudio conta como foto).
 #[derive(Default)]
 struct Media {
     audios: Vec<String>,
@@ -144,14 +144,15 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
         "integration_call" => integration(seen, args, zone, logos),
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" => seen.slot(Slot::Whatsapp),
         "assistant_media" => {
-            if let Some(path) = text(args, "path") {
-                let opened = match media_kind(path) {
+            if let Some(file) = media_file(call) {
+                // Com o argumento cortado pelo store, vale a extensão do arquivo resolvido.
+                let opened = match media_kind(text(args, "path").unwrap_or(file)) {
                     Some(MediaKind::Audio) => Some(&mut seen.whatsapp.audios),
                     Some(MediaKind::Image) => Some(&mut seen.whatsapp.photos),
                     None => None,
                 };
-                if let Some(opened) = opened && !opened.iter().any(|p| p == path) {
-                    opened.push(path.to_owned());
+                if let Some(opened) = opened && !opened.iter().any(|f| f == file) {
+                    opened.push(file.to_owned());
                 }
             }
             seen.slot(Slot::Whatsapp);
@@ -184,8 +185,8 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
     }
 }
 
-/// A mesma leitura: mesma tool, com o que ela leu igual (integração, tool e consulta; conversa; alvo; arquivo). Outra
-/// consulta ou outro arquivo que deu certo não lê o que faltou, como no `media_read` do servidor.
+/// A mesma leitura: mesma tool, com o que ela leu igual (integração, tool e consulta; conversa; alvo; arquivo
+/// resolvido). Outra consulta ou outro arquivo que deu certo não lê o que faltou, como no `media_read` do servidor.
 fn same_read(a: &RoundCall, b: &RoundCall) -> bool {
     a.tool == b.tool && read_key(a) == read_key(b)
 }
@@ -203,9 +204,14 @@ fn read_key(call: &RoundCall) -> Vec<Option<&str>> {
         "whatsapp_search" | "fleet_search" => vec![text(args, "query"), text(args, "chat")],
         "session_read" => vec![text(args, "alvo")],
         "remote_read" | "remote_list" | "remote_status" => vec![text(args, "machine"), text(args, "root"), text(args, "path")],
-        "assistant_media" => vec![text(args, "path")],
+        "assistant_media" => vec![media_file(call)],
         _ => Vec::new(),
     }
+}
+
+/// O arquivo da mídia: o que o servidor resolveu (`RoundCall::file`); na rodada sem ele, o caminho pedido.
+fn media_file(call: &RoundCall) -> Option<&str> {
+    call.file.as_deref().or_else(|| text(&call.arguments, "path"))
 }
 
 /// Tool do Hangar que age (`HangarToolKind::Act`): na lista de chamadas ela não vira linha (a que agiu vem de

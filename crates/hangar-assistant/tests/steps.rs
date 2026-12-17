@@ -12,7 +12,7 @@ fn steps(calls: &[RoundCall], actions: &[RoundCall]) -> Vec<RoundStep> {
 }
 
 fn call(tool: &str, arguments: Value) -> RoundCall {
-    RoundCall { tool: tool.into(), arguments, failed: false, unread: false }
+    RoundCall { tool: tool.into(), arguments, failed: false, unread: false, file: None }
 }
 
 fn failed(tool: &str, arguments: Value) -> RoundCall {
@@ -321,6 +321,21 @@ fn a_read_that_failed_and_then_worked_is_not_unread() {
         line(RoundStepApp::Slack, "Mensagens que você mandou no Slack", Some("depois de 15/12")),
         line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
         line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("não conseguiu ler")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
+fn a_media_file_reached_by_another_path_is_the_same_file() {
+    let real = "/home/x/.hangar/whatsapp/media/a.ogg";
+    let media = |path: &str| RoundCall { file: Some(real.into()), ..call("assistant_media", json!({"path": path})) };
+    let unheard = RoundCall { unread: true, failed: true, ..media("a.ogg") };
+    let calls = vec![call("whatsapp_read", json!({"chat": "Sandy"})), unheard, media("./a.ogg"), media(real)];
+    assert_eq!(steps(&calls, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio"))]);
+    // Na rodada gravada sem o arquivo resolvido, o caminho pedido é o que se compara.
+    let old = vec![RoundCall { unread: true, ..failed("assistant_media", json!({"path": "a.ogg"})) }, call("assistant_media", json!({"path": "./a.ogg"}))];
+    assert_eq!(steps(&old, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio")),
         line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
     ]);
 }

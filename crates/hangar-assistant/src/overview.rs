@@ -116,9 +116,9 @@ mod tests {
     fn overview_counts_each_day_in_the_machine_zone_and_lists_the_newest_rounds_first() {
         let zone = chrono_tz::America::Sao_Paulo;
         let now = zone.with_ymd_and_hms(2026, 12, 16, 14, 0, 0).unwrap();
-        let call = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: false, unread: false };
+        let call = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: false, unread: false, file: None };
         // A chamada que falhou não conta como lida.
-        let failed = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: true, unread: false };
+        let failed = |tool: &str, arguments| RoundCall { tool: tool.into(), arguments, failed: true, unread: false, file: None };
         let rounds = vec![
             round("old", "2026-12-01T12:00:00Z", RoundStatus::Done, Vec::new(), Vec::new(), 5.0),
             // 01:30 UTC do dia 16 ainda é dia 15 em São Paulo.

@@ -101,7 +101,7 @@ async fn assistant_round_without_a_post_is_quiet() {
     let (round, last) = round(&state, &fake).await;
     assert_eq!(round.status, RoundStatus::Done);
     assert_eq!(last.kind, MessageKind::Quiet);
-    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false }],
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false, file: None }],
         "só a chamada do modelo, nunca o que a ferramenta devolveu");
     assert!(changed.has_changed().unwrap(), "o fim da rodada avisa quem segue o Assistente");
     assert_eq!(fake.accounts(), [None]);

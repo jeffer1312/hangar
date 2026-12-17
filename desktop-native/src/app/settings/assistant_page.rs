@@ -1500,7 +1500,7 @@ mod tests {
         assert_eq!(bold, tr("assistant_page_act_quiet"));
         assert!(rest.contains("Slack") && rest.contains('6'), "{rest}");
         let opened = Activity { trigger: RoundTrigger::Owner, actions: vec![RoundCall { tool: "new_session".into(),
-            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }), failed: false, unread: false }], ..activity() };
+            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }), failed: false, unread: false, file: None }], ..activity() };
         let (bold, rest) = activity_line(&opened, &|id| id.into());
         assert_eq!(bold, tr("assistant_page_act_opened"));
         assert!(rest.contains("revisar-pr-1028") && rest.contains("Notebook"), "{rest}");

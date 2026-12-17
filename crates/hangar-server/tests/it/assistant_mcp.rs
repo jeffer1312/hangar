@@ -81,6 +81,8 @@ impl Scene {
         cfg.listen = addr;
         let mut state = AppState::new(cfg);
         state.hangar_dir = root.clone();
+        // A pasta de mídia do WhatsApp é a da cena, não a de quem roda o teste.
+        state.accounts = crate::dictation_timing::isolated_accounts(&root);
         state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
         state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
         state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
@@ -392,6 +394,30 @@ async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
     // Fora da pasta ou da lista é pedido errado do modelo e não conta; o WhatsApp não instalado deixa a mídia sem ler.
     let writes = scene.state.assistant.end_round("agenda").unwrap();
     assert_eq!(writes.read_failures.iter().map(|(source, _)| source.as_str()).collect::<Vec<_>>(), ["whatsapp"], "{:?}", writes.read_failures);
+    scene.shutdown().await;
+}
+
+/// A mídia pedida antes de existir (sem o WhatsApp) e aberta depois por outro caminho é o mesmo arquivo: a leitura
+/// apaga a falha, e a rodada guarda o arquivo que cada caminho resolveu.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_media_opened_later_by_another_path_clears_its_failure() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let uninstalled = round.call("assistant_media", json!({"path": "a.png"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
+    let media = scene._dir.path().join(".hangar/whatsapp/media");
+    std::fs::create_dir_all(&media).unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    std::fs::write(media.join("a.png"), png).unwrap();
+    let opened = round.call("assistant_media", json!({"path": "./a.png"})).await;
+    assert_eq!(opened["content"][0]["type"], "image", "{opened}");
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert!(writes.read_failures.is_empty(), "{:?}", writes.read_failures);
+    let real = media.join("a.png").canonicalize().unwrap().to_string_lossy().into_owned();
+    assert_eq!([writes.media_file(&json!({"path": "a.png"})), writes.media_file(&json!({"path": "./a.png"}))], [Some(real.clone()), Some(real)]);
     scene.shutdown().await;
 }
 

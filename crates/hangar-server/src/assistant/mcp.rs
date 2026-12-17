@@ -368,6 +368,7 @@ impl Handler {
                 round.mark_third_party_read();
                 let dir = super::media::media_dir(&st.accounts.env.home);
                 let file = super::media::file_key(&dir, &a.path);
+                st.assistant.media_asked(&round.id, &a.path, &file);
                 // Desinstalar o WhatsApp guarda a mídia mas revoga a leitura: o arquivo que ficou não abre.
                 let reply = if crate::mcp::whatsapp_enabled(st) {
                     super::media::reply(dir, a.path, |bytes, name| async move {
@@ -429,7 +430,7 @@ impl Handler {
                 if round.read_third_party() {
                     return self.propose_hangar(round, name, raw).await;
                 }
-                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false };
+                let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 let result = self.tools.call_as_assistant(name, raw).await;
                 if result.is_error != Some(true) {
                     self.record_done(round, call).await;
