@@ -75,6 +75,9 @@ pub struct Pending {
     /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_card: Option<String>,
+    /// Como ela estava antes do "Já resolvi" de `resolved_by_card`: o Desfazer dele a devolve assim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from: Option<PendingBefore>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -88,6 +91,14 @@ pub enum PendingKind {
     Promised,
     /// Sessão, tarefa agendada ou máquina do Hangar que precisa dele.
     Hangar,
+}
+
+/// O estado e o adiamento de uma pendência antes do "Já resolvi" de um cartão.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBefore {
+    pub state: PendingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_until: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

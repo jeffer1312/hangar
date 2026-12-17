@@ -294,6 +294,71 @@ fn undo_reopens_only_what_this_dismissal_resolved() {
 }
 
 #[test]
+fn undo_of_done_brings_a_snoozed_pending_back_snoozed_until_the_same_time() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    let mut linked = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+    let until = now + Duration::hours(20);
+    store.snooze_pending(&pending.id, until, now).unwrap();
+    let read = || store.pendings(std::slice::from_ref(&pending.id), now).unwrap().remove(0);
+
+    store.dismiss_card(&card, DismissReason::Done, Some("d1"), now).unwrap();
+    let closed = read();
+    assert_eq!((closed.state, closed.snooze_until), (PendingState::Resolved, None));
+    store.restore_card(&card, "d1", now).unwrap();
+    let back = read();
+    assert_eq!((back.state, back.snooze_until.as_deref(), back.resolved_from), (PendingState::Snoozed, Some("2026-12-17T08:00:00Z"), None),
+        "volta adiada até a mesma hora, não aberta");
+    assert_eq!(store.open_pending_count(now).unwrap(), 0);
+}
+
+#[test]
+fn dismiss_drops_the_old_error_so_undo_brings_the_card_back_clean() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
+    store.begin_send(&card, Some("outra")).unwrap();
+    let refused = store.set_card_state(&card, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!(refused.error.as_deref(), Some("sessão 'outra' não existe"));
+    let hidden = store.dismiss_card(&card, DismissReason::Later, Some("d1"), now).unwrap();
+    assert_eq!(hidden.error, None);
+    let back = store.restore_card(&card, "d1", now).unwrap();
+    assert_eq!((back.state, back.error), (CardState::Open, None));
+}
+
+#[test]
+fn send_keeps_the_suggested_target_and_a_card_with_one_can_still_be_started() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let CardBody::Task { title, context, .. } = task() else { unreachable!() };
+    let body = CardBody::Task { title, context, cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None,
+        account: None, send_to: Some("hangar-memoria".into()), reasons: Default::default() };
+    let suggested = |card: &hangar_api::assistant::Card| match &card.body { CardBody::Task { send_to, .. } => send_to.clone(), CardBody::Action { .. } => None };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(body.clone()), now).unwrap().card.unwrap().id;
+    let mut linked = track("gmail:1", "2026-12-16T08:00:00Z");
+    linked.task_card = Some(card.clone());
+    let (pending, _) = store.track_pending(linked, now).unwrap();
+
+    // Mandado a outra sessão: ela vai em `session` e na pendência; a sugestão fica para o "voltar à sugestão".
+    let sending = store.begin_send(&card, Some("casa::outra")).unwrap();
+    assert_eq!((sending.session.as_deref(), suggested(&sending).as_deref()), (Some("casa::outra"), Some("hangar-memoria")));
+    let back = store.set_card_state(&card, CardState::Open, Some("sessão 'outra' não existe")).unwrap();
+    assert_eq!((back.session.as_deref(), suggested(&back).as_deref()), (None, Some("hangar-memoria")));
+    store.begin_send(&card, Some("casa::certa")).unwrap();
+    let sent = store.set_card_state(&card, CardState::Sent, None).unwrap();
+    assert_eq!((sent.session.as_deref(), suggested(&sent).as_deref()), (Some("casa::certa"), Some("hangar-memoria")));
+    assert_eq!(store.pendings(&[pending.id], now).unwrap().remove(0).session.as_deref(), Some("casa::certa"));
+
+    // A sessão sugerida morreu: o dono abre uma nova pelo mesmo cartão.
+    let other = store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id;
+    let started = store.start_task(&other, Some("nova"), None).unwrap();
+    assert_eq!((started.state, started.session.as_deref()), (CardState::Started, Some("nova")));
+}
+
+#[test]
 fn never_and_later_list_the_titles_the_owner_refused_or_postponed_newest_first() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");

@@ -362,6 +362,8 @@ impl Store {
         self.change_card(id, now, |card| {
             check_transition(card, CardState::Hidden)?;
             card.state = CardState::Hidden;
+            // O erro era da tentativa anterior: o Desfazer devolve o cartão limpo.
+            card.error = None;
             card.dismissed = Some(reason);
             card.dismissal = Some(dismissal);
             Ok(())
@@ -389,8 +391,8 @@ impl Store {
     }
 
     /// O Mandar do cartão de tarefa: `open` → `approved` antes da entrega, com a sessão que vai receber em `session`
-    /// (`target`, que troca o `send_to` sugerido, ou ele). O fim é o do Aprovar (`set_card_state`): o segundo clique leva
-    /// 409 e a queda do servidor no meio vira `uncertain` (`recover`).
+    /// (`target`, ou o `send_to` sugerido). O `send_to` fica: é a sugestão que o "voltar à sugestão" mostra. O fim é o do
+    /// Aprovar (`set_card_state`): o segundo clique leva 409 e a queda do servidor no meio vira `uncertain` (`recover`).
     ///
     /// # Errors
     ///
@@ -401,17 +403,19 @@ impl Store {
             return Err(Error::invalid("Nome de sessão inválido."));
         }
         self.change_card(id, Utc::now(), |card| {
-            let CardBody::Task { send_to, .. } = &mut card.body else {
+            let CardBody::Task { send_to, .. } = &card.body else {
                 return Err(Error::invalid("Só o cartão de tarefa se manda a uma sessão."));
             };
-            if let Some(target) = target {
-                *send_to = Some(target.to_owned());
+            let session = target.map(str::to_owned).or_else(|| send_to.clone());
+            if card.state != CardState::Open {
+                check_transition(card, CardState::Approved)?;
             }
-            let target = send_to.clone();
-            check_transition(card, CardState::Approved)?;
+            let Some(session) = session else {
+                return Err(Error::invalid("Diga a sessão que recebe o pedido."));
+            };
             card.state = CardState::Approved;
             card.error = None;
-            card.session = target;
+            card.session = Some(session);
             Ok(())
         })
     }
