@@ -27,6 +27,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { ASSISTANT_GLOW } from './AssistantMark';
 import { AppLogo } from './AssistantApps';
 import { DoneCard } from './DoneCard';
+import { HelpCard, isHelpCreate } from './HelpCard';
 import { Button, Disclosure } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
@@ -52,8 +53,8 @@ export type PendingAction = 'resolve' | 'week' | 'tomorrow' | 'mute';
 export interface PendingHandlers {
   /** `busy` de `CardHandlers` com a pendência em curso, pela chave `pendingBusyKey`. */
   onAction: (pending: AssistantPending, action: PendingAction) => void;
-  /** Grava o texto novo da resposta; `true` quando a máquina aceitou. */
-  onEditCard: (card: AssistantCard, text: string) => Promise<boolean>;
+  /** Grava o texto novo da resposta (e o título da PM do Help); `true` quando a máquina aceitou. */
+  onEditCard: (card: AssistantCard, text: string, title?: string) => Promise<boolean>;
   onOpenSession: (session: string) => void;
   sourceName: (source: string) => string;
 }
@@ -295,6 +296,7 @@ export function CardView({ card, busy, handlers, serverId }: { card: AssistantCa
   const { theme } = useUnistyles();
   const status = stateText(card);
   if (card.type === 'task' && handlers.suggestion) return <SuggestionCard card={card} serverId={serverId} handlers={handlers.suggestion} />;
+  if (isHelpCreate(card)) return <HelpCard card={card} busy={busy} handlers={handlers} status={status} statusColor={stateColor(card, theme, c.muted)} />;
   return <View style={[styles.card, { borderColor: c.border }]}>
     {card.type === 'task' ? <>
       <Text style={styles.tag}>{m.assistant_task_tag()}</Text>

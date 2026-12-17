@@ -15,6 +15,7 @@ fn icon(kind: DoneKind) -> IconName {
         DoneKind::RenameSession | DoneKind::DescribeSession => IconName::Pencil,
         DoneKind::TaskCreate | DoneKind::TaskDelete | DoneKind::TaskChange | DoneKind::TaskRun | DoneKind::TaskEnable | DoneKind::TaskDisable => IconName::CalendarClock,
         DoneKind::Memory => IconName::BookMarked,
+        DoneKind::HelpCreate | DoneKind::HelpComment => IconName::Ticket,
         DoneKind::Message => IconName::MessageSquare,
         DoneKind::Integration | DoneKind::Other => IconName::Plug,
     }
@@ -37,6 +38,8 @@ pub(super) fn title(done: &DoneAction) -> (String, Option<std::ops::Range<usize>
         DoneKind::TaskEnable => "assistant_done_task_enable".to_owned(),
         DoneKind::TaskDisable => "assistant_done_task_disable".to_owned(),
         DoneKind::Memory => "assistant_done_memory".to_owned(),
+        DoneKind::HelpCreate => "assistant_done_help_create".to_owned(),
+        DoneKind::HelpComment => "assistant_done_help_comment".to_owned(),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => {
             let family = if done.kind == DoneKind::Message { "assistant_done_message" } else { "assistant_done_integration" };
             format!("{family}{}{}", if done.app.is_some() { "" } else { "_noapp" }, if done.target.is_some() { "" } else { "_plain" })
@@ -96,6 +99,11 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_suggestion_session(None, &session, window, cx))).into_any_element()),
             (None, DoneKind::Memory) if !failed => Some(link(format!("assistant-done-{}-memory", m.id), tr_shared("assistant_done_view_memory", &[]))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Memory, window, cx))).into_any_element()),
+            (None, DoneKind::HelpCreate | DoneKind::HelpComment) if !failed && done.url.is_some() => {
+                let url = done.url.clone().unwrap_or_default();
+                Some(link(format!("assistant-done-{}-help", m.id), tr_shared("assistant_done_open_help", &[]))
+                    .on_click(move |_, _, cx| cx.open_url(&url)).into_any_element())
+            }
             _ => None,
         };
         div().id(SharedString::from(format!("assistant-done-{}", m.id))).w_full().flex().gap(px(12.)).p(px(12.)).rounded(px(12.)).border_1()

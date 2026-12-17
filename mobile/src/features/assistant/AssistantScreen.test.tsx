@@ -75,7 +75,7 @@ vi.mock('../../stores/servers', async () => {
   return { useServers };
 });
 
-import { Alert } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { AssistantScreen, watchAssistantServers } from './AssistantScreen';
 import { createAttachmentSlot } from '../attachments/composerAttachments';
@@ -300,6 +300,40 @@ it('a ação feita direto vira cartão com o alvo, a citação e o atalho; a que
   expect(buttons(m.assistant_open_session())).toHaveLength(1);
   await act(async () => button(m.assistant_open_session())!.click());
   expect(h.push).toHaveBeenCalledWith('/s/casa/revisar-pr');
+});
+
+it('o cartão do Help mostra o que vai para a PM, edita título e descrição, e a PM criada abre no Help', async () => {
+  const pm = { id: 'k9', type: 'action', state: 'open', error: null, integration: 'Hangar', tool: 'help_create', config_fingerprint: 'Hangar',
+    arguments: { titulo: 'Som no iOS', body: 'Não toca.', tipo: 'Bug', responsavel: 'triagem' }, preview: 'Criar PM no Help: Som no iOS' };
+  messages = [
+    { id: 'h9', at, round: 'r1', kind: 'assistant', text: '', card: pm },
+    { id: 'd9', at, round: 'r1', kind: 'system', text: 'PM criada no Help: ABC-123', card: null,
+      done: { kind: 'help_create', target: 'ABC-123', text: 'Som no iOS', url: 'https://help.example.com/pm/ABC-123' } },
+  ];
+  routes['POST /api/assistant/cards/k9/edit'] = (init) => {
+    const { text, title } = JSON.parse(String(init?.body));
+    return json({ ...pm, arguments: { ...pm.arguments, titulo: title, body: text } });
+  };
+  const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  await mount();
+  await until(() => expect(host.textContent).toContain(m.assistant_help_title()));
+  expect(host.textContent).toContain(m.assistant_help_triage());
+  expect(host.textContent).toContain('Não toca.');
+  await act(async () => button(m.assistant_help_edit())!.click());
+  const title = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_help_title_field()}"]`)!;
+  const body = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_help_body()}"]`)!;
+  expect([title.value, body.value]).toEqual(['Som no iOS', 'Não toca.']);
+  await act(async () => {
+    title.value = 'Som de entrada no iOS'; title.dispatchEvent(new Event('input', { bubbles: true }));
+    body.value = 'Não toca no iOS 18.'; body.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button(m.assistant_help_save())!.click());
+  await until(() => expect(host.textContent).toContain('Som de entrada no iOS'));
+  expect(calls('/api/assistant/cards/k9/edit', 'POST').map(([, init]) => JSON.parse(String(init?.body))))
+    .toEqual([{ text: 'Não toca no iOS 18.', title: 'Som de entrada no iOS' }]);
+  expect(host.textContent).toContain(m.assistant_done_help_create({ target: 'ABC-123' }));
+  await act(async () => button(m.assistant_done_open_help())!.click());
+  expect(open).toHaveBeenCalledWith('https://help.example.com/pm/ABC-123');
 });
 
 it('descartar some com o cartão, conta e avisa; o Desfazer devolve', async () => {

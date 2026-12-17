@@ -77,6 +77,19 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
             done.kind = DoneKind::Memory;
             done.target = text(args, "title");
         }
+        // A chave nova e o endereço vêm do `ppc help-pm`; o título, do pedido.
+        "help_create" => {
+            done.kind = DoneKind::HelpCreate;
+            done.target = got("chave");
+            done.text = text(args, "titulo").map(cut);
+            done.url = got("url");
+        }
+        "help_comment" => {
+            done.kind = DoneKind::HelpComment;
+            done.target = got("chave").or_else(|| text(args, "chave"));
+            done.text = text(args, "text").map(cut);
+            done.url = got("url");
+        }
         "integration_send" => {
             let tool = text(args, "tool").unwrap_or_default();
             let inner = args.get("arguments").unwrap_or(&Value::Null);
@@ -142,6 +155,8 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
         DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "task", "request_id"], &[]),
         DoneKind::TaskDisable => (task("Pausar"), &["action", "id", "task", "request_id"], &[]),
         DoneKind::Memory => (format!("Guardar na Memória: {target}"), &["title"], &[]),
+        DoneKind::HelpCreate => (format!("Criar PM no Help: {}", text(args, "titulo").unwrap_or_default()), &["titulo", "body"], &["body"]),
+        DoneKind::HelpComment => (format!("Comentar na {target} do Help"), &["chave", "text"], &["text"]),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => return None,
     };
     let mut lines: Vec<String> = args.as_object().into_iter().flatten()
@@ -198,6 +213,8 @@ pub fn done_text(done: &DoneAction) -> String {
         DoneKind::TaskEnable => (format!("Tarefa agendada ativada: {target}"), format!("Não consegui ativar a tarefa {target}")),
         DoneKind::TaskDisable => (format!("Tarefa agendada pausada: {target}"), format!("Não consegui pausar a tarefa {target}")),
         DoneKind::Memory => (format!("Guardado na Memória: {target}"), format!("Não consegui guardar na Memória: {target}")),
+        DoneKind::HelpCreate => (format!("PM criada no Help: {target}"), "Não consegui criar a PM no Help".to_owned()),
+        DoneKind::HelpComment => (format!("Comentário na {target} do Help"), format!("Não consegui comentar na {target} do Help")),
         DoneKind::Message => match done.target.as_deref() {
             Some(to) => (format!("Mensagem enviada {app} para {to}"), format!("Não consegui mandar a mensagem {app} para {to}")),
             None => (format!("Mensagem enviada {app}"), format!("Não consegui mandar a mensagem {app}")),
@@ -404,6 +421,20 @@ mod tests {
         assert_eq!(proposal_preview("scheduled_tasks", &run, Some("Resumo")).as_deref(), Some("Executar agora a tarefa agendada Resumo (t1)"));
         let delete = json!({"action": "delete", "id": "t1", "revision": 3, "task": {"name": "Outra"}});
         assert_eq!(proposal_preview("scheduled_tasks", &delete, None).as_deref(), Some("Apagar a tarefa agendada t1 (tarefa não encontrada):\n\nrevision: 3"));
+    }
+
+    #[test]
+    fn a_help_pm_reads_like_what_happened_in_the_help() {
+        let create = call("help_create", json!({"titulo": "Som de entrada no iOS", "body": "No web já toca.", "tipo": "Melhoria", "responsavel": "eu"}));
+        let done = done_action(&create, Some(&json!({"chave": "ABC-123", "url": "https://help.example.com/pm/ABC-123"})), None).unwrap();
+        assert_eq!((done.kind, done.target.as_deref(), done.url.as_deref()), (DoneKind::HelpCreate, Some("ABC-123"), Some("https://help.example.com/pm/ABC-123")));
+        assert_eq!(done_text(&done), "PM criada no Help: ABC-123 — \"Som de entrada no iOS\"");
+        let preview = proposal_preview("help_create", &create.arguments, None).unwrap();
+        assert_eq!(preview, "Criar PM no Help: Som de entrada no iOS:\n\ntipo: Melhoria\nresponsavel: eu\n\nNo web já toca.");
+        let comment = proposal_preview("help_comment", &json!({"chave": "ABC-1", "text": "Feito."}), None).unwrap();
+        assert_eq!(comment, "Comentar na ABC-1 do Help:\n\nFeito.");
+        let failed = done_action(&create, None, Some("help_refused: o help recusou")).unwrap();
+        assert_eq!(done_text(&failed), "Não consegui criar a PM no Help: o help recusou — \"Som de entrada no iOS\"");
     }
 
     #[test]

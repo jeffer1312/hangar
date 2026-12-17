@@ -1,4 +1,5 @@
 import { Pressable, Text, View } from 'react-native';
+import { openTextLink } from '../../chat/openTextLink';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -19,7 +20,7 @@ const TARGET = '\u0001';
 const ICONS: Record<AssistantDoneKind, IconName> = {
   send: 'MessageSquare', new_session: 'SquareTerminal', close_session: 'SquareX', rename_session: 'Pencil', describe_session: 'Pencil',
   task_create: 'CalendarClock', task_delete: 'CalendarClock', task_change: 'CalendarClock', task_run: 'CalendarClock', task_enable: 'CalendarClock',
-  task_disable: 'CalendarClock', memory: 'BookMarked', message: 'MessageSquare',
+  task_disable: 'CalendarClock', memory: 'BookMarked', message: 'MessageSquare', help_create: 'Ticket', help_comment: 'Ticket',
   integration: 'Plug', other: 'Plug',
 };
 
@@ -39,6 +40,8 @@ const TITLES: Record<Exclude<AssistantDoneKind, 'message' | 'integration' | 'oth
   task_enable: [m.assistant_done_task_enable, m.assistant_done_task_enable_failed],
   task_disable: [m.assistant_done_task_disable, m.assistant_done_task_disable_failed],
   memory: [m.assistant_done_memory, m.assistant_done_memory_failed],
+  help_create: [m.assistant_done_help_create, m.assistant_done_help_create_failed],
+  help_comment: [m.assistant_done_help_comment, m.assistant_done_help_comment_failed],
 };
 /** Na integração a chave muda com o que se sabe: sem alvo não sobra dois-pontos, sem o nome do app "numa integração". */
 const APP_TITLES: Record<'message' | 'integration', Record<'app' | 'appPlain' | 'noApp' | 'noAppPlain', Titles>> = {
@@ -143,7 +146,9 @@ export function DoneCard({ message, done, ownerServerId, onOpenSession }: {
         <Text style={styles.quoteText} numberOfLines={alert ? undefined : 2}>{done.text}</Text>
       </View> : null}
       {session && onOpenSession ? link(m.assistant_open_session(), () => onOpenSession(session))
-        : done.kind === 'memory' && !failed ? link(m.assistant_done_view_memory(), () => router.push('/config/memoria' as never)) : null}
+        : done.kind === 'memory' && !failed ? link(m.assistant_done_view_memory(), () => router.push('/config/memoria' as never))
+        : (done.kind === 'help_create' || done.kind === 'help_comment') && !failed && done.url ? link(m.assistant_done_open_help(), () => openTextLink(done.url!))
+        : null}
     </View>
   </View>;
 }

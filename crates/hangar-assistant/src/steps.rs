@@ -13,9 +13,9 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
 /// Leituras cuja falha vira linha: o dono vê a fonte que ficou sem conferir. O `integration_call` do Assistente só lê.
-const READS: [&str; 12] = [
+const READS: [&str; 14] = [
     "integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search", "remote_read",
-    "remote_list", "remote_status", "assistant_web_read", "assistant_memory_search", "assistant_memory_read",
+    "remote_list", "remote_status", "assistant_web_read", "assistant_memory_search", "assistant_memory_read", "help_search", "help_get",
 ];
 
 /// Quantos itens a leitura traz: a tentativa com outro tamanho lê o mesmo que a que falhou.
@@ -156,6 +156,7 @@ pub fn reading_source(call: &RoundCall, names: &HashMap<String, String>) -> Opti
         }
         "whatsapp_chats" | "whatsapp_read" | "whatsapp_search" | "assistant_media" => "WhatsApp".to_owned(),
         "sessions" | "session_read" | "fleet_search" => "suas sessões".to_owned(),
+        "help_search" | "help_get" => "o Help".to_owned(),
         "scheduled_tasks" if !acts("scheduled_tasks", args) => "suas tarefas agendadas".to_owned(),
         "machines" | "remote_read" | "remote_list" | "remote_status" => "suas máquinas".to_owned(),
         "assistant_memory_search" | "assistant_memory_read" => "sua memória".to_owned(),
@@ -206,6 +207,7 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
             seen.slot(Slot::Remote);
         }
         "assistant_memory_search" | "assistant_memory_read" => seen.slot(Slot::Other(step(RoundStepApp::Hangar, "Memória do Hangar".into(), None))),
+        "help_search" | "help_get" => seen.slot(Slot::Other(step(RoundStepApp::Other, "PMs no Help".into(), None))),
         "assistant_web_read" => {
             let title = text(args, "url").and_then(domain).map_or_else(|| "Página na web".to_owned(), |host| format!("Página {host}"));
             seen.slot(Slot::Other(step(RoundStepApp::Other, title, None)));
@@ -244,6 +246,8 @@ fn read_key(call: &RoundCall) -> Vec<Value> {
         "remote_read" | "remote_list" | "remote_status" => pick(&["machine", "root", "path"]),
         "assistant_media" => vec![media_file(call).map_or(Value::Null, Value::from)],
         "assistant_web_read" => pick(&["url"]),
+        "help_search" => pick(&["query", "responsavel", "categoria", "tipo"]),
+        "help_get" => pick(&["chave"]),
         _ => Vec::new(),
     }
 }

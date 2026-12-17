@@ -181,17 +181,22 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             #[serde(deny_unknown_fields)]
             struct Edit {
                 text: String,
+                /// O título novo da PM do Help; os outros cartões não têm.
+                #[serde(default)]
+                title: Option<String>,
             }
-            let Edit { text } = body(req).await?;
+            let Edit { text, title } = body(req).await?;
             let id = (*id).to_owned();
-            let schema = edit_schema(routes, &id).await?;
+            let (schema, hangar_tool) = edit_schema(routes, &id).await?;
             let card = with_store(st, move |store| {
-                store.edit_action_card(&id, &text, |arguments| {
+                store.edit_action_card(&id, &text, title.as_deref(), |arguments| {
                     // A mesma conferência da proposta: o texto editado precisa caber na ferramenta.
                     if let (Some(schema), Some(fields)) = (&schema, arguments.as_object()) {
                         super::mcp::check_schema(schema, fields).map_err(|e| Error::invalid(format!("O texto não serve para a ferramenta: {e}")))?;
                     }
-                    super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))
+                    let preview = super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))?;
+                    // A ação do Hangar segue como frase depois de editada, como na proposta.
+                    Ok(hangar_tool.as_deref().and_then(|tool| hangar_assistant::proposal_preview(tool, arguments, None)).unwrap_or(preview))
                 })
             })
             .await?;
@@ -685,8 +690,46 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
         let card = finish_card(&routes.st, &card, CardState::Failed, Some("argumentos inválidos".into())).await;
         return Ok(json!(card.unwrap_or_else(|card| card)));
     };
+    if super::help::is_help(&tool) {
+        return Ok(json!(run_help(routes, card, tool, raw).await));
+    }
     let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
     Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
+}
+
+/// O cartão do Help aprovado roda o `ppc help-pm` desta máquina e grava o registro do que fez ("PM criada: PM-…", com o
+/// endereço para abrir), que os clientes mostram no lugar do cartão enviado. O prazo que estoura deixa o cartão incerto, porque
+/// o Help pode ter criado.
+async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json::Map<String, Value>) -> Card {
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let call = hangar_api::assistant::RoundCall { tool: tool.clone(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
+        let result = super::help::call(&st.accounts.env.home, &tool, raw).await;
+        let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+        let failed = (result.is_error == Some(true)).then_some(text);
+        if let Some(done) = hangar_assistant::done_action(&call, result.structured_content.as_ref(), failed.as_deref()) {
+            let saved = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await;
+            if let Err(error) = saved {
+                tracing::warn!(code = "assistant_action_note_unsaved", card = %card.id, %error, "a PM do Help ficou sem linha na conversa");
+            }
+            st.assistant.mark_changed();
+        }
+        let state = match &failed {
+            None => CardState::Sent,
+            Some(error) if error.starts_with("help_timeout") => CardState::Uncertain,
+            Some(_) => CardState::Failed,
+        };
+        finish_card(&st, &card, state, failed).await
+    })
+    .await;
+    match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão do Help caiu no meio");
+            let reason = "O pedido ao Help caiu no meio. Confira no Help antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }
 }
 
 /// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim (`ended`), com a recusa (`refused` quando a
@@ -779,8 +822,9 @@ impl Answer {
 }
 
 /// O `input_schema` da ferramenta do cartão de ação aberto, pela mesma admissão do Aprovar (`assistant_card_stale` ou
-/// `assistant_unavailable` quando não dá). Cartão de tarefa, já usado ou do Hangar: `None`, e o banco decide.
-async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> {
+/// `assistant_unavailable` quando não dá), e o nome da ferramenta do cartão do Hangar, que refaz a prévia como frase.
+/// Cartão de tarefa ou já usado: os dois `None`, e o banco decide.
+async fn edit_schema(routes: &Routes, id: &str) -> Result<(Option<Value>, Option<String>), Error> {
     let card = {
         let id = id.to_owned();
         with_store(&routes.st, move |store| store.card(&id)).await?
@@ -788,9 +832,10 @@ async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> 
     match card.body {
         CardBody::Action { integration, tool, config_fingerprint, .. } if card.state == CardState::Open && integration != super::mcp::HANGAR => {
             let (_, tool, _) = admission(&routes.st, &routes.api, &integration, &tool, &config_fingerprint).await?;
-            Ok(Some(tool.input_schema))
+            Ok((Some(tool.input_schema), None))
         }
-        _ => Ok(None),
+        CardBody::Action { integration, tool, .. } if integration == super::mcp::HANGAR => Ok((None, Some(tool))),
+        _ => Ok((None, None)),
     }
 }
 

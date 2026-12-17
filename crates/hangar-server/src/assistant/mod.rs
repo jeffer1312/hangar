@@ -1,6 +1,7 @@
 //! O Assistente neste servidor: o banco (`hangar-assistant`), as rodadas em curso, o MCP delas e o
 //! despachante.
 pub mod enable;
+mod help;
 pub mod http;
 pub mod mcp;
 mod media;
