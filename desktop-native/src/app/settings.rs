@@ -171,7 +171,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
     (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
-        ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_page_activity_title", None)]),
+        ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),

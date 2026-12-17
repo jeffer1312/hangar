@@ -72,7 +72,7 @@ pub fn candidates(settings: &Settings, rows: &[Value], installed: Option<&[Strin
     let listed: Vec<Engine> = if settings.engines.is_empty() {
         automatic(settings, rows)
     } else {
-        settings.engines.iter().map(|slot| Engine { provider: slot.provider, account: slot.account.clone(), model: Some(slot.model.clone()) }).collect()
+        settings.engines.iter().map(|slot| Engine { provider: slot.provider, account: slot.account.clone(), model: (!slot.model.is_empty()).then(|| slot.model.clone()) }).collect()
     };
     let (mut kept, mut skipped) = (Vec::new(), Vec::new());
     for engine in listed {

@@ -431,6 +431,7 @@ pub struct EngineSlot {
     /// Antigravity o nome da conta. `None` é a padrão.
     #[serde(default)]
     pub account: Option<String>,
+    /// Vazio é o modelo padrão do motor.
     pub model: String,
 }
 
@@ -443,7 +444,7 @@ pub enum EngineProvider {
 }
 
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
-pub const ENGINES_API: u32 = 54;
+pub const ENGINES_API: u32 = 56;
 /// Teto de `Settings::engines`.
 pub const ENGINES_MAX: usize = 8;
 

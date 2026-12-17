@@ -1175,7 +1175,8 @@ fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result
     let mut seen = BTreeSet::new();
     for slot in engines.iter_mut() {
         slot.model = slot.model.trim().to_owned();
-        if !valid_model(&slot.model) {
+        // Vazio é o modelo padrão do motor.
+        if !slot.model.is_empty() && !valid_model(&slot.model) {
             return Err(Error::invalid(format!("Modelo inválido na lista de motores: '{}'.", slot.model)));
         }
         if let Some(account) = &mut slot.account {

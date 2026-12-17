@@ -116,10 +116,11 @@ export interface AssistantSettings {
   /** Canais, pessoas ou e-mails que ele não lê, como o dono escreveu (até `IGNORED_MAX`, cada um até `IGNORED_ITEM_MAX`). */
   ignored?: string[];
 }
-/** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão. */
+/** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
+ * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
 /** A API em que a configuração ganhou `engines` (`hangar_api::assistant::ENGINES_API`). */
-export const ASSISTANT_ENGINES_API = 54;
+export const ASSISTANT_ENGINES_API = 56;
 /** `hangar_api::assistant::ENGINES_MAX`. */
 export const ASSISTANT_ENGINES_MAX = 8;
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
