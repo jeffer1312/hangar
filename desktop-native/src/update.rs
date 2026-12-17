@@ -699,6 +699,7 @@ pub fn start(runtime: Arc<Runtime>, cx: &mut App) {
     let weak = entity.downgrade();
     cx.spawn(async move |cx| loop {
         let Ok(()) = weak.update(cx, |this, cx| {
+            this.server_failures = 0;
             this.refresh_server(cx);
             this.refresh_active(cx);
             this.check_app(cx);
@@ -821,6 +822,7 @@ impl Updater {
     /// "Procurar atualização": o canal vem do servidor desta máquina, e o lido ao abrir pode ser de antes de ele mudar.
     /// A releitura que trouxer outro canal refaz a procura (`receive_server`).
     pub fn search(&mut self, cx: &mut Context<Self>) {
+        self.server_failures = 0;
         self.refresh_server(cx);
         self.check_app(cx);
     }
@@ -828,7 +830,7 @@ impl Updater {
     /// A lista de servidores ou o servidor ativo mudou: relê o estado dos dois.
     pub fn set_servers(&mut self, local: Option<Api>, active: Option<Api>, cx: &mut Context<Self>) {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
-            (self.known_channel, self.arrived) = (None, ArrivedState::default());
+            (self.known_channel, self.arrived, self.server_failures) = (None, ArrivedState::default(), 0);
         }
         if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
             (self.active_state, self.active_api) = (None, None);
