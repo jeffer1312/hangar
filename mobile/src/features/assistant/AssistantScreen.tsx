@@ -643,6 +643,7 @@ export function Chat({ server, status, onDisabled, onStatus }: {
     suggestion,
     // "servidor::nome" é de outra máquina; o nome sozinho, da dona desta conversa.
     onOpenSession: (card) => { if (card.session) openRef(card.session); },
+    onOpenRef: openRef,
     pending: {
       onAction: (p, action) => void pendingAction(p, action),
       onEditCard: editCard,

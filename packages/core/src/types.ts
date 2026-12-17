@@ -1290,6 +1290,8 @@ export interface UpdateNews {
   animation: string | null;
   /** Vídeo do cartão: o servidor só manda com os quatro campos e os arquivos em https://hangar.dev.br/. */
   video?: UpdateNewsVideo;
+  /** Nível mínimo de `NEWS_APP_LEVEL` que o cartão pede. */
+  app?: number;
 }
 export interface UpdateNewsVideo {
   /** MP4 com som, que abre no player. */

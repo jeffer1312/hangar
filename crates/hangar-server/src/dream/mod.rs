@@ -77,6 +77,15 @@ async fn native_guard(dir: &std::path::Path, generation: Option<u64>) -> Result<
     Ok(guard)
 }
 
+/// Serializa ler-mudar-gravar do `state.json` nas rotas e a marcação da rodada: sem ela, duas gravações
+/// partem do mesmo estado velho e uma apaga a outra, ou a rodada começa entre a conferência e a gravação.
+static STATE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
+
+pub(crate) fn with_state_lock<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 /// Rodada em andamento (uma por servidor): o `run_id`.
 pub(crate) static RUNNING: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
 /// A configuração mudou: o relógio refaz a conta do próximo horário.

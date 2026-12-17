@@ -209,7 +209,7 @@ fn standalone() -> Result<(), std::process::ExitCode> {
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from);
     let log_base = hangar_core::paths::log_base();
     let places = hangar_boot::settings::Places { home: &home, claude_config: claude.as_deref(), log_base: log_base.as_deref() };
-    let keep = std::env::var_os(hangar_boot::settings::KEEP_INHERITED).is_some_and(|value| value == "1");
+    let keep = hangar_boot::settings::keeps_inherited();
     let boot = hangar_boot::settings::standalone_env(&settings, &places, |key| keep && std::env::var_os(key).is_some())
         .map_err(|message| refuse("startup_refused", 1, message))?;
     if let Some(warning) = boot.warning { println!("{warning}"); }
@@ -321,7 +321,17 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         // O servidor de ensaio não varre a máquina, como em `startup.rs`.
         if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_some_and(|value| value == "1") { return; }
         let root = hangar_server::accounts::environment::AccountEnvironment::capture().home.join(".hangar");
-        match tokio::task::spawn_blocking(move || hangar_auth::sweep_orphans(&root, None, std::time::SystemTime::now())).await {
+        // A pasta herdada é a deste servidor e nunca entra na varredura; contexto que não se lê não varre nada.
+        let current = match std::env::var_os("HANGAR_AUTH_CONTEXT") {
+            None => None,
+            Some(raw) => match raw.to_str().and_then(|raw| serde_json::from_str::<hangar_auth::AuthConfig>(raw).ok())
+                .and_then(|config| config.state_path.parent().map(std::path::Path::to_path_buf)) {
+                Some(dir) => Some(dir),
+                None => { tracing::warn!(code = "auth_orphans_context_unreadable", "contexto do contador ilegível; varredura do contador de login não rodou"); return; }
+            },
+        };
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(hangar_core::clock::wall_now());
+        match tokio::task::spawn_blocking(move || hangar_auth::sweep_orphans(&root, current.as_deref(), now)).await {
             Ok(Ok(outcome)) if outcome.failed > 0 || outcome.skipped > 0 => tracing::warn!(code = "auth_orphans_kept", removed = outcome.removed, failed = outcome.failed,
                 skipped = outcome.skipped, first = ?outcome.first_failure, "pastas do contador de login que a varredura não tirou ou não conferiu"),
             Ok(Ok(outcome)) if outcome.removed > 0 => tracing::info!(code = "auth_orphans_removed", removed = outcome.removed, "pastas órfãs do contador de login apagadas"),
@@ -391,9 +401,12 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     }
     state.startup = hangar_server::startup::Readiness::pending();
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
-    state.connect = hangar_server::config::connect_listen(state.cfg.listen);
-    state.preview = hangar_server::config::preview_listen(state.cfg.listen);
-    state.webhook = hangar_server::config::webhook_listen(state.cfg.listen);
+    // Servidor aberto por teste não toma as portas fixas do Connect do servidor da máquina.
+    let free_ports = hangar_boot::settings::keeps_inherited();
+    let fixed_port = |addr: Option<std::net::SocketAddr>| if free_ports { addr.map(|addr| std::net::SocketAddr::new(addr.ip(), 0)) } else { addr };
+    state.connect = fixed_port(hangar_server::config::connect_listen(state.cfg.listen));
+    state.preview = fixed_port(hangar_server::config::preview_listen(state.cfg.listen));
+    state.webhook = fixed_port(hangar_server::config::webhook_listen(state.cfg.listen));
     state.telemetry = opening.await.unwrap_or_else(|_| {
         tracing::warn!(code = "telemetry_unavailable", "telemetria desligada nesta vida: a abertura não terminou");
         state.diag.report("telemetry.unavailable", "", "telemetry_open_failed", "telemetria desligada nesta vida: a abertura não terminou");

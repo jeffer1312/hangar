@@ -519,6 +519,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         description: None, description_suggestion: None, description_auto_done: false,
         hooks_off: request.disable_hooks, auto_continue_off: request.bench_env.is_some(), scheduled_task: request.scheduled_task.clone(),
         bench_env: request.bench_env,
+        bench_isolation: request.bench_isolation.clone(),
     };
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
@@ -856,7 +857,12 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
 /// memória só no Claude e no Codex: o `agy acp` não desliga skills, instruções globais, MCP nem memória do usuário, e
 /// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o `link: true`.
 fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
-    let Some(env) = request.bench_env else { return Ok(()) };
+    let Some(env) = request.bench_env else {
+        return match request.bench_isolation {
+            Some(_) => Err(OpenError::new(400, "bench_isolation_without_bench_env", "bench_isolation só vale na sessão da bancada (bench_env)")),
+            None => Ok(()),
+        };
+    };
     if let Some((code, text)) = env.unsupported_by(provider) {
         return Err(OpenError::new(400, code, text).with_params(json!({"provider": provider.name()})));
     }

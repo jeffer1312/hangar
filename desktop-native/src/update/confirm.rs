@@ -496,6 +496,9 @@ fn idle_left(quiet: Duration) -> Option<Duration> { WHATS_NEW_IDLE.checked_sub(q
 
 fn for_desktop(news: &News) -> bool { matches!(news.platforms.as_str(), "desktop" | "all") }
 
+/// Sobe junto com o `NEWS_APP_LEVEL` do `packages/core`.
+pub(crate) const NEWS_APP_LEVEL: u64 = 1;
+
 /// A resposta de `GET /api/update/arrived`, já só com as novidades do desktop. `Seen`: nada a abrir, só marcar visto.
 #[derive(Debug, PartialEq)]
 pub(super) enum Arrived { Show { news: Vec<News>, through: u64 }, Seen(u64), Already, Absent, Failed(String) }
@@ -515,6 +518,10 @@ pub(super) fn arrived(read: Result<Value, Failure>, last: Option<u64>) -> Arrive
         Err(error) if matches!(error.status, Some(404 | 405)) => Arrived::Absent,
         Err(error) => Arrived::Failed(error.detail),
     }
+}
+
+pub(crate) async fn read_arrived(api: &Api, device: &str) -> Result<Value, Failure> {
+    api.server_read(&["update", "arrived"], &[("device", device), ("app", &NEWS_APP_LEVEL.to_string())], 20).await
 }
 
 /// O `device` que o servidor aceita: casar com `hangar_update_news::valid_device` e com a regex do mobile.

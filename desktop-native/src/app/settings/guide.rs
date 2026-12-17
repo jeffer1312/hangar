@@ -350,7 +350,7 @@ impl Hangar {
         let (Some(api), Some(device)) = (self.guide.api.clone(), crate::update::confirm::device_id()) else { return };
         self.guide.arrived_seq += 1;
         let (seq, server) = (self.guide.arrived_seq, self.guide.server.clone());
-        self.guide_read(async move { api.server_read(&["update", "arrived"], &[("device", &device)], 20).await }, cx, move |this, result, _| {
+        self.guide_read(async move { crate::update::confirm::read_arrived(&api, &device).await }, cx, move |this, result, _| {
             if this.guide.server != server || this.guide.arrived_seq != seq { return; }
             match result {
                 Ok(value) => match parse_arrived(value) {

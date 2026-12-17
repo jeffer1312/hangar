@@ -1,5 +1,5 @@
 //! O catálogo e as capas vêm com o app. Só o vídeo escolhido usa a rede. Aqui também mora o player dos vídeos das
-//! novidades e do "Como funciona" da Memória: o mesmo diálogo dos tutoriais.
+//! novidades e dos "Como funciona" da Memória e do Assistente: o mesmo diálogo dos tutoriais.
 use std::{cell::RefCell, sync::LazyLock};
 
 use super::*;
@@ -39,6 +39,33 @@ pub(crate) const MEMORY_LENGTH: &str = "1:23";
 /// A capa vem com o app: o cartão da Memória aparece igual sem rede.
 pub(crate) static MEMORY_COVER: LazyLock<Arc<Image>> = LazyLock::new(||
     Arc::new(Image::from_bytes(ImageFormat::Jpeg, include_bytes!("../../../site/media/tutorials/memoria-como-funciona-v1.jpg").to_vec())));
+
+/// O vídeo "Como funciona" do Assistente: Configurações › Assistente e a novidade que o anuncia abrem este.
+pub(crate) const ASSISTANT_VIDEO: &str = "https://hangar.dev.br/assets/media/tutorials/assistente-como-funciona-v1.mp4";
+pub(crate) const ASSISTANT_POSTER: &str = "https://hangar.dev.br/assets/media/tutorials/assistente-como-funciona-v1.jpg";
+const ASSISTANT_YOUTUBE: &str = "https://youtu.be/rtLHK6fasVM";
+pub(crate) static ASSISTANT_COVER: LazyLock<Arc<Image>> = LazyLock::new(||
+    Arc::new(Image::from_bytes(ImageFormat::Jpeg, include_bytes!("../../../site/media/tutorials/assistente-como-funciona-v1.jpg").to_vec())));
+
+/// Um vídeo de "Como funciona" numa página das Configurações: a capa, a duração, os textos (chaves) e o que o abre.
+/// `id` prefixa os ids dos botões e das animações.
+pub(crate) struct Clip {
+    pub(crate) id: &'static str,
+    pub(crate) cover: &'static LazyLock<Arc<Image>>,
+    pub(crate) length: &'static str,
+    pub(crate) caption: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) pill: &'static str,
+    pub(crate) pill_label: &'static str,
+    pub(crate) play: fn(&mut Window, &mut App),
+}
+
+pub(crate) static MEMORY_CLIP: Clip = Clip { id: "memory-page", cover: &MEMORY_COVER, length: MEMORY_LENGTH,
+    caption: "memory_page_video_caption", label: "memory_page_video_label", pill: "memory_page_video_pill",
+    pill_label: "memory_page_video_pill_label", play: play_memory_video };
+pub(crate) static ASSISTANT_CLIP: Clip = Clip { id: "assistant-page", cover: &ASSISTANT_COVER, length: "2:13",
+    caption: "assistant_page_video_caption", label: "assistant_page_video_label", pill: "assistant_page_video_pill",
+    pill_label: "assistant_page_video_pill_label", play: play_assistant_video };
 
 thread_local! {
     /// O player aberto por aqui: a prévia da novidade embaixo dele para de tocar. Fraco porque o diálogo pode sumir sem
@@ -156,12 +183,24 @@ pub(crate) fn playing() -> bool { PLAYING.with_borrow(|player| player.as_ref().i
 pub(crate) fn play_memory_video(window: &mut Window, cx: &mut App) {
     open_player(MEMORY_VIDEO, tr_shared("memory_video_title", &[]), Some((tr("video_open_youtube"), MEMORY_YOUTUBE.to_owned())), window, cx);
     if crate::appearance::get().memory_video_seen { return; }
-    let Some(hangar) = Hangar::weak(cx) else { return };
+    mark_seen(|look| crate::appearance::Appearance { memory_video_seen: true, ..look }, cx);
+}
+
+/// O tutorial do Assistente no player; a primeira abertura, por aqui ou pela novidade, marca o mesmo visto.
+pub(crate) fn play_assistant_video(window: &mut Window, cx: &mut App) {
+    open_player(ASSISTANT_VIDEO, tr_shared("assistant_video_title", &[]), Some((tr("video_open_youtube"), ASSISTANT_YOUTUBE.to_owned())), window, cx);
+    if crate::appearance::get().assistant_video_seen { return; }
+    mark_seen(|look| crate::appearance::Appearance { assistant_video_seen: true, ..look }, cx);
+}
+
+/// Grava o visto depois que o aperto do cartão termina, como no desenho.
+fn mark_seen(seen: fn(crate::appearance::Appearance) -> crate::appearance::Appearance, cx: &mut App) {
+    let Some(hangar) = Hangar::weak(cx) else { return crate::log_line("tutorial: visto do vídeo não gravado: app sem janela principal") };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-        let _ = hangar.update(cx, |this, cx| {
-            this.apply_appearance(crate::appearance::Appearance { memory_video_seen: true, ..crate::appearance::get() }, true, cx);
-        });
+        if hangar.update(cx, |this, cx| this.apply_appearance(seen(crate::appearance::get()), true, cx)).is_err() {
+            crate::log_line("tutorial: visto do vídeo não gravado: a janela fechou antes");
+        }
     }).detach();
 }
 
@@ -169,6 +208,7 @@ pub(crate) fn play_memory_video(window: &mut Window, cx: &mut App) {
 /// endereço à libmpv.
 pub(crate) fn play_news_video(video: &crate::news::NewsVideo, title: &str, window: &mut Window, cx: &mut App) {
     if video.url == MEMORY_VIDEO { return play_memory_video(window, cx); }
+    if video.url == ASSISTANT_VIDEO { return play_assistant_video(window, cx); }
     if !crate::news::hosted_media(&video.url) { return crate::log_line(&format!("novidade: vídeo fora do site ignorado: {}", video.url)); }
     open_player(video.url.clone(), title.to_owned(), None, window, cx);
 }
@@ -182,6 +222,7 @@ pub(crate) fn runtime(cx: &App) -> Option<tokio::runtime::Handle> {
 /// chega. `None` enquanto baixa ou se falhou (o motivo vai ao log).
 pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) -> Option<Arc<Image>> {
     if url == MEMORY_POSTER { return Some(MEMORY_COVER.clone()); }
+    if url == ASSISTANT_POSTER { return Some(ASSISTANT_COVER.clone()); }
     if let Some(found) = POSTERS.with_borrow(|posters| posters.get(url).cloned()) { return found; }
     if !crate::news::hosted_media(url) { return None; }
     POSTERS.with_borrow_mut(|posters| posters.insert(url.to_owned(), None));

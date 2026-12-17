@@ -237,6 +237,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         auto_continue_off: false,
         scheduled_task: None,
         bench_env: None,
+        bench_isolation: None,
     };
     let change = SessionChange { reason: ChangeReason::Bypass, surface: None, account: None,
         permission_mode: Some(PermissionMode::BypassPermissions), model: None, effort: None, service_tier: None };

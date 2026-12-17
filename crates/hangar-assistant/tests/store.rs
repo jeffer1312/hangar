@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
-    CardBody, CardState, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings,
+    CardBody, CardState, DoneAction, DoneKind, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings, WatchedChannel,
 };
 use hangar_assistant::Store;
 
@@ -484,4 +484,32 @@ fn store_owner_attachments_after_counts_the_cut_ones() {
     let (kept, left_out) = store.owner_attachments_after(None, None, 1).unwrap();
     assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
     assert_eq!(left_out, 2);
+}
+
+#[test]
+fn a_renamed_slack_channel_takes_the_new_name_only_for_its_slack() {
+    let (_dir, store) = open();
+    let now = at("2026-12-17T12:00:00Z");
+    let channel = |id: &str, name: &str, integration: Option<&str>| WatchedChannel { id: id.into(), name: name.into(), integration: integration.map(str::to_owned) };
+    store.save_settings(Settings {
+        watched_channels: vec![channel("C1", "antigo", Some("slack")), channel("C2", "sem-dono", None), channel("C3", "outro", Some("slack-2"))],
+        ..Settings::default()
+    }, now).unwrap();
+    let names = std::collections::HashMap::from([("C1".to_owned(), "novo".to_owned()), ("C2".to_owned(), "geral".to_owned()), ("C3".to_owned(), "x".to_owned())]);
+    assert!(store.rename_watched_channels("slack", &names, now).unwrap());
+    let names: Vec<String> = store.settings().unwrap().watched_channels.into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["novo", "geral", "outro"], "o canal de outro Slack fica com o nome dele");
+    assert!(!store.rename_watched_channels("slack", &std::collections::HashMap::new(), now).unwrap(), "sem nome novo, nada grava");
+}
+
+#[test]
+fn a_done_action_is_a_system_line_that_keeps_the_action() {
+    let (_dir, store) = open();
+    let now = at("2026-12-17T12:00:00Z");
+    let done = DoneAction { kind: DoneKind::Send, target: Some("revisar".into()), text: Some("Pode revisar?".into()), ..DoneAction::default() };
+    store.add_done(Some("r1"), done.clone(), now).unwrap();
+    let saved = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(saved.kind, MessageKind::System);
+    assert_eq!(saved.done, Some(done));
+    assert!(saved.text.starts_with("Recado enviado para revisar"), "o cliente antigo lê o texto: {}", saved.text);
 }

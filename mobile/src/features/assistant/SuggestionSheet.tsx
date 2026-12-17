@@ -20,6 +20,7 @@ import { ProviderTrack } from '../create/ProviderChoice';
 import { recentCwds, samePath } from '../create/folderGroups';
 import { effortLabel } from '../pills/pills';
 import { Button } from './AssistantPageParts';
+import { AssistantMark } from './AssistantMark';
 import { effortFor, folderChoices, machineChange, machineForServer } from './suggestion';
 import { accountsKey, loadAccounts, loadModels, loadProviders, modelsKey, providersKey, useLoaded, type Loaded } from './suggestionData';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, useChoiceServer, type SuggestionHandlers } from './SuggestionCard';
@@ -232,14 +233,24 @@ function AgentPart({ card, handlers }: { card: AssistantTaskSuggestion; handlers
   // No mesmo agente o esforço escolhido segue com o modelo novo só se ele o aceita; trocar de agente já o zera.
   const keepEffort = (next: string) => (sameAgent ? { effort: effortFor(choice.effort, launchEffortLevels(tab, list, next)) } : {});
   const glyph = () => <ProviderGlyph provider={tab} size={14} inline />;
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  // A busca é dos modelos de um agente: trocar de aba começa do zero.
+  const pickTab = (next: Provider) => { setTab(next); setQuery(''); };
+  const showDefault = matches(q, m.assistant_suggest_model_default());
   return <>
-    <ProviderTrack value={tab} onChange={setTab} probe={probe.status === 'ok' ? probe.data : null} />
+    <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_model()} />
+    <ProviderTrack value={tab} onChange={pickTab} probe={probe.status === 'ok' ? probe.data : null} />
     <Section>{m.assistant_suggest_model()}</Section>
-    <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} />
-    <Loading value={models}>{(data) => data.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
-      desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}
-      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />)}</Loading>
+    {showDefault ? <Option label={m.assistant_suggest_model_default()} desc={m.assistant_suggest_model_default_hint({ agent: providerName(tab) })} selected={sameAgent && !choice.model}
+      icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: null, ...keepEffort('') }))} /> : null}
+    <Loading value={models}>{(data) => {
+      const shown = data.filter((x) => matches(q, x.name, x.id));
+      if (!shown.length && !showDefault) return <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>;
+      return shown.map((x) => <Option key={`${x.provider ?? ''}/${x.id}`} label={x.name ?? x.id}
+        desc={x.name && x.name !== x.id ? x.id : undefined} selected={sameAgent && (choice.model === x.id || choice.model === x.alias)}
+        icon={glyph()} onPress={() => choose(() => editLaunch(card, { ...switchTo, provider: tab, model: x.id, ...keepEffort(x.id) }))} />);
+    }}</Loading>
     {efforts.length ? <>
       <Section>{m.assistant_suggest_effort()}</Section>
       <Option label={m.assistant_suggest_model_default()} selected={sameAgent && !choice.effort} icon={<Icon name="Zap" size={14} color={c.muted} />}
@@ -258,11 +269,19 @@ function AccountPart({ card, handlers }: { card: AssistantTaskSuggestion; handle
   const agent = choice.provider ?? 'claude';
   const key = accountsKey(server, choice.provider);
   const accounts = useLoaded(key, () => loadAccounts(server!, choice.provider));
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const showAuto = matches(q, m.assistant_suggest_auto_title());
   return <>
+    <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_account()} />
     <Section>{m.assistant_suggest_accounts_of({ agent: providerName(agent as Provider) })}</Section>
-    <Option label={m.assistant_suggest_auto_title()} desc={m.assistant_suggest_auto_hint()} selected={!choice.account}
-      icon={<Icon name="Sparkles" size={14} color={c.accent} />} onPress={() => choose(() => editLaunch(card, { account: null }))} />
-    {key ? <Loading value={accounts}>{(data) => data.map((a) => <Option key={a.id} label={a.label} selected={choice.account === a.id}
+    {showAuto ? <Option label={m.assistant_suggest_auto_title()}
+      desc={m.assistant_suggest_auto_hint()} selected={!choice.account}
+      icon={<AssistantMark size={15} color={c.text} running={!choice.account} breathe={false} halo={false} />} onPress={() => choose(() => editLaunch(card, { account: null }))} /> : null}
+    {key ? <Loading value={accounts}>{(data) => {
+      const shown = data.filter((a) => matches(q, a.label));
+      if (!shown.length && !showAuto) return <Text style={styles.empty}>{m.assistant_suggest_no_match({ query })}</Text>;
+      return shown.map((a) => <Option key={a.id} label={a.label} selected={choice.account === a.id}
       icon={<Icon name="User" size={14} color={c.muted} />}
       meta={a.usedPct === null ? undefined : <View style={styles.metaRow}>
         <View style={[styles.bar, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) }]}>
@@ -270,7 +289,8 @@ function AccountPart({ card, handlers }: { card: AssistantTaskSuggestion; handle
         </View>
         <MetaText>{m.assistant_suggest_used({ pct: String(a.usedPct) })}</MetaText>
       </View>}
-      onPress={() => choose(() => editLaunch(card, { account: a.id }))} />)}</Loading>
+      onPress={() => choose(() => editLaunch(card, { account: a.id }))} />);
+    }}</Loading>
       : <Text style={styles.empty}>{m.assistant_suggest_no_accounts({ agent: providerName(agent as Provider) })}</Text>}
   </>;
 }

@@ -1,7 +1,7 @@
 //! O pedido da rodada: as regras fixas e o contexto que o servidor junta (notas, conversa, cartões, a máquina).
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{Card, Message, Pending, PendingState, RoundTrigger, Settings};
+use hangar_api::assistant::{Card, Message, Pending, PendingState, RoundTrigger, Settings, WatchedChannel};
 
 /// A marca da pendência que voltou do adiamento desde a rodada anterior.
 const RETURNED: &str = "voltou do adiamento";
@@ -38,6 +38,9 @@ pub struct Context<'a> {
     pub never_suggest: &'a [String],
     /// Os títulos das últimas tarefas que o dono adiou com "Agora não".
     pub later_suggest: &'a [String],
+    /// Os ids dos Slack ligados e dentro do Assistente: o canal acompanhado só entra no pedido com a integração dele aqui (o
+    /// gravado sem integração vale para qualquer um deles).
+    pub slack: &'a [&'a str],
 }
 
 /// A primeira rodada agendada do dia: `schedule` ou `catchup` sem resumo gravado hoje, no fuso da máquina.
@@ -60,7 +63,7 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - Slack: nunca channel_history para varrer canais; use search_messages, \"to:me after:<data>\" para o que chegou e \"from:me after:<data>\" para o que o dono escreveu (as datas estão abaixo). Agrupe por conversa (DM, canal ou thread): é pendência kind=waiting quando a mensagem para o dono mais nova é posterior à mais nova dele na mesma conversa e mais velha que o prazo do dono abaixo. Cada leitura traz até 15 mensagens e cabe cerca de 1 chamada por minuto: poucas buscas, bem escolhidas.
 - Gmail: as conversas da caixa principal na mesma janela cuja última mensagem não é do dono, mais velhas que o mesmo prazo, também são kind=waiting.
 - As pendências abertas abaixo se reconferem só pela chave delas: houve mensagem do dono na conversa depois do at (from:me desde o at), ou mensagem nova da outra pessoa.
-- O que o dono prometeu nas conversas (\"mando amanhã\", \"vejo isso hoje\") e não entregou é kind=promised. Sessão esperando resposta ou aprovação do dono, sessão que travou ou caiu, tarefa agendada que falhou e máquina offline são kind=hangar.
+- O que o dono prometeu nas conversas (\"mando amanhã\", \"vejo isso hoje\", \"vou arrumar\", \"deixa comigo\") e não entregou é kind=promised. Resposta do dono que promete não fecha a conversa: antes de pôr uma conversa em filtered como já respondida, confira se a última mensagem dele é uma promessa; se for, e a entrega não aparece depois (outra mensagem dele, a sessão que fez, o assunto resolvido), é pendência kind=promised, com at = a mensagem dele. Sessão esperando resposta ou aprovação do dono, sessão que travou ou caiu, tarefa agendada que falhou e máquina offline são kind=hangar.
 - assistant_pending_track só para assunto novo ou que mudou, com key estável do assunto (slack:<canal>:<thread_ts>, gmail:<thread_id>, hangar:<sessão>), at = a última mensagem da outra pessoa (na promessa, a dela; no Hangar, quando parou), why = uma linha com onde, há quanto tempo e por que, e quote = o trecho que pede. Quando der, prepare a resposta (assistant_propose_action, o reply_card) e/ou a tarefa (assistant_suggest_task, o task_card) e passe os card_id no track.
 - Antes de avisar, de propor repassar algo a uma sessão ou de criar pendência de trabalho, confira no Hangar se já foi feito: sessions (a descrição de cada uma) e, havendo sessão do assunto, session_read das últimas mensagens dela. Já feito: não avise (se já era pendência, feche com assistant_pending_resolve dizendo o que a sessão fez). Em andamento: passe session no track (fica \"em andamento\" e não pede nada ao dono).
 - Feche com assistant_pending_resolve só com prova: o dono respondeu depois, a sessão entregou. Sem prova, a pendência segue aberta.
@@ -104,6 +107,12 @@ pub fn prompt(c: &Context<'_>) -> String {
         }
     }
     out.push_str(&format!("\nAgora: {} ({}, UTC{}).", c.now.format("%Y-%m-%d %H:%M"), c.now.timezone().name(), c.now.format("%:z")));
+    // Sem aspas no nome: ele vai entre aspas na busca.
+    if let Some(name) = c.owner.map(|name| name.replace('"', "")).filter(|name| name.trim().contains(' ')) {
+        out.push_str(&format!(
+            "\nNo Slack, o nome completo do dono é {name}: busque também \"{name}\" after:<data> -from:me (quem fala dele sem @). Nas conversas de grupo em que o from:me mostrar o dono falando, leia as respostas que vieram depois dele (thread_replies, só nas mais recentes: cabe cerca de 1 chamada por minuto)."
+        ));
+    }
     match c.since {
         // `after:` do Slack não inclui o próprio dia: um dia antes cobre o fuso e a hora.
         Some(since) => out.push_str(&format!(
@@ -116,7 +125,7 @@ pub fn prompt(c: &Context<'_>) -> String {
             (c.now - Duration::days(7)).format("%Y-%m-%d"),
         )),
     }
-    out.push_str(&watch(c.settings));
+    out.push_str(&watch(c.settings, c.slack));
     if c.morning {
         out.push_str(&morning(c.owner));
     }
@@ -142,7 +151,7 @@ pub fn prompt(c: &Context<'_>) -> String {
 }
 
 /// O que o dono acompanha, o prazo e o que ele não lê.
-fn watch(s: &Settings) -> String {
+fn watch(s: &Settings, slack: &[&str]) -> String {
     let yes = |on: bool| if on { "sim" } else { "não (não registre)" };
     let mut out = format!(
         "\nO dono acompanha: waiting {}, promised {}, hangar {}. Prazo: {} h sem resposta para a conversa virar pendência.",
@@ -155,6 +164,18 @@ fn watch(s: &Settings) -> String {
         out.push_str(&format!(
             "\nNão leia (o dono pediu): {}. Exclua das buscas (Slack: -in:#canal e -from:@pessoa; Gmail: -from:email); nada daí vira pendência nem entra em filtered.",
             s.ignored.join(", ")
+        ));
+    }
+    // Canal que o dono também pôs em "Não leia" fica de fora: as duas ordens se anulariam.
+    let ignored = |name: &str| s.ignored.iter().any(|item| item.trim().trim_start_matches('#').eq_ignore_ascii_case(name));
+    let in_use = |channel: &WatchedChannel| channel.integration.as_deref().map_or(!slack.is_empty(), |id| slack.contains(&id));
+    let watched: Vec<String> = s.watched_channels.iter().filter(|channel| in_use(channel) && !ignored(&channel.name))
+        .map(|channel| format!("#{} (id {})", channel.name, channel.id)).collect();
+    if !watched.is_empty() {
+        let names = watched;
+        out.push_str(&format!(
+            "\nCanais do Slack que o dono pediu para você acompanhar por inteiro: {}. Em cada um, search_messages \"in:#<nome> after:<data>\" traz tudo o que entrou, não só o que é para ele (o nome pode ter mudado no Slack: busca vazia num canal que costuma ter conversa, tente \"in:<#<id>> after:<data>\"): o que pede algo dele, fala do trabalho dele ou espera resposta dele vira pendência; o resto fica de fora. Essas buscas vêm depois de to:me e from:me: sem tempo para todas, fique com as que pegam o que é para ele.",
+            names.join(", ")
         ));
     }
     out
