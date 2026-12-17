@@ -738,7 +738,10 @@ impl Hangar {
         let weak_owner = cx.entity().downgrade();
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
             reload_panel.update(cx, |p, cx| p.configure(None, window, cx));
-            let _ = weak_owner.update(cx, |this, cx| if this.settings == Some(Page::Memory) { this.load_memory_places(cx); });
+            let owner = weak_owner.clone();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |this, cx| if this.settings == Some(Page::Memory) { this.load_memory_places(cx); });
+            });
         });
         let (row, error) = self.memory_key_row("memory-semantic-key", Feature::MemorySemantic, Mark::Text("OR"), tr("memory_page_openrouter_key"),
             tr("memory_page_no_key"), tr("memory_page_no_key"), true, reload, cx);
