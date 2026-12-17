@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssistantCard, AssistantTaskCard } from './assistant';
 import {
   assistantSessionName, assistantTaskPrompt, buildQuickCreateBody, countOpenSuggestions, editedFields, folderLabel, launchFromCard,
-  openCountKind, openedFromLaunch, sessionAccount, startSessionRef,
+  launchEffortLevels, openCountKind, openedFromLaunch, sessionAccount, startSessionRef,
 } from './assistantSuggestion';
 
 const card = (over: Partial<AssistantTaskCard> = {}): AssistantTaskCard => ({
@@ -67,10 +67,18 @@ describe('buildQuickCreateBody', () => {
   it('esforço não vai ao agente sem nível, e agente desconhecido fica de fora', () => {
     const c = card();
     expect(buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'kimi' }, { name: 'x' }).effort).toBeUndefined();
+    // O Antigravity aceita os níveis do Claude.
+    expect(buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'antigravity' }, { name: 'x' })).toMatchObject({ provider: 'antigravity', effort: 'high' });
     const unknown = buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'gemini' }, { name: 'x' });
     expect(unknown.provider).toBeUndefined();
     expect(unknown.effort).toBe('high');
   });
+});
+
+it('o menu de esforço da frase dá ao Antigravity os níveis do Claude e segue a Nova sessão nos outros', () => {
+  expect(launchEffortLevels('antigravity', [], '')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  expect(launchEffortLevels('kimi', [], '')).toEqual([]);
+  expect(launchEffortLevels('codex', [{ id: 'gpt', efforts: ['low', 'high'] } as never], 'gpt')).toEqual(['low', 'high']);
 });
 
 it('o nome vem da pasta sem repetir os que existem', () => {
@@ -87,6 +95,17 @@ it('o que abriu de fato usa a conta real da sessão criada', () => {
     machine: 'notebook', cwd: '/home/j/promedico/pmedico', provider: 'claude', model: 'opus', effort: 'high', account: '/home/j/.claude',
     account_auto: true,
   });
+  // A resposta da criação (`POST /api/sessions`): conta, modelo e esforço com que abriu, também os do padrão salvo.
+  const created = { name: 'pmedico', cwd: '/home/j/promedico/pmedico', provider: 'claude', model: 'claude-opus-5', effort: 'max', codex_account: null,
+    config_dir: '/home/j/.claude-b', conta: null, state: 'working' } as const;
+  expect(sessionAccount(created)).toBe('/home/j/.claude-b');
+  expect(openedFromLaunch({ ...choice, model: null, effort: null }, created)).toMatchObject({
+    model: 'claude-opus-5', effort: 'max', account: '/home/j/.claude-b', account_auto: true,
+  });
+  expect(openedFromLaunch(choice, created)).toMatchObject({ model: 'claude-opus-5', effort: 'max' });
+  const codex = openedFromLaunch({ ...choice, provider: 'codex', model: null, effort: null },
+    { cwd: '/p', provider: 'codex', model: 'gpt-5.5', effort: 'high', codex_account: 'work', config_dir: null });
+  expect(codex).toMatchObject({ provider: 'codex', model: 'gpt-5.5', effort: 'high', account: 'work' });
   const fixed = openedFromLaunch({ ...choice, account: '/home/j/.claude-b' });
   expect(fixed.account).toBe('/home/j/.claude-b');
   expect(fixed.account_auto).toBe(false);

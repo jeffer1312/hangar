@@ -2,7 +2,8 @@
 // celular. A tela só monta os menus; o que vai para o servidor sai daqui.
 import { type CreateSessionBody, uniqueSessionName } from './api';
 import type { AssistantCard, AssistantOpened, AssistantTaskCard } from './assistant';
-import { CREATE_SESSION_PROVIDERS, EFFORT_LEVELS } from './sessionOptions';
+import type { ModelOption } from './api';
+import { CREATE_SESSION_PROVIDERS, EFFORT_LEVELS, effortLevels } from './sessionOptions';
 import type { Provider, SessionInfo } from './types';
 
 /** Um cartão de tarefa já com o id e o estado. */
@@ -72,7 +73,7 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
     ...(clean(choice.cwd) ? { cwd: clean(choice.cwd) } : {}),
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
-    ...(effort && (agent === 'codex' || EFFORT_LEVELS[agent]) ? { effort } : {}),
+    ...(effort && (agent === 'codex' || agent === 'antigravity' || EFFORT_LEVELS[agent]) ? { effort } : {}),
     ...(account && agent === 'claude' ? { config_dir: account } : {}),
     ...(account && agent === 'codex' ? { codex_account: account } : {}),
     ...(machine && machine !== opts.ownMachine ? { machine } : {}),
@@ -86,23 +87,30 @@ export function startSessionRef(ownMachine: string | null | undefined, machine: 
   return where && where !== clean(ownMachine) ? `${where}::${name}` : name;
 }
 
-/** A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`conta` = `claude:<dir>`), Codex
- * pelo id da conta. `null` quando a resposta não diz. */
-export function sessionAccount(session: Pick<SessionInfo, 'provider' | 'codex_account' | 'conta'>): string | null {
+/** Os níveis de esforço do menu da frase. O Antigravity aceita os do Claude, embora a Nova sessão não ofereça nenhum. */
+export const launchEffortLevels = (provider: string, models: readonly ModelOption[], model: string): readonly string[] =>
+  provider === 'antigravity' ? EFFORT_LEVELS.claude : effortLevels(provider, models, model);
+
+/** A resposta da criação de sessão no que o `start` usa: os valores com que ela abriu de fato. `config_dir`: a conta Claude. */
+export type CreatedSessionInfo = Pick<SessionInfo, 'cwd' | 'provider' | 'model' | 'effort' | 'codex_account' | 'conta'> & { config_dir?: string | null };
+
+/** A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`config_dir` da criação ou `conta` =
+ * `claude:<dir>` da lista), Codex pelo id da conta. `null` quando a resposta não diz. */
+export function sessionAccount(session: Pick<CreatedSessionInfo, 'provider' | 'codex_account' | 'conta' | 'config_dir'>): string | null {
   if (session.provider === 'codex') return clean(session.codex_account);
-  return session.conta?.startsWith('claude:') ? clean(session.conta.slice('claude:'.length)) : null;
+  const listed = session.conta?.startsWith('claude:') ? clean(session.conta.slice('claude:'.length)) : null;
+  return (session.provider ?? 'claude') === 'claude' ? clean(session.config_dir) ?? listed : listed;
 }
 
-/** O que vai no `start` depois da criação: o que a frase pediu, com o que a sessão criada diz por cima (a conta real quando
- * foi automática, a pasta e o modelo resolvidos). */
-export function openedFromLaunch(choice: AssistantLaunch,
-  session?: Pick<SessionInfo, 'cwd' | 'provider' | 'model' | 'effort' | 'codex_account' | 'conta'> | null): AssistantOpened {
+/** O que vai no `start` depois da criação: o que a sessão criada diz que abriu (a conta real quando foi automática, a pasta, o
+ * modelo e o esforço do padrão salvo), com o que a frase pediu onde a resposta não diz. */
+export function openedFromLaunch(choice: AssistantLaunch, session?: CreatedSessionInfo | null): AssistantOpened {
   return {
     machine: clean(choice.machine),
     cwd: clean(session?.cwd) ?? clean(choice.cwd),
     provider: clean(session?.provider) ?? clean(choice.provider),
-    model: clean(choice.model) ?? clean(session?.model),
-    effort: clean(choice.effort) ?? clean(session?.effort),
+    model: clean(session?.model) ?? clean(choice.model),
+    effort: clean(session?.effort) ?? clean(choice.effort),
     account: (session ? sessionAccount(session) : null) ?? clean(choice.account),
     account_auto: clean(choice.account) === null,
   };

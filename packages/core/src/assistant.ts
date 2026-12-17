@@ -33,6 +33,8 @@ export type AssistantDismissReason = 'done' | 'later' | 'never';
 export type AssistantCard = {
   id: string; state: AssistantCardState; error: string | null; session?: string | null; opened?: AssistantOpened | null;
   dismissed?: AssistantDismissReason | null;
+  /** O id do descarte atual (`hidden`), que o Desfazer cita; servidor antigo não manda. */
+  dismissal?: string | null;
 } & AssistantCardBody;
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
  * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
@@ -198,17 +200,33 @@ export function startAssistantCard(server: Server, id: string, session?: string,
   return apiFetchForServer<AssistantCard>(server, cardPath(id, 'start'), Object.keys(body).length ? json('POST', body) : { method: 'POST' });
 }
 /** Some com o cartão (`hidden`). `done` resolve a pendência ligada; `never` põe o título entre os que ele não sugere de novo.
+ * `dismissal`: o id deste descarte (1 a 64 de `[A-Za-z0-9_-]`), que o Desfazer cita.
  * Cartão que não está aberto: 409 `assistant_card_not_open`. Servidor antigo: 404. */
-export const dismissAssistantCard = (server: Server, id: string, reason: AssistantDismissReason) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'dismiss'), json('POST', { reason }));
-/** O Desfazer do descarte: o cartão volta a aberto e a pendência que o `done` resolveu reabre. Fora de `hidden`: 409. */
-export const restoreAssistantCard = (server: Server, id: string) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'restore'), { method: 'POST' });
-/** "Mandar para": entrega o pedido (título, contexto e links) à sessão e devolve o cartão `sent` (com `session` = quem recebeu),
- * ou `failed` com o `error`. `session` (`nome` ou `servidor::nome`) troca o `send_to` sugerido; sem ela vai ao `send_to`.
- * Durante a entrega o cartão fica `approved`. Cartão que não está aberto: 409 `assistant_card_not_open`. */
-export const sendAssistantCard = (server: Server, id: string, session?: string) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'send'), session ? json('POST', { session }) : { method: 'POST' });
+export const dismissAssistantCard = (server: Server, id: string, reason: AssistantDismissReason, dismissal: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'dismiss'), json('POST', { reason, dismissal }));
+/** O Desfazer do descarte `dismissal`: o cartão volta a aberto e a pendência que o `done` resolveu reabre. Fora de `hidden`
+ * ou com outro descarte no lugar: 409 `assistant_card_not_dismissed`. */
+export const restoreAssistantCard = (server: Server, id: string, dismissal: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'restore'), json('POST', { dismissal }));
+/** "Mandar para": entrega o pedido (título, contexto e links) à `session` (`nome` ou `servidor::nome`, o destino que a tela
+ * mostra) e devolve o cartão `sent` (com `session` = quem recebeu), de volta a `open` com o `error` quando a sessão recusa,
+ * ou `uncertain` quando pode ter chegado. Durante a entrega o cartão fica `approved`. Cartão que não está aberto: 409
+ * `assistant_card_not_open`. */
+export const sendAssistantCard = (server: Server, id: string, session: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'send'), json('POST', { session }));
+/** A versão da API do servidor (`hangar_api::CLIENT_API`); servidor anterior à rota: 1. Sem resposta: `null`. */
+export async function getClientApiForServer(server: Server): Promise<number | null> {
+  try {
+    const read = await apiFetchForServer<{ api?: unknown }>(server, '/api/client-api');
+    return typeof read.api === 'number' ? read.api : null;
+  } catch (e) {
+    return (e as { status?: unknown } | null)?.status === 404 ? 1 : null;
+  }
+}
+/** O `start` com `opened` existe desde esta API; o servidor anterior recusa o corpo (400) com a sessão já criada. */
+export const ASSISTANT_OPENED_API = 51;
+/** Manda `opened` no `start`, menos para o servidor que se sabe anterior a ele. */
+export const assistantTakesOpened = (api: number | null) => api === null || api >= ASSISTANT_OPENED_API;
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
