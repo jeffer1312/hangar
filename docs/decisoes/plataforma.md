@@ -802,10 +802,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
   "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
   temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](#tela-de-status-17112026).
-- **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava.** Cada
-  `SharedLimiter` aberto segura a trava compartilhada nele; a subida do Rust apaga as órfãs
-  (`hangar_auth::sweep_orphans`, só Unix). Pasta sem marcador nunca sai; na dúvida, fica. Evidência em
-  [plataforma.md](#pastas-órfãs-do-contador-de-autenticação-10112026).
+- **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava, ou, sem marcador,
+  com o `state.json` parado há 7 dias.** Cada `SharedLimiter` aberto segura a trava compartilhada no
+  marcador; a subida do Rust apaga as órfãs (`hangar_auth::sweep_orphans`, Linux, macOS e Windows). A
+  pasta sem marcador é do backend Python, que não sobe mais. Evidência em
+  [plataforma.md](#pastas-órfãs-do-contador-de-autenticação-10112026) e
+  [pastas antigas](#pastas-hangar-auth--sem-marcador-saem-17122026).
 
 ### Integrações e recursos à parte
 
@@ -6814,6 +6816,31 @@ motivo que não "ocupado", ele é apagado, para a pasta não parecer órfã depo
 recém-criado de outro processo pode segurar o marcador por um instante; a órfã espera a próxima
 subida. `CP_RUST_NO_ORPHAN_SWEEP=1` desliga, como na varredura dos canos: servidor de ensaio não
 varre a máquina.
+
+## Pastas `hangar-auth-*` sem marcador saem (17/12/2026)
+
+**Regra.** Na subida, `hangar_auth::sweep_orphans` também apaga a pasta `hangar-auth-*` sem
+`state.alive` cujo `state.json` (arquivo comum) não muda há 7 dias, em todo sistema. As demais
+condições da varredura (prefixo, pasta de verdade, contexto atual, `CP_RUST_NO_ORPHAN_SWEEP=1`)
+continuam. A subida passa à varredura a pasta do `HANGAR_AUTH_CONTEXT` herdado como a atual, que
+nunca sai; contexto ilegível não varre nada.
+
+**Por quê.** A regra de 10/11/2026 deixava a pasta sem marcador para sempre, e o Windows nunca
+varria. Desde 16/11/2026 o Python saiu do servidor, e o Rust só anexa (`mode: "attach"`) a pasta
+que um pai lhe passa: nada cria pasta nova. As antigas ficaram: 127 nesta máquina em 17/12/2026,
+todas de 29/10 a 10/11, só com `state.json` e `state.lock`, e quem abre a `~/.hangar` acha que é
+vírus. Os 7 dias cobrem a volta para uma versão que ainda sobe pelo Python: o contador dela muda a
+cada falha de login. Antes de apagar, a varredura pega a trava exclusiva do `state.lock` (a mesma de
+cada transação do contador) e a segura até o fim; ocupada, a pasta fica. Sob ela confere de novo a
+idade do `state.json` e cria o próprio `state.alive` (só se ainda não existe) com trava exclusiva:
+um `attach` no Unix que chegou antes já criou o marcador e a pasta fica; o que chegar depois o acha
+tomado e falha como se a pasta já tivesse saído. No Windows a varredura solta as travas antes de
+apagar, porque lá arquivo aberto só sai da pasta quando fecha; não foi conferido numa máquina Windows.
+
+**Risco aceito.** Fora de uma transação o dono não segura nada na pasta. Uma versão antiga que sobe
+pelo Python, viva há 7 dias sem login errado, perde o contador se um servidor novo subir na mesma
+máquina ao mesmo tempo; a autenticação dela responde 503 até reiniciar. Na versão atual nenhum
+processo define `HANGAR_AUTH_CONTEXT`, então nada abre essas pastas.
 
 ## Navegador remoto e contador compartilhado de autenticação (28/10/2026)
 
