@@ -22,6 +22,7 @@ mod round_steps;
 // A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
 #[path = "settings/assistant_page.rs"]
 mod page;
+pub(crate) use page::{engine_chip, engine_row};
 pub(crate) use page::{radio_dot, tag};
 use feed::{Block, cited_ids, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};

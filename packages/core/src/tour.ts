@@ -134,6 +134,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },

@@ -1,5 +1,6 @@
 import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
+import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
@@ -86,6 +87,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   assistente: AssistantAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
+  'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
   'termos-antigravity': AntigravityTermsAnimation,

@@ -31,6 +31,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'session-description': return { title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body() };
     case 'codex-hooks': return { title: m.native_tour_tip_codex_hooks_title(), body: m.mobile_tour_tip_codex_hooks_body() };
     case 'limit_switch': return { title: m.mobile_tour_tip_limit_switch_title(), body: m.mobile_tour_tip_limit_switch_body() };
+    case 'assistant-engines': return { title: m.mobile_tour_tip_assistant_engines_title(), body: m.mobile_tour_tip_assistant_engines_body() };
     case 'memory-team': return { title: m.mobile_tour_memory_team_title(), body: m.mobile_tour_memory_team_body() };
     case 'memory-first-prompt': return { title: m.mobile_tour_first_prompt_title(), body: m.mobile_tour_first_prompt_body() };
     case 'memory-sync': return { title: m.mobile_tour_memory_sync_title(), body: m.mobile_tour_memory_sync_body() };

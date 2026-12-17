@@ -30,6 +30,7 @@ mod code_comments;
 mod compact_idle;
 mod context_chips;
 mod expanded_top_actions;
+mod assistant_engines;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -139,6 +140,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),

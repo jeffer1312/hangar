@@ -14,6 +14,7 @@ import { haptic } from '../../ui/haptics';
 import { Tap, usePalette } from './AssistantPageParts';
 import { MONO } from '../../theme/scale';
 import { useLoaded } from './suggestionData';
+import { useTourAnchor } from '../tour/TourAnchor';
 
 type Provider = AssistantEngineSlot['provider'];
 /** Uma conta que a lista pode levar; a padrão de cada motor é `account: null`, como no `EngineSlot`. */
@@ -54,6 +55,7 @@ export function EnginesSection({ server, engines, save, claudeModel }: {
   server: Server; engines: AssistantEngineSlot[]; save: (next: AssistantEngineSlot[]) => void; claudeModel: ReactNode;
 }) {
   const p = usePalette();
+  const anchor = useTourAnchor('settings-assistant-engines');
   const choices = useLoaded(`engines\n${serverKey(server)}`, () => loadEngineChoices(server));
   const auto = engines.length === 0;
   const list = choices.status === 'ok' ? choices.data : [];
@@ -65,7 +67,7 @@ export function EnginesSection({ server, engines, save, claudeModel }: {
     save(toAuto ? [] : [{ provider: 'claude', account: null, model: '' }]);
   };
   return (
-    <View>
+    <View ref={anchor.ref} collapsable={false} onLayout={anchor.onLayout}>
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>
         {([[true, m.assistant_engines_auto_tab()], [false, m.assistant_engines_list_tab()]] as const).map(([toAuto, label]) => {
           const on = auto === toAuto;
@@ -120,7 +122,7 @@ function EngineRow({ server, slot, index, engines, save, choice }: {
     ...(models.status === 'ok' ? models.data.map((o) => ({ id: o.id, label: o.name ?? o.id })) : [])];
   const current = options.find((o) => o.id === slot.model)?.label ?? slot.model;
   const account = choice?.label ?? slot.account ?? m.assistant_engines_default();
-  const chip = choice?.signedIn === false ? { text: m.assistant_engines_signed_out(), color: p.danger }
+  const chip: EngineChip = choice?.signedIn === false ? { text: m.assistant_engines_signed_out(), color: p.danger }
     : slot.provider === 'antigravity' ? { text: m.assistant_engines_cards(), color: p.acc2 } : null;
   const move = (to: number) => {
     const next = [...engines];
@@ -133,17 +135,9 @@ function EngineRow({ server, slot, index, engines, save, choice }: {
     { id: 'remove', title: m.assistant_engines_remove(), attributes: { destructive: true } },
   ];
   return (
-    <Animated.View entering={rowIn} exiting={FadeOut.duration(180)} layout={LinearTransition.duration(260)}
-      style={[styles.row, { backgroundColor: p.s2, borderColor: p.line }]}>
-      <Text style={[styles.n, { color: p.ter }]}>{index + 1}</Text>
-      <ProviderGlyph provider={slot.provider} size={30} />
-      <View style={styles.texts}>
-        <View style={styles.nameLine}>
-          <Text style={[styles.name, { color: p.ink }]}>{TITLE[slot.provider]}</Text>
-          {chip ? <Text style={[styles.chip, { color: chip.color, borderColor: chip.color, backgroundColor: `${chip.color}1f` }]}>{chip.text}</Text> : null}
-        </View>
-        <Text numberOfLines={1} style={[styles.account, { color: p.sub }]}>{account}</Text>
-        <MenuView title={TITLE[slot.provider]}
+    <Animated.View entering={rowIn} exiting={FadeOut.duration(180)} layout={LinearTransition.duration(260)}>
+      <EngineRowView index={index} provider={slot.provider} account={account} chip={chip}
+        model={<MenuView title={TITLE[slot.provider]}
           actions={[...options.map((o) => ({ id: `m:${o.id}`, title: o.label, state: (o.id === slot.model ? 'on' : 'off') as 'on' | 'off' })),
             ...(models.status === 'loading' ? [{ id: 'loading', title: m.comum_carregando(), attributes: { disabled: true } }] : []),
             ...(models.status === 'error' ? [{ id: 'error', title: models.error, attributes: { disabled: true } }] : [])]}
@@ -154,25 +148,57 @@ function EngineRow({ server, slot, index, engines, save, choice }: {
             save(engines.map((e, i) => (i === index ? { ...e, model: id } : e)));
           }}>
           <View accessible accessibilityRole="button" accessibilityLabel={`${TITLE[slot.provider]}: ${current}`} style={styles.touch}>
-            <View style={[styles.pill, { backgroundColor: p.canvas, borderColor: p.line2 }]}>
-              <Text numberOfLines={1} style={[styles.pillText, { color: p.ink }]}>{current}</Text>
-              <Icon name="ChevronDown" size={14} color={p.sub} />
-            </View>
+            <ModelPill text={current} />
           </View>
-        </MenuView>
-      </View>
-      <MenuView title={`${TITLE[slot.provider]} · ${account}`} actions={steps}
-        onPressAction={({ nativeEvent }) => {
-          haptic.selection();
-          if (nativeEvent.event === 'up') move(index - 1);
-          else if (nativeEvent.event === 'down') move(index + 1);
-          else if (nativeEvent.event === 'remove') save(engines.filter((_, i) => i !== index));
-        }}>
-        <View accessible accessibilityRole="button" accessibilityLabel={m.assistant_engines_remove()} style={styles.more}>
-          <Icon name="Ellipsis" size={18} color={p.sub} />
-        </View>
-      </MenuView>
+        </MenuView>}
+        right={<MenuView title={`${TITLE[slot.provider]} · ${account}`} actions={steps}
+          onPressAction={({ nativeEvent }) => {
+            haptic.selection();
+            if (nativeEvent.event === 'up') move(index - 1);
+            else if (nativeEvent.event === 'down') move(index + 1);
+            else if (nativeEvent.event === 'remove') save(engines.filter((_, i) => i !== index));
+          }}>
+          <View accessible accessibilityRole="button" accessibilityLabel={m.assistant_engines_remove()} style={styles.more}>
+            <Icon name="Ellipsis" size={18} color={p.sub} />
+          </View>
+        </MenuView>} />
     </Animated.View>
+  );
+}
+
+export type EngineChip = { text: string; color: string } | null;
+
+/** A pílula do modelo da linha; a animação da novidade mostra a mesma, só leitura. */
+export function ModelPill({ text }: { text: string }) {
+  const p = usePalette();
+  return (
+    <View style={[styles.pill, { backgroundColor: p.canvas, borderColor: p.line2 }]}>
+      <Text numberOfLines={1} style={[styles.pillText, { color: p.ink }]}>{text}</Text>
+      <Icon name="ChevronDown" size={14} color={p.sub} />
+    </View>
+  );
+}
+
+/** A linha de uma conta em "Onde ele pensa". `glow` acende a borda e o fundo na cor da marca: a animação da novidade
+ *  desenha a mesma linha com a vez da rodada. */
+export function EngineRowView({ index, provider, account, model, chip, right, glow }: {
+  index: number; provider: Provider; account: string; model: ReactNode; chip: EngineChip; right?: ReactNode; glow?: string | null;
+}) {
+  const p = usePalette();
+  return (
+    <View style={[styles.row, { backgroundColor: glow ? `${glow}14` : p.s2, borderColor: glow ?? p.line }]}>
+      <Text style={[styles.n, { color: p.ter }]}>{index + 1}</Text>
+      <ProviderGlyph provider={provider} size={30} />
+      <View style={styles.texts}>
+        <View style={styles.nameLine}>
+          <Text style={[styles.name, { color: p.ink }]}>{TITLE[provider]}</Text>
+          {chip ? <Text style={[styles.chip, { color: chip.color, borderColor: chip.color, backgroundColor: `${chip.color}1f` }]}>{chip.text}</Text> : null}
+        </View>
+        <Text numberOfLines={1} style={[styles.account, { color: p.sub }]}>{account}</Text>
+        {model}
+      </View>
+      {right}
+    </View>
   );
 }
 

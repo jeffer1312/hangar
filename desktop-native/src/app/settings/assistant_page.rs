@@ -1783,7 +1783,7 @@ fn engine_choices(claude: Option<&Value>, codex: Option<&Value>, agy: Option<&Va
 }
 
 /// O selo de estado da linha: a cor diz o tom, o texto diz o porquê.
-fn engine_chip(text: String, color: Hsla) -> Div {
+pub(crate) fn engine_chip(text: String, color: Hsla) -> Div {
     div().flex_shrink_0().text_size(px(11.5)).px(px(8.)).py(px(2.)).rounded_full().border_1().border_color(color.opacity(0.35))
         .bg(color.opacity(0.12)).text_color(color).whitespace_nowrap().child(text)
 }
@@ -1915,11 +1915,12 @@ impl Hangar {
                 .child(div().mt(px(10.)).flex().items_center().gap(px(10.)).child(add)
                     .child(div().text_size(px(12.)).text_color(theme::faint()).child(tr("assistant_engines_count").replace("{n}", &count.to_string()).replace("{max}", &ENGINES_MAX.to_string()))))
         };
-        card(ICON_STAR, tr("assistant_engines_title"), Some(tr("assistant_engines_sub")), None, div().flex().flex_col()
+        let card = card(ICON_STAR, tr("assistant_engines_title"), Some(tr("assistant_engines_sub")), None, div().flex().flex_col()
             .child(seg)
             .child(body)
             .children(self.page_quota())
-            .child(hint(tr("assistant_engines_note"))))
+            .child(hint(tr("assistant_engines_note"))));
+        popup::anchor(card, crate::tour::anchors::ASSISTANT_ENGINES)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1927,8 +1928,6 @@ impl Hangar {
         cx: &mut Context<Self>) -> Div {
         let engines = &self.assistant.page.engines;
         let key = engine_key(slot.provider, slot.account.as_deref());
-        let name = engine_name(slot.provider);
-        let (brand, _) = theme::provider(name);
         let choice = choices.iter().find(|c| c.provider == slot.provider && c.account == slot.account);
         let account = choice.map(|c| c.label.clone())
             .unwrap_or_else(|| slot.account.clone().unwrap_or_else(|| tr("assistant_engines_default")));
@@ -1972,29 +1971,41 @@ impl Hangar {
         let t = motion::enter(SharedString::from(format!("assistant-engines-row-{key}-{turn}")), motion::REORDER, window, cx);
         // A linha que entrou ou trocou de lugar sobe e acende na cor da marca, e apaga devagar.
         let glow = if turn == 0 { 0. } else { 1. - t };
-        div().relative().top(px(6. * (1. - t))).opacity(0.4 + 0.6 * t)
-            .flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(7.)).rounded(px(10.)).bg(s2()).border_1()
-            .border_color(if glow > 0. { brand.opacity(0.25 + 0.4 * glow) } else { theme::border() })
-            .when(glow > 0., |el| el.bg(brand.opacity(0.08 * glow)))
-            .child(div().w(px(16.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child((i + 1).to_string()))
-            .child(chrome::provider_glyph(name, 26.))
-            .child(div().w(px(150.)).flex_shrink_0().min_w_0().flex().flex_col()
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(engine_title(slot.provider)))
-                .child(div().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(account)))
-            .child(model)
-            .child(div().flex_1())
-            .children(chip)
-            .child(step("up", IconName::ChevronUp, "assistant_engines_up", i == 0)
-                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(up.clone(), i, i.saturating_sub(1), cx))))
-            .child(step("down", IconName::ChevronDown, "assistant_engines_down", i + 1 == count)
-                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(down.clone(), i, i + 1, cx))))
-            .child(step("remove", IconName::Close, "assistant_engines_remove", false)
+        let controls = [
+            step("up", IconName::ChevronUp, "assistant_engines_up", i == 0)
+                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(up.clone(), i, i.saturating_sub(1), cx))).into_any_element(),
+            step("down", IconName::ChevronDown, "assistant_engines_down", i + 1 == count)
+                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(down.clone(), i, i + 1, cx))).into_any_element(),
+            step("remove", IconName::Close, "assistant_engines_remove", false)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut next = remove.clone();
                     next.remove(i);
                     this.set_engines(next, cx);
-                })))
+                })).into_any_element(),
+        ];
+        engine_row(i, slot.provider, account, model.into_any_element(), chip, Vec::from(controls), glow)
+            .relative().top(px(6. * (1. - t))).opacity(0.4 + 0.6 * t)
     }
+}
+
+/// A linha de uma conta em "Onde ele pensa": posição, logo, motor e conta, modelo, selo e o que vem no fim. `glow` (0..1)
+/// acende a borda e o fundo na cor da marca. A animação da novidade desenha a mesma linha.
+pub(crate) fn engine_row(index: usize, provider: EngineProvider, account: String, model: AnyElement, chip: Option<Div>, tail: Vec<AnyElement>,
+    glow: f32) -> Div {
+    let name = engine_name(provider);
+    let (brand, _) = theme::provider(name);
+    div().flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(7.)).rounded(px(10.)).bg(s2()).border_1()
+        .border_color(if glow > 0. { brand.opacity(0.25 + 0.4 * glow) } else { theme::border() })
+        .when(glow > 0., |el| el.bg(brand.opacity(0.08 * glow)))
+        .child(div().w(px(16.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child((index + 1).to_string()))
+        .child(chrome::provider_glyph(name, 26.))
+        .child(div().w(px(150.)).flex_shrink_0().min_w_0().flex().flex_col()
+            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(engine_title(provider)))
+            .child(div().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(account)))
+        .child(model)
+        .child(div().flex_1())
+        .children(chip)
+        .children(tail)
 }
 
 #[cfg(test)]
