@@ -138,10 +138,10 @@ pub(crate) fn not_installed() -> MediaError {
 /// A transcrição veio sem texto.
 const EMPTY_TRANSCRIPT: &str = "assistant_media_empty_transcript";
 
-/// O código do erro de `assistant_media` é da transcrição: o áudio não foi ouvido. A recusa (`assistant_media_*`) e o
-/// argumento inválido (`assistant_invalid_arguments`) são pedido errado do modelo.
+/// O código do erro de `assistant_media` é da transcrição: o áudio não foi ouvido. A recusa (`assistant_media_*`), o
+/// argumento inválido e qualquer outra falha não dizem que o áudio ficou sem ouvir.
 pub(crate) fn unheard(code: &str) -> bool {
-    code == EMPTY_TRANSCRIPT || (!code.is_empty() && !code.starts_with("assistant_"))
+    code == EMPTY_TRANSCRIPT || code.starts_with("transcription_")
 }
 
 fn not_transcribed(code: String, detail: String) -> MediaError {
@@ -407,7 +407,7 @@ mod tests {
     fn only_a_transcription_code_is_an_unheard_audio() {
         let (_home, dir) = folder();
         let refusals = [refused(&dir, "doc.pdf"), refused(&dir, "nao-existe.ogg"), not_installed().code().to_owned()];
-        for code in refusals.iter().map(String::as_str).chain(["assistant_invalid_arguments", ""]) {
+        for code in refusals.iter().map(String::as_str).chain(["assistant_invalid_arguments", "internal_error", "mcp_tool_failed", ""]) {
             assert!(!unheard(code), "{code}");
         }
         for code in ["transcription_not_configured", "transcription_provider_failed", EMPTY_TRANSCRIPT] {

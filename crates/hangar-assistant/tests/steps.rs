@@ -191,6 +191,21 @@ fn an_audio_the_transcription_did_not_hear_is_unread_and_a_refused_path_is_not()
 }
 
 #[test]
+fn an_audio_heard_on_a_later_try_clears_the_unheard_line() {
+    let unheard = || RoundCall { unread: true, ..failed("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"})) };
+    let photo = call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/c.jpg"}));
+    let heard = call("assistant_media", json!({"path": "/home/x/.hangar/whatsapp/media/a.ogg"}));
+    let retried = vec![call("whatsapp_read", json!({"chat": "Sandy"})), unheard(), photo.clone(), heard.clone()];
+    assert_eq!(steps(&retried, &[]), vec![line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio · viu 1 foto"))]);
+    // Só a foto depois, ou o áudio antes da falha, não ouvem o áudio que faltou.
+    let not_retried = vec![call("whatsapp_read", json!({"chat": "Sandy"})), heard, unheard(), photo];
+    assert_eq!(steps(&not_retried, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("ouviu 1 áudio · viu 1 foto")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+    ]);
+}
+
+#[test]
 fn the_integration_app_comes_from_its_preset_id() {
     let calls = vec![
         integration("slack-app-2", "search_messages", json!({"query": "to:me"})),
