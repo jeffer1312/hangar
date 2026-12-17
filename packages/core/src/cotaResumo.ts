@@ -16,6 +16,8 @@ export interface CotaContaResumo {
   janelas: JanelaCotaResumo[];
   /** Código do backend (`sessao-viva`, `renovacao-falhou`, …), nunca texto de tela. */
   motivo?: string | null;
+  /** O plano da credencial Claude (`pro`, `max`). */
+  plano?: string | null;
 }
 
 /** Números da última leitura boa com o `motivo` da falha nova: por que não atualizaram. */
@@ -64,31 +66,41 @@ type CotaUso = {
   id: string; estado: string; janelas: { rotulo?: string; pct: number; reset_ts?: number | null; por_modelo?: boolean }[];
   /** Desligada da troca automática: nunca é destino de troca. */
   limit_switch_off?: boolean;
+  /** O plano da credencial Claude (`pro`, `max`). */
+  plano?: string | null;
 };
-type Priority = [belowLimit: boolean, value: number];
+type Priority = [belowLimit: boolean, largePlan: boolean, value: number];
 const WEEK_H = 168;
 
 /** A ordem do servidor (`hangar_quota_priority`): abaixo de COTA_LIMITE vale a folga dos 7 dias por hora até
- *  o reset, porque a folga que vira logo se perde sem uso; a partir dele, depois de todas, só a folga. null sem
- *  janela geral. */
+ *  o reset, porque a folga que vira logo se perde sem uso, e a Pro fica atrás de qualquer outra; a partir dele,
+ *  depois de todas, só a folga. null sem janela geral. */
 function generalWindows(c: CotaUso, agora: number) {
   return c.janelas.filter((j) => !j.por_modelo && typeof j.pct === 'number' && isFinite(j.pct))
     .map((j) => ({ j, pct: typeof j.reset_ts === 'number' && j.reset_ts <= agora ? 0 : j.pct }));
+}
+
+/** O % usado da conta para a barra de uso: a janela geral mais cheia, com a que já virou valendo 0, como na escolha da
+ *  conta. null sem janela geral. */
+export function accountUsedPct(c: CotaUso | undefined, agora = Date.now() / 1000): number | null {
+  const general = c ? generalWindows(c, agora) : [];
+  return general.length ? Math.max(...general.map((g) => g.pct)) : null;
 }
 
 function accountPriority(c: CotaUso, agora: number): Priority | null {
   const gerais = generalWindows(c, agora);
   if (!gerais.length) return null;
   const uso = Math.max(...gerais.map((g) => g.pct));
-  if (uso >= COTA_LIMITE) return [false, 100 - uso];
+  if (uso >= COTA_LIMITE) return [false, true, 100 - uso];
   const semana = gerais.find((g) => g.j.rotulo === '7d');
   const reset = semana?.j.reset_ts;
   const horas = typeof reset === 'number' && reset > agora ? Math.min(Math.max((reset - agora) / 3600, 1), WEEK_H) : WEEK_H;
-  return [true, (100 - (semana ? semana.pct : uso)) / horas];
+  return [true, c.plano !== 'pro', (100 - (semana ? semana.pct : uso)) / horas];
 }
 
 function ranksBefore(a: Priority, b: Priority): boolean {
-  return a[0] !== b[0] ? a[0] : a[1] > b[1];
+  if (a[0] !== b[0]) return a[0];
+  return a[1] !== b[1] ? a[1] : a[2] > b[2];
 }
 
 /** Maior janela, de qualquer tipo, como no servidor: a última leitura guardada de conta `expirada` conta;
@@ -116,8 +128,8 @@ export function contaComFolga(
     const cota = conta.path === atual ? undefined : cotaDaConta(cotas, conta.path);
     if (!cota || cota.estado !== 'lida' || cota.limit_switch_off) continue;
     // Destino pelas janelas gerais, como no servidor; sem elas não há prioridade e a conta não é destino.
-    const gerais = generalWindows(cota, agora);
-    const priority = gerais.length && Math.max(...gerais.map((g) => g.pct)) < usoAtual ? accountPriority(cota, agora) : null;
+    const used = accountUsedPct(cota, agora);
+    const priority = used !== null && used < usoAtual ? accountPriority(cota, agora) : null;
     if (!priority) continue;
     const ativa = !!conta.active;
     if (!best || ranksBefore(priority, best.priority) || (!ranksBefore(best.priority, priority) && ativa && !best.ativa)) {

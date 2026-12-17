@@ -53,6 +53,10 @@ describe('faixaDeCota — a regra de aparecer', () => {
     const r = faixaDeCota([c])!;
     expect(r[0].janelas.map((j) => j.rotulo)).toEqual(['7d']);
   });
+  it('o plano da conta segue para a escolha de conta', () => {
+    const r = faixaDeCota([lida('pro', 1, 2, { plano: 'pro' }), lida('max', 1, 2)])!;
+    expect(r.map((c) => c.plano)).toEqual(['pro', null]);
+  });
   it('rótulo da janela vem do provedor, não de uma constante', () => {
     const c = lida('kimi', 0, 0);
     c.janelas = [{ rotulo: '90min', pct: 5 }];

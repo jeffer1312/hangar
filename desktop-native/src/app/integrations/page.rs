@@ -33,7 +33,7 @@ impl Hangar {
 
 impl Render for IntegrationsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let column = centered_column_width(f32::from(window.viewport_size().width));
+        let column = full_column_width(f32::from(window.viewport_size().width));
         let wide = column >= TWO_PANES;
         let items: Option<&[IntegrationItem]> = match &self.items {
             Some(Ok(items)) => Some(items),

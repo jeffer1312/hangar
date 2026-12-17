@@ -4,7 +4,7 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
+use super::super::settings::{SettingsPage, full_column_width, settings_alert_banner};
 use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
+/// A partir desta largura os cartões da esquerda se dividem em duas colunas.
+const THREE_COLUMNS: f32 = 1240.;
 /// A gravação do texto espera a pessoa parar de digitar.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
 /// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
@@ -168,6 +170,10 @@ fn settings_body(api_level: Option<u32>, settings: Option<&Settings>, patch: Val
     object.extend(patch.as_object()?.clone());
     Some(full)
 }
+
+/// O teto da confirmação de mover enquanto ela abre ou fecha; aberta, sem teto: numa coluna estreita o texto quebra em
+/// várias linhas e cortaria os botões.
+fn move_callout_cap(shown: f32) -> Option<f32> { (shown < 1.).then_some(90. * shown) }
 
 /// A dona religada depois de a troca falhar com `error`: religou, ficou desligada, ou a resposta da religada se perdeu.
 fn restored(back: Result<Value, Failure>, error: Failure) -> MoveFailure {
@@ -946,7 +952,9 @@ impl Hangar {
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let wide = centered_column_width(f32::from(window.viewport_size().width)) >= TWO_COLUMNS;
+        let width = full_column_width(f32::from(window.viewport_size().width));
+        let wide = width >= TWO_COLUMNS;
+        let three = width >= THREE_COLUMNS;
         let on = self.assistant.owner.is_some();
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("assistant-page-reveal-{n}")),
             motion::PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
@@ -954,22 +962,28 @@ impl Hangar {
         let rise = |el: Div, t: f32| el.relative().opacity(t).top(px(8. * (1. - t)));
         let head = self.render_page_head(key, status, on, running, window, cx);
         let stats = self.render_page_stats(status, wide, window, cx);
-        let left = div().flex().flex_col().gap(px(24.)).min_w_0()
+        let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
+        let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
+        let first = column()
             .child(self.render_page_instructions(status, window, cx))
-            .child(self.render_page_watch(status, window, cx))
+            .child(self.render_page_watch(status, window, cx));
+        let second = column()
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
             .child(card(ICON_SHIELD, tr("assistant_page_can_title"), Some(tr("assistant_page_can_sub")), None, div().flex().flex_col().gap(px(8.))
                 .child(permission("✓", tr("assistant_page_can_direct"), tr("assistant_page_can_direct_sub")))
                 .child(permission("◇", tr("assistant_page_can_suggest"), tr("assistant_page_can_suggest_sub")))));
+        // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
+        let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
+            else { column().child(first).child(second) };
         let right = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_when(status, cx))
             .child(self.render_page_model(status, cx))
             .child(self.render_page_activity(status, window, cx));
         let columns = if wide {
             div().flex().items_start().gap(px(24.))
-                .child(left.map(|mut el| { el.style().flex_grow = Some(1.6); el.style().flex_basis = Some(relative(0.).into()); el }))
-                .child(right.map(|mut el| { el.style().flex_grow = Some(1.); el.style().flex_basis = Some(relative(0.).into()); el }))
+                .child(grow(left, if three { 2. } else { 1.6 }))
+                .child(grow(right, 1.))
         } else { div().flex().flex_col().gap(px(24.)).child(left).child(right) };
         let dim = |el: Div| if on { el } else { el.opacity(0.45) };
         div().relative().w_full().flex().flex_col()
@@ -1103,8 +1117,8 @@ impl Hangar {
             let button = hold_button(SharedString::from(format!("assistant-page-note-{id}")), tr("assistant_page_hold"),
                 tr("assistant_page_hold_label").replace("{nota}", &note.text), level, holding, window, cx,
                 move |this: &mut Hangar, focus, window, cx| this.start_hold(id.clone(), focus, window, cx), |this: &mut Hangar, cx| this.stop_hold(cx));
-            let t = gone.unwrap_or(0.);
-            div().overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t)
+            // O teto de altura só na saída: parada, a nota mostra o texto inteiro, mesmo na coluna estreita.
+            div().when_some(gone, |el, t| el.overflow_hidden().max_h(px(64. * (1. - t))).opacity(1. - t))
                 .child(div().flex().items_center().gap(px(10.))
                     .child(div().flex_1().min_w_0().py(px(10.)).text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(note.text.clone()))
                     .child(button))
@@ -1161,7 +1175,8 @@ impl Hangar {
         let callout = (shown > 0.).then(|| {
             let text = moving.clone().map(|to| tr("assistant_page_move_ask").replace("{de}", &owner_label).replace("{para}", &to)).unwrap_or_default();
             let target = a.page.moving.clone();
-            div().overflow_hidden().max_h(px(90. * shown)).opacity(shown).mt(px(10. * shown))
+            let clip = |el: Div| match move_callout_cap(shown) { Some(cap) => el.overflow_hidden().max_h(px(cap)), None => el };
+            clip(div()).opacity(shown).mt(px(10. * shown))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.)).px(px(13.)).py(px(11.)).rounded(px(10.))
                     .border_1().border_color(theme::accent().opacity(0.35)).bg(theme::accent().opacity(0.07))
                     .text_size(px(13.)).text_color(theme::body_text())
@@ -1457,8 +1472,8 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
-        activity_line, apply_patch, carried_settings, days_hint, hours_label, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr,
-        with_ignored, with_pending};
+        activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
+        settings_body, tr, with_ignored, with_pending};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1466,6 +1481,12 @@ mod tests {
     fn activity() -> Activity {
         Activity { round: "r".into(), at: "2026-12-16T11:00:00Z".into(), trigger: RoundTrigger::Schedule, status: RoundStatus::Done, posted: false,
             summary: false, cards: 0, actions: Vec::new(), integrations_read: Vec::new(), sessions_read: 0 }
+    }
+
+    #[test]
+    fn the_open_move_confirmation_grows_with_its_text() {
+        assert_eq!(move_callout_cap(1.), None, "aberta, a altura é a do conteúdo: os botões não são cortados");
+        assert_eq!(move_callout_cap(0.5), Some(45.), "abrindo ou fechando, o teto segue a animação");
     }
 
     #[test]
@@ -1484,7 +1505,7 @@ mod tests {
         assert_eq!(bold, tr("assistant_page_act_quiet"));
         assert!(rest.contains("Slack") && rest.contains('6'), "{rest}");
         let opened = Activity { trigger: RoundTrigger::Owner, actions: vec![RoundCall { tool: "new_session".into(),
-            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }) }], ..activity() };
+            arguments: json!({ "nome": "revisar-pr-1028", "servidor": "Notebook" }), failed: false, unread: false, file: None }], ..activity() };
         let (bold, rest) = activity_line(&opened, &|id| id.into());
         assert_eq!(bold, tr("assistant_page_act_opened"));
         assert!(rest.contains("revisar-pr-1028") && rest.contains("Notebook"), "{rest}");

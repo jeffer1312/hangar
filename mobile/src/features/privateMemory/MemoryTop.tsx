@@ -7,6 +7,7 @@ import { Collapse, usePalette } from '../assistant/AssistantPageParts';
 import { SettingsSeal } from '../config/SettingsSeal';
 import { Foot, Grid2, Group, Pill, Row, Section, SectionLink, StateRow, StepNumber, Switch, WeekBars } from './pageParts';
 import { usd } from './memoryPageModel';
+import { MemoryVideo } from './MemoryVideo';
 import type { Load } from './useMemoryPage';
 
 /** O topo: estado ligado/desligado em todas as máquinas, o próximo sonho e os dois botões. */
@@ -58,12 +59,13 @@ const STEPS = [
   [m.mobile_memory_step_4, m.mobile_memory_step_4_hint],
 ] as const;
 
-/** "Como funciona": os quatro passos em lista; Esconder recolhe e o botão do topo traz de volta. */
+/** "Como funciona": o vídeo e os quatro passos em lista; Esconder recolhe e o botão do topo traz de volta. */
 export function MemoryHow({ open, onHide, onLayout }: { open: boolean; onHide: () => void; onLayout: (y: number) => void }) {
   return (
     <View onLayout={(e) => onLayout(e.nativeEvent.layout.y)}>
       <Collapse open={open}>
         <Section style={styles.how} title={m.mobile_memory_how_title()} right={<SectionLink label={m.mobile_memory_how_hide()} onPress={onHide} />}>
+          <MemoryVideo />
           <Group>
             {STEPS.map(([title, hint], i) => (
               <Row key={i} alignTop leading={<StepNumber n={i + 1} />} title={title()} description={hint()}

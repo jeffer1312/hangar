@@ -556,6 +556,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
+- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
+  `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
+  (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
+  Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
+  [Medição](#conta-pro-fora-da-escolha-automática-16122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
@@ -961,6 +966,59 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
   da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
+  pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
+  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
+  máquina, conta da lista do agente da máquina escolhida (noutra, a lista de contas de lá; sem ela, recusa: o rótulo
+  gravado sem conferir não abre), esforço nos níveis que a criação de sessão aceita para o agente
+  (`check_effort`); conta omitida é a automática e agente omitido fica gravado como Claude. Com `send_to` (sessão
+  viva aqui ou no peer, conferida na lista de sessões dele) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa que prova que nada entrou na fila
+  da sessão (sessão inexistente, `/clear` em curso, máquina fora do `peers.json`) devolve o cartão a `open` com o erro,
+  para o dono trocar o destino ou iniciar; outra recusa (a escrita que cai depois de pôr o pedido na fila) e a rede que
+  cai com a outra máquina (`peer_transport`) o deixam `uncertain`, porque o pedido pode ter chegado. O corpo do `/send` sempre diz a sessão que a tela mostra no clique.
+  O Aprovar e o Mandar rodam numa tarefa própria: o cliente que desiste no meio não deixa o cartão em `approved`. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. A criação sem resposta fica como tentativa: o próximo Iniciar relê a lista da máquina e, achando a sessão de mesmo nome e pasta, não marca o cartão (nada prova que é a deste pedido) e pede ao dono conferir nela. Descartar é
+  `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
+  das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer, cita o id do descarte (`dismissal`, dado pelo cliente no
+  `dismiss`) e só reabre a pendência que o `done` daquele cartão fechou (`resolved_by_card`), enquanto nenhum envio
+  ligado a ela a confirmou depois.
+- **O Assistente abre a foto e o áudio do WhatsApp só pela pasta de mídia do pacote.** `assistant_media` recebe o
+  `media_path` que `whatsapp_read`/`whatsapp_search` devolveram e só abre arquivo que, resolvido (symlink e `..`), fica
+  em `~/.hangar/whatsapp/media/` desta máquina, com extensão da lista fechada (`hangar_assistant::media`) e até 25 MB;
+  nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
+  bloco de imagem reduzido como os anexos do dono (`local_policy::image_bytes`, recusada ao abrir acima de 5 MB), com a
+  leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
+  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. Áudio só nas
+  extensões que a transcrição na nuvem aceita (`opus` e `oga` seguem com o nome `.ogg`, mesmo contêiner; AAC e AMR
+  soltos ficam fora, porque só o provedor local converte). O caminho é conferido como arquivo comum antes de abrir (FIFO
+  ou dispositivo prenderia a thread). A falha da transcrição (a do provedor, ou texto vazio como
+  `assistant_media_empty_transcript`) entra no fim da rodada como leitura do `whatsapp` que não deu ("Não consegui ler
+  …" no lugar do "Nada novo."), e um áudio ouvido depois na mesma rodada a apaga; a recusa (caminho, tipo, tamanho) é
+  pedido errado do modelo, que a resposta já corrige, e não entra; vale o tipo do arquivo que abriu, não a extensão
+  pedida. Sem o pacote WhatsApp instalado (`mcp::whatsapp_enabled`), nada abre (`assistant_media_not_installed`):
+  desinstalar revoga a leitura sem apagar a mídia. A chamada marca leitura de terceiros antes de abrir, como
+  as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
+- **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
+  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
+  a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
+  feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
+  `fleet_search`, e o áudio que a transcrição não ouviu, `RoundCall::unread`, pelo código do erro; a recusa do caminho
+  não) vira a linha do mesmo app com o detalhe "não conseguiu ler", depois das outras: uma linha por
+  coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
+  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. A falha sai quando a mesma
+  leitura dá certo depois: mesma tool e mesmo conteúdo (conversa e janela do WhatsApp, argumentos da integração menos o
+  tamanho da página, o arquivo que o servidor resolveu, `RoundCall::file`). O áudio fica sem ler com qualquer código da
+  transcrição (`transcription::model::ERROR_CODES`, inclusive os do Whisper local). O título é
+  texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
+  técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
+  (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
+  e o app da integração, do logo do preset dela (`brand_for`, o mesmo da tela do Assistente) ou, sem integração
+  configurada com aquele id, do próprio id (`IntegrationLogo::from_integration_id`). As datas da Agenda caem no dia do
+  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; o `-from:` do Gmail é
+  "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
+  contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
+  agenda não vira "Propôs".
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -1076,6 +1134,28 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
 
+## Conta Pro fora da escolha automática (16/12/2026)
+
+**Medição.** Somando cada resposta das conversas pela organização gravada nelas, a preço de API: em 11 dias,
+a conta Pro do dono estourou a janela de 5 h 15 vezes, sempre entre US$ 12 e 33 (mediana perto de 22),
+enquanto nenhuma Max 20x passou de US$ 218 em 5 h seguidas. Em 16/12, a Pro tinha 49% da semana livre e o
+reset semanal no mesmo dia, e a folga semanal por hora a pôs em primeiro: `1017-gerador-casos-bench`,
+`switch-controle-companion` e outras nasceram ou foram trocadas para ela, e a janela acabou às 12:35 com
+US$ 17 de uso, com a sessão do Switch parada no meio da primeira tarefa. Pelo medidor da própria Anthropic
+(`/api/oauth/usage`, lido a cada minuto), a janela seguinte da Pro foi de 0% a 4% entre 15:10 e 15:14 sem
+nenhuma resposta de conversa nela: no mesmo intervalo a memória gravou 13 vezes e os resumos
+(`claude -p --model sonnet`) rodavam com a credencial da Pro, escolhida pela mesma folga por hora.
+
+- **Decisão.** Abaixo de 95%, a Pro fica atrás de qualquer outra conta (`Priority` ganha o plano,
+  comparado logo depois de estar abaixo do limite); a 95% ou mais, vale só a folga, como antes. Os
+  pontos sem `Priority` (sonho, `claude -p` do laço e do Assistente, destino do "Liberar conta" e a lista
+  de destinos da troca manual) põem a Pro depois das maiores; o sonho a tira só enquanto houver uma maior abaixo do teto semanal dele,
+  e a Pro que entra no meio da rodada segue presa ao teto da noite.
+- Conta pedida pelo nome, `--forcar-conta` e conversa retomada na dona continuam onde estão. Quem só
+  tem a Pro segue nela. O plano vem do `subscriptionType` da credencial ou, sem ele (macOS guarda a
+  credencial no Keychain), do `organizationRateLimitTier` do `.claude.json` da conta; desconhecido conta
+  como conta maior.
+
 ## Login recusado não troca de agente (15/12/2026)
 
 **Medição.** Em 15/12/2026 a conta Claude "Felizardo 2" perdeu o login de verdade: a renovação venceu às
@@ -1110,6 +1190,14 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente ouve o áudio e conta a rodada em português (17/12/2026)
+
+Caso real: um áudio da Sandy no WhatsApp pedia ajuste de preço, e a rodada só tinha o `media_path`: o modelo não via a
+foto nem ouvia o áudio e pedia ao dono que descrevesse. A rodada roda só com as tools do MCP do Assistente, então a
+leitura entrou como tool própria, presa à pasta de mídia do pacote, em vez de dar leitura de arquivo ao `claude -p`. Na
+mesma entrega, o "nada novo · esconder" abria as chamadas cruas (`sessions({...})`, `integration_call(...)`), que o
+dono não lê; as frases passaram a ser montadas no servidor para os dois clientes dizerem o mesmo.
 
 ## Assistente proativo (15/12/2026)
 

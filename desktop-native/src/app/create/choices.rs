@@ -7,6 +7,17 @@ use gpui_kit::component::{checkbox::Checkbox, switch::Switch};
 /// Os níveis de esforço fechados de cada provider, os do backend (`model_args.py`). O Kimi não tem nível; o Codex vem por modelo.
 pub(in crate::app) const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(in crate::app) const PI_EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Os níveis fechados do agente; `None` no Codex, cujos níveis vêm do modelo. O Kimi e o Antigravity não escolhem nível
+/// na abertura (o esforço do Antigravity mora no id do modelo).
+pub(in crate::app) fn fixed_levels(provider: &str) -> Option<&'static [&'static str]> {
+    match provider {
+        "codex" => None,
+        "claude" => Some(&CLAUDE_EFFORTS),
+        "pi" | "omp" => Some(&PI_EFFORTS),
+        _ => Some(&[]),
+    }
+}
 pub(in crate::app) const PERMISSIONS: [&str; 6] = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
 pub(in crate::app) const CODEX_PERMISSIONS: [&str; 3] = ["Ask for approval", "Approve for me", "Full Access"];
 
@@ -92,15 +103,15 @@ async fn spread_one(api: Api, write: SpreadWrite) -> Result<bool, Failure> {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct ModelOption {
-    id: String,
+pub(in crate::app) struct ModelOption {
+    pub(in crate::app) id: String,
     name: Option<String>,
     provider: Option<String>,
     context_length: Option<f64>,
     context: Option<String>,
     vision: Option<bool>,
     images: Option<bool>,
-    #[serde(default)] efforts: Vec<String>,
+    #[serde(default)] pub(in crate::app) efforts: Vec<String>,
     #[serde(default)] service_tiers: Vec<Value>,
     #[serde(default, rename = "supports_fast")] fast: bool,
     /// Motor no proxy: o servidor já conferiu a conta fixa (Pro ou Pro Max) e a regra do proxy.
@@ -114,8 +125,8 @@ impl ModelOption {
     }
     fn supports_fast(&self) -> bool { self.offers("priority") }
     /// `provider/id` quando há provider: o catálogo do Pi repete ids entre providers (`valorModelo` do web).
-    fn value(&self) -> String { self.provider.as_ref().map(|p| format!("{p}/{}", self.id)).unwrap_or_else(|| self.id.clone()) }
-    fn label(&self) -> String { self.name.clone().unwrap_or_else(|| self.id.clone()) }
+    pub(in crate::app) fn value(&self) -> String { self.provider.as_ref().map(|p| format!("{p}/{}", self.id)).unwrap_or_else(|| self.id.clone()) }
+    pub(in crate::app) fn label(&self) -> String { self.name.clone().unwrap_or_else(|| self.id.clone()) }
     fn hint(&self) -> String {
         let context = self.context.clone().or_else(|| self.context_length.map(|n| format!("{}K", (n / 1000.).round())));
         [self.name.as_ref().filter(|n| **n != self.id).map(|_| self.id.clone()), self.provider.clone(), context,
@@ -124,6 +135,16 @@ impl ModelOption {
 }
 
 pub(super) struct Catalog { models: Vec<ModelOption>, reduced: bool }
+
+/// Os modelos do `/api/model-options`, uma linha por valor escolhível.
+pub(in crate::app) fn catalog_models(value: &Value) -> Result<Vec<ModelOption>, String> {
+    let mut models: Vec<ModelOption> = serde_json::from_value(value.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
+    // O picker do Claude dá o mesmo id (`opus`) às versões antigas: escolher "Opus 4.6" abriria o Opus atual.
+    // Linha que não dá para escolher de verdade não aparece.
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|m| seen.insert(m.value()));
+    Ok(models)
+}
 
 fn matched_model<'a>(catalog: &'a [ModelOption], provider: &str, local_proxy: bool, model: &str) -> Option<&'a ModelOption> {
     catalog.iter().find(|m| m.value() == model).or_else(|| {
@@ -144,11 +165,9 @@ fn remembered_choice(catalog: &[ModelOption], provider: &str, local_proxy: bool,
     let (value, effort) = remembered;
     let model = matched_model(catalog, provider, local_proxy, &value);
     let value = if model.is_some() { value } else { String::new() };
-    let levels = match provider {
-        "codex" => model.map(|m| m.efforts.clone()).unwrap_or_default(),
-        "claude" => CLAUDE_EFFORTS.map(String::from).to_vec(),
-        "pi" | "omp" => PI_EFFORTS.map(String::from).to_vec(),
-        _ => Vec::new(),
+    let levels = match fixed_levels(provider) {
+        Some(levels) => levels.iter().map(|l| (*l).to_owned()).collect(),
+        None => model.map(|m| m.efforts.clone()).unwrap_or_default(),
     };
     let effort = if levels.contains(&effort) { effort } else { String::new() };
     (value, effort)
@@ -230,13 +249,15 @@ fn engine_account_ready(motor: &Motor, account: &str) -> bool {
 pub(super) struct Jev { key: bool, default: bool }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct QuotaLine {
+pub(in crate::app) struct QuotaLine {
     id: String,
     #[serde(rename = "estado", default)] state: String,
     #[serde(rename = "janelas", default)] windows: Vec<QuotaWindow>,
     #[serde(rename = "motivo")] reason: Option<String>,
     /// Desligada da troca automática: nunca é destino de troca.
     #[serde(default)] limit_switch_off: bool,
+    /// O plano da credencial Claude (`pro`, `max`).
+    #[serde(rename = "plano", default)] plan: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -245,6 +266,11 @@ struct QuotaWindow { #[serde(rename = "rotulo")] label: String, pct: Option<f64>
 
 impl QuotaLine {
     fn windows(&self) -> impl Iterator<Item = (&QuotaWindow, f64)> { self.windows.iter().filter_map(|w| w.pct.filter(|p| p.is_finite()).map(|p| (w, p))) }
+    fn priority_windows(&self) -> Vec<hangar_quota_priority::Window<'_>> {
+        self.windows().map(|(w, pct)| hangar_quota_priority::Window { label: &w.label, pct, reset_ts: w.reset_ts, by_model: w.by_model }).collect()
+    }
+    /// O uso da conta: a janela geral mais cheia, com a que já virou valendo zero (o `accountUsedPct` do core).
+    pub(in crate::app) fn used(&self, now: f64) -> Option<f64> { hangar_quota_priority::usage(&self.priority_windows(), now) }
     /// "5h 42% · 7d 18%", vazio sem leitura (`resumoCota`).
     fn summary(&self) -> String {
         if self.state != "lida" { return String::new(); }
@@ -264,14 +290,17 @@ pub(super) fn exhausted(quota: &QuotaLine, now: f64) -> Option<Option<f64>> {
     Some(full.iter().filter_map(|w| w.reset_ts).reduce(f64::max))
 }
 
+/// A cota da conta `id` (`claude:<dir>`, a credencial do Codex) na leitura de `/api/cotas`.
+pub(in crate::app) fn quota_of<'a>(lines: &'a [QuotaLine], id: &str) -> Option<&'a QuotaLine> { lines.iter().find(|q| q.id == id) }
+
 /// Uso a partir do qual a conta cede a vez, o mesmo do servidor e do `COTA_LIMITE` do core.
 const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 
 /// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
-    let windows: Vec<_> = quota.windows().map(|(w, pct)| hangar_quota_priority::Window {
-        label: &w.label, pct, reset_ts: w.reset_ts, by_model: w.by_model }).collect();
-    Some((hangar_quota_priority::usage(&windows, now)?, hangar_quota_priority::priority(&windows, now)?))
+    let windows = quota.priority_windows();
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
+    Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 
 /// A regra do servidor ao abrir (`quota_verdict`), para a tela mostrar a conta em que a sessão vai nascer: a escolhida
@@ -629,12 +658,7 @@ impl NewSession {
         let saved = saved.ok().flatten();
         let preferred_model=result.as_ref().ok().and_then(|value|value["default"].as_str()).map(str::to_owned);
         let catalog = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| {
-            let mut models: Vec<ModelOption> = serde_json::from_value(v.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
-            // O picker do Claude dá o mesmo id (`opus`) às versões antigas: escolher "Opus 4.6" abriria o Opus atual.
-            // Linha que não dá para escolher de verdade não aparece.
-            let mut seen = std::collections::HashSet::new();
-            models.retain(|m| seen.insert(m.value().to_owned()));
-            Ok(Catalog { models, reduced: v.get("reduced").and_then(Value::as_bool).unwrap_or(false) })
+            Ok(Catalog { models: catalog_models(&v)?, reduced: v.get("reduced").and_then(Value::as_bool).unwrap_or(false) })
         });
         if !self.models.finish(seq, catalog) { return; }
         // Permissão escolhida à mão nesta tela fica; "" é a opção "Padrão" do seletor.
@@ -707,11 +731,9 @@ impl NewSession {
 
     /// Os níveis do modelo escolhido: fechados por provider, e os do próprio modelo no Codex.
     pub(super) fn levels(&self) -> Vec<String> {
-        match self.provider {
-            "codex" => self.catalog().iter().find(|m| m.id == self.model).map(|m| m.efforts.clone()).unwrap_or_default(),
-            "claude" => CLAUDE_EFFORTS.map(String::from).to_vec(),
-            "pi" | "omp" => PI_EFFORTS.map(String::from).to_vec(),
-            _ => Vec::new(),
+        match fixed_levels(self.provider) {
+            Some(levels) => levels.iter().map(|l| (*l).to_owned()).collect(),
+            None => self.catalog().iter().find(|m| m.id == self.model).map(|m| m.efforts.clone()).unwrap_or_default(),
         }
     }
 
@@ -1154,7 +1176,7 @@ impl NewSession {
         true
     }
 
-    pub(super) fn quota_of(&self, id: &str) -> Option<&QuotaLine> { self.quotas.ok()?.iter().find(|q| q.id == id) }
+    pub(super) fn quota_of(&self, id: &str) -> Option<&QuotaLine> { quota_of(self.quotas.ok()?, id) }
 
     pub(super) fn receive_extra(&mut self, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
@@ -1757,6 +1779,14 @@ mod tests {
     }
 
     #[test]
+    fn fixed_levels_are_the_new_session_levels_of_each_agent() {
+        assert_eq!(super::fixed_levels("claude"), Some(&super::CLAUDE_EFFORTS[..]));
+        for provider in ["pi", "omp"] { assert_eq!(super::fixed_levels(provider), Some(&super::PI_EFFORTS[..])); }
+        for provider in ["kimi", "antigravity"] { assert_eq!(super::fixed_levels(provider), Some(&[] as &[&str]), "{provider} não escolhe nível"); }
+        assert_eq!(super::fixed_levels("codex"), None, "o Codex lê do modelo");
+    }
+
+    #[test]
     fn remembered_codex_choices_are_scoped_and_never_invent_a_model_or_effort() {
         let models: Vec<ModelOption> = serde_json::from_value(serde_json::json!([
             {"id":"model-a", "efforts":["low","high"]}, {"id":"model-b", "efforts":["medium"]}
@@ -1868,6 +1898,10 @@ mod tests {
         let expired: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/a", "estado": "expirada",
             "janelas": [{"rotulo": "5h", "pct": 100.0}]})).unwrap();
         assert_eq!(switch(Some("/a"), &[("/a", true, Some(&expired)), ("/c", false, Some(&free))]), Some("/c".into()));
+        // A Pro com mais folga fica atrás de uma maior abaixo do limite, como no servidor.
+        let pro: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/p", "estado": "lida", "plano": "pro",
+            "janelas": [{"rotulo": "5h", "pct": 0.0}, {"rotulo": "7d", "pct": 10.0}]})).unwrap();
+        assert_eq!(switch(Some("/a"), &[("/a", true, Some(&full)), ("/p", false, Some(&pro)), ("/b", false, Some(&busy))]), Some("/b".into()));
         // Mas não serve de destino.
         let expired_low: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/b", "estado": "expirada",
             "janelas": [{"rotulo": "7d", "pct": 10.0}]})).unwrap();

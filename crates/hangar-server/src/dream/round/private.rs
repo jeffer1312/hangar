@@ -314,9 +314,10 @@ pub(super) async fn execute(
             break;
         }
         progress::project(idx, |p| p.status = Status::Reading);
-        let accounts = super::night(st, &initial).await;
+        let (accounts, fallback) = super::night(st, &initial).await;
         let active = Ctx {
             accounts: &accounts,
+            fallback: &fallback,
             ..*ctx
         };
         match review(&active, state, &id, generation, idx, &model).await {
@@ -647,7 +648,9 @@ async fn run_via_dream_payer(
     };
     std::fs::create_dir_all(ctx.paths.work()).map_err(|_| "dream_io")?;
     let tmp = tempfile::tempdir_in(ctx.paths.work()).map_err(|_| "dream_io")?;
-    let fallback = |refused: &[std::path::PathBuf]| super::next_account(ctx.accounts, refused);
+    let fallback = |refused: &[std::path::PathBuf]| {
+        super::next_account(ctx.accounts, refused).or_else(|| super::next_account(ctx.fallback, refused))
+    };
     let recorder = Recorder::new(
         progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid),
         tmp.path(),

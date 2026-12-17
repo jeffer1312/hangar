@@ -79,7 +79,7 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 
 
 #[derive(Clone, Debug, Deserialize)]
-struct Probe { disponivel: bool, #[serde(default)] default: bool }
+pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -192,7 +192,7 @@ fn commits_left_out<'a>(c: &'a Checkout, base: &str) -> Option<(&'a str, u64)> {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct ConfigDir { path: String, label: String, #[serde(default)] active: bool }
+pub(super) struct ConfigDir { pub(super) path: String, pub(super) label: String, #[serde(default)] active: bool }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Issue { code: String, #[serde(default)] params: HashMap<String, String> }
@@ -204,7 +204,7 @@ struct Auth { #[serde(default)] status: String, email: Option<String>, #[serde(d
 struct Inherit { #[serde(default)] status: String, #[serde(default)] issues: Vec<Issue> }
 
 #[derive(Clone, Debug, Deserialize)]
-struct CodexAccount { id: String, name: String, credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
+pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
 
 impl CodexAccount {
     fn auth_text(&self) -> String {
@@ -359,9 +359,21 @@ pub(super) struct Opened { pub(super) session: SessionInfo, notes: Vec<String>, 
 pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate::app) cwd: Option<String>, pub(in crate::app) server: String }
 
 /// O Iniciar de um cartão do Assistente: a máquina dona e o cartão (marcado como iniciado só depois que a sessão nasce) e o
-/// pedido, que vai inteiro como primeira mensagem.
+/// pedido, que vai inteiro como primeira mensagem. `agy_effort`: o esforço do Antigravity que o cartão validou e que o
+/// diálogo não oferece (o seletor dele não tem nível), levado até a criação.
+/// `sent`: o corpo do último POST, para o cartão registrar o que a pessoa escolheu aqui, não a frase do cartão.
 #[derive(Clone)]
-pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String }
+pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String,
+    pub(in crate::app) agy_effort: Option<String>, pub(in crate::app) sent: Option<Value> }
+
+/// A frase do cartão que o diálogo do Iniciar já abre posta: agente, conta, modelo, esforço e a pasta, quando há.
+pub(in crate::app) struct TaskChoices {
+    pub(in crate::app) provider: Option<&'static str>,
+    pub(in crate::app) account: Option<String>,
+    pub(in crate::app) model: Option<String>,
+    pub(in crate::app) effort: Option<String>,
+    pub(in crate::app) cwd: Option<String>,
+}
 
 /// Nome de quem continua: `pm18368-t24` → `pm18368-t24b`, e a próxima letra livre. Letra, não `-2`: o `-2` é o desempate de
 /// duas sessões na mesma pasta.
@@ -1620,7 +1632,10 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
-        if let Some(task) = &self.assistant { body["initial_prompt"] = json!(task.prompt); }
+        if let Some(task) = &self.assistant {
+            body["initial_prompt"] = json!(task.prompt);
+            if provider == "antigravity" && let Some(effort) = &task.agy_effort { body["effort"] = json!(effort); }
+        }
         let baton = self.baton.as_ref().map(|b| b.name.clone());
         let jev = self.jev_choice().filter(|_| baton.is_none());
         if baton.is_some() {
@@ -1654,6 +1669,7 @@ impl NewSession {
             if let Some(obj) = body.as_object_mut() { obj.remove("name"); }
         }
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
+        if let Some(task) = self.assistant.as_mut() { task.sent = Some(body.clone()); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
@@ -3798,18 +3814,17 @@ impl Hangar {
         self.open_new_session_on(baton.as_ref().map(|b| b.server.clone()), baton, window, cx);
     }
 
-    /// Iniciar de um cartão do Assistente: o diálogo na máquina dona, com pasta, agente e o pedido já postos.
-    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, cwd: Option<String>, provider: Option<&'static str>,
-        window: &mut Window, cx: &mut Context<Self>) {
+    /// Iniciar de um cartão do Assistente: o diálogo na máquina `place` (a da frase), com a frase e o pedido já postos. O
+    /// cartão é marcado em `task.server`, a dona.
+    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, place: String, choices: TaskChoices, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.new_session.as_ref().map(|d| d.entity_id());
-        self.open_new_session_on(Some(task.server.clone()), None, window, cx);
+        self.open_new_session_on(Some(place), None, window, cx);
         let Some(dialog) = self.new_session.clone().filter(|d| Some(d.entity_id()) != before) else { return };
         dialog.update(cx, |d, cx| {
             d.assistant = Some(task);
-            // A pasta do cartão é desta máquina: a sugestão do balanceamento não a leva para outra.
+            // A máquina veio da frase: a sugestão do balanceamento não a troca.
             d.machine_touched = true;
-            if let Some(provider) = provider { d.set_provider(provider, window, cx); }
-            if let Some(cwd) = cwd.filter(|c| !c.is_empty()) { d.pick(cwd, window, cx); }
+            d.apply_task_choices(choices, window, cx);
             cx.notify();
         });
     }
@@ -3890,11 +3905,7 @@ impl Hangar {
         // que chega primeiro não fechá-la.
         let server = entity.read(cx).born_on.clone().unwrap_or_else(|| entity.read(cx).link.api.identity());
         let target = super::servers::norm(&server);
-        // O "Abrir sessão" do cartão procura na máquina dona: nascida em outra, o cartão fica sem o nome.
-        if let Some(task) = entity.read(cx).assistant.clone() {
-            let here = (target == super::servers::norm(&task.server)).then(|| session.name.clone());
-            self.assistant_task_started(&task.server, task.card, here, cx);
-        }
+        if let Some(task) = entity.read(cx).assistant.clone() { self.assistant_dialog_started(task, &target, &session, cx); }
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());
         }
