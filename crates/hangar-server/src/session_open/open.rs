@@ -349,6 +349,8 @@ pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home:
 /// O corpo de `CreatedSessionInfo` da sessão que acabou de nascer.
 fn created_body(spec: &SessionSpec, jsonl: Option<&str>, warnings: Vec<String>, route: Option<&claude::EngineRoute>, codex_home: Option<&str>, provider_source: Option<&str>) -> Value {
     let engine = match &spec.account { Account::Engine { name, .. } => Value::from(name.clone()), _ => Value::Null };
+    // O que abriu de fato, também o escolhido sozinho (conta de mais folga, modelo e esforço do padrão salvo).
+    let codex_account = match &spec.account { Account::Codex { account_id } => Some(account_id.as_str()), _ => None };
     let headless = spec.surface == super::Surface::Headless;
     // O Codex sem terminal é rastreado desde o sidecar; o com terminal só depois de a TUI abrir a thread.
     let conta = match (route, codex_home) {
@@ -372,7 +374,7 @@ fn created_body(spec: &SessionSpec, jsonl: Option<&str>, warnings: Vec<String>, 
         "git_added": null, "git_removed": null, "avisos": warnings, "label": null, "startup_steps": [], "question": null,
         "pending_questions": 0, "options": null, "stalled": false, "problema": null, "limited": false, "limit_reset": null,
         "shared": false, "guest_kind": null, "owner": null, "then_target": null, "status_line": null, "context": null,
-        "model": null, "pair_peers": null, "pair_external": null, "pair_gid": null, "pair_task": null, "orq_arbiter": null,
+        "model": spec.model, "effort": spec.effort, "codex_account": codex_account, "pair_peers": null, "pair_external": null, "pair_gid": null, "pair_task": null, "orq_arbiter": null,
         "loop_status": null, "loop_iter": null, "loop_max": null, "plan_name": null, "plan_task": null,
         "plan_task_total": null, "plan_done": null, "plan_total": null, "plan_complete": null, "plan_tasks": null,
         "plan_hidden": null, "config_dir": spec.account.config_dir(), "account_source": spec.account_source.wire(),
@@ -1304,6 +1306,17 @@ mod telemetry_tests {
         assert_eq!(user["bench_env"], json!("user"));
         assert!(user.get("env_left_on").is_none());
         assert!(created_body(&codex(None), None, Vec::new(), None, Some(home), None).get("bench_env").is_none());
+    }
+
+    /// A resposta da criação diz a conta, o modelo e o esforço com que a sessão abriu, para quem registra o que abriu.
+    #[test]
+    fn the_open_answer_says_the_account_model_and_effort_that_opened() {
+        let codex = SessionSpec { provider: AgentProvider::Codex, account: Account::Codex { account_id: "work".into() }, ..spec() };
+        let body = created_body(&codex, None, Vec::new(), None, None, None);
+        assert_eq!((&body["codex_account"], &body["model"], &body["effort"]), (&json!("work"), &json!("opus"), &json!("high")));
+        let claude = SessionSpec { account: Account::Claude { config_dir: "/h/.claude-b".into() }, model: None, effort: None, ..spec() };
+        let body = created_body(&claude, None, Vec::new(), None, None, None);
+        assert_eq!((&body["config_dir"], &body["codex_account"], &body["model"]), (&json!("/h/.claude-b"), &Value::Null, &Value::Null));
     }
 
     #[test]
