@@ -160,6 +160,8 @@ pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
 /// A faixa "Como funciona" voltando e saindo.
 pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
 pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O vídeo do "Como funciona": o cartão e o botão encolhendo ao apertar e o play acendendo sob o ponteiro.
+pub const MEMORY_VIDEO_PRESS: Spec = Spec::new(160, EASE_OUT_WEB);
 /// O link de um passo rolando até o cartão do ajuste, e o contorno do cartão apagando depois.
 pub const MEMORY_JUMP_SCROLL: Spec = Spec::new(450, EASE_OUT_WEB);
 pub const MEMORY_JUMP_FLASH: Spec = Spec::new(1400, EASE_OUT).after(350);
