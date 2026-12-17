@@ -61,11 +61,12 @@ impl MediaError {
 }
 
 /// O que o fim da rodada guarda da mídia: só a falha do provedor deixa o WhatsApp sem ler (a recusa é pedido errado do
-/// modelo, que a resposta já corrige); o áudio ouvido depois apaga essa falha.
-pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, audio: bool, outcome: Result<(), &MediaError>) {
+/// modelo, que a resposta já corrige); o áudio ouvido depois apaga essa falha. `outcome` traz o tipo do arquivo aberto,
+/// não o da extensão pedida (um symlink da pasta pode ser de outro tipo).
+pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, outcome: Result<MediaKind, &MediaError>) {
     match outcome {
         Err(error @ MediaError::NotTranscribed { .. }) => assistant.read_failed(round_id, "whatsapp", &error.owner_reason()),
-        Ok(()) if audio => assistant.read_recovered(round_id, "whatsapp"),
+        Ok(MediaKind::Audio) => assistant.read_recovered(round_id, "whatsapp"),
         _ => {}
     }
 }
@@ -173,8 +174,8 @@ fn load(media: Media) -> Result<Loaded, MediaError> {
 }
 
 /// Confere, abre e lê `path` fora do runtime async; só a transcrição (`transcription::routes::transcribe_here` no
-/// servidor) espera aqui. A foto vira bloco de imagem; o áudio, texto.
-pub(crate) async fn reply<T, F>(dir: PathBuf, path: String, transcribe: T) -> Result<CallToolResult, MediaError>
+/// servidor) espera aqui. A foto vira bloco de imagem; o áudio, texto; com o tipo do arquivo que abriu.
+pub(crate) async fn reply<T, F>(dir: PathBuf, path: String, transcribe: T) -> Result<(MediaKind, CallToolResult), MediaError>
 where
     T: FnOnce(bytes::Bytes, String) -> F,
     F: Future<Output = Result<Transcription, TranscriptionError>>,
@@ -185,7 +186,7 @@ where
     match loaded {
         Loaded::Image { data, mime } => {
             let data = base64::engine::general_purpose::STANDARD.encode(data);
-            Ok(CallToolResult::success(vec![ContentBlock::image(data, mime)]))
+            Ok((MediaKind::Image, CallToolResult::success(vec![ContentBlock::image(data, mime)])))
         }
         Loaded::Audio { data, name } => {
             let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| not_transcribed(e.code, e.detail))?;
@@ -193,7 +194,7 @@ where
             if heard.text.trim().is_empty() {
                 return Err(not_transcribed("assistant_media_empty_transcript".into(), "a transcrição veio vazia".into()));
             }
-            Ok(dict(json!({"transcript": heard.text, "provider": heard.provider})))
+            Ok((MediaKind::Audio, dict(json!({"transcript": heard.text, "provider": heard.provider}))))
         }
     }
 }
@@ -284,12 +285,13 @@ mod tests {
         let (_home, dir) = folder();
         std::fs::write(dir.join("foto.png"), png()).unwrap();
         let called = AtomicBool::new(false);
-        let result = reply(dir, "foto.png".into(), |_, _| {
+        let (kind, result) = reply(dir, "foto.png".into(), |_, _| {
             called.store(true, Ordering::SeqCst);
             async { Err(TranscriptionError { status: 500, code: "x".into(), detail: "x".into() }) }
         })
         .await
         .unwrap();
+        assert_eq!(kind, MediaKind::Image);
         assert!(!called.load(Ordering::SeqCst));
         let ContentBlock::Image(image) = &result.content[0] else { panic!("esperava imagem: {:?}", result.content) };
         assert_eq!(image.mime_type, "image/png");
@@ -301,12 +303,13 @@ mod tests {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
         let path = dir.join("voz.ogg").to_str().unwrap().to_owned();
-        let result = reply(dir, path, |bytes, name| async move {
+        let (kind, result) = reply(dir, path, |bytes, name| async move {
             assert_eq!((&bytes[..], name.as_str()), (&b"OggS-audio"[..], "voz.ogg"));
             Ok(Transcription { text: "baixa o preço para 90".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
         })
         .await
         .unwrap();
+        assert_eq!(kind, MediaKind::Audio);
         assert_eq!(result.structured_content, Some(json!({"transcript": "baixa o preço para 90", "provider": "Whisper"})));
     }
 
@@ -314,13 +317,27 @@ mod tests {
     async fn an_opus_voice_note_goes_to_the_transcription_named_ogg() {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.OPUS"), b"OggS-audio").unwrap();
-        let result = reply(dir, "voz.OPUS".into(), |_, name| async move {
+        let (_, result) = reply(dir, "voz.OPUS".into(), |_, name| async move {
             assert_eq!(name, "voz.ogg");
             Ok(Transcription { text: "oi".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
         })
         .await
         .unwrap();
         assert_eq!(result.structured_content, Some(json!({"transcript": "oi", "provider": "Whisper"})));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_kind_is_the_one_of_the_file_that_opened_not_of_the_name_asked() {
+        let (_home, dir) = folder();
+        std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
+        std::os::unix::fs::symlink(dir.join("voz.ogg"), dir.join("foto.jpg")).unwrap();
+        let (kind, _) = reply(dir, "foto.jpg".into(), |_, _| async {
+            Ok(Transcription { text: "oi".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
+        })
+        .await
+        .unwrap();
+        assert_eq!(kind, MediaKind::Audio, "o áudio ouvido pelo apelido .jpg é o que apaga a falha");
     }
 
     #[cfg(unix)]
@@ -362,14 +379,14 @@ mod tests {
         assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
         let failures = || assistant.writes("r").unwrap().read_failures;
         let wrong_path = MediaError::refused("assistant_media_kind", "x");
-        note_read(&assistant, "r", false, Err(&wrong_path));
+        note_read(&assistant, "r", Err(&wrong_path));
         assert!(failures().is_empty(), "pedido errado do modelo não é fonte sem ler");
         let unheard = not_transcribed("transcription_not_configured".into(), "sem serviço".into());
-        note_read(&assistant, "r", true, Err(&unheard));
+        note_read(&assistant, "r", Err(&unheard));
         assert_eq!(failures(), [("whatsapp".to_owned(), "o áudio não foi transcrito (sem serviço)".to_owned())]);
-        note_read(&assistant, "r", false, Ok(()));
+        note_read(&assistant, "r", Ok(MediaKind::Image));
         assert_eq!(failures().len(), 1, "foto vista não ouve o áudio");
-        note_read(&assistant, "r", true, Ok(()));
+        note_read(&assistant, "r", Ok(MediaKind::Audio));
         assert!(failures().is_empty());
     }
 
