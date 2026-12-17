@@ -1994,17 +1994,18 @@ pub(crate) fn engine_row(index: usize, provider: EngineProvider, account: String
     glow: f32) -> Div {
     let name = engine_name(provider);
     let (brand, _) = theme::provider(name);
-    div().flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(7.)).rounded(px(10.)).bg(s2()).border_1()
+    // O modelo e o selo vão sob o nome: a coluna da direita da página é estreita.
+    div().flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(8.)).rounded(px(10.)).bg(s2()).border_1()
         .border_color(if glow > 0. { brand.opacity(0.25 + 0.4 * glow) } else { theme::border() })
         .when(glow > 0., |el| el.bg(brand.opacity(0.08 * glow)))
-        .child(div().w(px(16.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child((index + 1).to_string()))
-        .child(chrome::provider_glyph(name, 26.))
-        .child(div().w(px(150.)).flex_shrink_0().min_w_0().flex().flex_col()
-            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(engine_title(provider)))
-            .child(div().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(account)))
-        .child(model)
-        .child(div().flex_1())
-        .children(chip)
+        .child(div().w(px(14.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child((index + 1).to_string()))
+        .child(chrome::provider_glyph(name, 28.))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(engine_title(provider)))
+                .children(chip))
+            .child(div().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(account))
+            .child(div().flex().child(model)))
         .children(tail)
 }
 
