@@ -44,8 +44,7 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     Ok(Some((rank, item)))
 }
 
-/// `app`: o nível que o app precisa ter para mostrar o cartão inteiro, de 1 a 99. A mesma regra do `_app` do
-/// `scripts/montar-pacote.py`.
+/// De 1 a 99, a mesma regra do `_app` do `scripts/montar-pacote.py`.
 fn app_level(text: &str) -> Option<u32> {
     (text.bytes().all(|b| b.is_ascii_digit()) && text.len() <= 2).then(|| text.parse().ok()).flatten().filter(|level| *level >= 1)
 }

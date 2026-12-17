@@ -56,11 +56,14 @@ struct Device {
     at: String,
     /// Novidades que o cursor já passou e o app do aparelho ainda não sabia mostrar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    held: Vec<Value>,
+    held: Vec<Held>,
 }
 
-/// O nível de app que a novidade pede (`app` do `hangar-docs`); sem o campo, qualquer app. Vídeo sem `app` é de
-/// chegada gravada antes do campo, e o vídeo já pedia o nível 1.
+/// O `seq` da chegada deixa a volta de versão tirar a cópia guardada.
+#[derive(Debug, Deserialize, Serialize)]
+struct Held { seq: u64, news: Value }
+
+/// Sem `app`, qualquer app; vídeo gravado antes do campo já pedia o nível 1.
 fn needs(item: &Value) -> u64 {
     let video = u64::from(item.get("video").is_some());
     item.get("app").and_then(Value::as_u64).unwrap_or(0).max(video)
@@ -84,7 +87,8 @@ pub fn record(home: &Path, from: &str, to: &str, news: Vec<Value>) -> io::Result
             && store.arrivals[at].from == to
             && store.arrivals[at].to == from
         {
-            store.arrivals.remove(at);
+            let undone = store.arrivals.remove(at).seq;
+            for device in store.devices.values_mut() { device.held.retain(|kept| kept.seq != undone); }
         }
         push(store, Kind::Hangar, from, to, news)
     })
@@ -135,7 +139,7 @@ pub fn unseen(home: &Path, device: &str, app: u64) -> io::Result<Unseen> {
         through = through.max(arrival.seq);
         &arrival.news
     });
-    for item in arrived.chain(&entry.held).filter(|item| needs(item) <= app) {
+    for item in arrived.chain(entry.held.iter().map(|kept| &kept.news)).filter(|item| needs(item) <= app) {
         let fresh = item.get("id").and_then(Value::as_str).is_none_or(|id| ids.insert(id.to_owned()));
         if fresh { news.push(item.clone()); }
     }
@@ -143,7 +147,8 @@ pub fn unseen(home: &Path, device: &str, app: u64) -> io::Result<Unseen> {
 }
 
 /// Avança o cursor do aparelho até `through` (cortado no `seq`), nunca para trás. O que o cursor passa
-/// acima do nível `app` fica guardado; a guardada que o nível já mostra sai, porque o `unseen` a entregou.
+/// acima do nível `app` fica guardado; a guardada que o nível já mostra sai, porque o `unseen` a entregou, e
+/// também a do mesmo id que o cursor passa numa revisão que o nível mostra.
 ///
 /// # Errors
 /// Id de aparelho inválido ou falha ao gravar.
@@ -154,14 +159,20 @@ pub fn mark_seen(home: &Path, device: &str, through: u64, app: u64) -> io::Resul
         // Primeiro contato também por aqui começa como no `unseen`.
         let cursor = first_cursor(store);
         let entry = store.devices.entry(device.to_owned()).or_insert(Device { cursor, at: String::new(), held: Vec::new() });
-        entry.held.retain(|item| needs(item) > app);
+        entry.held.retain(|kept| needs(&kept.news) > app);
         let from = entry.cursor;
-        let passed = store.arrivals.iter().filter(|arrival| arrival.seq > from && arrival.seq <= target).flat_map(|arrival| &arrival.news);
+        let passed = store.arrivals.iter().filter(|arrival| arrival.seq > from && arrival.seq <= target)
+            .flat_map(|arrival| arrival.news.iter().map(|item| (arrival.seq, item)));
         // Da chegada mais velha para a mais nova: o mesmo id fica com o texto mais novo.
-        for item in passed.filter(|item| needs(item) > app) {
-            match entry.held.iter_mut().find(|kept| kept.get("id") == item.get("id")) {
-                Some(kept) => *kept = item.clone(),
-                None => entry.held.push(item.clone()),
+        for (seq, item) in passed {
+            let id = item.get("id");
+            let same = id.and_then(|id| entry.held.iter().position(|kept| kept.news.get("id") == Some(id)));
+            let held = Held { seq, news: item.clone() };
+            match (needs(item) > app, same) {
+                (true, Some(at)) => entry.held[at] = held,
+                (true, None) => entry.held.push(held),
+                (false, Some(at)) => { entry.held.remove(at); }
+                (false, None) => {}
             }
         }
         let extra = entry.held.len().saturating_sub(MAX_HELD);

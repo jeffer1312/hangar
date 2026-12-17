@@ -3081,8 +3081,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
   }
 }
 
-/** O que o app do celular sabe mostrar no cartão da novidade (o `app` dela). Suba junto com o `NEWS_APP_LEVEL` do
- *  `desktop-native/src/update/confirm.rs` quando a novidade precisar de peça nova nos apps. */
+/** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
 export const NEWS_APP_LEVEL = 1;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar

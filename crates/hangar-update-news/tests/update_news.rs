@@ -69,6 +69,34 @@ fn each_news_waits_for_its_own_level() {
     assert_eq!(ids(&unseen(home.path(), "desk", 2).unwrap().news), ["v2"]);
 }
 
+/// Volta de versão: a guardada da chegada desfeita não chega ao app novo; a de outra chegada fica.
+#[test]
+fn going_back_drops_the_held_news_of_the_undone_arrival() {
+    let home = tempfile::tempdir().unwrap();
+    unseen(home.path(), "desk", 0).unwrap();
+    record_component(home.path(), Kind::ComputerControl, "a", "b", vec![for_app("c", 1)]).unwrap();
+    record(home.path(), "1.4", "1.5", vec![for_app("v", 1)]).unwrap();
+    let old = unseen(home.path(), "desk", 0).unwrap();
+    mark_seen(home.path(), "desk", old.through, 0).unwrap();
+    record(home.path(), "1.5", "1.4", vec![]).unwrap();
+    assert_eq!(ids(&unseen(home.path(), "desk", 1).unwrap().news), ["c"]);
+}
+
+/// Revisão nova que o app já mostra, vista por ele, tira a guardada antiga do mesmo id.
+#[test]
+fn a_compatible_revision_seen_drops_the_held_one() {
+    let home = tempfile::tempdir().unwrap();
+    unseen(home.path(), "desk", 0).unwrap();
+    record(home.path(), "1", "2", vec![for_app("v", 2)]).unwrap();
+    let old = unseen(home.path(), "desk", 0).unwrap();
+    mark_seen(home.path(), "desk", old.through, 0).unwrap();
+    record(home.path(), "2", "3", vec![for_app("v", 1)]).unwrap();
+    let got = unseen(home.path(), "desk", 1).unwrap();
+    assert_eq!(ids(&got.news), ["v"]);
+    mark_seen(home.path(), "desk", got.through, 1).unwrap();
+    assert!(unseen(home.path(), "desk", 2).unwrap().news.is_empty());
+}
+
 #[test]
 fn a_new_device_gets_nothing_older_than_24_hours() {
     let home = tempfile::tempdir().unwrap();
