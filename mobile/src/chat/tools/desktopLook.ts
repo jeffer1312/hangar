@@ -46,14 +46,7 @@ export function desktopSummary(calls: ChatEvent[], resultOf: (call: ChatEvent) =
   return parts.join(', ');
 }
 
-/** Quantos `memory_save` da sequência deram certo: o resumo acrescenta "· N memórias guardadas". */
+/** Quantos `memory_save` da sequência viraram nota: o resumo acrescenta "· N memórias guardadas". */
 export function savedMemories(calls: ChatEvent[], resultOf: (call: ChatEvent) => ChatEvent | null): number {
   return calls.reduce((n, call) => n + Number(isMemorySaved(call, resultOf(call))), 0);
-}
-
-/** `Exit code N` na primeira linha não vazia do resultado; qualquer outra forma, nada. */
-export function exitCode(text: string | null | undefined): number | null {
-  const first = (text ?? '').split('\n').find((line) => line.trim())?.trim() ?? '';
-  const match = /^Exit code (-?\d+)$/.exec(first);
-  return match ? Number(match[1]) : null;
 }

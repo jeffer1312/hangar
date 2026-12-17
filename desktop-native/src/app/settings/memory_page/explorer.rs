@@ -4,6 +4,8 @@ use super::*;
 use super::super::page_kit::{HoldState, grid_columns};
 use super::api::{ListedNote, Note, PlaceList, PlaceRead, Places};
 use super::team::TeamView;
+use crate::app::folder_picker::{folder_key, root_of};
+use crate::app::memory_card::MemoryLayer;
 use serde_json::{Value, json};
 
 /// Uma página de notas por pedido, como o servidor aceita.
@@ -175,12 +177,9 @@ impl Explorer {
 /// O projeto da pasta da sessão: o de caminho igual ou que a contém (o mais fundo); sem caminho que bata, o de mesmo nome
 /// da pasta.
 fn project_of(places: &Places, cwd: &str) -> Option<PlaceKey> {
-    let clean = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_owned();
-    let cwd = clean(cwd);
-    let base = cwd.rsplit('/').next().unwrap_or_default();
-    places.projects.iter()
-        .filter_map(|p| p.path.as_deref().map(clean).filter(|path| !path.is_empty() && (cwd == *path || cwd.starts_with(&format!("{path}/")))).map(|path| (path.len(), p)))
-        .max_by_key(|(len, _)| *len).map(|(_, p)| p)
+    let paths = places.projects.iter().filter_map(|p| p.path.as_ref()).filter(|path| !folder_key(path).is_empty());
+    let base = crate::composer::basename(cwd);
+    root_of(cwd, paths).and_then(|root| places.projects.iter().find(|p| p.path.as_ref() == Some(root)))
         .or_else(|| places.projects.iter().find(|p| !base.is_empty() && p.label == base))
         .map(|p| PlaceKey::Project(p.id.clone()))
 }
@@ -205,10 +204,13 @@ impl Hangar {
         self.settings_ui.memory_page.explorer.places_for = None;
     }
 
-    /// Abre a página na nota que a conversa mostrou. `layer` é a camada como o servidor a escreve (`projeto`,
-    /// `pessoal`, `conhecimento`); o projeto sai de `cwd`, a pasta da sessão.
-    pub(in crate::app) fn memory_open_note(&mut self, layer: &str, id: String, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = match layer { "pessoal" => Wanted::Place(PlaceKey::Personal), "conhecimento" => Wanted::Place(PlaceKey::Knowledge), _ => Wanted::Project(cwd) };
+    /// Abre a página na nota que a conversa mostrou; o projeto sai de `cwd`, a pasta da sessão.
+    pub(in crate::app) fn memory_open_note(&mut self, layer: MemoryLayer, id: String, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = match layer {
+            MemoryLayer::Personal => Wanted::Place(PlaceKey::Personal),
+            MemoryLayer::Knowledge => Wanted::Place(PlaceKey::Knowledge),
+            MemoryLayer::Project => Wanted::Project(cwd),
+        };
         self.settings_ui.memory_page.explorer.wanted = Some((wanted, id));
         self.open_settings(Page::Memory, window, cx);
     }
@@ -597,7 +599,7 @@ pub(super) fn teach_title(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Busy, Explorer, Note, PaneHeights, PlaceKey, explorer_heights, teach_title};
+    use super::{Busy, Explorer, Note, PaneHeights, PlaceKey, Places, explorer_heights, project_of, teach_title};
 
     fn note(id: &str) -> Note {
         serde_json::from_value(serde_json::json!({"id": id, "revision": 1, "title": "t", "body": "b", "kind": "note",
@@ -642,6 +644,24 @@ mod tests {
         assert_eq!(explorer_heights(2, 1000.), PaneHeights { top: 600., detail: Some(550.), cap: 600. });
         assert_eq!(explorer_heights(2, 500.), PaneHeights { top: 420., detail: Some(360.), cap: 300. });
         assert_eq!(explorer_heights(1, 2000.).top, 640.);
+    }
+
+    #[test]
+    fn the_session_folder_finds_its_project_also_on_windows() {
+        let project = |id: &str, label: &str, path: Option<&str>| serde_json::json!({"id": id, "label": label, "path": path, "dir": "", "count": 0});
+        let places: Places = serde_json::from_value(serde_json::json!({"layers": [], "storage_dir": "", "projects": [
+            project("raiz", "raiz", Some("/")),
+            project("home", "j", Some("/home/j")),
+            project("hangar", "hangar", Some("/home/j/hangar/")),
+            project("win", "App", Some("C:\\Src\\App")),
+            project("solto", "solto", None),
+        ]})).unwrap();
+        let of = |cwd: &str| project_of(&places, cwd);
+        assert_eq!(of("/home/j/hangar/crates"), Some(PlaceKey::Project("hangar".into())), "o mais fundo");
+        assert_eq!(of("/home/jx"), None, "prefixo de nome não é a mesma pasta, e a raiz / não conta");
+        assert_eq!(of("c:\\src\\app\\web"), Some(PlaceKey::Project("win".into())), "Windows sem distinguir maiúsculas");
+        assert_eq!(of("/outra/solto"), Some(PlaceKey::Project("solto".into())), "sem caminho que bata, o nome da pasta");
+        assert_eq!(of("D:\\x\\solto\\"), Some(PlaceKey::Project("solto".into())));
     }
 
     #[test]

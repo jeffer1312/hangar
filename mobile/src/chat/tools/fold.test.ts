@@ -80,9 +80,10 @@ describe('foldTitle', () => {
 
 describe('memórias guardadas no resumo', () => {
   const save = (id: string) => ev(id, 'tool_use', { tool_name: 'mcp__hangar__memory_save', tool_use_id: id });
-  const ok = (id: string): ChatEvent => ev(`r-${id}`, 'tool_result', { tool_use_id: id, result: '{}' });
+  const note = JSON.stringify({ note: { id: 'x', title: 'X', body: '' }, related: [] });
+  const ok = (id: string): ChatEvent => ev(`r-${id}`, 'tool_result', { tool_use_id: id, result: note });
 
-  it('conta só o memory_save que deu certo, e o resultado que chega depois soma', () => {
+  it('conta só o memory_save que virou nota, e o resultado que chega depois soma', () => {
     const parts = [save('a'), save('b'), save('c'), bash('d')];
     const results = new Map<string, ChatEvent>([['a', ok('a')], ['b', { ...ok('b'), is_error: true }]]);
     const summary = appendFoldSummary(undefined, parts, (e) => results.get(e.id) ?? null);
@@ -91,6 +92,8 @@ describe('memórias guardadas no resumo', () => {
     expect(updated.memories).toBe(2);
     expect(memoriesLabel(updated.memories)).toBe(m.mobile_tool_sheet_memory_saved({ n: 2 }));
     expect(summaryTitle(updated)).not.toContain(memoriesLabel(2));
+    const plain = updateFoldSummary(summary, [parts[2]], null, { ...ok('c'), result: 'memory_invalid: argumentos' });
+    expect(plain.memories).toBe(1);
   });
 
   it('singular e vazio', () => {

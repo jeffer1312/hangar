@@ -68,8 +68,6 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     AppWindow, PanelsTopLeft, SquareX, BookMarked]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
-/// Marca das ferramentas de memória; trocar o desenho é trocar o arquivo.
-pub const MEMORY_MARK: &str = "brand/memory-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
 pub const HANGAR_ICON: &str = "brand/icon.svg";
 /// Os três arcos da marca da página (`assets/brand/mark.svg`), um arquivo cada: a abertura do Connect acende um depois do outro.
@@ -86,6 +84,12 @@ pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
 pub const GLYPH_MEMORY: &str = "settings/memory.svg";
 pub const GLYPH_INTEGRATIONS: &str = "settings/integrations.svg";
 pub const GLYPH_ASSISTANT: &str = "settings/assistant.svg";
+/// Ícones das ferramentas de memória, um por ação: as fichas do `GLYPH_MEMORY` com o selo da ação no canto.
+pub const GLYPH_MEMORY_SAVE: &str = "memory/save.svg";
+pub const GLYPH_MEMORY_UPDATE: &str = "memory/update.svg";
+pub const GLYPH_MEMORY_SEARCH: &str = "memory/search.svg";
+pub const GLYPH_MEMORY_READ: &str = "memory/read.svg";
+pub const GLYPH_MEMORY_FORGET: &str = "memory/forget.svg";
 
 /// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
@@ -116,7 +120,6 @@ struct AppAssets;
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == HANGAR_MARK { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/hangar-mark.svg")))); }
-        if path == MEMORY_MARK { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-mark.svg")))); }
         if path == HANGAR_ICON { return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/brand/icon.svg")))); }
         if path == CONNECT_MARK_ARCS[0] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-outer.svg")))); }
         if path == CONNECT_MARK_ARCS[1] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-middle.svg")))); }
@@ -139,6 +142,11 @@ impl AssetSource for AppAssets {
             GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
             GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
             GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
+            GLYPH_MEMORY_SAVE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-save.svg")))),
+            GLYPH_MEMORY_UPDATE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-update.svg")))),
+            GLYPH_MEMORY_SEARCH => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-search.svg")))),
+            GLYPH_MEMORY_READ => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-read.svg")))),
+            GLYPH_MEMORY_FORGET => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-forget.svg")))),
             _ => {}
         }
         if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }

@@ -1,4 +1,4 @@
-import { isMemorySaved, memoryToolVerb, toolGroupTitulo, toolPhase, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
+import { isMemorySaved, toolGroupTitulo, toolPhase, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Linha da lista do chat no layout do nativo: mensagem, ou um trecho de trabalho (raciocínios e
@@ -55,7 +55,7 @@ export interface FoldSummary {
   thoughts: number;
   counts: number[];
   failures: number;
-  /** `memory_save` que deu certo: vira "· 1 memória guardada" no título. */
+  /** `memory_save` que virou nota: vira "· 1 memória guardada" no título. */
   memories: number;
   live: Set<ChatEvent>;
 }
@@ -95,13 +95,13 @@ export function accumulateFoldSummary(out: FoldSummary, parts: ChatEvent[], resu
 
 export function updateFoldSummary(before: FoldSummary, uses: ChatEvent[], oldResult: ChatEvent | null, result: ChatEvent | null): FoldSummary {
   const oldPhase = toolPhase(oldResult), phase = toolPhase(result);
-  if (oldPhase === phase) return before;
-  const out = { ...before, live: new Set(before.live) };
-  for (const ev of uses) {
-    if (ev.tool_name === 'ToolSearch') continue;
+  const counted = uses.filter((ev) => ev.tool_name !== 'ToolSearch');
+  const memories = counted.reduce((n, ev) => n + Number(isMemorySaved(ev, result)) - Number(isMemorySaved(ev, oldResult)), 0);
+  if (oldPhase === phase && !memories) return before;
+  const out = { ...before, live: new Set(before.live), memories: before.memories + memories };
+  for (const ev of counted) {
     if (phase === 'pending') out.live.add(ev); else out.live.delete(ev);
     out.failures += Number(phase === 'error') - Number(oldPhase === 'error');
-    if (memoryToolVerb(ev.tool_name) === 'save') out.memories += Number(phase === 'done') - Number(oldPhase === 'done');
   }
   return out;
 }

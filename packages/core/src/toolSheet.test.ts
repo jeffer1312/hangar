@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agentReport, editCounts, firstSentence, hangarToolName, isMemorySaved, jsonEntries, lastUsefulLine, memoryProjectFor, memoryToolVerb,
-  memoryToolView, parseToolJson, pathParts, qualifiedMemoryId, questionAnswers, toolSheetKind, webLinks, withoutExitLine,
+  agentReport, editCounts, exitCode, firstSentence, hangarToolName, insideDir, isMemorySaved, jsonEntries, jsonItemEntries, lastUsefulLine,
+  memoryProjectFor, memoryToolVerb, memoryToolView, parseToolJson, pathParts, qualifiedMemoryId, questionAnswers, toolResultText, toolSheetKind,
+  webLinks, withoutExitLine,
 } from './toolSheet';
 
 const saved = JSON.stringify({
@@ -70,12 +71,22 @@ describe('memória', () => {
     expect(memoryProjectFor(projects, null)).toBeNull();
   });
 
-  it('conta só o memory_save que deu certo', () => {
+  it('compara pasta do Windows sem caixa e com as duas barras', () => {
+    const projects = [{ id: 'w', path: 'C:\\Repo\\' }];
+    expect(memoryProjectFor(projects, 'c:/repo/sub')?.id).toBe('w');
+    expect(insideDir('C:\\Repo\\src\\x.ts', 'c:/repo')).toBe('src\\x.ts');
+    expect(insideDir('/repo', '/repo/')).toBe('');
+    expect(insideDir('/repository', '/repo')).toBeNull();
+    expect(insideDir('/x', '/')).toBeNull();
+  });
+
+  it('conta só o memory_save sem erro cujo resultado virou nota', () => {
     const use = { tool_name: 'mcp__hangar__memory_save' };
-    expect(isMemorySaved(use, { is_error: false })).toBe(true);
-    expect(isMemorySaved(use, { is_error: true })).toBe(false);
+    expect(isMemorySaved(use, { is_error: false, result: saved })).toBe(true);
+    expect(isMemorySaved(use, { is_error: false, result: 'memory_invalid: argumentos' })).toBe(false);
+    expect(isMemorySaved(use, { is_error: true, result: saved })).toBe(false);
     expect(isMemorySaved(use, null)).toBe(false);
-    expect(isMemorySaved({ tool_name: 'mcp__hangar__memory_read' }, { is_error: false })).toBe(false);
+    expect(isMemorySaved({ tool_name: 'mcp__hangar__memory_read' }, { is_error: false, result: saved })).toBe(false);
   });
 
   it('tira a primeira frase sem markdown', () => {
@@ -93,9 +104,17 @@ describe('comando e arquivos', () => {
     expect(withoutExitLine('ok')).toBe('ok');
   });
 
+  it('lê o código de saída só da primeira linha', () => {
+    expect(exitCode('Exit code 1\nerro')).toBe(1);
+    expect(exitCode('  Exit code 127')).toBe(127);
+    expect(exitCode('ok\nExit code 1')).toBeNull();
+    expect(exitCode('Exit code')).toBeNull();
+  });
+
   it('parte o caminho relativo à pasta da sessão', () => {
     expect(pathParts('/repo/mobile/src/x.ts', '/repo')).toEqual(['mobile', 'src', 'x.ts']);
     expect(pathParts('/home/ana/y/z.ts')).toEqual(['~', 'y', 'z.ts']);
+    expect(pathParts('C:\\Repo\\src\\x.ts', 'c:\\repo')).toEqual(['src', 'x.ts']);
   });
 
   it('soma linhas das edições', () => {
@@ -132,8 +151,21 @@ describe('JSON organizado', () => {
     expect(entries[0]).toEqual({ type: 'field', key: 'total', value: '2' });
     expect(entries[1]).toEqual({ type: 'field', key: 'ok', value: 'true' });
     expect(entries[2]).toMatchObject({ type: 'text', key: 'note' });
-    expect(entries[3]).toMatchObject({ type: 'list', key: 'sessions', items: [{ title: 'a', subtitle: 'parada · /x' }] });
+    expect(entries[3]).toMatchObject({ type: 'list', key: 'sessions', items: [{ title: 'a', subtitle: 'parada · /x', openable: true }] });
+    const item = entries[3].type === 'list' ? entries[3].items[0] : null;
+    expect(item && jsonItemEntries(item)).toEqual([
+      { type: 'field', key: 'name', value: 'a' }, { type: 'field', key: 'state', value: 'parada' }, { type: 'field', key: 'cwd', value: '/x' },
+    ]);
     expect(entries[4]).toEqual({ type: 'group', key: 'meta', entries: [{ type: 'field', key: 'at', value: '16:24' }] });
     expect(parseToolJson('não é json')).toBeUndefined();
+  });
+
+  it('desembrulha o MCP com a mesma regra no texto e no JSON', () => {
+    const mixed = JSON.stringify([{ type: 'text', text: '{"a":' }, { type: 'image' }, { type: 'text', text: '1}' }]);
+    expect(toolResultText(mixed)).toBe('{"a":1}');
+    expect(parseToolJson(mixed)).toEqual({ a: 1 });
+    const structured = JSON.stringify({ content: [{ type: 'text', text: 'resumo' }], structuredContent: { b: 2 } });
+    expect(parseToolJson(structured)).toEqual({ b: 2 });
+    expect(toolResultText(structured)).toBe(structured);
   });
 });

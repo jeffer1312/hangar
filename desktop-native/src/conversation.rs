@@ -104,11 +104,7 @@ pub(crate) fn is_agent_call(name: Option<&str>) -> bool { matches!(name, Some("A
 
 /// Página publicada pelo agente: servidor `hangar`, tool `html_render`, separados por `__`, `.` ou `/`, com o
 /// `mcp__` do Claude e do Codex opcional. Mesma regra do `packages/core/src/htmlPage.ts`.
-pub fn is_page_call(name: Option<&str>) -> bool {
-    let Some(head) = name.and_then(|n| n.strip_suffix("html_render")) else { return false };
-    let Some(server) = head.strip_suffix("__").or_else(|| head.strip_suffix('.')).or_else(|| head.strip_suffix('/')) else { return false };
-    server.strip_prefix("mcp__").unwrap_or(server) == "hangar"
-}
+pub fn is_page_call(name: Option<&str>) -> bool { hangar_tool(name) == Some("html_render") }
 
 /// Nome da ferramenta do MCP do Hangar sem o servidor (`memory_save` de `mcp__hangar__memory_save`, `hangar.memory_save`
 /// ou `hangar/memory_save`); a mesma regra do `is_page_call`. Outra ferramenta, `None`.

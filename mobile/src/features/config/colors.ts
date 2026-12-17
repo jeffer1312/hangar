@@ -6,9 +6,10 @@ import { hexParaRgb } from '@hangar/core';
 const LINE = { dark: '255,248,244', light: '50,40,35' } as const;
 const INSET = { dark: '14,12,15', light: '240,235,227' } as const;
 
-export const withAlpha = (hex: string, a: number) => {
+/** Cor do tema que não é hex (tema do usuário) fica com `fallback`, a própria cor quando não vem. */
+export const withAlpha = (hex: string, a: number, fallback = hex) => {
   const rgb = hexParaRgb(hex);
-  return rgb ? `rgba(${rgb.join(',')},${a})` : hex;
+  return rgb ? `rgba(${rgb.join(',')},${a})` : fallback;
 };
 
 // accent_text do Rust: o matiz do destaque com luminosidade fixa, legível sobre o accent_dim.

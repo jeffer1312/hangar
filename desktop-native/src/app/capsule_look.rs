@@ -112,6 +112,7 @@ pub(super) fn summarize_capsule(
     events: &[ChatEvent],
     parts: &[Tool],
     failed_call: impl Fn(usize) -> bool,
+    saved_memory: impl Fn(Tool) -> bool,
 ) -> CapsuleSummary {
     let (mut thoughts, mut actions, mut searches, mut edits, mut commands, mut others, mut failed) = (0, 0, 0, 0, 0, 0, 0);
     let mut memories = 0;
@@ -140,7 +141,7 @@ pub(super) fn summarize_capsule(
         actions += 1;
         let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
         if is_err { failed += 1; }
-        if !is_err && super::memory_card::saved_note(ev, tool.result.map(|r| &events[r])) { memories += 1; }
+        if !is_err && saved_memory(tool) { memories += 1; }
         match conversation::family(ev.tool_name.as_deref()) {
             Family::Read => match raw_read_path(ev) {
                 Some(path) => { read_files.insert(path); }
@@ -423,11 +424,13 @@ fn thought_node() -> Div {
         .child(chrome::small_icon(IconName::Brain, 13., theme::muted()))
 }
 
-fn tool_node(name: Option<&str>, failed: bool) -> Div {
-    let color = if failed { theme::danger() } else { theme::success() };
+/// `updated`: `memory_save` que revisou a nota. Esquecer uma nota pinta o nó na cor de erro, como o ícone.
+fn tool_node(name: Option<&str>, updated: bool, failed: bool) -> Div {
+    let forget = super::memory_card::memory_action(name) == Some(super::memory_card::MemoryAction::Forget);
+    let color = if failed || forget { theme::danger() } else { theme::success() };
     div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(color.alpha(0.14))
         .flex().items_center().justify_center()
-        .child(rows::tool_icon(name, 12., color))
+        .child(rows::tool_icon(name, updated, 12., color))
 }
 
 impl Hangar {
@@ -575,7 +578,7 @@ impl Hangar {
     /// direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
     pub(super) fn render_capsule_group(&mut self, row: &str, parts: &[Tool], cx: &mut Context<Self>) -> AnyElement {
         self.deactivate_capsule_scrolls(row);
-        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call));
+        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.first().is_some_and(|t| self.running(t.call));
         let is_last_group = self.prefix_items().last()
@@ -931,6 +934,7 @@ impl Hangar {
         let first = &self.chat.events[tools[0].call];
         let first_id = first.id.clone();
         let first_name = first.tool_name.clone();
+        let first_updated = self.memory_updated(tools[0]);
         let family = conversation::family(first.tool_name.as_deref());
         let label = run_label(family, first.tool_name.as_deref(), tools.len());
         let last_ev = &self.chat.events[tools[tools.len() - 1].call];
@@ -967,7 +971,7 @@ impl Hangar {
             inner
         });
         let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(detail);
-        timeline_step(last, tool_node(first_name.as_deref(), failed), content)
+        timeline_step(last, tool_node(first_name.as_deref(), first_updated, failed), content)
     }
 
     fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
@@ -1058,7 +1062,7 @@ impl Hangar {
         let refs_shown_outside = sent.is_some();
         let detail = open.then(|| div().pl(px(4.)).child(self.tool_body_inner(tool, row, refs_shown_outside, cx)));
         let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(sent).children(detail);
-        timeline_step(last, tool_node(tool_name.as_deref(), failed), content)
+        timeline_step(last, tool_node(tool_name.as_deref(), self.memory_updated(tool), failed), content)
     }
 }
 
@@ -1144,7 +1148,7 @@ mod tests {
             Tool { call: 5, result: Some(6) },
             Tool { call: 7, result: None },
         ];
-        let s = summarize_capsule(&events, &parts, |_| false);
+        let s = summarize_capsule(&events, &parts, |_| false, |_| false);
         assert_eq!((s.thoughts, s.actions, s.reads, s.commands, s.failed), (2, 3, 1, 1, 1));
         assert_eq!(s.duration.map(|d| d.as_secs()), Some(38));
         assert_eq!(capsule_headline(&s, false), "Pensou 2×");
@@ -1233,11 +1237,13 @@ mod tests {
             Tool { call: 6, result: Some(7) },
             Tool { call: 8, result: None },
         ];
-        let s = summarize_capsule(&events, &parts, |_| false);
+        let s = summarize_capsule(&events, &parts, |_| false, |_| false);
         assert_eq!(s.reads, 2, "caminhos com quantidade diferente de espaços são arquivos distintos");
         assert_eq!((s.actions, s.failed), (4, 1), "ToolSearch com sucesso fica oculto; pendente e com falha entram");
         assert!(super::is_hidden_tool(&events, parts[2], |_| false));
         assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
+        let s = summarize_capsule(&events, &parts, |_| false, |_| true);
+        assert_eq!(s.memories, 3, "só a gravação sem falha conta: a busca oculta e a que falhou ficam de fora");
         assert!(!super::is_hidden_tool(&events, parts[4], |_| false));
         assert_eq!(
             super::flat_preview("**Plano**\n\nConsultar `config.rs` e **validar** [o doc](https://x.dev)."),

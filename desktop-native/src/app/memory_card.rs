@@ -1,9 +1,10 @@
 //! Cartão de leitura das ferramentas de memória do Hangar dentro da conversa: a nota guardada, lida ou esquecida e as
 //! achadas na busca, no lugar da entrada e do resultado crus. Resultado com erro ou fora do formato fica na vista crua.
 use super::*;
-use crate::motion;
+use super::settings::memory_page::{detail::entering, notes::kind_key};
 use serde::Deserialize;
 use serde_json::Map;
+use std::rc::Rc;
 
 /// Largura máxima de leitura do cartão.
 const READING_WIDTH: f32 = 820.;
@@ -25,6 +26,17 @@ pub(crate) fn memory_action(name: Option<&str>) -> Option<MemoryAction> {
         "memory_forget" => MemoryAction::Forget,
         _ => return None,
     })
+}
+
+/// O ícone da ação, como asset; `updated`: o `memory_save` revisou uma nota que já existia (revisão > 1).
+pub(crate) fn memory_glyph(action: MemoryAction, updated: bool) -> &'static str {
+    match action {
+        MemoryAction::Save if updated => crate::GLYPH_MEMORY_UPDATE,
+        MemoryAction::Save => crate::GLYPH_MEMORY_SAVE,
+        MemoryAction::Read => crate::GLYPH_MEMORY_READ,
+        MemoryAction::Search => crate::GLYPH_MEMORY_SEARCH,
+        MemoryAction::Forget => crate::GLYPH_MEMORY_FORGET,
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -82,11 +94,56 @@ pub(crate) fn memory_view(action: MemoryAction, input: Option<&Map<String, Value
     }
 }
 
-/// `memory_save` que gravou uma nota: conta no resumo fechado do grupo.
-pub(super) fn saved_note(call: &ChatEvent, result: Option<&ChatEvent>) -> bool {
-    memory_action(call.tool_name.as_deref()) == Some(MemoryAction::Save)
-        && result.is_some_and(|r| r.is_error != Some(true)
-            && r.result.as_deref().and_then(|text| memory_view(MemoryAction::Save, None, text)).is_some())
+/// O cartão já lido: a vista, o "Em uma frase" da nota e as prévias da busca, montados uma vez no `prepare_tools`.
+#[derive(Debug)]
+pub(crate) struct MemoryCard {
+    action: MemoryAction,
+    view: MemoryView,
+    sentence: Option<String>,
+    previews: Vec<String>,
+}
+
+impl MemoryCard {
+    /// A ferramenta de memória com resultado que se lê. Erro ou formato estranho: `None`, e fica a vista crua.
+    pub(crate) fn read(call: &ChatEvent, result: &ChatEvent) -> Option<Self> {
+        let action = memory_action(call.tool_name.as_deref())?;
+        if result.is_error == Some(true) { return None; }
+        let view = memory_view(action, call.tool_input.as_ref(), result.result.as_deref()?)?;
+        let sentence = match &view { MemoryView::Note { note, .. } => one_sentence(&note.body), _ => None };
+        let previews = match &view { MemoryView::Search { notes, .. } => notes.iter().map(|n| preview(&n.body)).collect(), _ => Vec::new() };
+        Some(Self { action, view, sentence, previews })
+    }
+
+    /// O tamanho aproximado do texto guardado, para a conta do cache da sessão.
+    pub(crate) fn bytes(&self) -> usize {
+        let texts = match &self.view {
+            MemoryView::Note { note, related } => note.body.len() + note.title.len() + related.iter().map(|r| r.id.len() + r.title.len()).sum::<usize>(),
+            MemoryView::Search { query, notes } => query.len() + notes.iter().map(|n| n.body.len() + n.title.len() + n.id.len()).sum::<usize>(),
+            MemoryView::Forgot { id } => id.len(),
+        };
+        texts + self.sentence.as_ref().map_or(0, String::len) + self.previews.iter().map(String::len).sum::<usize>()
+    }
+
+    /// O texto do "Copiar": a nota, as achadas separadas por `---` ou o id esquecido.
+    fn copy_text(&self) -> String {
+        match &self.view {
+            MemoryView::Note { note, .. } => copy_note(note),
+            MemoryView::Search { notes, .. } => notes.iter().map(copy_note).collect::<Vec<_>>().join("\n\n---\n\n"),
+            MemoryView::Forgot { id } => id.clone(),
+        }
+    }
+}
+
+/// A revisão da nota que o `memory_save` gravou; `None` quando não gravou. Gravada, conta no resumo fechado do grupo.
+pub(super) fn saved_revision(call: &ChatEvent, result: Option<&ChatEvent>) -> Option<u64> {
+    if memory_action(call.tool_name.as_deref()) != Some(MemoryAction::Save) { return None; }
+    let text = result.filter(|r| r.is_error != Some(true))?.result.as_deref()?;
+    match memory_view(MemoryAction::Save, None, text)? { MemoryView::Note { note, .. } => Some(note.revision), _ => None }
+}
+
+/// O `memory_save` revisou uma nota que já existia: a linha mostra o ícone de atualizar.
+pub(super) fn updated_note(call: &ChatEvent, result: Option<&ChatEvent>) -> bool {
+    saved_revision(call, result).is_some_and(|revision| revision > 1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,11 +160,6 @@ impl MemoryLayer {
             None if id.starts_with("conhecimento:") => Self::Knowledge,
             None => Self::Project,
         }
-    }
-
-    /// Como o servidor escreve a camada.
-    pub(crate) fn wire(self) -> &'static str {
-        match self { Self::Project => "projeto", Self::Personal => "pessoal", Self::Knowledge => "conhecimento" }
     }
 
     fn short(self) -> String {
@@ -137,21 +189,6 @@ pub(crate) fn place_line(layer: MemoryLayer, id: &str, project: Option<&str>) ->
             None => tr("tool_memory_layer_knowledge_bare"),
         },
     }
-}
-
-/// O tipo da nota no singular, como a página Memória o escreve.
-pub(crate) fn kind_label(kind: &str) -> String {
-    tr(match kind {
-        "decision" => "memory_page_kind_decision",
-        "solution" => "memory_page_kind_solution",
-        "summary" => "memory_page_kind_summary",
-        _ => "memory_page_kind_note",
-    })
-}
-
-/// A última pasta do caminho da sessão: o nome do projeto no cartão.
-fn folder_name(cwd: &str) -> Option<&str> {
-    cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty())
 }
 
 /// O primeiro parágrafo de texto do corpo, sem títulos, cercas de código nem tabelas; item de lista vale sozinho.
@@ -216,6 +253,12 @@ fn did(key: &str, ts: Option<f64>) -> String {
 
 pub(super) fn raw_key(row: &str, call: &str) -> String { format!("{row}#memory-raw-{call}") }
 
+/// O cartão lido da chamada, no `prepared`.
+pub(super) fn memory_key(call: &str) -> String { format!("{call}:memory") }
+
+/// O sim/não do `memory_save` que gravou, no `prepared`; pela chave do resultado, como as linhas.
+pub(super) fn saved_key(result: &str) -> String { format!("{result}:saved") }
+
 fn item_key(row: &str, call: &str, n: usize) -> String { format!("{row}#memory-item-{call}-{n}") }
 
 fn copy_note(note: &MemoryNote) -> String { format!("# {}\n\n{}", note.title, note.body.trim()) }
@@ -231,9 +274,9 @@ fn tag(label: String, danger: bool) -> Div {
         .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(label)
 }
 
-fn top_line(tag: Div, meta: String, danger: bool) -> Div {
+fn top_line(glyph: &'static str, tag: Div, meta: String, danger: bool) -> Div {
     div().flex().items_center().gap(px(8.))
-        .child(chrome::MemoryMark::icon(15., if danger { theme::danger_text() } else { theme::accent_text() }))
+        .child(chrome::memory_mark(glyph, 15., if danger { theme::danger_text() } else { theme::accent_text() }))
         .child(tag)
         .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(meta))
 }
@@ -261,29 +304,26 @@ fn link(id: String, label: String, color: Hsla) -> Stateful<Div> {
         .hover(|s| s.text_color(theme::text())).child(label)
 }
 
-/// Entrada curta do que abre (o item da busca), parada com movimento reduzido.
+/// A entrada do item aberto da busca, a mesma da página Memória: o desenho da conversa não recebe a janela.
 #[derive(IntoElement)]
-struct Reveal { id: SharedString, child: AnyElement }
+struct Reveal { id: SharedString, child: Div }
 
 impl RenderOnce for Reveal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = motion::enter(self.id, motion::PAGE_TOGGLE, window, cx);
-        div().relative().opacity(t).when(!cx.reduce_motion(), |el| el.top(px(-4. * (1. - t)))).child(self.child)
-    }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { entering(self.id, self.child, window, cx) }
 }
 
-/// "Copiar texto", que vira "Copiado" por um instante.
+/// "Copiar texto", que vira "Copiado" por um instante; o texto só é montado no clique.
 #[derive(IntoElement)]
-struct CopyLink { id: SharedString, text: String }
+struct CopyLink { id: SharedString, card: Rc<MemoryCard> }
 
 impl RenderOnce for CopyLink {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| (false, 0u64));
         let done = copied.read(cx).0;
-        let text = self.text;
+        let card = self.card;
         let (label, color) = if done { (tr("tool_memory_copied"), theme::accent_text()) } else { (tr("tool_memory_copy"), theme::muted()) };
         link(self.id.to_string(), label, color).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(card.copy_text()));
             let epoch = copied.update(cx, |state, cx| {
                 *state = (true, state.1.wrapping_add(1));
                 cx.notify();
@@ -299,14 +339,33 @@ impl RenderOnce for CopyLink {
 }
 
 impl Hangar {
-    /// A ferramenta de memória com resultado que se lê: a ação e o que mostrar. Erro ou formato estranho: `None`.
-    pub(super) fn memory_reading(&self, tool: Tool) -> Option<(MemoryAction, MemoryView)> {
+    /// O cartão da ferramenta de memória, lido no `prepare_tools`; faltando, lê aqui sem guardar.
+    pub(super) fn memory_reading(&self, tool: Tool) -> Option<Rc<MemoryCard>> {
         let call = &self.chat.events[tool.call];
-        let action = memory_action(call.tool_name.as_deref())?;
+        memory_action(call.tool_name.as_deref())?;
         let result = &self.chat.events[tool.result?];
-        if result.is_error == Some(true) { return None; }
-        Some((action, memory_view(action, call.tool_input.as_ref(), result.result.as_deref()?)?))
+        match self.prepared.get(&memory_key(&call.id)) {
+            Some(Prepared::Memory(card)) => card.clone(),
+            _ => MemoryCard::read(call, result).map(Rc::new),
+        }
     }
+
+    /// A revisão que o `memory_save` gravou, conferida no `prepare_tools`; faltando, confere aqui sem guardar.
+    fn memory_saved_revision(&self, tool: Tool) -> Option<u64> {
+        let call = &self.chat.events[tool.call];
+        if memory_action(call.tool_name.as_deref()) != Some(MemoryAction::Save) { return None; }
+        let result = &self.chat.events[tool.result?];
+        match self.prepared.get(&saved_key(&result.id)) {
+            Some(Prepared::Saved(revision)) => *revision,
+            _ => saved_revision(call, Some(result)),
+        }
+    }
+
+    /// `memory_save` que gravou.
+    pub(super) fn memory_saved(&self, tool: Tool) -> bool { self.memory_saved_revision(tool).is_some() }
+
+    /// `memory_save` que revisou uma nota que já existia.
+    pub(super) fn memory_updated(&self, tool: Tool) -> bool { self.memory_saved_revision(tool).is_some_and(|revision| revision > 1) }
 
     /// "Ver como cartão" em cima da vista crua de uma ferramenta de memória.
     pub(super) fn memory_card_link(&self, row: &str, call: &str, cx: &mut Context<Self>) -> Div {
@@ -318,78 +377,78 @@ impl Hangar {
     fn memory_open(&self, id: String, label: String, layer: MemoryLayer, note: String, color: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
         let cwd = self.selected.as_ref().and_then(|s| s.cwd.clone());
         link(id, label, color)
-            .on_click(cx.listener(move |this, _, window, cx| this.memory_open_note(layer.wire(), note.clone(), cwd.clone(), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.memory_open_note(layer, note.clone(), cwd.clone(), window, cx)))
     }
 
     /// O cartão de leitura no lugar da entrada e do resultado crus.
-    pub(super) fn render_memory_card(&mut self, tool: Tool, row: &str, action: MemoryAction, view: MemoryView, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_memory_card(&mut self, tool: Tool, row: &str, card: Rc<MemoryCard>, cx: &mut Context<Self>) -> Div {
         let call = self.chat.events[tool.call].id.clone();
         let ts = tool.result.and_then(|i| self.chat.events[i].ts).or(self.chat.events[tool.call].ts);
-        let project = self.selected.as_ref().and_then(|s| s.cwd.as_deref()).and_then(folder_name).map(str::to_owned);
-        let (card, open, copy) = match view {
+        let project = self.selected.as_ref().and_then(|s| s.cwd.as_deref()).map(crate::composer::basename).filter(|name| !name.is_empty());
+        let glyph = memory_glyph(card.action, matches!(&card.view, MemoryView::Note { note, .. } if note.revision > 1));
+        let (frame_el, open) = match &card.view {
             MemoryView::Note { note, related } => {
                 let layer = MemoryLayer::of(&note.id, note.layer.as_deref());
-                let verb = match action {
+                let verb = match card.action {
                     MemoryAction::Read => "tool_memory_did_read",
                     _ if note.revision > 1 => "tool_memory_did_update",
                     _ => "tool_memory_did_save",
                 };
-                let meta = format!("{} · {}", place_line(layer, &note.id, project.as_deref()), did(verb, ts));
+                let meta = format!("{} · {}", place_line(layer, &note.id, project), did(verb, ts));
                 let related_el = (!related.is_empty()).then(|| {
-                    let links: Vec<Stateful<Div>> = related.into_iter().enumerate().map(|(n, r)| {
+                    let links: Vec<Stateful<Div>> = related.iter().enumerate().map(|(n, r)| {
                         let layer = MemoryLayer::of(&r.id, r.layer.as_deref());
-                        self.memory_open(format!("memory-related-{call}-{n}"), r.title, layer, r.id, theme::body_text(), cx).underline()
+                        self.memory_open(format!("memory-related-{call}-{n}"), r.title.clone(), layer, r.id.clone(), theme::body_text(), cx).underline()
                     }).collect();
                     div().mt(px(4.)).pt(px(9.)).border_t_1().border_color(theme::border()).flex().flex_wrap().items_center()
                         .gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
                         .child(tr("tool_memory_linked")).children(links)
                 });
-                let card = frame()
-                    .child(top_line(tag(kind_label(&note.kind), false), meta, false))
+                let frame_el = frame()
+                    .child(top_line(glyph, tag(tr(kind_key(&note.kind)), false), meta, false))
                     .child(title(note.title.clone()))
-                    .children(one_sentence(&note.body).map(sentence_box))
+                    .children(card.sentence.clone().map(sentence_box))
                     .when(!note.body.trim().is_empty(), |el| el.child(prose(format!("memory-card-body-{call}"), note.body.clone(), cx).mt(px(14.))))
                     .children(related_el);
                 let open = self.memory_open(format!("memory-open-{call}"), tr("tool_memory_open"), layer, note.id.clone(), theme::muted(), cx);
-                (card, Some(open), copy_note(&note))
+                (frame_el, Some(open))
             }
             MemoryView::Search { query, notes } => {
                 let meta = format!("{} · {}", rows::counted("tool_memory_found", notes.len()), did("tool_memory_did_search", ts));
-                let heading = if query.is_empty() { tr("tool_memory_search_all") } else { query };
-                let copy = notes.iter().map(copy_note).collect::<Vec<_>>().join("\n\n---\n\n");
-                let empty = notes.is_empty();
-                let items: Vec<Div> = notes.into_iter().enumerate().map(|(n, note)| self.memory_search_item(row, &call, n, note, cx)).collect();
-                let card = frame().child(top_line(tag(tr("tool_memory_search_tag"), false), meta, false)).child(title(heading))
-                    .when(empty, |el| el.child(div().mt(px(10.)).text_size(px(14.)).text_color(theme::muted()).child(tr("tool_memory_search_empty"))))
-                    .when(!empty, |el| el.child(div().mt(px(10.)).flex().flex_col().children(items)));
-                (card, None, copy)
+                let heading = if query.is_empty() { tr("tool_memory_search_all") } else { query.clone() };
+                let items: Vec<Div> = notes.iter().zip(&card.previews).enumerate()
+                    .map(|(n, (note, preview))| self.memory_search_item(row, &call, n, note, preview, cx)).collect();
+                let frame_el = frame().child(top_line(glyph, tag(tr("tool_memory_search_tag"), false), meta, false)).child(title(heading))
+                    .when(items.is_empty(), |el| el.child(div().mt(px(10.)).text_size(px(14.)).text_color(theme::muted()).child(tr("tool_memory_search_empty"))))
+                    .when(!items.is_empty(), |el| el.child(div().mt(px(10.)).flex().flex_col().children(items)));
+                (frame_el, None)
             }
             MemoryView::Forgot { id } => {
-                let layer = MemoryLayer::of(&id, None);
-                let meta = format!("{} · {}", place_line(layer, &id, project.as_deref()), did("tool_memory_did_forget", ts));
-                let card = frame()
-                    .child(top_line(tag(tr("tool_memory_forgot"), true), meta, true))
+                let layer = MemoryLayer::of(id, None);
+                let meta = format!("{} · {}", place_line(layer, id, project), did("tool_memory_did_forget", ts));
+                let frame_el = frame()
+                    .child(top_line(glyph, tag(tr("tool_memory_forgot"), true), meta, true))
                     .child(title(id.clone()))
                     .child(div().mt(px(8.)).text_size(px(14.)).text_color(theme::muted()).whitespace_normal().child(tr("tool_memory_forgot_note")));
-                (card, None, id)
+                (frame_el, None)
             }
         };
         let raw = raw_key(row, &call);
         let links = div().flex().items_center().gap(px(18.)).px(px(2.))
             .children(open)
-            .child(CopyLink { id: SharedString::from(format!("memory-copy-{call}")), text: copy })
+            .child(CopyLink { id: SharedString::from(format!("memory-copy-{call}")), card })
             .child(div().flex_1())
             .child(link(format!("memory-raw-{call}"), tr("tool_memory_raw"), theme::faint())
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw.clone(), cx))));
-        div().w_full().max_w(px(READING_WIDTH)).pt(px(4.)).pb(px(8.)).flex().flex_col().gap(px(9.)).child(card).child(links)
+        div().w_full().max_w(px(READING_WIDTH)).pt(px(4.)).pb(px(8.)).flex().flex_col().gap(px(9.)).child(frame_el).child(links)
     }
 
     /// Uma nota achada na busca: título, camada · tipo · versão e o começo do texto; aberta, o corpo inteiro.
-    fn memory_search_item(&self, row: &str, call: &str, n: usize, note: MemoryNote, cx: &mut Context<Self>) -> Div {
+    fn memory_search_item(&self, row: &str, call: &str, n: usize, note: &MemoryNote, preview: &str, cx: &mut Context<Self>) -> Div {
         let key = item_key(row, call, n);
         let open = self.expanded.contains(&key);
         let layer = MemoryLayer::of(&note.id, note.layer.as_deref());
-        let mut meta = vec![layer.short(), kind_label(&note.kind)];
+        let mut meta = vec![layer.short(), tr(kind_key(&note.kind))];
         if note.revision > 0 { meta.push(tr("tool_memory_version").replace("{n}", &note.revision.to_string())); }
         let has_body = !note.body.trim().is_empty();
         let head = div().id(SharedString::from(format!("memory-item-{call}-{n}"))).py(px(10.)).flex().items_start().gap(px(10.)).cursor_pointer()
@@ -397,7 +456,7 @@ impl Hangar {
                 .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(note.title.clone()))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).child(meta.join(" · ")))
                 .when(!open && has_body, |el| el.child(div().mt(px(2.)).text_size(px(13.5)).line_height(relative(1.5))
-                    .text_color(theme::muted()).line_clamp(2).text_ellipsis().child(preview(&note.body)))))
+                    .text_color(theme::muted()).line_clamp(2).text_ellipsis().child(preview.to_owned()))))
             .child(div().pt(px(3.)).child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = open.then(|| {
@@ -406,7 +465,7 @@ impl Hangar {
                 id: SharedString::from(format!("memory-reveal-{call}-{n}")),
                 child: div().pb(px(12.)).flex().flex_col().gap(px(8.))
                     .when(has_body, |el| el.child(prose(format!("memory-item-body-{call}-{n}"), note.body.clone(), cx)))
-                    .child(div().flex().child(link)).into_any_element(),
+                    .child(div().flex().child(link)),
             }
         });
         div().border_t_1().border_color(theme::border()).flex().flex_col().child(head).children(body)
@@ -415,8 +474,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, Map, MemoryAction, MemoryLayer, MemoryNote, MemoryView, SENTENCE_MAX, Value, folder_name, memory_action, memory_view,
-        one_sentence, place_line, saved_note};
+    use super::{ChatEvent, Map, MemoryAction, MemoryCard, MemoryLayer, MemoryNote, MemoryView, SENTENCE_MAX, Value, memory_action, memory_view,
+        memory_glyph, one_sentence, place_line, saved_revision, updated_note};
     use serde_json::json;
 
     fn input(value: Value) -> Map<String, Value> { value.as_object().cloned().unwrap() }
@@ -467,15 +526,47 @@ mod tests {
     }
 
     #[test]
-    fn saved_note_counts_only_a_save_that_wrote() {
+    fn saved_revision_counts_only_a_save_that_wrote() {
         let call = ChatEvent { kind: "tool_use".into(), id: "c".into(), tool_name: Some("mcp__hangar__memory_save".into()), ..Default::default() };
         let ok = ChatEvent { kind: "tool_result".into(), id: "r".into(), result: Some(r#"{"note": {"id": "n", "title": "T"}}"#.into()), ..Default::default() };
-        assert!(saved_note(&call, Some(&ok)));
-        assert!(!saved_note(&call, None));
-        assert!(!saved_note(&call, Some(&ChatEvent { is_error: Some(true), ..ok.clone() })));
-        assert!(!saved_note(&call, Some(&ChatEvent { result: Some("erro".into()), ..ok.clone() })));
+        assert_eq!(saved_revision(&call, Some(&ok)), Some(0));
+        assert_eq!(saved_revision(&call, None), None);
+        assert_eq!(saved_revision(&call, Some(&ChatEvent { is_error: Some(true), ..ok.clone() })), None);
+        assert_eq!(saved_revision(&call, Some(&ChatEvent { result: Some("erro".into()), ..ok.clone() })), None);
+        let first = ChatEvent { result: Some(r#"{"note": {"id": "n", "revision": 1, "title": "T"}}"#.into()), ..ok.clone() };
+        let revised = ChatEvent { result: Some(r#"{"note": {"id": "n", "revision": 3, "title": "T"}}"#.into()), ..ok.clone() };
+        assert!(!updated_note(&call, Some(&first)));
+        assert!(updated_note(&call, Some(&revised)));
         let read = ChatEvent { tool_name: Some("mcp__hangar__memory_read".into()), ..call };
-        assert!(!saved_note(&read, Some(&ok)));
+        assert_eq!(saved_revision(&read, Some(&ok)), None);
+        assert!(!updated_note(&read, Some(&revised)), "só o memory_save atualiza");
+    }
+
+    #[test]
+    fn memory_glyph_is_one_icon_per_action_and_update_only_for_a_revised_save() {
+        assert_eq!(memory_glyph(MemoryAction::Save, false), crate::GLYPH_MEMORY_SAVE);
+        assert_eq!(memory_glyph(MemoryAction::Save, true), crate::GLYPH_MEMORY_UPDATE);
+        assert_eq!(memory_glyph(MemoryAction::Read, true), crate::GLYPH_MEMORY_READ);
+        assert_eq!(memory_glyph(MemoryAction::Search, false), crate::GLYPH_MEMORY_SEARCH);
+        assert_eq!(memory_glyph(MemoryAction::Forget, false), crate::GLYPH_MEMORY_FORGET);
+    }
+
+    #[test]
+    fn memory_card_reads_once_with_sentence_previews_and_copy_text() {
+        let call = ChatEvent { kind: "tool_use".into(), id: "c".into(), tool_name: Some("mcp__hangar__memory_search".into()),
+            tool_input: Some(input(json!({"query": "x"}))), ..Default::default() };
+        let found = r#"{"notes": [{"id": "a", "title": "A", "body": "**Um** texto."}, {"id": "b", "title": "B", "body": "Outro."}]}"#;
+        let result = ChatEvent { kind: "tool_result".into(), id: "r".into(), result: Some(found.into()), ..Default::default() };
+        let card = MemoryCard::read(&call, &result).unwrap();
+        assert_eq!(card.previews, vec!["Um texto.", "Outro."]);
+        assert_eq!(card.copy_text(), "# A\n\n**Um** texto.\n\n---\n\n# B\n\nOutro.");
+        assert!(MemoryCard::read(&call, &ChatEvent { is_error: Some(true), ..result.clone() }).is_none());
+
+        let read = ChatEvent { tool_name: Some("mcp__hangar__memory_read".into()), tool_input: None, ..call };
+        let note = ChatEvent { result: Some(r#"{"note": {"id": "n", "title": "T", "body": "Primeira. Segunda."}}"#.into()), ..result };
+        let card = MemoryCard::read(&read, &note).unwrap();
+        assert_eq!((card.action, card.sentence.as_deref()), (MemoryAction::Read, Some("Primeira.")));
+        assert!(card.previews.is_empty());
     }
 
     #[test]
@@ -503,7 +594,5 @@ mod tests {
         assert_ne!(place_line(MemoryLayer::Project, "x", None), place_line(MemoryLayer::Project, "x", Some("hangar")));
         assert!(place_line(MemoryLayer::Knowledge, "conhecimento:rust/erros", None).contains("rust"));
         assert!(!place_line(MemoryLayer::Knowledge, "conhecimento:", None).contains('·'));
-        assert_eq!(folder_name("/home/j/hangar/"), Some("hangar"));
-        assert_eq!(folder_name("C:\\src\\app"), Some("app"));
     }
 }

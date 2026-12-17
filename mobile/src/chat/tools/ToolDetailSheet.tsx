@@ -1,21 +1,22 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  errorText, getBashOutput, memoryPlaces, memoryProjectFor, projectPlace, qualifiedMemoryId, toolPhase, type ChatEvent,
+  errorText, getBashOutput, memoryPlaceName, memoryPlaces, memoryProjectFor, projectPlace, qualifiedMemoryId, toolPhase, type ChatEvent,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useMemoryServer } from '../../features/privateMemory/useMemoryPage';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
+import { usePressScale } from '../../ui/pressScale';
 import { toast } from '../../ui/Toast';
 import { useServers } from '../../stores/servers';
 import { ToolGlyph } from './ToolGlyph';
 import { Kicker } from './ToolSheetParts';
-import { layerName, RawBody, SheetBody, sheetModel } from './ToolSheetBodies';
+import { RawBody, SheetBody, sheetModel } from './ToolSheetBodies';
 
 export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 
@@ -63,6 +64,8 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
     const result = use ? resultOf(use) : null;
     const fase = toolPhase(result);
     const model = useMemo(() => (use ? sheetModel(use, result, fase) : null), [use, result, fase]);
+    // A revisão da nota que o memory_save gravou: acima de 1, o rótulo mostra o ícone de atualizar.
+    const savedRevision = model?.kind === 'memory' && model.view.verb === 'save' ? model.view.note.revision : null;
     const comando = use && typeof use.tool_input?.['command'] === 'string' ? String(use.tool_input['command']) : null;
     // Saída parcial do Bash que ainda roda, lida a cada 2 s só com a folha aberta. A próxima leitura
     // espera a anterior voltar: backend lento não empilha pedidos.
@@ -94,7 +97,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
     const openNote = useCallback(async ({ id, layer }: { id: string; layer: string }) => {
       if (!server || memoryServer?.id !== server.id) { toast.erro(m.mobile_tool_sheet_memory_other_server()); return; }
       let params: Record<string, string>;
-      if (layer === 'pessoal' || layer === 'conhecimento') params = { place: layer, id: qualifiedMemoryId(id, layer), name: layerName(layer) };
+      if (layer === 'pessoal' || layer === 'conhecimento') params = { place: layer, id: qualifiedMemoryId(id, layer), name: memoryPlaceName(layer) };
       else {
         try {
           const project = memoryProjectFor((await memoryPlaces(server)).projects, cwd);
@@ -128,7 +131,7 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
         {use && model && input ? (
           <View style={styles.body}>
             <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-              <Kicker glyph={<ToolGlyph name={use.tool_name} size={15} color={theme.tokens.accent.base} />} label={model.label} detail={model.detail} />
+              <Kicker glyph={<ToolGlyph name={use.tool_name} revision={savedRevision} size={15} color={theme.tokens.accent.base} />} label={model.label} detail={model.detail} />
               {raw ? <RawBody {...input} /> : <SheetBody model={model} {...input} />}
             </ScrollView>
             <View style={styles.bar}>
@@ -146,16 +149,12 @@ export const ToolDetailSheet = forwardRef<ToolDetailHandle, { resultOf: (use: Ch
 /** Botão da barra: encolhe a 0,96 ao apertar; com movimento reduzido, não mexe. */
 function BarButton({ label, icon, onPress, primary, selected }: { label: string; icon: IconName; onPress: () => void; primary?: boolean; selected?: boolean }) {
   const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
-  const scale = useSharedValue(1);
-  const anim = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const press = usePressScale();
   const ink = theme.tokens.text.primary;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!selected }}
-      onPressIn={() => { if (!reduced) scale.value = withTiming(0.96, { duration: 90 }); }}
-      onPressOut={() => { scale.value = withTiming(1, { duration: reduced ? 0 : 160 }); }}
-      style={[styles.slot, primary && styles.primary]}>
-      <Animated.View style={[styles.button, { backgroundColor: primary || selected ? theme.tokens.border.default : theme.tokens.fillSubtle }, anim]}>
+      onPressIn={press.onPressIn} onPressOut={press.onPressOut} style={[styles.slot, primary && styles.primary]}>
+      <Animated.View style={[styles.button, { backgroundColor: primary || selected ? theme.tokens.border.default : theme.tokens.fillSubtle }, press.style]}>
         <Icon name={icon} size={15} color={primary ? ink : theme.tokens.text.secondary} />
         <Text style={[styles.buttonText, { color: primary ? ink : theme.tokens.text.secondary }]} numberOfLines={1}>{label}</Text>
       </Animated.View>

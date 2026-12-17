@@ -3,7 +3,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { hhmm } from '../assistant/model';
 
 /** Tons de etiqueta (`Tag` das peças da página). */
-export type TagToneName = 'accent' | 'ok' | 'warn' | 'plain';
+export type TagToneName = 'accent' | 'ok' | 'warn' | 'error' | 'plain';
 
 /** Os seis blocos de "Quem anota", na ordem do mock. */
 export type WriterId = 'dream_api' | 'openrouter' | 'claude' | 'codex' | 'session' | 'manual';

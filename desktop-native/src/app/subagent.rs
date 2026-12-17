@@ -336,7 +336,8 @@ impl SubConversation {
         }
         let failed = tool.tone == Tone::Warning;
         let ending = if failed { None } else { super::edits::totals(event) };
-        let line = super::rows::tree_call_line(id, event, ending, failed, cx).on_click(toggle);
+        let updated = super::memory_card::updated_note(event, tool.result.map(|i| &self.events[i]));
+        let line = super::rows::tree_call_line(id, event, updated, ending, failed, cx).on_click(toggle);
         let body = open.then(|| self.tool_body(tool, cx).into_any_element());
         super::rows::tree_row(last, line, body).into_any_element()
     }
@@ -481,7 +482,7 @@ impl SubConversation {
             Row::Group { id, label, summary, status, tone, tools } => {
                 let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
                 if conversation::has_visible_thinking(&self.events, &calls) {
-                    let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false);
+                    let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false, |_| false);
                     let open = super::capsule_look::capsule_is_open(self.expanded.contains(&id));
                     let headline = super::capsule_look::capsule_headline(&cap_summary, false);
                     let meta = super::capsule_look::capsule_meta_items(&cap_summary);
@@ -565,7 +566,8 @@ impl SubConversation {
                     let toggle = id.clone();
                     let button = Button::new(SharedString::from(format!("sub-toggle-{id}"))).ghost().small().w_full().toggled(open)
                         .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight });
-                    let header = super::rows::chip_group_header(button, &self.events, &calls, running, |_| false)
+                    let last_updated = calls.last().is_some_and(|t| super::memory_card::updated_note(&self.events[t.call], t.result.map(|i| &self.events[i])));
+                    let header = super::rows::chip_group_header(button, &self.events, &calls, running, last_updated, |_| false)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
                     let rows: Vec<AnyElement> = if open { tools.iter().map(|t| self.render_chip(t, cx)).collect() } else { Vec::new() };
                     div().flex().flex_col().gap_1().child(header).when(open, |el| el.child(super::rows::chip_table(rows))).into_any_element()

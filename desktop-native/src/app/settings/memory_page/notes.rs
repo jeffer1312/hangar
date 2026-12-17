@@ -30,17 +30,27 @@ pub(super) fn search_field(input: &Entity<InputState>, aria: String, compact: bo
         .child(div().flex_1().min_w_0().text_size(px(text)).child(Input::new(input).appearance(false).xsmall().aria_label(aria)))
 }
 
+/// A chave de tradução do tipo da nota, no singular; a conversa usa a mesma no cartão da memória.
+pub(in crate::app) fn kind_key(kind: &str) -> &'static str {
+    match kind {
+        "decision" => "memory_page_kind_decision",
+        "solution" => "memory_page_kind_solution",
+        "summary" => "memory_page_kind_summary",
+        _ => "memory_page_kind_note",
+    }
+}
+
 /// A etiqueta do tipo da nota, com a cor de cada tipo.
 pub(super) fn kind_chip(kind: &str) -> Div {
-    let (label, tint) = match kind {
-        "decision" => ("memory_page_kind_decision", Some((theme::accent(), theme::accent_text(), 0.16))),
-        "solution" => ("memory_page_kind_solution", Some((theme::success(), theme::success_text(), 0.14))),
-        "summary" => ("memory_page_kind_summary", Some((theme::warning(), theme::warning_text(), 0.14))),
-        _ => ("memory_page_kind_note", None),
+    let tint = match kind {
+        "decision" => Some((theme::accent(), theme::accent_text(), 0.16)),
+        "solution" => Some((theme::success(), theme::success_text(), 0.14)),
+        "summary" => Some((theme::warning(), theme::warning_text(), 0.14)),
+        _ => None,
     };
     let (bg, fg) = tint.map_or((s3(), theme::muted()), |(base, text, alpha)| (s3().blend(base.opacity(alpha)), text));
     div().flex_shrink_0().min_w(px(64.)).px(px(8.)).py(px(1.)).rounded_full().bg(bg).text_color(fg).text_size(px(11.))
-        .flex().justify_center().child(tr(label))
+        .flex().justify_center().child(tr(kind_key(kind)))
 }
 
 /// A etiqueta pequena (`Fixada`, `Rascunho`): no destaque quando `lit`.

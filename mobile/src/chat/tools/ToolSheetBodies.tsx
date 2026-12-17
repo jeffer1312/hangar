@@ -2,18 +2,19 @@ import { useMemo, type ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  agentReport, editCounts, extractEditPaths, extractEdits, extractFilePath, fileName, firstSentence, formatElapsed, hangarToolName, jsonEntries,
-  lastUsefulLine, memoryToolView, nomeFerramenta, parseToolJson, pathParts, plainMarkdown, questionAnswers, summarizeToolInput, summarizeToolResult,
-  toolResultText, toolSheetKind, webLinks, withoutExitLine, type ChatEvent, type MemoryNote, type MemorySheetNote, type ToolPhase, type ToolSheetKind,
+  agentReport, basename, editCounts, exitCode, extractEditPaths, extractEdits, extractFilePath, firstSentence, formatElapsed, hangarToolName,
+  jsonEntries, lastUsefulLine, memoryPlaceName, memoryToolView, nomeFerramenta, parseToolJson, pathParts, plainMarkdown, questionAnswers,
+  summarizeToolInput, summarizeToolResult, toolResultText, toolSheetKind, webLinks, withoutExitLine, type ChatEvent, type MemoryNote,
+  type MemorySheetNote, type MemoryToolView, type QuestionAnswer, type ToolPhase, type WebLink,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { kindTag, noteWhen } from '../../features/privateMemory/notesModel';
+import type { TagTone } from '../../features/privateMemory/pageParts';
 import { Icon } from '../../ui/Icon';
 import { openTextLink } from '../openTextLink';
-import { exitCode } from './desktopLook';
 import { EditDiff } from './EditDiff';
 import {
-  Caption, Card, CardTop, Collapsible, JsonView, LinkRow, Mono, OutputBlock, PathLine, Prose, SectionLabel, Signature, Summary, Title, type TagTone,
+  Caption, Card, CardTop, Collapsible, JsonView, LinkRow, Mono, OutputBlock, PathLine, Prose, SectionLabel, Signature, Summary, Title,
 } from './ToolSheetParts';
 
 export interface SheetInput {
@@ -28,9 +29,8 @@ export interface SheetInput {
   onOpenNote?: (note: { id: string; layer: string }) => void;
 }
 
-/** O que a barra de baixo e o rótulo de cima precisam saber de uma chamada. */
-export interface SheetModel {
-  kind: ToolSheetKind;
+/** Uma chamada já lida: o que a barra de baixo, o rótulo de cima e o corpo desenham. */
+interface SheetBase {
   label: string;
   detail: string;
   copyText: string;
@@ -38,15 +38,27 @@ export interface SheetModel {
   note: { id: string; layer: string } | null;
   /** Saída longa o bastante para "Saída inteira". */
   longOutput: boolean;
+  /** Texto do resultado, sem o embrulho de MCP. */
+  text: string;
 }
+export type SheetModel = SheetBase & (
+  | { kind: 'memory'; view: MemoryToolView; /** Prévia de cada nota da busca, na ordem de `view.notes`. */ previews: string[] }
+  | { kind: 'command'; output: string; exit: number | null }
+  | { kind: 'agent'; report: string }
+  | { kind: 'web'; links: WebLink[] }
+  | { kind: 'question'; qa: QuestionAnswer[] }
+  | { kind: 'other'; data: unknown }
+  | { kind: 'script' }
+  | { kind: 'edit' }
+  | { kind: 'read' }
+);
+type Model<K extends SheetModel['kind']> = Extract<SheetModel, { kind: K }>;
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const OUTPUT_MAX = 20;
 
 export function layerName(layer: string): string {
-  if (layer === 'pessoal') return m.memory_page_place_personal();
-  if (layer === 'conhecimento') return m.memory_page_place_knowledge();
-  return m.mobile_tool_sheet_layer_project();
+  return layer === 'pessoal' || layer === 'conhecimento' ? memoryPlaceName(layer) : m.mobile_tool_sheet_layer_project();
 }
 
 function elapsed(use: ChatEvent, result: ChatEvent | null): string {
@@ -57,7 +69,7 @@ function phaseWord(phase: ToolPhase): string {
   return phase === 'pending' ? m.mobile_tool_sheet_running() : phase === 'error' ? m.mobile_tool_sheet_failed() : m.mobile_tool_sheet_done();
 }
 
-function kindLabel(kind: ToolSheetKind, name: string | null | undefined): string {
+function kindLabel(kind: SheetModel['kind'], name: string | null | undefined): string {
   switch (kind) {
     case 'memory': return m.mobile_tool_sheet_kind_memory();
     case 'command': return m.mobile_tool_sheet_kind_command();
@@ -74,65 +86,78 @@ function kindLabel(kind: ToolSheetKind, name: string | null | undefined): string
 const notesCount = (n: number) => (n === 1 ? m.mobile_tool_sheet_found_1() : m.mobile_tool_sheet_found({ n }));
 const sourcesCount = (n: number) => (n === 1 ? m.mobile_tool_sheet_sources_1() : m.mobile_tool_sheet_sources({ n }));
 
+const PREVIEW_MAX = 800;
+
 export function sheetModel(use: ChatEvent, result: ChatEvent | null, phase: ToolPhase): SheetModel {
   const name = use.tool_name;
   const input = use.tool_input ?? {};
   const raw = result?.result ?? '';
   const text = toolResultText(raw);
-  let kind = toolSheetKind(name);
-  const base = { label: kindLabel(kind, name), detail: elapsed(use, result) || phaseWord(phase), copyText: text, note: null, longOutput: false };
+  const kind = toolSheetKind(name);
+  const base: SheetBase = { label: kindLabel(kind, name), detail: elapsed(use, result) || phaseWord(phase), copyText: text, note: null, longOutput: false, text };
+  const other = (): SheetModel => ({ ...base, kind: 'other', data: parseToolJson(raw) });
   if (kind === 'memory') {
     const view = memoryToolView(name, input, raw);
-    if (!view) return { ...base, kind: 'other', label: kindLabel('memory', name) };
-    if (view.verb === 'forget') return { ...base, kind, detail: m.mobile_tool_sheet_forgot(), copyText: view.id };
-    if (view.verb === 'search') return { ...base, kind, detail: notesCount(view.notes.length), copyText: view.notes.map((n) => n.title).join('\n') };
-    return { ...base, kind, detail: view.verb === 'save' ? m.mobile_tool_sheet_saved() : m.mobile_tool_sheet_read_note(),
+    if (!view) return other();
+    const memory = { ...base, kind, view, previews: [] as string[] };
+    if (view.verb === 'forget') return { ...memory, detail: m.mobile_tool_sheet_forgot(), copyText: view.id };
+    if (view.verb === 'search') {
+      return { ...memory, detail: notesCount(view.notes.length), copyText: view.notes.map((n) => n.title).join('\n'),
+        previews: view.notes.map((n) => plainMarkdown(n.body.slice(0, PREVIEW_MAX))) };
+    }
+    return { ...memory, detail: view.verb === 'save' ? m.mobile_tool_sheet_saved() : m.mobile_tool_sheet_read_note(),
       copyText: `# ${view.note.title}\n\n${view.note.body}`, note: { id: view.note.id, layer: view.note.layer } };
   }
   if (kind === 'command') {
     const output = withoutExitLine(text);
     // O estado já está na etiqueta do cartão: em cima fica só o tempo.
-    return { ...base, kind, detail: elapsed(use, result), copyText: output || str(input.command), longOutput: output.split('\n').length > OUTPUT_MAX };
+    return { ...base, kind, output, exit: exitCode(text), detail: elapsed(use, result), copyText: output || str(input.command),
+      longOutput: output.split('\n').length > OUTPUT_MAX };
   }
   if (kind === 'edit') {
     const edits = extractEdits(name, input);
     return { ...base, kind, copyText: edits ? edits.map((e) => e.newText).join('\n\n') : text };
   }
-  if (kind === 'agent') return { ...base, kind, detail: str(input.subagent_type) || base.detail, copyText: agentReport(raw) };
+  if (kind === 'agent') {
+    const report = agentReport(raw);
+    return { ...base, kind, report, detail: str(input.subagent_type) || base.detail, copyText: report };
+  }
   if (kind === 'web') {
-    const links = webLinks(raw);
-    return { ...base, kind, detail: links.length ? sourcesCount(links.length) : base.detail,
-      copyText: links.length ? links.map((l) => `${l.title} — ${l.url}`).join('\n') : text };
+    const found = webLinks(raw);
+    const url = str(input.url);
+    return { ...base, kind, links: found.length ? found : url ? webLinks(url) : [], detail: found.length ? sourcesCount(found.length) : base.detail,
+      copyText: found.length ? found.map((l) => `${l.title} — ${l.url}`).join('\n') : text };
   }
   if (kind === 'question') {
     const qa = questionAnswers(input, raw);
-    if (!qa.length) kind = 'other';
-    else return { ...base, kind, copyText: qa.map((q) => `${q.question}\n${q.answer}`).join('\n\n') };
+    return qa.length ? { ...base, kind, qa, copyText: qa.map((q) => `${q.question}\n${q.answer}`).join('\n\n') } : other();
   }
   if (kind === 'read') {
     const n = text ? text.split('\n').length : 0;
     return { ...base, kind, detail: n ? (n === 1 ? m.formato_linha_1() : m.formato_linhas({ n })) : base.detail };
   }
-  return { ...base, kind };
+  return kind === 'other' ? other() : { ...base, kind };
 }
+
+type BodyProps<K extends SheetModel['kind']> = SheetInput & { model: Model<K> };
 
 /** Corpo da folha na forma da ferramenta. */
 export function SheetBody({ model, ...p }: SheetInput & { model: SheetModel }) {
   switch (model.kind) {
-    case 'memory': return <MemoryBody {...p} />;
-    case 'command': return <CommandBody {...p} />;
-    case 'script': return <ScriptBody {...p} />;
-    case 'edit': return <EditBody {...p} />;
-    case 'read': return <ReadBody {...p} />;
-    case 'agent': return <AgentBody {...p} />;
-    case 'web': return <WebBody {...p} />;
-    case 'question': return <QuestionBody {...p} />;
-    default: return <OtherBody {...p} />;
+    case 'memory': return <MemoryBody {...p} model={model} />;
+    case 'command': return <CommandBody {...p} model={model} />;
+    case 'script': return <ScriptBody {...p} model={model} />;
+    case 'edit': return <EditBody {...p} model={model} />;
+    case 'read': return <ReadBody {...p} model={model} />;
+    case 'agent': return <AgentBody {...p} model={model} />;
+    case 'web': return <WebBody {...p} model={model} />;
+    case 'question': return <QuestionBody {...p} model={model} />;
+    case 'other': return <OtherBody {...p} model={model} />;
   }
 }
 
 /** Desfecho de uma chamada sem saída: rodando, falhou sem texto ou só "pronto". */
-function Outcome({ use, result, phase }: SheetInput) {
+function Outcome({ use, result, phase }: Pick<SheetInput, 'use' | 'result' | 'phase'>) {
   const { theme } = useUnistyles();
   const text = phase === 'pending' ? m.formato_rodando({ n: 1 }) : summarizeToolResult(result, use.tool_name);
   return text ? <Caption color={phase === 'error' ? theme.tokens.status.error : undefined}>{text}</Caption> : null;
@@ -142,11 +167,9 @@ function noteMeta(note: MemorySheetNote): string {
   return [noteWhen(note.updatedAt), note.revision ? m.mobile_tool_sheet_version({ n: note.revision }) : ''].filter(Boolean).join(' · ');
 }
 
-function MemoryBody(p: SheetInput) {
-  const { use, result, onOpenNote } = p;
+function MemoryBody({ use, model, onOpenNote }: BodyProps<'memory'>) {
   const { theme } = useUnistyles();
-  const view = memoryToolView(use.tool_name, use.tool_input, result?.result);
-  if (!view) return <OtherBody {...p} />;
+  const { view } = model;
   if (view.verb === 'forget') {
     return <Card><CardTop tag={m.mobile_tool_sheet_forgot()} tone="error" /><Title>{view.id}</Title></Card>;
   }
@@ -156,10 +179,10 @@ function MemoryBody(p: SheetInput) {
       <Card>
         <CardTop tag={notesCount(view.notes.length)} />
         {query ? <Title>{`“${query}”`}</Title> : null}
-        {view.notes.map((n) => {
+        {view.notes.map((n, i) => {
           const tag = kindTag(n.kind as MemoryNote['kind']);
           const sub = [layerName(n.layer), tag.text, n.revision ? m.mobile_tool_sheet_version({ n: n.revision }) : ''].filter(Boolean).join(' · ');
-          return <LinkRow key={n.id} title={n.title} subtitle={sub} preview={plainMarkdown(n.body)}
+          return <LinkRow key={n.id} title={n.title} subtitle={sub} preview={model.previews[i]}
             onPress={onOpenNote ? () => onOpenNote({ id: n.id, layer: n.layer }) : undefined} />;
         })}
       </Card>
@@ -194,21 +217,18 @@ function MemoryBody(p: SheetInput) {
   );
 }
 
-function commandTag(phase: ToolPhase, output: string | null | undefined): { text: string; tone: TagTone } {
+function commandTag(phase: ToolPhase, code: number | null): { text: string; tone: TagTone } {
   if (phase === 'pending') return { text: m.mobile_tool_sheet_running(), tone: 'accent' };
-  const code = exitCode(output);
   if (phase === 'error') return { text: code === null ? m.mobile_tool_sheet_failed() : m.mobile_tool_sheet_exit_failed({ n: code }), tone: 'error' };
   return { text: m.mobile_tool_sheet_exit_ok({ n: code ?? 0 }), tone: 'ok' };
 }
 
-function CommandBody(p: SheetInput) {
-  const { use, result, phase, live, full, onFull } = p;
+function CommandBody(p: BodyProps<'command'>) {
+  const { use, phase, live, full, onFull, model: { output, exit } } = p;
   const { theme } = useUnistyles();
   const input = use.tool_input ?? {};
   const command = str(input.command) || str(input.cmd) || str(input.code);
-  const text = toolResultText(result?.result);
-  const output = withoutExitLine(text);
-  const tag = commandTag(phase, text);
+  const tag = commandTag(phase, exit);
   const title = str(input.description) || summarizeToolInput(use.tool_name, input);
   return (
     <Card>
@@ -230,12 +250,11 @@ function CommandBody(p: SheetInput) {
   );
 }
 
-function ScriptBody(p: SheetInput) {
-  const { use, result, phase, full, onFull } = p;
+function ScriptBody(p: BodyProps<'script'>) {
+  const { use, phase, full, onFull, model: { text } } = p;
   const { theme } = useUnistyles();
   const input = use.tool_input ?? {};
   const code = str(input.code);
-  const text = toolResultText(result?.result);
   const lines = code ? code.split('\n').length : 0;
   return (
     <Card>
@@ -252,8 +271,7 @@ function ScriptBody(p: SheetInput) {
   );
 }
 
-function EditBody(p: SheetInput) {
-  const { use, result, phase, cwd } = p;
+function EditBody({ use, phase, cwd, model: { text } }: BodyProps<'edit'>) {
   const { theme } = useUnistyles();
   const edits = useMemo(() => extractEdits(use.tool_name, use.tool_input), [use]);
   const paths = useMemo(() => extractEditPaths(use.tool_name, use.tool_input), [use]);
@@ -267,9 +285,9 @@ function EditBody(p: SheetInput) {
   return (
     <Card>
       <CardTop tag={tag?.text} tone={tag?.tone} />
-      <Title>{several ? [...new Set(paths!.map(fileName))].join(', ') : fileName(file)}</Title>
+      <Title>{several ? [...new Set(paths!.map(basename))].join(', ') : basename(file)}</Title>
       {!several ? <PathLine parts={pathParts(file, cwd)} /> : null}
-      {phase === 'error' && result?.result ? <Mono color={theme.tokens.status.error}>{toolResultText(result.result)}</Mono> : null}
+      {phase === 'error' && text ? <Mono color={theme.tokens.status.error}>{text}</Mono> : null}
       {edits ? edits.map((e, i) => (
         <View key={i} style={styles.edit}>
           {several ? <Text style={[styles.file, { color: theme.tokens.text.secondary }]}>{paths?.[i]}</Text> : null}
@@ -280,24 +298,22 @@ function EditBody(p: SheetInput) {
   );
 }
 
-function ReadBody(p: SheetInput) {
-  const { use, result, phase, cwd, full, onFull } = p;
+function ReadBody(p: BodyProps<'read'>) {
+  const { use, phase, cwd, full, onFull, model: { text } } = p;
   const { theme } = useUnistyles();
   const file = extractFilePath(use.tool_input);
-  const text = toolResultText(result?.result);
   return (
     <Card>
-      <Title>{fileName(file)}</Title>
+      <Title>{basename(file)}</Title>
       <PathLine parts={pathParts(file, cwd)} />
       {text.trim() ? <OutputBlock text={text} full={full} onFull={onFull} max={40} color={phase === 'error' ? theme.tokens.status.error : undefined} /> : <Outcome {...p} />}
     </Card>
   );
 }
 
-function AgentBody(p: SheetInput) {
-  const { use, result } = p;
+function AgentBody(p: BodyProps<'agent'>) {
+  const { use, model: { report } } = p;
   const input = use.tool_input ?? {};
-  const report = agentReport(result?.result);
   const prompt = str(input.prompt) || str(input.message);
   return (
     <Card>
@@ -310,27 +326,23 @@ function AgentBody(p: SheetInput) {
   );
 }
 
-function WebBody(p: SheetInput) {
-  const { use, result } = p;
+function WebBody(p: BodyProps<'web'>) {
+  const { use, model: { links, text } } = p;
   const input = use.tool_input ?? {};
   const query = str(input.query);
   const url = str(input.url);
-  const links = webLinks(result?.result);
-  const shown = links.length ? links : url ? webLinks(url) : [];
-  const fetched = use.tool_name === 'WebFetch' ? toolResultText(result?.result) : '';
+  const fetched = use.tool_name === 'WebFetch' ? text : '';
   return (
     <Card>
       <Title>{query ? `“${query}”` : url || summarizeToolInput(use.tool_name, input)}</Title>
-      {shown.map((l) => <LinkRow key={l.url} title={l.title} subtitle={l.domain} onPress={() => openTextLink(l.url)} />)}
-      {fetched.trim() ? <Prose markdown={fetched} /> : !shown.length ? <Outcome {...p} /> : null}
+      {links.map((l) => <LinkRow key={l.url} title={l.title} subtitle={l.domain} onPress={() => openTextLink(l.url)} />)}
+      {fetched.trim() ? <Prose markdown={fetched} /> : !links.length ? <Outcome {...p} /> : null}
     </Card>
   );
 }
 
-function QuestionBody(p: SheetInput) {
-  const { use, result } = p;
+function QuestionBody({ model: { qa } }: BodyProps<'question'>) {
   const { theme } = useUnistyles();
-  const qa = questionAnswers(use.tool_input, result?.result);
   const answered = qa.some((q) => q.answer);
   return (
     <Card>
@@ -351,22 +363,21 @@ function QuestionBody(p: SheetInput) {
   );
 }
 
-function OtherBody(p: SheetInput) {
-  const { use, result, phase } = p;
+function OtherBody(p: BodyProps<'other'>) {
+  const { use, phase, model: { data, text } } = p;
   const { theme } = useUnistyles();
-  const input = use.tool_input ?? {};
-  const data = parseToolJson(result?.result);
-  const text = toolResultText(result?.result);
   const title = hangarToolName(use.tool_name) ?? nomeFerramenta(use.tool_name);
+  const entries = useMemo(() => (phase !== 'error' && data !== undefined ? jsonEntries(data) : null), [phase, data]);
+  const inputEntries = useMemo(() => (use.tool_input && Object.keys(use.tool_input).length ? jsonEntries(use.tool_input) : null), [use.tool_input]);
   let body: ReactNode;
   if (phase === 'error') body = text.trim() ? <Mono color={theme.tokens.status.error}>{text}</Mono> : <Outcome {...p} />;
-  else if (data !== undefined) body = <JsonView entries={jsonEntries(data)} />;
+  else if (entries) body = <JsonView entries={entries} />;
   else body = text.trim() ? <Prose markdown={text} /> : <Outcome {...p} />;
   return (
     <Card>
       <Title>{title}</Title>
-      {Object.keys(input).length ? (
-        <Collapsible label={m.mobile_tool_sheet_input()}><JsonView entries={jsonEntries(input)} /></Collapsible>
+      {inputEntries ? (
+        <Collapsible label={m.mobile_tool_sheet_input()}><JsonView entries={inputEntries} /></Collapsible>
       ) : null}
       {body}
     </Card>
@@ -384,7 +395,7 @@ export function RawBody({ use, result, phase, live }: SheetInput) {
       {phase === 'pending' && live.text ? <Mono accent>{live.text}</Mono> : null}
       {result?.result
         ? <Mono color={phase === 'error' ? theme.tokens.status.error : theme.tokens.text.primary}>{result.result}</Mono>
-        : <Outcome use={use} result={result} phase={phase} live={live} full={false} onFull={() => {}} />}
+        : <Outcome use={use} result={result} phase={phase} />}
     </View>
   );
 }

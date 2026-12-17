@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '@hangar/core';
-import { desktopSummary, exitCode, savedMemories } from './desktopLook';
+import { desktopSummary, savedMemories } from './desktopLook';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const call = (id: string, name: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: {} });
@@ -44,16 +44,11 @@ describe('desktopSummary', () => {
 });
 
 describe('savedMemories', () => {
-  it('conta só o memory_save com resultado sem erro', () => {
-    const calls = [call('a', 'mcp__hangar__memory_save'), call('b', 'hangar.memory_save'), call('c', 'mcp__hangar__memory_save'), call('d', 'Bash')];
-    const byId = new Map([done('a'), done('b', true), done('d')].map((r) => [r.tool_use_id, r]));
+  it('conta só o memory_save sem erro cujo resultado virou nota', () => {
+    const note = JSON.stringify({ note: { id: 'x', title: 'X', body: '' }, related: [] });
+    const calls = ['a', 'b', 'c', 'e'].map((id) => call(id, 'mcp__hangar__memory_save')).concat(call('d', 'Bash'));
+    const results = [{ ...done('a'), result: note }, { ...done('b', true), result: note }, done('e'), done('d')];
+    const byId = new Map(results.map((r) => [r.tool_use_id, r]));
     expect(savedMemories(calls, (c) => byId.get(c.tool_use_id) ?? null)).toBe(1);
   });
-});
-
-describe('exitCode', () => {
-  it('lê o código da primeira linha', () => expect(exitCode('Exit code 1\nerro')).toBe(1));
-  it('apara a linha', () => expect(exitCode('  Exit code 127')).toBe(127));
-  it('ignora quando não é a primeira linha', () => expect(exitCode('ok\nExit code 1')).toBeNull());
-  it('ignora sem número', () => expect(exitCode('Exit code')).toBeNull());
 });

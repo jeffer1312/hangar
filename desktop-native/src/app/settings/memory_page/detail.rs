@@ -76,7 +76,7 @@ pub(super) fn what_can(lines: Vec<String>) -> Div {
 }
 
 /// A caixa de confirmação entra deslizando e acendendo, como no desenho.
-pub(super) fn entering(key: SharedString, el: Div, window: &mut Window, cx: &App) -> Div {
+pub(in crate::app) fn entering(key: SharedString, el: Div, window: &mut Window, cx: &App) -> Div {
     let t = motion::enter(key, motion::PAGE_TOGGLE, window, cx);
     let still = cx.reduce_motion();
     div().relative().opacity(t).when(!still, |d| d.top(px(-4. * (1. - t)))).child(el)

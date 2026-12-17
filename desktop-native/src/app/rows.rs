@@ -14,9 +14,13 @@ pub(super) fn family_icon(family: Family) -> IconName {
     }
 }
 
-/// Ícone da chamada: a marca da memória nas ferramentas dela, a do Hangar nas outras do MCP dele, a da família nas demais.
-pub(super) fn tool_icon(name: Option<&str>, size: f32, color: Hsla) -> AnyElement {
-    if super::memory_card::memory_action(name).is_some() { return chrome::MemoryMark::icon(size, color).into_any_element(); }
+/// Ícone da chamada: o da ação nas ferramentas de memória (`updated`: o `memory_save` revisou a nota; esquecer na cor de
+/// erro), a marca do Hangar nas outras do MCP dele, a da família nas demais.
+pub(super) fn tool_icon(name: Option<&str>, updated: bool, size: f32, color: Hsla) -> AnyElement {
+    if let Some(action) = memory_card::memory_action(name) {
+        let color = if action == memory_card::MemoryAction::Forget { theme::danger() } else { color };
+        return chrome::memory_mark(memory_card::memory_glyph(action, updated), size, color).into_any_element();
+    }
     if conversation::hangar_tool(name).is_some() { return chrome::hangar_mark(size, color).into_any_element(); }
     chrome::small_icon(family_icon(conversation::family(name)), size, color).into_any_element()
 }
@@ -169,14 +173,16 @@ pub(super) fn failed_count(n: usize) -> String { counted("tools_failed", n) }
 
 /// Cabeçalho do grupo nos Chips, no botão de abrir de quem chama: título pela contagem por família, chamadas, rodando
 /// e erros.
-/// `failed` diz se a chamada falhou além do resultado marcado como erro (o Agent cujo subagente falhou).
-pub(super) fn chip_group_header(button: Button, events: &[ChatEvent], tools: &[Tool], running: bool, failed: impl Fn(usize) -> bool) -> Button {
+/// `failed` diz se a chamada falhou além do resultado marcado como erro (o Agent cujo subagente falhou); `last_updated`, se
+/// a última chamada é um `memory_save` que revisou a nota.
+pub(super) fn chip_group_header(button: Button, events: &[ChatEvent], tools: &[Tool], running: bool, last_updated: bool,
+    failed: impl Fn(usize) -> bool) -> Button {
     let title = family_title(events, tools);
     let errors = tools.iter().filter(|t| t.result.is_some_and(|i| events[i].is_error == Some(true)) || failed(t.call)).count();
     let last = tools.last().and_then(|t| events[t.call].tool_name.as_deref());
     let calls = counted("chip_calls", tools.len());
     button.accessibility_label(format!("{title} · {calls}"))
-        .child(tool_icon(last, 14., if errors > 0 { theme::warning() } else { theme::muted() }))
+        .child(tool_icon(last, last_updated, 14., if errors > 0 { theme::warning() } else { theme::muted() }))
         .child(div().min_w_0().truncate().text_color(if errors > 0 { theme::warning() } else { theme::text() }).child(title))
         .child(div().flex_shrink_0().text_color(theme::faint()).child(format!("· {calls}")))
         .child(div().flex_1())
@@ -246,10 +252,10 @@ fn tree_line(id: String, icon: impl FnOnce(f32, Hsla) -> AnyElement, label: Stri
             .children(ending))
 }
 
-/// Linha de chamada da árvore: ícone da família, verbo e o resumo do chip.
-pub(super) fn tree_call_line(id: String, call: &ChatEvent, ending: Option<AnyElement>, failed: bool, cx: &App) -> Button {
+/// Linha de chamada da árvore: ícone da família, verbo e o resumo do chip. `updated`: `memory_save` que revisou a nota.
+pub(super) fn tree_call_line(id: String, call: &ChatEvent, updated: bool, ending: Option<AnyElement>, failed: bool, cx: &App) -> Button {
     let name = call.tool_name.as_deref();
-    tree_line(id, |size, color| tool_icon(name, size, color), verb(name), chip_text(call), ending, failed, cx)
+    tree_line(id, |size, color| tool_icon(name, updated, size, color), verb(name), chip_text(call), ending, failed, cx)
 }
 
 /// Linha de raciocínio da árvore; o texto vai embaixo, pelo `tree_row`.
@@ -374,7 +380,8 @@ impl Hangar {
         let running = tools.iter().any(|t| t.result.is_none() && self.running(t.call));
         let open = chip_group_open(tools.len(), self.expanded.contains(row));
         let toggle_key = row.to_owned();
-        let header = chip_group_header(self.disclosure(row, open), &self.chat.events, tools, running, |call| self.agent_failed(call))
+        let last_updated = tools.last().is_some_and(|&tool| self.memory_updated(tool));
+        let header = chip_group_header(self.disclosure(row, open), &self.chat.events, tools, running, last_updated, |call| self.agent_failed(call))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
         let rows: Vec<AnyElement> = if open { tools.iter().map(|&tool| self.render_chip(tool, row, cx)).collect() } else { Vec::new() };
         div().flex().flex_col().gap_1().child(header).when(open, |el| el.child(chip_table(rows))).into_any_element()
@@ -446,7 +453,7 @@ impl Hangar {
             let failed = tool.result.is_some_and(|i| events[i].is_error == Some(true));
             // Estado não vai na linha: a falha pinta, o "rodando" é a marca do cabeçalho. Só a edição diz o tamanho.
             let ending = if failed { None } else { super::edits::totals(event) };
-            let line = tree_call_line(format!("tree-{key}"), event, ending, failed, cx).on_click(toggle);
+            let line = tree_call_line(format!("tree-{key}"), event, self.memory_updated(tool), ending, failed, cx).on_click(toggle);
             let body = open.then(|| self.tool_body(tool, row, cx).into_any_element());
             tree_row_drawn(last, line, body, draw)
         };

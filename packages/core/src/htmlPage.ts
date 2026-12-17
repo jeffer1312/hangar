@@ -2,6 +2,7 @@
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
 import { isLocalMachineUrl } from './machineImport';
+import { hangarToolName, parseToolJson } from './toolSheet';
 import type { ChatEvent } from './types';
 
 export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string };
@@ -10,16 +11,10 @@ export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 const MIN = 80;
 const MAX = 2000;
 const FALLBACK = 240;
-// Claude e o modo código do Codex gravam `mcp__hangar__html_render`; outros clientes MCP separam o
-// servidor da tool por `.` ou `/`. Mesma regra do `is_page_call` do nativo.
-const NAME = /^(?:mcp__)?hangar(?:__|\.|\/)html_render$/;
-
+// Mesma regra do `is_page_call` do nativo.
 export function isHtmlRenderTool(name: string | null | undefined): boolean {
-  return !!name && NAME.test(name);
+  return hangarToolName(name) === 'html_render';
 }
-
-type Block = { type?: unknown; text?: unknown } | null;
-const joinText = (blocks: Block[]) => blocks.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
 
 // O resultado vem do agente: só objeto simples e só alturas finitas positivas chegam ao cálculo.
 function cleanHeights(raw: unknown): Record<string, number> {
@@ -31,24 +26,15 @@ function cleanHeights(raw: unknown): Record<string, number> {
 
 export function htmlPageFromResult(toolName: string | null | undefined, result: string | null | undefined): HtmlPageRef | null {
   if (!isHtmlRenderTool(toolName) || !result) return null;
-  try {
-    let data = JSON.parse(result);
-    // O resultado de MCP também chega como lista de blocos de conteúdo: junta o texto e lê de novo.
-    if (Array.isArray(data)) data = JSON.parse(joinText(data as Block[]));
-    // O Codex grava o CallToolResult inteiro: o estruturado vence, senão o texto dos blocos.
-    else if (data && Array.isArray(data.content) && !data.hangar_page) {
-      data = data.structuredContent?.hangar_page ? data.structuredContent : JSON.parse(joinText(data.content as Block[]));
-    }
-    const page = data?.hangar_page;
-    if (!page || typeof page.id !== 'string' || typeof page.title !== 'string') return null;
-    const ref: HtmlPageRef = { id: page.id, title: page.title, height: typeof page.height === 'number' ? page.height : null,
-      heights: cleanHeights(page.heights), ownTheme: page.own_theme === true };
-    // Só http(s): o app abre esse endereço direto.
-    if (typeof page.url === 'string' && /^https?:\/\//i.test(page.url)) ref.url = page.url;
-    return ref;
-  } catch {
-    return null;
-  }
+  // Lista de blocos de MCP e o CallToolResult que o Codex grava chegam desembrulhados.
+  const data = parseToolJson(result) as { hangar_page?: Record<string, unknown> } | undefined;
+  const page = data?.hangar_page;
+  if (!page || typeof page.id !== 'string' || typeof page.title !== 'string') return null;
+  const ref: HtmlPageRef = { id: page.id, title: page.title, height: typeof page.height === 'number' ? page.height : null,
+    heights: cleanHeights(page.heights), ownTheme: page.own_theme === true };
+  // Só http(s): o app abre esse endereço direto.
+  if (typeof page.url === 'string' && /^https?:\/\//i.test(page.url)) ref.url = page.url;
+  return ref;
 }
 
 // Página anunciada pelo SSE `page` antes de a chamada chegar ao transcript: um script (Code Mode/REPL) só grava as

@@ -2,6 +2,7 @@
 // o JSON do resultado organizado, a nota da memória, a última linha útil de um comando e os links de
 // uma busca. Só dados: o texto de tela fica com quem desenha.
 import { isCodexAgentSpawn } from './activity';
+import { folderPathKey } from './api';
 import { computeEditDiff } from './editdiff';
 import { tildePath } from './privateMemory';
 import type { ChatEvent } from './types';
@@ -9,7 +10,7 @@ import type { ChatEvent } from './types';
 export type ToolSheetKind = 'memory' | 'command' | 'script' | 'edit' | 'read' | 'agent' | 'web' | 'question' | 'other';
 export type MemoryVerb = 'save' | 'read' | 'search' | 'forget';
 
-// Mesma regra do `isHtmlRenderTool`: Claude grava `mcp__hangar__x`, outros clientes MCP `hangar.x` ou `hangar/x`.
+// Claude e o modo código do Codex gravam `mcp__hangar__x`; outros clientes MCP separam por `.` ou `/`.
 const HANGAR = /^(?:mcp__)?hangar(?:__|\.|\/)([A-Za-z0-9_]+)$/;
 const MEMORY: Record<string, MemoryVerb> = { memory_save: 'save', memory_read: 'read', memory_search: 'search', memory_forget: 'forget' };
 
@@ -41,8 +42,18 @@ export function toolSheetKind(name: string | null | undefined): ToolSheetKind {
   return 'other';
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
 type Block = { type?: unknown; text?: unknown } | null;
 const blockText = (blocks: Block[]) => blocks.map((b) => (b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
+
+/** Embrulho de MCP: a lista de blocos vira o texto deles; o CallToolResult, o estruturado quando há, senão o texto
+ *  dos blocos. Outra forma, null. */
+function unwrapMcp(data: unknown): { text: string } | { structured: object } | null {
+  if (Array.isArray(data)) return data.length && data.every((b) => b && typeof b === 'object' && 'type' in b) ? { text: blockText(data as Block[]) } : null;
+  if (!isRecord(data) || !Array.isArray(data.content)) return null;
+  return data.structuredContent && typeof data.structuredContent === 'object' ? { structured: data.structuredContent } : { text: blockText(data.content as Block[]) };
+}
 
 /** Texto do resultado de MCP: lista de blocos e CallToolResult viram o texto deles; o resto fica como veio. */
 export function toolResultText(result: string | null | undefined): string {
@@ -50,9 +61,8 @@ export function toolResultText(result: string | null | undefined): string {
   const t = raw.trimStart();
   if (!t.startsWith('[') && !t.startsWith('{')) return raw;
   try {
-    const data = JSON.parse(t);
-    if (Array.isArray(data) && data.length && data.every((b) => b && typeof b === 'object' && 'type' in b)) return blockText(data as Block[]);
-    if (data && Array.isArray(data.content) && !('structuredContent' in data && data.structuredContent)) return blockText(data.content as Block[]);
+    const mcp = unwrapMcp(JSON.parse(t));
+    if (mcp && 'text' in mcp) return mcp.text;
   } catch { /* texto que só começa com chave */ }
   return raw;
 }
@@ -62,21 +72,14 @@ export function parseToolJson(result: string | null | undefined): unknown {
   const raw = (result ?? '').trim();
   if (!raw.startsWith('{') && !raw.startsWith('[')) return undefined;
   try {
-    const data = JSON.parse(raw);
-    if (Array.isArray(data) && data.length && data.every((b) => b && typeof b === 'object' && (b as Block)?.type === 'text')) {
-      return parseToolJson(blockText(data as Block[]));
-    }
-    if (data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.content)) {
-      if (data.structuredContent && typeof data.structuredContent === 'object') return data.structuredContent;
-      return parseToolJson(blockText(data.content as Block[]));
-    }
-    return data;
+    const data: unknown = JSON.parse(raw);
+    const mcp = unwrapMcp(data);
+    if (!mcp) return data;
+    return 'text' in mcp ? parseToolJson(mcp.text) : mcp.structured;
   } catch {
     return undefined;
   }
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
 export interface MemorySheetNote {
@@ -115,8 +118,9 @@ export function layerOfId(id: string): string {
 /** O que a chamada de memória devolveu, já lido; resultado de outra forma (erro, texto), null. */
 export function memoryToolView(name: string | null | undefined, input: Record<string, unknown> | null | undefined, result: string | null | undefined): MemoryToolView | null {
   const verb = memoryToolVerb(name);
+  if (!verb) return null;
   const data = parseToolJson(result);
-  if (!verb || !isRecord(data)) return null;
+  if (!isRecord(data)) return null;
   if (verb === 'forget') {
     const id = str(data.id) || str(input?.id);
     return data.deleted === true && id ? { verb, id } : null;
@@ -132,18 +136,26 @@ export function memoryToolView(name: string | null | undefined, input: Record<st
   return { verb: verb === 'save' ? 'save' : 'read', note, related };
 }
 
+/** `path` relativo a `dir` quando está dentro dela (`''` quando é a própria); fora, null. Compara pelo
+ *  `folderPathKey`: no Windows sem caixa e com as duas barras. */
+export function insideDir(path: string, dir: string): string | null {
+  const base = folderPathKey(dir);
+  if (!base) return null;
+  const key = folderPathKey(path);
+  if (key === base) return '';
+  return key.startsWith(base + '/') ? path.slice(base.length + 1) : null;
+}
+
 /** Projeto da Memória a que a pasta da sessão pertence: o caminho igual, senão o mais longo que a contém. */
 export function memoryProjectFor<T extends { path?: string }>(projects: readonly T[], cwd: string | null | undefined): T | null {
   if (!cwd) return null;
-  const clean = (p: string) => p.replace(/[\\/]+$/, '');
-  const dir = clean(cwd);
   let best: T | null = null;
   let size = -1;
   for (const p of projects) {
-    const path = p.path ? clean(p.path) : '';
-    if (!path) continue;
-    if (path === dir) return p;
-    if ((dir.startsWith(path + '/') || dir.startsWith(path + '\\')) && path.length > size) { best = p; size = path.length; }
+    const rest = p.path ? insideDir(cwd, p.path) : null;
+    if (rest === '') return p;
+    const length = rest === null ? -1 : folderPathKey(p.path!).length;
+    if (length > size) { best = p; size = length; }
   }
   return best;
 }
@@ -153,9 +165,10 @@ export function qualifiedMemoryId(id: string, layer: string): string {
   return (layer === 'pessoal' || layer === 'conhecimento') && !id.startsWith(`${layer}:`) ? `${layer}:${id}` : id;
 }
 
-/** `memory_save` que terminou sem erro: o que conta no "1 memória guardada" do resumo. */
-export function isMemorySaved(use: Pick<ChatEvent, 'tool_name'>, result: Pick<ChatEvent, 'is_error'> | null | undefined): boolean {
-  return memoryToolVerb(use.tool_name) === 'save' && !!result && !result.is_error;
+/** `memory_save` sem erro cujo resultado virou nota: o que conta no "1 memória guardada" do resumo, como no nativo. */
+export function isMemorySaved(use: Pick<ChatEvent, 'tool_name' | 'tool_input'>, result: Pick<ChatEvent, 'is_error' | 'result'> | null | undefined): boolean {
+  return memoryToolVerb(use.tool_name) === 'save' && !!result && !result.is_error
+    && memoryToolView(use.tool_name, use.tool_input, result.result)?.verb === 'save';
 }
 
 /** Markdown em texto corrido: sem cerca de código, título, ênfase, link, imagem, marcador de lista nem HTML. */
@@ -181,7 +194,7 @@ export function firstSentence(markdown: string, max = 200): string {
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
 
-const EXIT = /^Exit code -?\d+$/;
+const EXIT = /^Exit code (-?\d+)$/;
 
 /** Última linha com letra ou número na saída, sem o `Exit code N`: o desfecho de um comando. */
 export function lastUsefulLine(output: string | null | undefined): string {
@@ -191,6 +204,13 @@ export function lastUsefulLine(output: string | null | undefined): string {
     if (line && !EXIT.test(line) && /[\p{L}\p{N}]/u.test(line)) return line;
   }
   return '';
+}
+
+/** `Exit code N` na primeira linha não vazia do resultado; qualquer outra forma, nada. */
+export function exitCode(output: string | null | undefined): number | null {
+  const first = (output ?? '').split('\n').find((line) => line.trim())?.trim() ?? '';
+  const match = EXIT.exec(first);
+  return match ? Number(match[1]) : null;
 }
 
 /** A saída sem a linha `Exit code N` do começo, que a folha já mostra na etiqueta. */
@@ -203,13 +223,10 @@ export function withoutExitLine(output: string | null | undefined): string {
 
 /** Caminho em partes para a folha (`mobile › src › x.ts`): relativo a `cwd` quando está dentro dela, senão com `~`. */
 export function pathParts(path: string, cwd?: string | null): string[] {
-  const base = (cwd ?? '').replace(/[\\/]+$/, '');
-  const inside = base && (path.startsWith(base + '/') || path.startsWith(base + '\\'));
-  const shown = inside ? path.slice(base.length + 1) : tildePath(path);
+  const rest = cwd ? insideDir(path, cwd) : null;
+  const shown = rest ? rest : tildePath(path);
   return shown.split(/[\\/]+/).filter(Boolean);
 }
-
-export const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 /** Linhas somadas e removidas das edições da chamada. */
 export function editCounts(edits: { oldText: string; newText: string }[]): { add: number; del: number } {
@@ -275,7 +292,8 @@ export type JsonEntry =
   | { type: 'text'; key: string; text: string }
   | { type: 'list'; key: string; items: JsonListItem[] }
   | { type: 'group'; key: string; entries: JsonEntry[] };
-export interface JsonListItem { title: string; subtitle: string; entries: JsonEntry[] }
+/** Linha de uma lista: o objeto dela só se organiza quando ela abre (`jsonItemEntries`). */
+export interface JsonListItem { title: string; subtitle: string; openable: boolean; value: unknown; depth: number }
 
 const LONG = 120;
 const TITLE_KEYS = ['title', 'name', 'nome', 'label', 'id'];
@@ -289,13 +307,19 @@ function scalar(v: unknown): string | null {
 }
 
 function listItem(v: unknown, depth: number): JsonListItem {
-  if (!isRecord(v)) return { title: scalar(v) ?? JSON.stringify(v), subtitle: '', entries: [] };
+  if (!isRecord(v)) return { title: scalar(v) ?? JSON.stringify(v), subtitle: '', openable: false, value: v, depth };
   const titleKey = TITLE_KEYS.find((k) => typeof v[k] === 'string' || typeof v[k] === 'number');
   const short = Object.entries(v)
     .filter(([k, x]) => k !== titleKey && (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean') && String(x).length <= 40)
     .slice(0, 2)
     .map(([, x]) => String(x));
-  return { title: titleKey ? String(v[titleKey]) : short[0] ?? '', subtitle: (titleKey ? short : short.slice(1)).join(' · '), entries: jsonEntries(v, depth + 1) };
+  return { title: titleKey ? String(v[titleKey]) : short[0] ?? '', subtitle: (titleKey ? short : short.slice(1)).join(' · '),
+    openable: Object.keys(v).length > 0, value: v, depth };
+}
+
+/** O que a linha da lista mostra ao abrir. */
+export function jsonItemEntries(item: JsonListItem): JsonEntry[] {
+  return item.openable ? jsonEntries(item.value, item.depth + 1) : [];
 }
 
 /** JSON organizado: campo simples como "campo valor", texto longo à parte, lista de objetos em linhas e objeto em grupo. */

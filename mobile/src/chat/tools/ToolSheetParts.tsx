@@ -1,26 +1,20 @@
-import { useState, type ReactNode } from 'react';
-import { Platform, Pressable, Text, View } from 'react-native';
+import { useMemo, useState, type ReactNode } from 'react';
+import { Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { hexParaRgb, type JsonEntry, type JsonListItem } from '@hangar/core';
+import { jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../AssistantBubble';
 import { onMarkdownLinkPress } from '../openTextLink';
+import { withAlpha } from '../../features/config/colors';
+import { Tag, type TagTone } from '../../features/privateMemory/pageParts';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 
 // Peças da folha de leitura de uma chamada (mock leitura-v7): rótulo da família, cartão com etiqueta,
 // título com serifa, quadro de resumo e o corpo de cada ferramenta. Tudo nas cores do tema.
 const SERIF = Platform.select({ ios: 'Georgia', default: 'serif' });
-
-// Cor do tema que não é hex (tema do usuário) fica sem fundo: o fundo opaco na cor do texto apagaria a letra.
-const tint = (color: string, alpha: number) => {
-  const rgb = hexParaRgb(color);
-  return rgb ? `rgba(${rgb.join(',')},${alpha})` : 'transparent';
-};
-
-export type TagTone = 'accent' | 'ok' | 'error' | 'plain' | 'warn';
 
 export function Kicker({ glyph, label, detail }: { glyph: ReactNode; label: string; detail?: string }) {
   const { theme } = useUnistyles();
@@ -49,13 +43,6 @@ export function CardTop({ tag, tone = 'accent', meta }: { tag?: string; tone?: T
   );
 }
 
-export function Tag({ text, tone }: { text: string; tone: TagTone }) {
-  const { theme } = useUnistyles();
-  const color = tone === 'ok' ? theme.tokens.status.success : tone === 'error' ? theme.tokens.status.error
-    : tone === 'warn' ? theme.tokens.status.warning : tone === 'plain' ? theme.tokens.text.secondary : theme.tokens.accent.base;
-  return <Text style={[styles.tag, { color, backgroundColor: tone === 'accent' ? theme.tokens.accent.dim : tint(color, 0.15) }]}>{text}</Text>;
-}
-
 export function Title({ children }: { children: string }) {
   const { theme } = useUnistyles();
   return <Text selectable style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{children}</Text>;
@@ -66,8 +53,9 @@ export function Summary({ label, text }: { label: string; text: string }) {
   const { theme } = useUnistyles();
   if (!text) return null;
   const acc = theme.tokens.accent.base;
+  // Cor do tema que não é hex fica sem fundo: o fundo opaco na cor do texto apagaria a letra.
   return (
-    <View style={[styles.summary, { borderLeftColor: acc, backgroundColor: tint(acc, 0.08) }]}>
+    <View style={[styles.summary, { borderLeftColor: acc, backgroundColor: withAlpha(acc, 0.08, 'transparent') }]}>
       <Text style={[styles.summaryLabel, { color: acc }]}>{label.toLocaleUpperCase()}</Text>
       <Text selectable style={[styles.summaryText, { color: theme.tokens.text.primary }]}>{text}</Text>
     </View>
@@ -77,10 +65,12 @@ export function Summary({ label, text }: { label: string; text: string }) {
 /** Texto corrido em markdown, maior e mais espaçado que o da conversa: a folha é para ler. */
 export function Prose({ markdown }: { markdown: string }) {
   const { theme } = useUnistyles();
-  const base = mkMarkdownStyle(theme);
-  const size = theme.base.text.base;
-  const line = Math.round(size * 1.65);
-  const style = { ...base, paragraph: { ...base.paragraph, fontSize: size, lineHeight: line }, list: { ...base.list, fontSize: size, lineHeight: line } };
+  const style = useMemo(() => {
+    const base = mkMarkdownStyle(theme);
+    const size = theme.base.text.base;
+    const line = Math.round(size * 1.65);
+    return { ...base, paragraph: { ...base.paragraph, fontSize: size, lineHeight: line }, list: { ...base.list, fontSize: size, lineHeight: line } };
+  }, [theme]);
   return <EnrichedMarkdownText markdown={markdown} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
 }
 
@@ -127,20 +117,33 @@ export function SectionLabel({ children }: { children: string }) {
   return <Text style={[styles.sectionLabel, { color: theme.tokens.text.muted }]}>{children}</Text>;
 }
 
-/** Bloco recolhido que abre com animação curta; sem movimento reduzido, só aparece. */
-export function Collapsible({ label, children, initiallyOpen = false }: { label: string; children: ReactNode; initiallyOpen?: boolean }) {
+/** Bloco recolhido que abre com animação curta; com movimento reduzido, só aparece. O conteúdo só monta aberto.
+ *  `header` troca o rótulo por uma linha própria, com a seta à direita; `openable` false deixa a linha parada. */
+export function Collapsible({ label, header, openable = true, style, bodyStyle, children }: {
+  label?: string; header?: ReactNode; openable?: boolean; style?: StyleProp<ViewStyle>; bodyStyle?: StyleProp<ViewStyle>; children: ReactNode;
+}) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const [open, setOpen] = useState(initiallyOpen);
+  const [open, setOpen] = useState(false);
   return (
-    <View>
-      <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={label}
-        style={({ pressed }) => [styles.toggle, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
-        <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.secondary} />
-        <Text style={[styles.toggleText, { color: theme.tokens.text.secondary }]}>{label}</Text>
+    <View style={style}>
+      <Pressable onPress={openable ? () => setOpen((v) => !v) : undefined} disabled={!openable} accessibilityRole={openable ? 'button' : undefined}
+        accessibilityState={openable ? { expanded: open } : undefined} accessibilityLabel={label}
+        style={({ pressed }) => [header ? styles.itemHead : styles.toggle, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
+        {header ? (
+          <>
+            {header}
+            {openable ? <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} /> : null}
+          </>
+        ) : (
+          <>
+            <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.secondary} />
+            <Text style={[styles.toggleText, { color: theme.tokens.text.secondary }]}>{label}</Text>
+          </>
+        )}
       </Pressable>
       {open ? (
-        <Animated.View entering={reduced ? undefined : FadeIn.duration(180)} exiting={reduced ? undefined : FadeOut.duration(120)}>
+        <Animated.View entering={reduced ? undefined : FadeIn.duration(180)} exiting={reduced ? undefined : FadeOut.duration(120)} style={bodyStyle}>
           {children}
         </Animated.View>
       ) : null}
@@ -200,27 +203,24 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
 
 function JsonItem({ item }: { item: JsonListItem }) {
   const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
-  const [open, setOpen] = useState(false);
-  const openable = item.entries.length > 0;
-  return (
-    <View style={[styles.item, { borderTopColor: theme.tokens.border.subtle }]}>
-      <Pressable onPress={openable ? () => setOpen((v) => !v) : undefined} disabled={!openable} accessibilityRole={openable ? 'button' : undefined}
-        accessibilityState={openable ? { expanded: open } : undefined} style={({ pressed }) => [styles.itemHead, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
-        <View style={styles.itemText}>
-          <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={2}>{item.title}</Text>
-          {item.subtitle ? <Text style={[styles.caption, { color: theme.tokens.text.muted }]} numberOfLines={1}>{item.subtitle}</Text> : null}
-        </View>
-        {openable ? <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} /> : null}
-      </Pressable>
-      {open ? (
-        <Animated.View entering={reduced ? undefined : FadeIn.duration(180)} exiting={reduced ? undefined : FadeOut.duration(120)}
-          style={[styles.nested, { borderLeftColor: theme.tokens.border.default }]}>
-          <JsonView entries={item.entries} />
-        </Animated.View>
-      ) : null}
+  const header = (
+    <View style={styles.itemText}>
+      <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={2}>{item.title}</Text>
+      {item.subtitle ? <Text style={[styles.caption, { color: theme.tokens.text.muted }]} numberOfLines={1}>{item.subtitle}</Text> : null}
     </View>
   );
+  return (
+    <Collapsible header={header} openable={item.openable} style={[styles.item, { borderTopColor: theme.tokens.border.subtle }]}
+      bodyStyle={[styles.nested, { borderLeftColor: theme.tokens.border.default }]}>
+      <JsonItemBody item={item} />
+    </Collapsible>
+  );
+}
+
+/** Só monta com a linha aberta: o objeto do item se organiza ao abrir, não ao desenhar a lista. */
+function JsonItemBody({ item }: { item: JsonListItem }) {
+  const entries = useMemo(() => jsonItemEntries(item), [item]);
+  return <JsonView entries={entries} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -230,7 +230,6 @@ const styles = StyleSheet.create((theme) => ({
   card: { borderRadius: theme.base.radius.lg, borderWidth: 1, paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[4], paddingBottom: theme.base.space[3], gap: theme.base.space[3] },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], flexWrap: 'wrap' },
   meta: { fontSize: theme.base.text.xs, flexShrink: 1 },
-  tag: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold, borderRadius: theme.base.radius.full, overflow: 'hidden', paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
   title: { fontFamily: SERIF, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.semibold, lineHeight: 28, letterSpacing: -0.2 },
   summary: { borderLeftWidth: 2, borderTopRightRadius: theme.base.radius.md, borderBottomRightRadius: theme.base.radius.md, paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[3], gap: theme.base.space[0.5] },
   summaryLabel: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold, letterSpacing: 1.3 },
