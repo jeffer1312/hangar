@@ -990,13 +990,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
   da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. Áudio só nas
   extensões que a transcrição na nuvem aceita (`opus` e `oga` seguem com o nome `.ogg`, mesmo contêiner; AAC e AMR
-  soltos ficam fora, porque só o provedor local converte). A falha entra no fim da rodada como leitura do `whatsapp`
-  que não deu ("Não consegui ler …" no lugar do "Nada novo."). A chamada marca leitura de terceiros antes de abrir, como
+  soltos ficam fora, porque só o provedor local converte). O caminho é conferido como arquivo comum antes de abrir (FIFO
+  ou dispositivo prenderia a thread). A falha da transcrição (a do provedor, ou texto vazio como
+  `assistant_media_empty_transcript`) entra no fim da rodada como leitura do `whatsapp` que não deu ("Não consegui ler
+  …" no lugar do "Nada novo."), e um áudio ouvido depois na mesma rodada a apaga; a recusa (caminho, tipo, tamanho) é
+  pedido errado do modelo, que a resposta já corrige, e não entra. A chamada marca leitura de terceiros antes de abrir, como
   as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
   detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
   dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
-  a chamada cujo resultado voltou com erro (`RoundCall::failed`) não conta: uma linha por
+  a chamada cujo resultado voltou com erro (`RoundCall::failed`) não conta como feita, mas a leitura que falhou
+  (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`, `fleet_search`) vira a linha do mesmo app
+  com o detalhe "não conseguiu ler", depois das outras: uma linha por
   coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
   ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. O título é
   texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
