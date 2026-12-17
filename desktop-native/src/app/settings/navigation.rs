@@ -1,9 +1,11 @@
 use super::*;
 
+const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
+const AGENTS: (&str, &[Page]) = ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev]);
 const GROUPS: &[(&str, &[Page])] = &[
     ("settings_group_preferences", &[Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts, Page::Voice]),
-    ("settings_group_projects", &[Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]),
-    ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev]),
+    PROJECTS,
+    AGENTS,
     ("settings_group_accounts", &[Page::Accounts, Page::LimitSwitch, Page::ApiKeys, Page::Vault]),
     ("settings_group_integrations", &[Page::Integrations, Page::WhatsApp, Page::Webhooks, Page::Plugins, Page::ResourceCatalog]),
     ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::Sync, Page::SharedConfig, Page::Guests, Page::Company]),
@@ -15,6 +17,16 @@ pub(super) struct Navigation {
     expanded: HashSet<&'static str>,
     pub(super) scroll: ScrollHandle,
     reveal: Option<Page>,
+}
+
+impl Hangar {
+    pub(in crate::app) fn show_settings_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Appearance, window, cx);
+        // O balão aponta o título Preferências, acima da página selecionada.
+        let nav = &mut self.settings_ui.navigation;
+        nav.reveal = None;
+        nav.scroll.scroll_to_top_of_item(0);
+    }
 }
 
 impl Navigation {
@@ -88,11 +100,11 @@ pub(super) fn page_label(page: Page) -> Div {
 }
 
 pub(crate) fn settings_groups_preview(open: bool) -> Div {
-    let (key, pages) = GROUPS[1];
+    let (key, pages) = PROJECTS;
     div().flex().flex_col().text_color(theme::muted())
         .child(group_label(key, open, pages.len(), None))
         .when(open, |el| el.children(pages.iter().map(|&page| page_label(page).min_h(px(32.)).pl(px(26.)))))
-        .child(group_label(GROUPS[2].0, false, GROUPS[2].1.len(), None))
+        .child(group_label(AGENTS.0, false, AGENTS.1.len(), None))
 }
 
 #[cfg(test)]

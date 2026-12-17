@@ -12091,7 +12091,7 @@ impl Hangar {
             self.settings_ui.memory_news = Some(note);
             return;
         }
-        if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.open_settings(settings::Page::Appearance, window, cx); }
+        if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.show_settings_groups(window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }

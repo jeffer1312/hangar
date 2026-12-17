@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useIsFocused, useRouter } from 'expo-router';
@@ -123,6 +123,7 @@ export default function ConfigIndex() {
   const focused = useIsFocused();
   const c = useSettingsColors();
   const [query, setQuery] = useState('');
+  const searching = query.trim() !== '';
   const headerHeight = useHeaderHeight();
   const scroll = useRef<ScrollView>(null);
   const viewport = useRef({ height: 0, content: 0, y: 0 });
@@ -132,9 +133,9 @@ export default function ConfigIndex() {
     setMore(view.height > 0 && view.content > view.height + Math.max(0, view.y) + 1);
   }
   const [expanded, setExpanded] = useState<ReadonlySet<Group>>(() => new Set<Group>(['preferences']));
-  const opening = useRef<Group | null>(null);
-  function toggle(id: Group) {
-    opening.current = expanded.has(id) ? null : id;
+  const reveal = useRef<SettingsPageId | null>(null);
+  function toggle(id: Group, first: Page | undefined) {
+    reveal.current = expanded.has(id) ? null : first?.page ?? null;
     setExpanded((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -144,6 +145,7 @@ export default function ConfigIndex() {
   }
   function open({ route, page }: Page) {
     const group = groupIds.find((id) => settings.groups[id].includes(page));
+    if (group && searching) reveal.current = page;
     if (group && !expanded.has(group)) setExpanded((previous) => new Set(previous).add(group));
     router.push(route as never);
   }
@@ -151,7 +153,6 @@ export default function ConfigIndex() {
   const device = docs.visible ? DEVICE : DEVICE.filter((p) => p.route !== UPDATES && p.route !== MANUAL);
   const whatsappSeen = useWhatsAppSeen((s) => s.seen);
   const newBadge = docs.count === 1 ? m.updates_history_new_one() : docs.count > 1 ? m.updates_history_new_count({ n: String(docs.count) }) : undefined;
-  const searching = query.trim() !== '';
   const found = searching ? search(query, device) : [];
   // O ponto da linha Status só segue o servidor: vermelho fora do ar. O celular não vê a subida.
   const { theme } = useUnistyles();
@@ -209,21 +210,25 @@ export default function ConfigIndex() {
             const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new() : undefined;
             const dot = (id === 'system' && statusDot) || (badge ? { color: c.accentText, label: badge } : undefined);
             return (
-              <View key={id} onLayout={({ nativeEvent: { layout } }) => {
-                if (!shown || opening.current !== id) return;
-                opening.current = null;
-                const view = viewport.current;
-                const bottom = layout.y + layout.height;
-                if (bottom > view.y + view.height) {
-                  scroll.current?.scrollTo({ y: Math.min(layout.y, bottom - view.height), animated: false });
-                }
-              }}>
+              <Fragment key={id}>
                 <TourAnchor id={focused && id === 'preferences' ? 'settings-groups' : null}>
                   <SettingsGroupButton title={headings[id]()} expanded={shown} count={pages.length}
-                    dot={shown ? undefined : dot} onPress={() => toggle(id)} />
+                    dot={shown ? undefined : dot} onPress={() => toggle(id, pages[0])} />
                 </TourAnchor>
-                {shown ? <View style={styles.pages}>{pages.map(menuItem)}</View> : null}
-              </View>
+                {shown && pages.map((item) => (
+                  <View key={item.page} style={styles.pages} onLayout={({ nativeEvent: { layout } }) => {
+                    if (reveal.current !== item.page) return;
+                    reveal.current = null;
+                    const view = viewport.current;
+                    const bottom = layout.y + layout.height;
+                    if (layout.y < view.y || bottom > view.y + view.height) {
+                      scroll.current?.scrollTo({ y: Math.max(0, layout.y - 44), animated: false });
+                    }
+                  }}>
+                    {menuItem(item)}
+                  </View>
+                ))}
+              </Fragment>
             );
           })}
         </ScrollView>
