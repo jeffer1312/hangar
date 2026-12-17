@@ -139,7 +139,7 @@ pub(crate) async fn generate<D: Driver>(
 ///
 /// O motivo da recusa: título ausente, a pasta lateral citada, termo de `forbidden_in_prompt`, linha fora do formato,
 /// prosa no lugar da assinatura ou texto literal dos testes escondidos.
-fn accept(reply: &str, forbidden: &[String], literals: &BTreeSet<String>) -> Result<String, String> {
+fn accept<'a>(reply: &'a str, forbidden: &[String], literals: &BTreeSet<String>) -> Result<String, String> {
     let again = "rode de novo ou escreva à mão";
     let Some(at) = reply.find(HEADING) else { return Err(format!("a resposta não traz \"{HEADING}\"")) };
     let text = &reply[at + HEADING.len()..];
@@ -152,17 +152,19 @@ fn accept(reply: &str, forbidden: &[String], literals: &BTreeSet<String>) -> Res
     let mut items = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let item = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
-        let parts = item.split_once(": ").map(|(path, signature)| (path.trim().trim_matches('`'), signature.trim().trim_matches('`').trim()));
+        let trim = |text: &'a str| text.trim_matches(|char: char| char == '`' || char.is_whitespace());
+        let parts = item.split_once(": ").map(|(path, signature)| (trim(path), trim(signature)));
         let Some((path, signature)) = parts.filter(|(path, signature)| !path.is_empty() && !path.contains(char::is_whitespace) && !signature.is_empty()) else {
             return Err(format!("linha fora do formato `arquivo: assinatura`: {line:?}; {again}"));
         };
         if !looks_like_code(signature) {
             return Err(format!("a linha traz prosa no lugar da assinatura: {line:?}; {again}"));
         }
-        items.push(format!("{path}: {signature}"));
-    }
-    if let Some(literal) = items.iter().find_map(|item| leaked(item, literals)) {
-        return Err(format!("a interface contém {literal:?}, texto entre aspas dos testes escondidos; {again}"));
+        let item = format!("{path}: {signature}");
+        if let Some(literal) = leaked(&item, literals) {
+            return Err(format!("a linha {line:?} contém {literal:?}, texto entre aspas dos testes escondidos; {again}"));
+        }
+        items.push(item);
     }
     Ok(if items.is_empty() { format!("{HEADING}\n") } else { format!("{HEADING}\n\n{}\n", items.join("\n")) })
 }

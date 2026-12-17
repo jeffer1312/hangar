@@ -293,16 +293,11 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         async move {
             let clone = clone_for(case, repos)?;
             let (start, solution) = grade::validate(&clone, case, &work).await?;
-            // Id da solução ausente na partida pode ser teste antigo de um arquivo que deixou de carregar (erro de coleta).
-            let before = if solution.keys().any(|id| !start.contains_key(id)) {
-                Some(grade::run_before_task(&clone, case, &grade::paths_under(&work, "antes")).await)
-            } else {
-                None
-            };
-            Ok((start, solution, before))
+            let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, &work).await;
+            Ok((start, scored_start, solution, warnings))
         }
     });
-    let (start, solution, before) = match outcome {
+    let (start, scored_start, solution, warnings) = match outcome {
         Ok(results) => results,
         Err(failure) => {
             eprintln!("hangar-server bench: {}: {}", failure.status, failure.message);
@@ -311,20 +306,9 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
     };
     let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
     let rule = grade::FamilyRule { known, name_pattern: None };
-    let scored_start = match before {
-        Some(Ok(before)) => {
-            let (scored, existing) = grade::with_tests_before_task(&start, &before);
-            if !existing.is_empty() {
-                println!("sumiram da partida (erro de coleta?) e já existiam antes da tarefa, contam como já passando: {}", existing.join(", "));
-            }
-            scored
-        }
-        Some(Err(error)) => {
-            println!("aviso: a nota com os testes de antes da tarefa falhou ({}: {error}); testes antigos do arquivo podem ter virado novos", error.status());
-            start.clone()
-        }
-        None => start.clone(),
-    };
+    for warning in &warnings {
+        println!("aviso: {warning}");
+    }
     let mut lists = grade::group_families(&scored_start, &solution, &rule);
     for list in [&mut lists.new, &mut lists.passing] {
         list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));

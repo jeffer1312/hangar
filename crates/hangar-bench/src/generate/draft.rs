@@ -132,24 +132,9 @@ async fn assemble(
     std::fs::write(case_dir.join("solution.patch"), &patch).map_err(|error| io(case_dir, error))?;
     let case = Case::load_unvalidated(case_dir, suite).map_err(|error| error.to_string())?;
     let (start, first, second) = run_three(clone, &case, &patch, work).await?;
-    let mut warnings = Vec::new();
-    // Id da solução ausente na partida pode ser teste antigo de um arquivo que deixou de carregar (erro de coleta).
-    let before = if first.keys().any(|id| !start.contains_key(id)) {
-        match grade::run_before_task(clone, &case, &grade::paths_under(work, "antes")).await {
-            Ok(results) => Some(results),
-            Err(error) => {
-                warnings.push(format!(
-                    "ids da solução sumiram da partida (erro de coleta?) e a nota com os testes de antes da tarefa falhou ({}: {error}); testes antigos do arquivo podem ter virado novos",
-                    error.status()
-                ));
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let (start, mut warnings) = grade::start_with_tests_before_task(&case, &start, &first, work).await;
     let rule = FamilyRule { known: Vec::new(), name_pattern: grade_config.family.clone() };
-    let (lists, list_warnings, unstable) = stable_lists(&start, before.as_ref(), &first, &second, &rule);
+    let (lists, list_warnings, unstable) = stable_lists(&start, &first, &second, &rule);
     warnings.extend(list_warnings);
     warnings.extend(candidate.warnings.iter().cloned());
     if repo.statement.command.is_none() {
@@ -243,7 +228,7 @@ async fn write_blob(clone: &Path, commit: &str, path: &str, dest: &Path) -> Resu
 /// Nota na partida e duas vezes na mesma cópia da solução (a segunda sem `setup`).
 async fn run_three(clone: &Path, case: &Case, patch: &[u8], work: &Path) -> Result<(Results, Results, Results), String> {
     let text = |error: crate::error::ExecError| format!("{}: {error}", error.status());
-    let start = grade::run(clone, case, b"", &grade::paths_under(work, "partida")).await.map_err(text)?;
+    let start = grade::run(clone, case, b"", &grade::paths_under(work, grade::START)).await.map_err(text)?;
     let paths = grade::paths_under(work, "solucao");
     let copy = grade::prepare_copy(clone, case, patch, &paths.copy).await.map_err(text)?;
     copy::run_setup(case, &copy.dir, &paths.log, copy::SETUP_TIMEOUT).await.map_err(text)?;
@@ -254,12 +239,10 @@ async fn run_three(clone: &Path, case: &Case, patch: &[u8], work: &Path) -> Resu
 }
 
 /// As listas sem os testes que mudaram entre as duas rodadas da solução, com as famílias juntas e os avisos
-/// para a revisão. `before`: a nota da partida com os testes de antes da tarefa; o id que sumiu da partida e passava
-/// nela já existia, e conta como já passando.
-pub(crate) fn stable_lists(start: &Results, before: Option<&Results>, first: &Results, second: &Results, rule: &FamilyRule) -> (Lists, Vec<String>, Vec<String>) {
+/// para a revisão.
+pub(crate) fn stable_lists(start: &Results, first: &Results, second: &Results, rule: &FamilyRule) -> (Lists, Vec<String>, Vec<String>) {
     let unstable: BTreeSet<&String> = first.keys().chain(second.keys()).filter(|id| first.get(*id) != second.get(*id)).collect();
-    let (start, existing) = before.map_or_else(|| (start.clone(), Vec::new()), |before| grade::with_tests_before_task(start, before));
-    let mut lists = grade::group_families(&start, first, rule);
+    let mut lists = grade::group_families(start, first, rule);
     let mut warnings = Vec::new();
     if !unstable.is_empty() {
         let dropped = |list: &mut Vec<String>| {
@@ -271,13 +254,6 @@ pub(crate) fn stable_lists(start: &Results, before: Option<&Results>, first: &Re
         warnings.push(format!(
             "{count} entrada(s) fora porque mudaram entre duas rodadas da solução: {}",
             unstable.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
-        ));
-    }
-    if !existing.is_empty() {
-        warnings.push(format!(
-            "{} teste(s) sumiram da partida (erro de coleta?) mas já existiam antes da tarefa e contam como já passando; confira se a tarefa não mudou o que eles conferem: {}",
-            existing.len(),
-            existing.iter().take(5).map(|id| id.as_str()).collect::<Vec<_>>().join(", ")
         ));
     }
     if !lists.broken_with_solution.is_empty() {
@@ -299,21 +275,10 @@ mod tests {
         let start = results(&[("t::velho", true), ("t::novo", false), ("t::rota[a]", false)]);
         let first = results(&[("t::velho", true), ("t::novo", true), ("t::rota[a]", true), ("t::sorte", true)]);
         let second = results(&[("t::velho", true), ("t::novo", true), ("t::rota[b]", true), ("t::sorte", false)]);
-        let (lists, warnings, unstable) = stable_lists(&start, None, &first, &second, &FamilyRule::default());
+        let (lists, warnings, unstable) = stable_lists(&start, &first, &second, &FamilyRule::default());
         assert_eq!(unstable, ["t::rota[a]", "t::rota[b]", "t::sorte"]);
         assert_eq!(lists.new, ["t::novo"]);
         assert_eq!(lists.passing, ["t::velho"]);
         assert!(warnings.iter().any(|warning| warning.contains("t::sorte")), "{warnings:?}");
-    }
-
-    #[test]
-    fn an_old_test_lost_to_a_collection_error_counts_as_passing() {
-        let start = results(&[("t.test_conta", false)]);
-        let before = results(&[("t::soma", true), ("t::quebrado", false)]);
-        let first = results(&[("t::soma", true), ("t::quebrado", true), ("t::desconto", true)]);
-        let (lists, warnings, _) = stable_lists(&start, Some(&before), &first, &first, &FamilyRule::default());
-        assert_eq!(lists.new, ["t::desconto", "t::quebrado"]);
-        assert_eq!(lists.passing, ["t::soma"]);
-        assert!(warnings.iter().any(|warning| warning.contains("t::soma")), "{warnings:?}");
     }
 }

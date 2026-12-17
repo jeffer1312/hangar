@@ -270,5 +270,5 @@ passa a contar só como regressão). Limite: o `it.each` do Vitest não marca a 
 famílias pela regex `family` do `generator.toml` e grava o curinga, que o `--validate` respeita depois.
 
 Id da solução que não aparece na partida (erro de coleta: o arquivo de teste importa o que a tarefa cria e nem
-carrega) faz o `--validate` rodar também a partida com os testes como eram antes da tarefa; o arquivo de teste que a
-tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.
+carrega) faz o `--validate` rodar de novo a cópia da partida com os testes como eram antes da tarefa, se algum arquivo
+de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.

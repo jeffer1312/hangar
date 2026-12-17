@@ -22,7 +22,8 @@ hangar-server bench gen discard <rascunho> [--reason <texto>]
    e duas rodadas seguidas na mesma cópia da solução dão os mesmos ids e resultados (o que muda entre elas sai, com
    aviso). Famílias parametrizadas viram curinga como no `case check --validate` (ver formato.md). Quando ids da
    solução não aparecem na partida (erro de coleta: o arquivo de teste antigo passa a importar o que a tarefa cria e
-   não carrega), o gerador roda também a partida com os testes como eram antes da tarefa; o teste que passava nela já
+   não carrega) e algum arquivo de teste já existia na partida, o gerador roda de novo a cópia da partida com os testes
+   como eram antes da tarefa; o teste que passava nela já
    existia e entra em `passing`, não em `new`. O `approve` e o `case check --validate` seguem a mesma regra.
 3. **interface** escreve o `interface.md` por uma sessão do Hangar, aberta como a bancada abre um competidor (o
    servidor precisa estar no ar). A sessão trabalha numa cópia da partida com o pedido (`prompt.md`), os testes
