@@ -171,6 +171,10 @@ fn settings_body(api_level: Option<u32>, settings: Option<&Settings>, patch: Val
     Some(full)
 }
 
+/// O teto da confirmação de mover enquanto ela abre ou fecha; aberta, sem teto: numa coluna estreita o texto quebra em
+/// várias linhas e cortaria os botões.
+fn move_callout_cap(shown: f32) -> Option<f32> { (shown < 1.).then_some(90. * shown) }
+
 /// A dona religada depois de a troca falhar com `error`: religou, ficou desligada, ou a resposta da religada se perdeu.
 fn restored(back: Result<Value, Failure>, error: Failure) -> MoveFailure {
     match back {
@@ -1166,7 +1170,8 @@ impl Hangar {
         let callout = (shown > 0.).then(|| {
             let text = moving.clone().map(|to| tr("assistant_page_move_ask").replace("{de}", &owner_label).replace("{para}", &to)).unwrap_or_default();
             let target = a.page.moving.clone();
-            div().overflow_hidden().max_h(px(90. * shown)).opacity(shown).mt(px(10. * shown))
+            let clip = |el: Div| match move_callout_cap(shown) { Some(cap) => el.overflow_hidden().max_h(px(cap)), None => el };
+            clip(div()).opacity(shown).mt(px(10. * shown))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.)).px(px(13.)).py(px(11.)).rounded(px(10.))
                     .border_1().border_color(theme::accent().opacity(0.35)).bg(theme::accent().opacity(0.07))
                     .text_size(px(13.)).text_color(theme::body_text())
@@ -1462,8 +1467,8 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
-        activity_line, apply_patch, carried_settings, days_hint, hours_label, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr,
-        with_ignored, with_pending};
+        activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
+        settings_body, tr, with_ignored, with_pending};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1471,6 +1476,12 @@ mod tests {
     fn activity() -> Activity {
         Activity { round: "r".into(), at: "2026-12-16T11:00:00Z".into(), trigger: RoundTrigger::Schedule, status: RoundStatus::Done, posted: false,
             summary: false, cards: 0, actions: Vec::new(), integrations_read: Vec::new(), sessions_read: 0 }
+    }
+
+    #[test]
+    fn the_open_move_confirmation_grows_with_its_text() {
+        assert_eq!(move_callout_cap(1.), None, "aberta, a altura é a do conteúdo: os botões não são cortados");
+        assert_eq!(move_callout_cap(0.5), Some(45.), "abrindo ou fechando, o teto segue a animação");
     }
 
     #[test]
