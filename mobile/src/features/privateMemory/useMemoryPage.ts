@@ -96,9 +96,13 @@ export function useMemoryPage(server: Server | null) {
     try {
       const next = await memorySettings(server, patch);
       if (id !== writeSeq.current) return false;
-      // Só ligar ou desligar muda o que os outros blocos mostram.
-      if (config.kind === 'ok' && config.data.enabled === next.enabled) setConfig({ kind: 'ok', data: next });
-      else apply(server, next);
+      // Só ligar, desligar ou trocar o modo de busca muda o que os outros blocos mostram.
+      if (config.kind === 'ok' && config.data.enabled === next.enabled) {
+        setConfig({ kind: 'ok', data: next });
+        if (config.data.semantic !== next.semantic) loadData(server);
+      } else {
+        apply(server, next);
+      }
       return true;
     } catch (e) {
       if (id === writeSeq.current) toast.erro(failure(e));
@@ -106,7 +110,7 @@ export function useMemoryPage(server: Server | null) {
     } finally {
       if (id === writeSeq.current) setBusy(false);
     }
-  }, [server, config, apply]);
+  }, [server, config, apply, loadData]);
 
   // Com o ajuste em falha, o "tentar de novo" dos blocos relê o ajuste junto: só ele diz se há dados a ler.
   const reloadData = useCallback(() => {

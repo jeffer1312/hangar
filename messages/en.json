@@ -13409,7 +13409,7 @@
   "memory_semantic_indexing": "Preparing {indexed} of {total} items. Text search remains available.",
   "memory_semantic_ready": "Text and meaning · {indexed} of {total} items ready.",
   "memory_semantic_paused": "Sharing is suspended while capture is paused. Search uses local text.",
-  "memory_semantic_suspended": "Search by meaning is suspended for this project. To resume, choose Text only and then Text and meaning again. Text search remains available.",
+  "memory_semantic_suspended": "Search by meaning is suspended. To resume, choose By words and then By meaning again. Search by words remains available.",
   "memory_semantic_quota": "OpenRouter quota reached. Text search remains available.",
   "memory_semantic_invalid_key": "OpenRouter rejected the server key. Text search remains available.",
   "memory_semantic_confirm": "Allow and enable",

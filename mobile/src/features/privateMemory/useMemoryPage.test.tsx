@@ -76,3 +76,32 @@ it('gravação confirmada entra e solta o "ocupado" mesmo com uma releitura no m
   await vi.waitFor(() => expect(container.textContent).toBe('idle 3'));
   root.unmount();
 });
+
+it('trocar a busca entre palavras e sentido relê o estado dos lugares sem sair da tela', async () => {
+  h.settings.mockReset();
+  h.places.mockReset();
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: true });
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'suspended', indexed: 0, total: 10 } });
+  h.stats.mockResolvedValue({});
+  h.activity.mockResolvedValue({ items: [] });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  function SemanticProbe() {
+    page = useMemoryPage(server);
+    const state = page.places.kind === 'ok' ? page.places.data.semantic?.state ?? 'none' : page.places.kind;
+    return createElement('span', null, state);
+  }
+  root.render(createElement(SemanticProbe));
+  await vi.waitFor(() => expect(container.textContent).toBe('suspended'));
+
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: false });
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'off', indexed: 0, total: 10 } });
+  expect(await page.change({ enabled: true, semantic: false })).toBe(true);
+  await vi.waitFor(() => expect(container.textContent).toBe('off'));
+
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 1, semantic: true });
+  h.places.mockResolvedValueOnce({ projects: [], semantic: { state: 'indexing', indexed: 2, total: 10 } });
+  expect(await page.change({ enabled: true, semantic: true })).toBe(true);
+  await vi.waitFor(() => expect(container.textContent).toBe('indexing'));
+  root.unmount();
+});
