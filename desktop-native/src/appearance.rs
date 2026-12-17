@@ -402,6 +402,8 @@ pub struct Appearance {
     pub integrations_how_hidden: bool,
     /// Configurações › Memória: a faixa "Como funciona" escondida neste aparelho ("Entendi, esconder").
     pub memory_how_hidden: bool,
+    /// Configurações › Memória: o vídeo do "Como funciona" já aberto neste aparelho; no lugar do cartão fica o botão compacto.
+    pub memory_video_seen: bool,
 }
 
 const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
@@ -412,7 +414,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
-    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, integrations_how_hidden: false, memory_how_hidden: false };
+    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false };
 
 thread_local! {
     /// A miniatura da novidade desenha um lado ou o outro, qualquer que seja a escolha guardada.
@@ -453,7 +455,7 @@ impl Appearance {
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab,
             code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome,
             integrations_how_hidden: self.integrations_how_hidden,
-            memory_how_hidden: self.memory_how_hidden,
+            memory_how_hidden: self.memory_how_hidden, memory_video_seen: self.memory_video_seen,
             ..Self::default() }
     }
 
@@ -965,6 +967,13 @@ mod tests {
         assert!(on.reset_keeping_choices().chrome_autofill);
         let full: Appearance = serde_json::from_str(r#"{"full_chrome": true}"#).unwrap();
         assert!(full.reset_keeping_choices().full_chrome && !serde_json::from_str::<Appearance>("{}").unwrap().full_chrome);
+    }
+
+    #[test]
+    fn memory_video_starts_unseen_and_stays_seen_after_the_appearance_reset() {
+        assert!(!serde_json::from_str::<Appearance>("{}").unwrap().memory_video_seen);
+        let seen: Appearance = serde_json::from_str(r#"{"memory_video_seen": true}"#).unwrap();
+        assert!(seen.reset_keeping_choices().memory_video_seen);
     }
 
     #[test]

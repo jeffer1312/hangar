@@ -145,7 +145,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let memory = hangar_memory::settings::read(&st.hangar_dir).map_err(|_| "dream_io")?;
     let generation = memory.generation;
     if memory.enabled {
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &[], account_dirs: &[], scrub: &scrub, paths: &paths, generation };
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &[], fallback: &[], account_dirs: &[], scrub: &scrub, paths: &paths, generation };
         return private::execute(&ctx, &mut state, opts, generation).await;
     }
 
@@ -181,8 +181,8 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
             continue;
         }
         let ps = state.projects.entry(pid.clone()).or_default().clone();
-        let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
+        let (accounts, fallback) = night(st, &week_start).await;
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, fallback: &fallback, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         progress::project(idx, |p| p.status = Status::Reading);
         match dream_one(&ctx, &mut state, &pid, &ps, list, opts.forced, idx).await {
             Ok(Some(notes)) => {
@@ -209,8 +209,8 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     }
     let user_idx = user_listed.then(|| progress::PROGRESS.borrow().as_ref().map_or(0, |p| p.projects.len() - 1));
     if let Some(idx) = user_idx {
-        let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
+        let (accounts, fallback) = night(st, &week_start).await;
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, fallback: &fallback, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         if progress::stopping() {
             progress::project(idx, |p| p.status = Status::Stopped);
         } else if dreamt || (opts.forced && opts.project.is_none()) {
@@ -243,6 +243,8 @@ struct Ctx<'a> {
     run_id: &'a str,
     now: DateTime<Utc>,
     accounts: &'a [(PathBuf, f64)],
+    /// `accounts` com a Pro: ela só paga depois que as maiores recusam.
+    fallback: &'a [(PathBuf, f64)],
     account_dirs: &'a [PathBuf],
     scrub: &'a (dyn Fn(&str) -> String + Sync),
     paths: &'a Paths,
@@ -314,29 +316,43 @@ fn group(state: &State, sessions: Vec<(String, SessionRef)>) -> BTreeMap<String,
     out
 }
 
-/// As contas com folga agora, fora as que já gastaram a parte da noite.
-async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
-    let now = weekly(st).await;
+/// As contas com folga agora, fora as que já gastaram a parte da noite: as preferidas (a Pro só entra sem
+/// nenhuma maior que o sonho possa usar) e todas, para quando as maiores recusarem no meio da rodada.
+async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> (Vec<(PathBuf, f64)>, Vec<(PathBuf, f64)>) {
+    let rows = weekly_rows(st).await;
+    let now: Vec<(PathBuf, f64)> = rows.iter().map(|(dir, pct, _)| (dir.clone(), *pct)).collect();
     let room = budget::night_room(start, &now);
     if room.len() < now.len() {
         st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "accounts": now.len() - room.len()}));
     }
-    room
+    (without_small_plans(room.clone(), &rows), room)
 }
 
-/// Conta Claude e o `pct` da semana; conta sem leitura boa da janela de 7 dias fica de fora.
+/// Tira a Pro quando uma conta maior também paga: `budget::decide` só usa conta abaixo de
+/// `FALLBACK_MAX_WEEK_PCT`, e uma maior acima disso não pode empurrar a Pro para fora.
+fn without_small_plans(room: Vec<(PathBuf, f64)>, rows: &[(PathBuf, f64, bool)]) -> Vec<(PathBuf, f64)> {
+    let small = |dir: &PathBuf| rows.iter().any(|(d, _, s)| d == dir && *s);
+    let larger = room.iter().any(|(dir, pct)| !small(dir) && *pct < budget::FALLBACK_MAX_WEEK_PCT);
+    room.into_iter().filter(|(dir, _)| !larger || !small(dir)).collect()
+}
+
+/// Conta Claude e o `pct` da semana, a Pro inclusive: a foto do começo da rodada guarda todas, senão
+/// a Pro que entra depois escaparia do teto da noite.
 pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
+    weekly_rows(st).await.into_iter().map(|(dir, pct, _)| (dir, pct)).collect()
+}
+
+/// `weekly` e se a conta é Pro; conta sem leitura boa da janela de 7 dias fica de fora.
+async fn weekly_rows(st: &AppState) -> Vec<(PathBuf, f64, bool)> {
     let bridge = crate::accounts::http::bridge(st).ok();
     let Ok(rows) = st.accounts.quotas(bridge, false, false).await else { return Vec::new() };
-    rows.as_array()
-        .into_iter()
-        .flatten()
+    rows.as_array().into_iter().flatten()
         // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
         .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
             let pct = r["janelas"].as_array()?.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).reduce(f64::max)?;
-            Some((PathBuf::from(dir), pct))
+            Some((PathBuf::from(dir), pct, hangar_quota_priority::is_small_plan_row(r)))
         })
         .collect()
 }
@@ -489,8 +505,8 @@ async fn dream_one(
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("run-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = ctx.model();
-    let accounts = ctx.accounts.to_vec();
-    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
+    let (accounts, all) = (ctx.accounts.to_vec(), ctx.fallback.to_vec());
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid), workdir.path(), idx);
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
@@ -837,8 +853,8 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("user-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = ctx.model();
-    let accounts = ctx.accounts.to_vec();
-    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
+    let (accounts, all) = (ctx.accounts.to_vec(), ctx.fallback.to_vec());
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, progress::USER_PROJECT), workdir.path(), idx);
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
@@ -889,4 +905,37 @@ fn user_notes(projects: &Path, skip: &HashSet<String>) -> Vec<(String, String)> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn the_pro_stays_out_only_while_a_larger_account_can_pay() {
+        let (max, pro) = (PathBuf::from("/max"), PathBuf::from("/pro"));
+        let rows = vec![(max.clone(), 50.0, false), (pro.clone(), 10.0, true)];
+        let both = vec![(max.clone(), 50.0), (pro.clone(), 10.0)];
+        assert_eq!(without_small_plans(both, &rows), vec![(max.clone(), 50.0)]);
+        let busy = vec![(max.clone(), 80.0, false), (pro.clone(), 10.0, true)];
+        let room = vec![(max.clone(), 80.0), (pro.clone(), 10.0)];
+        assert_eq!(without_small_plans(room.clone(), &busy), room, "a maior acima do teto do sonho não tira a Pro");
+    }
+
+    #[test]
+    fn the_night_cap_holds_for_a_pro_that_enters_later() {
+        let start = vec![(PathBuf::from("/max"), 50.0), (PathBuf::from("/pro"), 10.0)];
+        let now = vec![(PathBuf::from("/pro"), 14.0)];
+        assert!(budget::night_room(&start, &now).is_empty(), "a Pro na foto do começo segue o teto da noite");
+    }
+
+    #[test]
+    fn the_pro_pays_after_the_larger_account_refuses() {
+        let (max, pro) = (PathBuf::from("/max"), PathBuf::from("/pro"));
+        let preferred = vec![(max.clone(), 50.0)];
+        let all = vec![(max.clone(), 50.0), (pro.clone(), 55.0)];
+        let pick = |refused: &[PathBuf]| next_account(&preferred, refused).or_else(|| next_account(&all, refused));
+        assert_eq!(pick(&[]), Some(Auth::Account(max.clone())), "a maior primeiro");
+        assert_eq!(pick(&[max.clone()]), Some(Auth::Account(pro)), "recusada a maior, a Pro paga");
+    }
 }

@@ -29,7 +29,7 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 /// A largura do corpo de uma página: a confortável, a larga das grades de cartões, a centrada e a toda (as desenhadas pelo
 /// dono, que têm o topo mais folgado).
 #[derive(Clone, Copy)]
-enum PageWidth { Comfortable, Wide, Centered, Full }
+enum PageWidth { Comfortable, Wide, Full }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
@@ -63,8 +63,7 @@ impl Page {
         match self {
             Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
-            Page::Assistant | Page::Integrations => PageWidth::Centered,
-            Page::Memory => PageWidth::Full,
+            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
             _ => PageWidth::Comfortable,
         }
     }
@@ -1078,7 +1077,7 @@ impl Hangar {
         let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
             .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
         let server = self.render_server_picker(cx);
-        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
+        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
@@ -1156,11 +1155,10 @@ impl Hangar {
         let column = move || match (article, width) {
             (Some(width), _) => reading_column(div(), width),
             (None, PageWidth::Wide) => wide_column(div()),
-            (None, PageWidth::Centered) => centered_column(div()),
             (None, PageWidth::Full) => full_column(div()),
             (None, PageWidth::Comfortable) => page_column(div()),
         };
-        let open_top = matches!(width, PageWidth::Centered | PageWidth::Full);
+        let open_top = matches!(width, PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         let header = header.map(|header| div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
@@ -1366,26 +1364,16 @@ pub(crate) fn wide_column(el: Div) -> Div {
     el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
 }
 
-/// Teto da página do Assistente, centralizada no painel (o desenho aprovado dela).
-const CENTERED_WIDTH: f32 = 1040.;
-const CENTERED_INSET: f32 = 36.;
-
-fn centered_column(el: Div) -> Div {
-    el.w_full().max_w(px(CENTERED_WIDTH + 2. * CENTERED_INSET)).mx_auto().px(px(CENTERED_INSET))
-}
-
-/// Largura útil da coluna centralizada para a janela dada, a mesma conta de `centered_column`.
-pub(crate) fn centered_column_width(window: f32) -> f32 {
-    panel_width(window).min(CENTERED_WIDTH + 2. * CENTERED_INSET) - 2. * CENTERED_INSET
-}
-
-/// Recuo da página em largura toda (a Memória, o desenho aprovado dela).
+/// Recuo da página em largura toda (Assistente e Memória, o desenho aprovado delas).
 const FULL_INSET: f32 = 40.;
 
 /// A página em largura toda: o painel inteiro, menos o recuo das laterais.
 fn full_column(el: Div) -> Div {
     el.w_full().px(px(FULL_INSET))
 }
+
+/// Largura útil da coluna em largura toda para a janela dada, a mesma conta de `full_column`.
+pub(crate) fn full_column_width(window: f32) -> f32 { panel_width(window) - 2. * FULL_INSET }
 
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
 fn reading_column(el: Div, width: f32) -> Div {

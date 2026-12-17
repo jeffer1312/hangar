@@ -140,6 +140,9 @@ pub const ASSISTANT_CHIP: Spec = Spec::new(180, EASE_OUT_WEB);
 pub const ASSISTANT_COLLAPSE: Spec = Spec::new(250, [0.77, 0., 0.175, 1.]);
 /// Rodada nova descendo na atividade.
 pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
+/// Os passos de "O que ele conferiu" entrando, cada um um pouco depois do anterior.
+pub const ASSISTANT_STEP_IN: Spec = Spec::new(280, EASE_OUT_WEB);
+pub const ASSISTANT_STEP_STAGGER: u64 = 30;
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".
@@ -160,6 +163,8 @@ pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
 /// A faixa "Como funciona" voltando e saindo.
 pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
 pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O vídeo do "Como funciona": o cartão e o botão encolhendo ao apertar e o play acendendo sob o ponteiro.
+pub const MEMORY_VIDEO_PRESS: Spec = Spec::new(160, EASE_OUT_WEB);
 /// O link de um passo rolando até o cartão do ajuste, e o contorno do cartão apagando depois.
 pub const MEMORY_JUMP_SCROLL: Spec = Spec::new(450, EASE_OUT_WEB);
 pub const MEMORY_JUMP_FLASH: Spec = Spec::new(1400, EASE_OUT).after(350);

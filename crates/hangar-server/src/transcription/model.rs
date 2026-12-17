@@ -37,6 +37,17 @@ pub struct Transcription {
     pub aviso: Option<String>,
 }
 
+/// Todo código que a transcrição devolve em `TranscriptionError::code`, inclusive os do Whisper local e da conversão
+/// do áudio, que não começam por `transcription_`.
+pub const ERROR_CODES: [&str; 23] = [
+    "audio_conversion_failed", "audio_converter_missing", "audio_scratch_failed",
+    "transcription_audio_empty", "transcription_busy", "transcription_config_unavailable", "transcription_empty",
+    "transcription_local_unavailable", "transcription_network_failed", "transcription_not_configured",
+    "transcription_provider_failed", "transcription_provider_missing", "transcription_response_invalid", "transcription_timeout",
+    "whisper_executable_missing", "whisper_identity_failed", "whisper_model_missing", "whisper_port_failed",
+    "whisper_port_not_owned", "whisper_recovery_failed", "whisper_start_failed", "whisper_stopping", "whisper_timeout",
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TranscriptionError {
     pub status: u16,

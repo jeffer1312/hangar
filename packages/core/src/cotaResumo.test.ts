@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { contaComFolga, cotaDaConta, cotaDoModeloAgy, motivoCotaAntiga, resumoCota, type CotaContaResumo } from './cotaResumo';
+import { accountUsedPct, contaComFolga, cotaDaConta, cotaDoModeloAgy, motivoCotaAntiga, resumoCota, type CotaContaResumo } from './cotaResumo';
 import { overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 
@@ -52,6 +52,11 @@ describe('contaComFolga', () => {
     expect(contaComFolga('/a', contas('/a', '/b'), [cota('/a', cheia, 'expirada'), usada('/b', 10)])).toBe('/b');
     // Mas não serve de destino.
     expect(contaComFolga('/a', contas('/a', '/b'), [usada('/a', 97), cota('/b', [{ rotulo: '7d', pct: 10 }], 'expirada')])).toBeNull();
+  });
+  it('a Pro só vence sem outra abaixo de 95%, como no servidor', () => {
+    const pro = { ...cota('/p', [{ rotulo: '5h', pct: 0 }, { rotulo: '7d', pct: 10 }]), plano: 'pro' };
+    expect(contaComFolga('/a', contas('/a', '/p', '/b'), [cota('/a', cheia), pro, usada('/b', 80)])).toBe('/b');
+    expect(contaComFolga('/a', contas('/a', '/p', '/b'), [cota('/a', cheia), pro, usada('/b', 96)])).toBe('/p');
   });
   it('todas a 95% ou mais: a de mais folga, se tiver mais que a atual', () => {
     expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 99), usada('/b', 98), usada('/c', 96)])).toBe('/c');
@@ -111,5 +116,21 @@ describe('cotaDoModeloAgy', () => {
     expect(cotaDoModeloAgy(cota, 'gemini-4-neon-high').janelas.map((j) => [j.rotulo, j.pct])).toEqual([['7d', 3], ['5h', 4]]);
     expect(cotaDoModeloAgy(cota, 'claude-opus-5-5').janelas.map((j) => [j.rotulo, j.pct, j.por_modelo])).toEqual([['7d', 50, false], ['5h', 60, false]]);
     expect(cotaDoModeloAgy(cota, 'gpt-oss-120b').janelas).toHaveLength(2);
+  });
+});
+
+describe('% usado da conta', () => {
+  const agora = 1_000_000;
+  it('é a janela geral mais cheia; a que já virou conta 0 e a de um modelo fica de fora', () => {
+    const cota = { id: 'claude:/a', estado: 'lida', janelas: [
+      { rotulo: '5h', pct: 80, reset_ts: agora - 1 }, { rotulo: '7d', pct: 35, reset_ts: agora + 3600 },
+      { rotulo: 'Opus 7d', pct: 99, por_modelo: true },
+    ] };
+    expect(accountUsedPct(cota, agora)).toBe(35);
+    expect(accountUsedPct({ ...cota, janelas: [cota.janelas[0]] }, agora)).toBe(0);
+  });
+  it('sem janela geral ou sem leitura é null', () => {
+    expect(accountUsedPct(undefined, agora)).toBeNull();
+    expect(accountUsedPct({ id: 'claude:/a', estado: 'lida', janelas: [{ rotulo: 'Opus 7d', pct: 50, por_modelo: true }] }, agora)).toBeNull();
   });
 });

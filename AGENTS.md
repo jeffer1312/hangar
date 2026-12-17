@@ -147,9 +147,11 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   referência de comportamento. Quem implementa num cliente leva ao outro no mesmo trabalho ou deixa
   a pendência dita no relato.
 - **Todo texto de interface vem de `m.<chave>()`** (Paraglide). `pt.json` e `en.json` no mesmo
-  commit. Dado do servidor não vira chave. A trava `i18nGuard.test.ts` só desce. Rótulo de
-  stub/fixture de teste que vive em árvore varrida pela trava é identificador (`abrir-term`),
-  nunca frase. O Paraglide compila com `locale-modules` em todo lugar (scripts e `vite.config.ts`):
+  commit. Dado do servidor não vira chave, nem o texto que o Assistente monta nele (mensagens e
+  linhas de "O que ele conferiu",
+  [motivo](docs/decisoes/frontend.md#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026)).
+  A trava `i18nGuard.test.ts` só desce. Rótulo de stub/fixture de teste que vive em árvore varrida
+  pela trava é identificador (`abrir-term`), nunca frase. O Paraglide compila com `locale-modules` em todo lugar (scripts e `vite.config.ts`):
   um módulo por mensagem deixava os testes 3 a 4 vezes mais lentos.
   [Medição](docs/decisoes/frontend.md#paraglide-compila-um-módulo-por-idioma-11102026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**

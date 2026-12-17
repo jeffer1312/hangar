@@ -49,6 +49,8 @@ export interface ContaCota {
   motivo: string | null;
   /** Dias até o refresh token vencer (teto). null = não é Claude ou o arquivo não traz o prazo. */
   loginVenceDias: number | null;
+  /** O plano da credencial Claude: a escolha de conta põe a Pro depois das maiores. */
+  plano: string | null;
 }
 
 export const LIMIAR_ALERTA = 80;
@@ -88,6 +90,7 @@ export function faixaDeCota(contas: CotaConta[]): ContaCota[] | null {
       motivo: c.motivo ?? null,
       loginVenceDias: c.refresh_expires_at != null
         ? Math.ceil((c.refresh_expires_at - Date.now() / 1000) / 86400) : null,
+      plano: c.plano ?? null,
     });
   }
   return linhas.length > 0 ? linhas : null;

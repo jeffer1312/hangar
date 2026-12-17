@@ -115,7 +115,7 @@ fn note_browser_verb(verb: &str) {
 fn clear_failure() { let _ = FAILURE.try_with(|failure| failure.set(None)); }
 
 /// `call` com o argumento recusado, o lugar da falha e o verbo fechado do navegador à vista de quem grava a telemetria.
-pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>, Option<&'static str>) {
+pub(crate) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>, Option<&'static str>) {
     use std::cell::Cell;
     ARGUMENTS_REJECTED.scope(Cell::new(false), FAILURE.scope(Cell::new(None), BROWSER_VERB.scope(Cell::new(None), async move {
         let out = call.await;
@@ -1416,7 +1416,17 @@ impl Tools {
         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
-            Err(e) => Err(peer_failed(&e, &resolved_server)),
+            Err(e) => {
+                let text = peer_failed(&e, &resolved_server);
+                // A recusa da rota de lá leva o código dela: quem manda separa a sessão que não existe da escrita que caiu.
+                if let crate::groups::peers::PeerError::Refused { detail, .. } = &e
+                    && let Some(code) = detail["code"].as_str()
+                {
+                    let known = hangar_telemetry::events::Code::known(code, hangar_telemetry::events::MCP_CAUSES);
+                    if known != hangar_telemetry::events::Code::OTHER { fail(known.as_str()); }
+                }
+                Err(text)
+            }
         }
     }
 

@@ -21,6 +21,12 @@ fn task() -> CardBody {
         cwd: Some("/project".into()),
         provider: Some("claude".into()),
         links: vec!["https://example.com/pr/12".into()],
+        machine: None,
+        model: None,
+        effort: None,
+        account: None,
+        send_to: None,
+        reasons: Default::default(),
     }
 }
 
@@ -243,6 +249,9 @@ fn store_drops_rounds_older_than_30_days() {
     let calls = vec![RoundCall {
         tool: "search_messages".into(),
         arguments: serde_json::json!({"query": "after:2026-10-31"}),
+        failed: false,
+        unread: false,
+        file: None,
     }];
     let done = store
         .finish_round(
@@ -335,6 +344,9 @@ fn store_finish_round_keeps_200_calls_with_short_arguments() {
         .map(|n| RoundCall {
             tool: format!("tool{n}"),
             arguments: serde_json::json!({"text": "x".repeat(5000)}),
+            failed: false,
+            unread: false,
+            file: None,
         })
         .collect();
     let done = store
@@ -371,9 +383,9 @@ fn store_keeps_the_folder_and_the_wal_private() {
 fn store_start_task_records_the_session_once() {
     let (_dir, store) = open();
     let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
-    let card = store.start_task(&id, Some("revisar")).unwrap();
+    let card = store.start_task(&id, Some("revisar"), None).unwrap();
     assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
-    assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.start_task(&id, Some("outra"), None).unwrap_err().code, "assistant_card_not_open");
     assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
 }
 

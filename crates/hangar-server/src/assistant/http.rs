@@ -2,6 +2,7 @@
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
 //! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
 //! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, Round, RoundStatus, RoundTrigger,
     Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -76,7 +77,7 @@ async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo
     response
 }
 
-async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
+async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     let st = &routes.st;
     let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
@@ -118,14 +119,59 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             struct Start {
                 #[serde(default)]
                 session: Option<String>,
+                /// O que abriu de fato; cliente antigo não manda.
+                #[serde(default)]
+                opened: Option<Opened>,
             }
             let id = (*id).to_owned();
             let start: Start = optional_body(req).await?;
-            let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref())).await?;
+            let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref(), start.opened)).await?;
             st.assistant.mark_changed();
             Ok(json!(card))
         }
-        ("POST", ["cards", id, "approve"]) => approve(routes, id).await,
+        ("POST", ["cards", id, "dismiss"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Dismiss {
+                reason: DismissReason,
+                /// O id que o cliente dá a este descarte, para achar o próprio descarte quando a resposta se perde.
+                #[serde(default)]
+                dismissal: Option<String>,
+            }
+            let Dismiss { reason, dismissal } = body(req).await?;
+            let id = (*id).to_owned();
+            let card = with_store(st, move |store| store.dismiss_card(&id, reason, dismissal.as_deref(), Utc::now())).await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
+        ("POST", ["cards", id, "restore"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Restore {
+                /// O descarte que este Desfazer desfaz (`Card::dismissal`).
+                dismissal: String,
+            }
+            let Restore { dismissal } = body(req).await?;
+            let id = (*id).to_owned();
+            let card = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
+        ("POST", ["cards", id, "send"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Send {
+                /// A sessão que a tela mostrava no clique: a entrega vai a ela, nunca a um `send_to` que outra tela trocou.
+                session: String,
+            }
+            let Send { session } = body(req).await?;
+            let id = (*id).to_owned();
+            detached(routes, id.clone(), move |routes| async move { send_card(&routes, &id, &session).await }).await
+        }
+        ("POST", ["cards", id, "approve"]) => {
+            let id = (*id).to_owned();
+            detached(routes, id.clone(), move |routes| async move { approve(&routes, &id).await }).await
+        }
         ("POST", ["cards", id, "edit"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -176,7 +222,8 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
         }
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
-            with_store(st, move |store| Ok(json!(store.round(&id)?))).await
+            let round = with_store(st, move |store| store.round(&id)).await?;
+            Ok(json!(with_steps(st, round)))
         }
         ("PUT", ["settings"]) => {
             // Campo ausente fica como está gravado: o cliente manda só o que mudou, e o antigo não apaga o que não conhece.
@@ -275,6 +322,30 @@ fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Inte
     }).collect()
 }
 
+/// O logo de uma integração configurada: o da marca do preset dela ou do endereço (`brand_for`).
+fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
+    let url = match &config.transport {
+        Transport::RemoteHttp { url, .. } => Some(url.as_str()),
+        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
+    };
+    brand_for(config.preset.as_deref(), url).and_then(|brand| IntegrationLogo::from_icon(&brand.icon))
+}
+
+/// A rodada com as linhas de "O que ele conferiu" (`Round::steps`), montadas agora: no fuso da máquina e com cada
+/// integração configurada e o logo do preset dela, para a de id que não diz o serviço (`trabalho` com preset do Slack)
+/// e a que parece outro (`slack-export` de outro preset).
+pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
+    let logos: HashMap<String, Option<IntegrationLogo>> = match st.integrations.registry.list() {
+        Ok(configs) => configs.iter().map(|config| (config.id.clone(), logo_of(config))).collect(),
+        Err(error) => {
+            tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
+            HashMap::new()
+        }
+    };
+    round.steps = hangar_assistant::round_steps(&round.calls, &round.actions, super::round::local_zone(), &logos);
+    round
+}
+
 async fn integrations(st: &AppState) -> Vec<Integration> {
     let configs = match st.integrations.registry.list() {
         Ok(configs) => configs,
@@ -285,16 +356,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     };
     // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
     let rows = configs.into_iter().map(|config| async move {
-        let url = match &config.transport {
-            Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-            Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
-        };
-        let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| match brand.icon.as_str() {
-            "gmail" => Some(IntegrationLogo::Gmail),
-            "googlecalendar" => Some(IntegrationLogo::GoogleCalendar),
-            "slack" => Some(IntegrationLogo::Slack),
-            _ => None,
-        });
+        let logo = logo_of(&config);
         // O ✓ é o mesmo teste do liga-sozinho: a integração que a rodada lê.
         let (status, reads) = checked::assistant_reads(st, &config, false).await;
         let status = match status {
@@ -440,8 +502,8 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     .await;
     match sent {
         Ok(answer) => answer,
-        Err(_) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "o envio do cartão caiu no meio");
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o envio do cartão caiu no meio");
             let reason = "O envio caiu no meio. Confira na integração antes de repetir.".to_owned();
             let card = finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card);
             Ok(json!(card))
@@ -449,29 +511,124 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     }
 }
 
+/// O Aprovar e o Mandar gravam `approved` e depois rodam o envio: numa tarefa própria, o cliente que desiste entre as duas
+/// coisas não deixa o cartão preso em `approved` até a próxima subida. A pane da tarefa também não: o envio dela roda
+/// noutra tarefa, que grava o próprio fim, então o cartão ainda `approved` não mandou nada e volta (tarefa a `open`, ação
+/// a `failed`) com o motivo.
+async fn detached<F>(routes: &Arc<Routes>, id: String, run: impl FnOnce(Arc<Routes>) -> F) -> Result<Value, Error>
+where
+    F: std::future::Future<Output = Result<Value, Error>> + Send + 'static,
+{
+    let error = match tokio::spawn(run(routes.clone())).await {
+        Ok(answer) => return answer,
+        Err(error) => error,
+    };
+    let panicked = error.is_panic();
+    let reason = join_failure(error);
+    tracing::error!(code = "assistant_send_failed", card = %id, %reason, "o Aprovar ou o Mandar do cartão caiu no meio");
+    // Cancelada (o servidor parando), a tarefa do envio pode seguir: quem marca é a próxima subida (`Store::recover`).
+    if panicked {
+        release_approved(&routes.st, id, &reason).await;
+    }
+    Err(Error::unavailable())
+}
+
+/// O motivo da tarefa que não terminou: a mensagem da pane (`&str` ou `String`), ou o erro do cancelamento.
+fn join_failure(error: tokio::task::JoinError) -> String {
+    if !error.is_panic() {
+        return error.to_string();
+    }
+    let panic = error.into_panic();
+    panic.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "pane sem mensagem".to_owned())
+}
+
+/// Devolve o cartão que a pane deixou `approved`; o que já terminou (ou nem chegou a `approved`) fica como está.
+async fn release_approved(st: &Arc<AppState>, id: String, reason: &str) {
+    let card = match with_store(st, move |store| store.card(&id)).await {
+        Ok(card) => card,
+        Err(error) => {
+            tracing::error!(code = error.code, detail = ?error.detail, "cartão da pane não relido; fica para a próxima subida");
+            return;
+        }
+    };
+    if card.state != CardState::Approved {
+        return;
+    }
+    let next = if matches!(card.body, CardBody::Task { .. }) { CardState::Open } else { CardState::Failed };
+    let _ = finish_card(st, &card, next, Some(format!("O envio caiu antes de sair: {reason}"))).await;
+}
+
+/// O Mandar do cartão de tarefa: o pedido (`CardBody::task_prompt`) vai à sessão pela tool `send` do MCP, como o
+/// Assistente; o fluxo é o do Aprovar da ação do Hangar. Quem confere se a sessão está viva é a própria tool.
+async fn send_card(routes: &Routes, id: &str, session: &str) -> Result<Value, Error> {
+    let st = &routes.st;
+    let target = super::suggest::session_target(st, session).await.map_err(Error::invalid)?;
+    let id = id.to_owned();
+    let card = with_store(st, move |store| store.begin_send(&id, Some(&target))).await?;
+    st.assistant.mark_changed();
+    let mut raw = serde_json::Map::new();
+    raw.insert("alvo".into(), json!(card.session));
+    raw.insert("texto".into(), json!(card.body.task_prompt()));
+    let dropped = "O envio caiu no meio. Confira na sessão antes de repetir.";
+    Ok(json!(run_approved(routes, card, "send".to_owned(), raw, "a sessão recusou", dropped).await))
+}
+
 /// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
 async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
-    let (st, tools, approved) = (routes.st.clone(), routes.tools.clone(), card.clone());
-    // Tarefa própria, como no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+    let Value::Object(raw) = arguments else {
+        let card = finish_card(&routes.st, &card, CardState::Failed, Some("argumentos inválidos".into())).await;
+        return Ok(json!(card.unwrap_or_else(|card| card)));
+    };
+    let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
+    Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
+}
+
+/// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim (`ended`), com a recusa (`refused` quando a
+/// tool não diz o motivo) ou `dropped` quando a tarefa cai no meio ou a outra máquina não confirma. Tarefa própria, como
+/// no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_json::Map<String, Value>, refused: &'static str,
+    dropped: &str) -> Card {
+    let (st, tools, card, cut) = (routes.st.clone(), routes.tools.clone(), approved.clone(), dropped.to_owned());
     let ran = tokio::spawn(async move {
-        let Value::Object(raw) = arguments else { return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos".into())).await };
-        let result = tools.call_as_assistant(&tool, raw).await;
+        let (result, _, failure, _) = crate::mcp::tools::observed(tools.call_as_assistant(&tool, raw)).await;
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
-            .map_or_else(|| "a tool recusou".to_owned(), |t| t.text.clone()));
-        let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
+            .map_or_else(|| refused.to_owned(), |t| t.text.clone()));
+        let state = ended(&card.body, reason.is_some(), failure);
+        let reason = if state == CardState::Uncertain { reason.map(|reason| format!("{cut} ({reason})")) } else { reason };
         finish_card(&st, &card, state, reason).await
     })
     .await;
-    Ok(json!(match ran {
+    match ran {
         Ok(Ok(card) | Err(card)) => card,
-        Err(_) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "a tool do Hangar do cartão caiu no meio");
-            let reason = "A ação caiu no meio. Confira no Hangar antes de repetir.".to_owned();
-            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a tool do Hangar do cartão caiu no meio");
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
         }
-    }))
+    }
+}
+
+/// O fim do cartão pela resposta da tool. A rede que cai com a outra máquina (`peer_transport`) pode ter entregado:
+/// incerto, nunca de volta a aberto, que convidaria a mandar de novo. A tarefa volta a `open` só com a recusa que prova que
+/// nada ficou na sessão: a escrita que falha depois de pôr o pedido na fila também é recusa, e repetir duplicaria.
+fn ended(body: &CardBody, refused: bool, failure: Option<&str>) -> CardState {
+    match (refused, failure) {
+        (false, _) => CardState::Sent,
+        (true, Some("peer_transport")) => CardState::Uncertain,
+        (true, failure) if matches!(body, CardBody::Task { .. }) => {
+            if nothing_queued(failure) { CardState::Open } else { CardState::Uncertain }
+        }
+        (true, _) => CardState::Failed,
+    }
+}
+
+/// As recusas do envio que vêm antes de qualquer linha entrar na fila da sessão. Recusa sem código fica incerta: nada
+/// prova que a fila não recebeu a linha, e reabrir convidaria a mandar de novo.
+fn nothing_queued(failure: Option<&str>) -> bool {
+    matches!(failure, Some("self_target" | "server_id_missing" | "erro_sessao_inexistente" | "erro_sessao_recado_nao_enfileirado"
+        | "erro_aguarde_clear" | "peer_unknown" | "peer_old_version" | "peer_identity_mismatch"))
 }
 
 /// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco
@@ -681,5 +838,32 @@ mod tests {
             ids(&featured(IntegrationState::NotConnected, |_| true)),
             ["google-gmail-app", "google-calendar-app", "slack"]
         );
+    }
+
+    #[test]
+    fn a_send_cut_on_the_way_to_another_machine_is_uncertain_not_open() {
+        let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new(), machine: None,
+            model: None, effort: None, account: None, send_to: Some("notebook::x".into()), reasons: Default::default() };
+        let action = CardBody::Action { integration: "hangar".into(), tool: "send".into(), arguments: Value::Null, preview: String::new(),
+            config_fingerprint: String::new() };
+        assert_eq!(ended(&task, false, None), CardState::Sent);
+        assert_eq!(ended(&task, true, Some("erro_sessao_inexistente")), CardState::Open, "a sessão não existe: nada chegou");
+        assert_eq!(ended(&task, true, Some("erro_sessao_recado_nao_enfileirado")), CardState::Open, "o `/input` sem a sessão não enfileirou");
+        assert_eq!(ended(&task, true, None), CardState::Uncertain, "recusa sem código não prova que nada entrou na fila");
+        assert_eq!(ended(&task, true, Some("erro_envio_falhou")), CardState::Uncertain, "a escrita pode ter caído com a linha na fila");
+        assert_eq!(ended(&task, true, Some("peer_refused")), CardState::Uncertain, "recusa de lá sem código conhecido");
+        assert_eq!(ended(&task, true, Some("peer_transport")), CardState::Uncertain, "a outra máquina pode ter gravado");
+        assert_eq!(ended(&action, true, Some("peer_transport")), CardState::Uncertain);
+        assert_eq!(ended(&action, true, Some("peer_unknown")), CardState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_panicked_send_task_reports_the_panic_message() {
+        let text = tokio::spawn(async { panic!("quebrou") }).await.expect_err("pane");
+        assert_eq!(join_failure(text), "quebrou");
+        let owned = tokio::spawn(async { std::panic::panic_any(String::from("quebrou de novo")) }).await.expect_err("pane");
+        assert_eq!(join_failure(owned), "quebrou de novo");
+        let other = tokio::spawn(async { std::panic::panic_any(7_u8) }).await.expect_err("pane");
+        assert_eq!(join_failure(other), "pane sem mensagem");
     }
 }

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantCard, type AssistantIntegration, type AssistantMessage,
+  assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantIntegration, type AssistantMessage,
   type AssistantPending, type AssistantPlace, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
@@ -104,12 +104,6 @@ export const assistantDraft = (serverId: string) => useAssistantSnapshot.getStat
 export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
   useAssistantSnapshot.setState((s) => ({ drafts: { ...s.drafts, [serverId]: { ...(s.drafts[serverId] ?? EMPTY_DRAFT), ...patch } } }));
 }
-// O cartão do Iniciar vai até a tela de criação por aqui: callback e objeto não cabem nos parâmetros da rota.
-let pendingStart: { serverId: string; card: AssistantCard } | null = null;
-export const setPendingStart = (value: { serverId: string; card: AssistantCard }) => { pendingStart = value; };
-export const peekPendingStart = () => pendingStart;
-export const clearPendingStart = () => { pendingStart = null; };
-
 export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const errorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.status;

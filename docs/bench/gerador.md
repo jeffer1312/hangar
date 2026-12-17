@@ -20,10 +20,19 @@ hangar-server bench gen discard <rascunho> [--reason <texto>]
    local (rode `git fetch`).
 2. **draft** monta e valida um rascunho por vez. Só fica o que passa: os testes falham na partida e passam na solução,
    e duas rodadas seguidas na mesma cópia da solução dão os mesmos ids e resultados (o que muda entre elas sai, com
-   aviso). Famílias parametrizadas viram curinga como no `case check --validate` (ver formato.md).
+   aviso). Famílias parametrizadas viram curinga como no `case check --validate` (ver formato.md). Quando ids da
+   solução não aparecem na partida (erro de coleta: o arquivo de teste antigo passa a importar o que a tarefa cria e
+   não carrega) e algum arquivo de teste já existia na partida, o gerador roda de novo a cópia da partida com os testes
+   como eram antes da tarefa; o teste que passava nela já
+   existia e entra em `passing`, não em `new`. O `approve` e o `case check --validate` seguem a mesma regra.
 3. **interface** escreve o `interface.md` por uma sessão do Hangar, aberta como a bancada abre um competidor (o
-   servidor precisa estar no ar). A sessão trabalha numa cópia da partida com os testes escondidos e o diff da
-   solução ao lado e só devolve o texto: os nomes que os testes usam, sem o que eles conferem. Sem `--yes`, mostra a
+   servidor precisa estar no ar). A sessão trabalha numa cópia da partida com o pedido (`prompt.md`), os testes
+   escondidos e o diff da solução ao lado e só devolve o texto: uma linha `arquivo: assinatura` por export, função,
+   classe, componente, rota ou tipo que os testes usam e o pedido não nomeia. O gerador recusa a resposta com linha
+   fora desse formato, prosa no lugar da assinatura ou texto entre aspas dos testes escondidos, e a mensagem diz a
+   linha ou o texto; rode de novo ou escreva à mão. Do texto dos testes ficam de fora o curto (menos de 3
+   caracteres), caminho sem espaço (import, rota), lista de nomes de parâmetro e palavra que os testes também usam
+   fora das aspas; nome ou campo que os testes só citam entre aspas (`spyOn`, `getattr`, chave de JSON) também recusa. Sem `--yes`, mostra a
    estimativa mínima de custo (tudo lido uma vez mais uma resposta típica, pela tabela de custos) e a média real das
    interfaces anteriores. O custo real fica no `draft.toml`.
 4. **list** mostra os rascunhos, os avisos e o custo da interface. Revise `prompt.md`, `interface.md` e os avisos.
@@ -89,8 +98,9 @@ ou `drafts/discarded.toml`.
 
 Avisos, que não descartam: mudança em manifesto ou lockfile (o agente terá de acertá-lo, senão o `setup` da nota
 falha), auxiliares mudados (vão para a cópia do agente; confira se não entregam a solução), mudança revertida depois,
-e, no `draft`, ids que só a partida tem (erro de coleta, que faz testes antigos do arquivo virarem novos) e testes
-que não passam com a solução.
+e, no `draft`, testes antigos que sumiram da partida por erro de coleta e foram para `passing` (confira se a tarefa
+não mudou o que eles conferem), a nota com os testes de antes da tarefa que falhou (aí testes antigos podem ter
+virado novos) e testes que não passam com a solução.
 
 ## draft.toml
 

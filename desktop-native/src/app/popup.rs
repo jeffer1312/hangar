@@ -105,6 +105,14 @@ pub(crate) fn anchor_bounds(id: &str) -> Option<Bounds<Pixels>> {
     })
 }
 
+/// A altura da peça cujo id termina em `suffix`, na tela agora: o cartão desenhado em qualquer lugar da conversa.
+pub(crate) fn frame_height(suffix: &str) -> Option<f32> {
+    ANCHORS.with(|a| {
+        let a = a.borrow();
+        a.marks.keys().filter(|id| id.ends_with(suffix)).find_map(|id| a.valid(id)).map(|b| f32::from(b.size.height))
+    })
+}
+
 /// A mesma posição, sem virar leitor: para varrer candidatas (as linhas da lista) sem que mexer em cada uma redesenhe
 /// a janela. A escolhida passa depois por `anchor_bounds`.
 pub(crate) fn anchor_peek(id: &str) -> Option<Bounds<Pixels>> { ANCHORS.with(|a| a.borrow().valid(id)) }
@@ -218,11 +226,15 @@ impl<T: Clone> Presence<T> {
 
 /// Painel do compositor e a cópia do que ele mostra.
 #[derive(Clone)]
-enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup }
+enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup,
+    /// O menu de uma parte da frase do cartão de sugestão do Assistente.
+    Suggestion }
 
 impl Hangar {
     fn floating(&self) -> Option<Floating> {
         if self.worktrees.cleanup_open { return Some(Floating::WorktreeCleanup); }
+        // O menu da frase do Assistente: a página dele cobre a conversa, e sem a peça na tela o painel não se desenha.
+        if self.assistant.open && self.assistant.suggest.menu.is_some() { return Some(Floating::Suggestion); }
         // Sem o compositor na tela, o gatilho não foi desenhado e o painel não tem onde se prender.
         let page = self.settings.is_some() && !self.settings_ui.live;
         // O cartão aberto pela pílula da barra do topo existe em qualquer tela, com ou sem sessão.
@@ -258,8 +270,9 @@ impl Hangar {
     pub(super) fn close_popups(&mut self) -> bool {
         if self.popup_open() { self.popup_tip_closed(); }
         let folders = self.new_chat_folders.replace(None).is_some();
+        let suggestion = self.assistant.suggest.menu.take().is_some();
         let picker = self.pair_access.close();
-        let open = folders || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
+        let open = folders || suggestion || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
             || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
             || picker;
         self.worktrees.cleanup_open = false;
@@ -294,6 +307,9 @@ impl Hangar {
         let mut placement = Placement::Bottom;
         // O de saúde ganha a largura do trilho das máquinas quando há mais de uma.
         let health_wide = matches!(shown, Floating::Health) && self.health_wide();
+        // O menu da frase do Assistente tem a largura dele.
+        let own_width = matches!(shown, Floating::Suggestion);
+        let viewport = window.viewport_size().height;
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
             Floating::Controls(open) => (open.anchor(), Align::End, true, self.render_ctl_panel_for(open, window, cx)),
@@ -312,6 +328,11 @@ impl Hangar {
                 ("machines-tray-toggle".to_owned(), Align::Start, true, Some(self.render_machines_tray(window, cx)))
             }
             Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
+            Floating::Suggestion => {
+                let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
+                if vertical_room(anchor_bounds(&anchor), viewport, false).0 { placement = Placement::Top; }
+                (anchor, Align::Start, false, self.render_suggestion_menu(cx))
+            }
             Floating::Recent(recent) => {
                 let live = self.recent.replace(recent);
                 let content = self.render_recent(cx);
@@ -319,12 +340,7 @@ impl Hangar {
                 ("attach-recent".to_owned(), Align::Start, true, content)
             }
             Floating::NewChat(menu) => {
-                let viewport = window.viewport_size().height;
-                let (above, below) = anchor_bounds(menu.anchor()).map(|t| (t.top(), viewport - t.bottom())).unwrap_or_default();
-                // Acima só com espaço para a lista de pastas; janela baixa abre para baixo, por cima do compositor.
-                // Os de baixo do compositor sobem quando falta altura embaixo.
-                let up = if menu.above() { above >= px(360.) || above >= below } else { below < px(360.) && above > below };
-                let room = if up { above } else { below } - px(16.);
+                let (up, room) = vertical_room(anchor_bounds(menu.anchor()), viewport, menu.above());
                 if up { placement = Placement::Top; }
                 (menu.anchor().to_owned(), if menu.above() { Align::End } else { Align::Start }, true,
                     self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_menu(menu, room, cx))))
@@ -335,7 +351,8 @@ impl Hangar {
         let picker = anchor == "ctl-model" || anchor == "new-chat-model";
         let surface = chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle");
         // O de contas acomoda o selo do harness, o email inteiro e a barra com reset curto na mesma linha.
-        let surface = if card { div().w(px(540.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
+        let surface = if own_width { surface }
+            else if card { div().w(px(540.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
             else if picker { div().w(px(720.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
             else if health_wide { div().w(px(super::status::HEALTH_WIDE_WIDTH)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
             else if narrow { surface } else { div().w(trigger.size.width).child(surface).into_any_element() };
@@ -350,6 +367,16 @@ impl Hangar {
         });
         Some(layer(trigger, placement, align, surface, visible, leaving, card, dismiss, close))
     }
+}
+
+/// Se o painel abre para cima do gatilho, e a altura que sobra do lado escolhido. Abre para cima quando embaixo falta
+/// altura para uma lista e em cima há mais; `prefers_above` (o gatilho embaixo da janela) sobe sempre que a lista couber em
+/// cima, e janela baixa abre para baixo, por cima do que está ali.
+fn vertical_room(trigger: Option<Bounds<Pixels>>, viewport: Pixels, prefers_above: bool) -> (bool, Pixels) {
+    let list = px(360.);
+    let (above, below) = trigger.map(|t| (t.top(), viewport - t.bottom())).unwrap_or_default();
+    let up = if prefers_above { above >= list || above >= below } else { below < list && above > below };
+    (up, if up { above } else { below } - px(16.))
 }
 
 /// Cortina que fecha no clique fora sem deixar o clique chegar ao que está atrás, e a superfície presa ao gatilho,
@@ -443,7 +470,7 @@ pub(super) fn skeleton(id: &str, rows: usize) -> Div {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{ANCHORS, Anchors, Area, Presence, anchor_bounds, anchor_peek, centered_top, px};
+    use super::{ANCHORS, Anchors, Area, Presence, anchor_bounds, anchor_peek, centered_top, px, vertical_room};
     use crate::motion;
     use gpui_kit::{Bounds, Pixels, point, size};
 
@@ -578,6 +605,15 @@ mod tests {
         assert!(anchors.missing_reader(Area::Nav), "âncora lida e desmontada deve pedir novo quadro da raiz");
         anchors.read.clear();
         assert!(!anchors.missing_reader(Area::Nav), "sem leitor ativo não pede quadro extra");
+    }
+
+    #[test]
+    fn panel_opens_up_only_when_the_list_does_not_fit_below() {
+        let trigger = |top: f32| Some(Bounds::new(point(px(0.), px(top)), size(px(10.), px(20.))));
+        assert_eq!(vertical_room(trigger(100.), px(800.), false), (false, px(664.)), "embaixo cabe");
+        assert_eq!(vertical_room(trigger(600.), px(800.), false), (true, px(584.)), "embaixo falta e em cima há mais");
+        assert!(vertical_room(trigger(400.), px(800.), true).0, "o de baixo do compositor sobe quando a lista cabe em cima");
+        assert!(!vertical_room(trigger(100.), px(800.), true).0, "janela baixa em cima abre para baixo");
     }
 
     #[test]

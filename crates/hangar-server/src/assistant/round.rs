@@ -205,7 +205,14 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
-    let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter()
+        .map(|(_, mut call)| {
+            if call.tool == "assistant_media" {
+                call.file = writes.media_file(&call.arguments);
+            }
+            call
+        })
+        .collect();
     let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
@@ -235,6 +242,7 @@ pub async fn run_round(
     })
     .await;
     st.assistant.mark_changed();
+    let finished = finished.map(|round| super::http::with_steps(st, round));
     // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
     if !stopped && let Some((id, text)) = &writes.notify {
         match crate::push::send::Sender::from_state(st.clone()) {
@@ -259,7 +267,8 @@ struct Run<'a> {
     store: &'a Arc<Store>,
     round: &'a Round,
     token: &'a str,
-    calls: &'a Mutex<Vec<RoundCall>>,
+    /// Cada chamada com o `id` do `tool_use` dela.
+    calls: &'a Mutex<Vec<(String, RoundCall)>>,
     /// O gasto somado das tentativas, pela linha `result` de cada `claude -p`.
     cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
@@ -291,10 +300,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             (Vec::new(), 0)
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
-            store.dismissed_pendings(DISMISSED_IN_PROMPT)?))
+            store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
+            store.later_suggest_titles(DISMISSED_IN_PROMPT)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -349,6 +359,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         unopened: &attached.unopened,
         pendings: &pendings,
         dismissed: &dismissed,
+        never_suggest: &never_suggest,
+        later_suggest: &later_suggest,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -360,8 +372,16 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     };
     let on_line = |line: &str| {
         let found = tool_calls(line);
-        if !found.is_empty() {
-            calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        let answered = tool_results(line);
+        if !found.is_empty() || !answered.is_empty() {
+            let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.extend(found);
+            for (id, error) in answered {
+                if let Some((_, call)) = calls.iter_mut().find(|(call_id, _)| *call_id == id) {
+                    call.failed = error.is_some();
+                    call.unread = call.tool == "assistant_media" && error.as_deref().is_some_and(super::media::unread);
+                }
+            }
         }
         if let Some(spent) = result_cost(line) {
             let mut total = cost.lock().unwrap_or_else(PoisonError::into_inner);
@@ -438,8 +458,9 @@ fn result_cost(line: &str) -> Option<f64> {
     serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
 }
 
-/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.
-fn tool_calls(line: &str) -> Vec<RoundCall> {
+/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
+/// `tool_use`, que o resultado cita. Nasce `failed`: a chamada que fica sem resultado (rodada interrompida) não foi feita.
+fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
     if !line.starts_with("{\"type\":\"assistant\"") {
         return Vec::new();
     }
@@ -451,9 +472,42 @@ fn tool_calls(line: &str) -> Vec<RoundCall> {
         .filter(|block| block["type"] == "tool_use")
         .filter_map(|block| {
             let name = block["name"].as_str()?;
-            Some(RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone() })
+            let id = block["id"].as_str().unwrap_or_default().to_owned();
+            Some((id, RoundCall { tool: name.strip_prefix(MCP_PREFIX).unwrap_or(name).to_owned(), arguments: block["input"].clone(), failed: true,
+                unread: false, file: None }))
         })
         .collect()
+}
+
+/// O `tool_use_id` de cada resultado e, no que voltou com erro (`is_error`), o código que abre o texto dele
+/// (`código: frase`, como o MCP do Assistente responde), sem ler o resto.
+fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
+    if !line.starts_with("{\"type\":\"user\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let id = block["tool_use_id"].as_str()?.to_owned();
+            Some((id, (block["is_error"] == true).then(|| error_code(&block["content"]))))
+        })
+        .collect()
+}
+
+/// O código antes do primeiro `:` do texto do erro; vazio quando o texto não abre com um.
+fn error_code(content: &Value) -> String {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str()).unwrap_or_default(),
+        _ => "",
+    };
+    let code = text.split_once(':').map_or("", |(code, _)| code);
+    let is_code = code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if is_code { code.to_owned() } else { String::new() }
 }
 
 /// Os anexos que a rodada leva: as imagens, os nomes delas e o que ficou de fora, com o motivo.

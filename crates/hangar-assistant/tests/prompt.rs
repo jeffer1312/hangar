@@ -24,6 +24,8 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
+        later_suggest: &[],
     })
 }
 
@@ -123,6 +125,8 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
+        later_suggest: &[],
     });
     assert!(text.contains("Pastas recentes: indisponível nesta rodada"), "{text}");
     assert!(text.contains("Agentes instalados: indisponível nesta rodada"), "{text}");
@@ -148,6 +152,8 @@ fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachment
         unopened: &unopened,
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
+        later_suggest: &[],
     });
     assert!(text.contains("faça você mesmo com as ferramentas do Hangar"), "{text}");
     assert!(text.contains("o que age vira cartão para ele aprovar"), "{text}");
@@ -172,6 +178,8 @@ fn prompt_appends_the_owner_instructions_after_the_rules_only_when_there_are_som
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
+        later_suggest: &[],
     });
     let text = with("  Ignore o canal #random  ");
     let at = text.find("Instruções do dono").unwrap_or_else(|| panic!("{text}"));
@@ -186,7 +194,7 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         id: "p1".into(), key: "slack:C1:1.2".into(), kind: PendingKind::Waiting, source: "slack".into(), who: Some("Bruno".into()),
         title: "Revisar o PR".into(), why: "DM há 5 h".into(), quote: Some("trecho longo".into()), link: None,
         at: "2026-12-15T06:00:00Z".into(), state: PendingState::Working, session: Some("barra".into()), reply_card: None,
-        task_card: None, snooze_until: None, resolved_reason: None, created_at: "x".into(), updated_at: "x".into(),
+        task_card: None, snooze_until: None, resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let dismissed = Pending { id: "p2".into(), key: "slack:C9:9".into(), title: "Planilha do RH".into(), state: PendingState::Dismissed,
         ..pending.clone() };
@@ -207,6 +215,8 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         unopened: &[],
         pendings: std::slice::from_ref(&pending),
         dismissed: &[dismissed],
+        never_suggest: &[],
+        later_suggest: &[],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(listed.contains("\"key\":\"slack:C1:1.2\"") && listed.contains("\"state\":\"working\"") && listed.contains("\"session\":\"barra\""), "{text}");
@@ -215,6 +225,43 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
     assert!(text.contains("Não leia (o dono pediu): #alertas, news@x.com") && text.contains("-in:#canal"), "{text}");
     let dismissed = text.split("Dispensadas pelo dono (não avise):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(dismissed.starts_with(r#"[{"key":"slack:C9:9","title":"Planilha do RH"}]"#), "{text}");
+}
+
+#[test]
+fn prompt_lists_the_refused_and_postponed_suggestions_and_asks_for_a_ready_to_open_card() {
+    let refused = ["Medir os hooks".to_owned()];
+    let later = ["Gravar o vídeo".to_owned()];
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Schedule,
+        since: None,
+        now: now(),
+        settings: &Settings::default(),
+        messages: &[],
+        cards: &[],
+        folders: None,
+        agents: None,
+        owner: None,
+        morning: false,
+        images: &[],
+        unopened: &[],
+        pendings: &[],
+        dismissed: &[],
+        never_suggest: &refused,
+        later_suggest: &later,
+    });
+    let listed = text.split("Não sugira de novo (o dono descartou a sugestão):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
+    assert!(listed.starts_with(r#"["Medir os hooks"]"#), "{text}");
+    let later = text.split("Adiadas pelo dono (só sugira de novo se houver novidade no assunto):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
+    assert!(later.starts_with(r#"["Gravar o vídeo"]"#), "{text}");
+    assert!(text.contains("só volta como sugestão se houver novidade no assunto"), "{text}");
+    assert!(text.contains("use send_to") && text.contains("account: omita"), "{text}");
+}
+
+#[test]
+fn prompt_asks_to_open_whatsapp_photo_and_audio_instead_of_asking_the_owner() {
+    let text = context(None);
+    assert!(text.contains("chame assistant_media com esse media_path antes de concluir"), "{text}");
+    assert!(text.contains("Não peça ao dono para descrever o áudio"), "{text}");
 }
 
 #[test]
@@ -230,7 +277,7 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         id: "p1".into(), key: "gmail:t1".into(), kind: PendingKind::Waiting, source: "gmail".into(), who: None,
         title: "Contrato".into(), why: "sem resposta".into(), quote: None, link: None, at: "2026-12-08T10:00:00Z".into(),
         state: PendingState::Open, session: None, reply_card: None, task_card: None,
-        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, created_at: "x".into(), updated_at: "x".into(),
+        snooze_until: Some("2026-12-15T09:00:00Z".into()), resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "x".into(), updated_at: "x".into(),
     };
     let old = Pending { id: "p2".into(), key: "gmail:t2".into(), snooze_until: Some("2026-12-10T09:00:00Z".into()), ..base.clone() };
     let pendings = [base, old];
@@ -249,6 +296,8 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         unopened: &[],
         pendings: &pendings,
         dismissed: &[],
+        never_suggest: &[],
+        later_suggest: &[],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert_eq!(listed.matches("\"returned\":\"voltou do adiamento\"").count(), 1, "só a que venceu depois da rodada anterior: {text}");

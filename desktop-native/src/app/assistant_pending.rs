@@ -103,7 +103,7 @@ pub(super) fn quiet_open(n: Option<u32>) -> Option<String> {
 }
 
 /// "há 2 d": quanto faz desde a última mensagem da outra pessoa.
-fn since(at: &str) -> String {
+pub(super) fn since(at: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(at).ok()
         .map(|at| super::super::side::ago((chrono::Utc::now().timestamp() - at.timestamp()) as f64)).unwrap_or_default()
 }
@@ -184,8 +184,9 @@ impl Hangar {
                 .selected(expanded).on_click(toggle(&key)).into_any_element()),
             RowEnd::Start(card) => {
                 let busy = self.assistant.busy.contains(&card);
-                Some(pill(id("start"), tr("assistant_start"), false).loading(busy).disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_assistant_card(&card, window, cx))).into_any_element())
+                let send = feed.card(&card).is_some_and(|c| self.suggestion_sends(c));
+                Some(pill(id("start"), if send { tr_shared("assistant_suggest_send", &[]) } else { tr("assistant_start") }, false).loading(busy).disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx))).into_any_element())
             }
             RowEnd::Session(session) => Some(pill(id("session"), tr("assistant_open_session"), false)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_pending_session(&session, window, cx))).into_any_element()),
@@ -296,26 +297,10 @@ impl Hangar {
         option_block(tr("assistant_pending_reply_title"), div().flex().flex_col().gap(px(6.)).child(draft).children(actions).children(state).children(error))
     }
 
-    /// "Fazer numa sessão": o pedido da tarefa, a pasta e o agente, e o Iniciar de sempre; iniciada, o "Abrir sessão".
+    /// "Fazer numa sessão": a mesma frase do cartão de sugestão, com o Iniciar (ou Mandar) direto; aberta, só leitura.
     fn render_pending_task(&self, card: &Card, cx: &mut Context<Self>) -> Div {
-        let CardBody::Task { context, cwd, provider, .. } = &card.body else { return div() };
-        let busy = self.assistant.busy.contains(&card.id);
-        let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::super::create::provider_name(p).to_owned())).collect();
-        let id = |what: &str| SharedString::from(format!("assistant-pending-{what}-{}", card.id));
-        let go = card.id.clone();
-        let start = card_open(card).then(|| actions_row().child(pill(id("task-start"), tr("assistant_start"), true).loading(busy).disabled(busy)
-            .on_click(cx.listener(move |this, _, window, cx| this.start_assistant_card(&go, window, cx)))));
-        let open = match (card.state, card.session.clone()) {
-            (CardState::Started, Some(session)) if !session.is_empty() => Some(actions_row().child(pill(id("task-open"), tr("assistant_open_session"), false)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_assistant_session(session.clone(), window, cx))))),
-            _ => None,
-        };
-        let state = state_text(card).map(|text| div().text_xs().text_color(theme::muted()).whitespace_normal().child(text));
-        let error = self.assistant.card_errors.get(&card.id).cloned().map(|e| error_line(format!("assistant-pending-task-error-{}", card.id), e));
-        option_block(tr("assistant_pending_task_title"), div().flex().flex_col().gap(px(6.))
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(context.clone()))
-            .when(!place.is_empty(), |el| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(place.join(" · "))))
-            .children(start).children(open).children(state).children(error))
+        if !matches!(card.body, CardBody::Task { .. }) || self.suggestion_gone(card) { return div() }
+        option_block(tr("assistant_pending_task_title"), self.render_suggestion_launch(&format!("assistant-pending-task-{}", card.id), card, &self.suggestion_machines(), cx))
     }
 
     /// "Deixei de fora …" com Ver/Esconder, que lista os títulos.
@@ -341,7 +326,7 @@ impl Hangar {
 
     /// A sessão da pendência do Hangar, como o "Abrir sessão" do cartão.
     /// `servidor::nome` acha a máquina pelo identificador dela, como o membro do grupo; só o nome é da dona.
-    fn open_pending_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_pending_session(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = session.split_once("::") else {
             if let Some(owner) = self.assistant.owner.clone() { self.open_assistant_session_on(owner, session.to_owned(), window, cx); }
             return;
@@ -356,6 +341,8 @@ impl Hangar {
     /// Guarda as pendências lidas, no estado que vieram.
     pub(super) fn absorb_pendings(&mut self, list: Vec<Pending>) {
         for pending in list { self.assistant.pendings.insert(pending.id.clone(), pending); }
+        // O cache da conversa guarda a pendência de cada cartão de tarefa.
+        self.assistant.feed = None;
     }
 
     /// Com a página aberta, relê as mostradas se a versão do evento passou da lida. A primeira versão só marca: as
@@ -392,8 +379,8 @@ impl Hangar {
                 Ok(Ok(lists)) => this.absorb_pendings(lists.into_iter().flatten().collect()),
                 // Servidor anterior às pendências, sem a rota: nada a reler.
                 Err(error) if error.status == Some(404) && error.code.is_none() => {}
-                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-                Ok(Err(error)) => this.assistant.notice = Some(error),
+                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error).into()),
+                Ok(Err(error)) => this.assistant.notice = Some(error.into()),
             }
             cx.notify();
         });
@@ -483,7 +470,7 @@ mod tests {
     fn pending(id: &str, kind: PendingKind, state: PendingState) -> Pending {
         Pending { id: id.into(), key: format!("k-{id}"), kind, source: "slack".into(), who: None, title: id.into(), why: String::new(), quote: None,
             link: None, at: "2026-12-15T14:00:00Z".into(), state, session: None, reply_card: None, task_card: None, snooze_until: None,
-            resolved_reason: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
+            resolved_reason: None, resolved_by_card: None, resolved_from: None, created_at: "2026-12-15T14:00:00Z".into(), updated_at: "2026-12-15T14:00:00Z".into() }
     }
 
     #[test]
