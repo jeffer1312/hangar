@@ -113,7 +113,7 @@ pub(crate) async fn generate<D: Driver>(
     let name = session_name(case);
     let cwd = copy.dir.to_string_lossy().into_owned();
     let prompt = prompt();
-    let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor, env: BenchEnv::Clean, prompt: &prompt });
+    let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor, env: BenchEnv::Clean, prompt: &prompt, isolation: None });
     let opened = driver.open(body).await.map_err(|error| format!("abertura da sessão: {error}"))?;
     let mut jsonl = opened.jsonl.clone();
     let end = runner::wait(driver, &opened.name, AGENT_TIMEOUT, &Timing::REAL, &mut jsonl).await;

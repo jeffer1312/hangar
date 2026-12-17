@@ -466,12 +466,12 @@ mod linux {
     async fn d3_11_swap_records_the_news() {
         let s = Scene::new().await;
         s.installed("v0.6.0");
-        hangar_update_news::unseen(&s.paths.home, "phone").unwrap();
+        hangar_update_news::unseen(&s.paths.home, "phone", 0).unwrap();
         s.publish("v0.7.0", "Agente mais rápido no Windows.", true);
         s.update(&latest_policy()).await.unwrap();
         s.publish("v0.8.0", "**Full Changelog**: https://github.com/jeffer1312/hangar-computer-control/compare/v0.7.0...v0.8.0", true);
         s.update(&latest_policy()).await.unwrap();
-        let news = hangar_update_news::unseen(&s.paths.home, "phone").unwrap().news;
+        let news = hangar_update_news::unseen(&s.paths.home, "phone", 0).unwrap().news;
         assert_eq!(news, [
             json!({"id": "computer-control-v0.8.0", "title": "Computer Use atualizado para v0.8.0", "kind": "improvement",
                 "text": "", "platforms": "all", "try_it": null, "animation": null}),

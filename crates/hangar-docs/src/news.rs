@@ -35,8 +35,18 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     let mut item = json!({"id": id, "title": title, "kind": kind, "text": body, "platforms": platforms, "try_it": opt("experimente"), "animation": animation});
     // Ausente sai sem a chave: o JSON de quem não usa o campo continua o de antes.
     if let Some(anchor) = opt("ancora") { item["anchor"] = Value::String(anchor); }
-    if kind != "fix" && let Some(video) = video(&opt) { item["video"] = video; }
+    let video = if kind == "fix" { None } else { video(&opt) };
+    let app = match opt("app") { Some(level) => app_level(&level).ok_or("app invalido")?, None => 0 };
+    // App sem o player mostraria o cartão sem o vídeo e marcaria visto.
+    let app = if video.is_some() { app.max(1) } else { app };
+    if let Some(video) = video { item["video"] = video; }
+    if app > 0 { item["app"] = json!(app); }
     Ok(Some((rank, item)))
+}
+
+/// De 1 a 99, a mesma regra do `_app` do `scripts/montar-pacote.py`.
+fn app_level(text: &str) -> Option<u32> {
+    (text.bytes().all(|b| b.is_ascii_digit()) && text.len() <= 2).then(|| text.parse().ok()).flatten().filter(|level| *level >= 1)
 }
 
 /// `video`, `previa`, `capa` e `duracao` juntos viram o vídeo do cartão. O app toca o endereço direto, sem

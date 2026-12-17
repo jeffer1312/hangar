@@ -1,7 +1,7 @@
 //! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:`, a data de agora e o resumo da manhã.
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{Message, MessageKind, Pending, PendingKind, PendingState, RoundTrigger, Settings};
+use hangar_api::assistant::{Message, MessageKind, Pending, PendingKind, PendingState, RoundTrigger, Settings, WatchedChannel};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 
 fn now() -> chrono::DateTime<Tz> {
@@ -25,7 +25,7 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         pendings: &[],
         dismissed: &[],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     })
 }
 
@@ -126,7 +126,7 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
         pendings: &[],
         dismissed: &[],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     });
     assert!(text.contains("Pastas recentes: indisponível nesta rodada"), "{text}");
     assert!(text.contains("Agentes instalados: indisponível nesta rodada"), "{text}");
@@ -153,7 +153,7 @@ fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachment
         pendings: &[],
         dismissed: &[],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     });
     assert!(text.contains("faça você mesmo com as ferramentas do Hangar"), "{text}");
     assert!(text.contains("o que age vira cartão para ele aprovar"), "{text}");
@@ -179,7 +179,7 @@ fn prompt_appends_the_owner_instructions_after_the_rules_only_when_there_are_som
         pendings: &[],
         dismissed: &[],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     });
     let text = with("  Ignore o canal #random  ");
     let at = text.find("Instruções do dono").unwrap_or_else(|| panic!("{text}"));
@@ -216,7 +216,7 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         pendings: std::slice::from_ref(&pending),
         dismissed: &[dismissed],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(listed.contains("\"key\":\"slack:C1:1.2\"") && listed.contains("\"state\":\"working\"") && listed.contains("\"session\":\"barra\""), "{text}");
@@ -247,7 +247,7 @@ fn prompt_lists_the_refused_and_postponed_suggestions_and_asks_for_a_ready_to_op
         pendings: &[],
         dismissed: &[],
         never_suggest: &refused,
-        later_suggest: &later,
+        later_suggest: &later, slack: &["slack"],
     });
     let listed = text.split("Não sugira de novo (o dono descartou a sugestão):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(listed.starts_with(r#"["Medir os hooks"]"#), "{text}");
@@ -297,9 +297,59 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         pendings: &pendings,
         dismissed: &[],
         never_suggest: &[],
-        later_suggest: &[],
+        later_suggest: &[], slack: &["slack"],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert_eq!(listed.matches("\"returned\":\"voltou do adiamento\"").count(), 1, "só a que venceu depois da rodada anterior: {text}");
     assert!(text.contains("change=reopened ou quando ela vem com"), "{text}");
+}
+
+#[test]
+fn group_talk_is_searched_by_the_full_name_and_the_watched_channels() {
+    let text = render(None, Some("Jefferson Felizardo"), false);
+    assert!(text.contains("\"Jefferson Felizardo\" after:<data> -from:me"), "o nome completo, sem @: {text}");
+    assert!(!render(None, Some("Jefferson"), false).contains("-from:me (quem fala dele"), "nome de uma palavra só casaria com qualquer um");
+    let settings = Settings { watched_channels: vec![WatchedChannel { id: "C123".into(), name: "n3".into(), integration: None }], ..Settings::default() };
+    let watched = prompt(&Context {
+        trigger: RoundTrigger::Schedule, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[], slack: &["slack"],
+    });
+    assert!(watched.contains("#n3") && watched.contains("in:#<nome> after:<data>"), "{watched}");
+    assert!(!context(None).contains("acompanhar por inteiro"), "sem canal marcado, nada a mais");
+}
+
+#[test]
+fn an_owner_promise_does_not_close_the_conversation() {
+    let text = context(None);
+    assert!(text.contains("\"vou arrumar\"") && text.contains("Resposta do dono que promete não fecha a conversa"), "{text}");
+}
+
+#[test]
+fn a_watched_channel_counts_only_with_its_slack_in_use() {
+    let channel = |id: &str, name: &str, integration: Option<&str>| WatchedChannel { id: id.into(), name: name.into(), integration: integration.map(str::to_owned) };
+    let settings = Settings {
+        watched_channels: vec![channel("C1", "do-um", Some("slack-1")), channel("C2", "do-dois", Some("slack-2")), channel("C3", "antigo", None)],
+        ..Settings::default()
+    };
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Schedule, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[], slack: &["slack-1"],
+    });
+    assert!(text.contains("#do-um") && text.contains("#antigo") && !text.contains("#do-dois"), "{text}");
+}
+
+#[test]
+fn a_watched_channel_the_owner_also_ignores_is_left_out() {
+    let settings = Settings {
+        watched_channels: vec![WatchedChannel { id: "C1".into(), name: "n3".into(), integration: None }, WatchedChannel { id: "C2".into(), name: "alertas".into(), integration: None }],
+        ignored: vec![" #alertas ".into()],
+        ..Settings::default()
+    };
+    let with = |slack: &[&str]| prompt(&Context {
+        trigger: RoundTrigger::Schedule, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[], slack,
+    });
+    let text = with(&["slack"]);
+    assert!(text.contains("#n3 (id C1)") && !text.contains("#alertas (id C2)"), "{text}");
+    assert!(!with(&[]).contains("acompanhar por inteiro"), "Slack fora do Assistente: nenhum canal a acompanhar");
 }

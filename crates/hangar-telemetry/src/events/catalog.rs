@@ -412,7 +412,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
     "assistant_machine_failed", "assistant_media_refused", "assistant_media_transcription_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved",
-    "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain",
+    "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
 ];
@@ -420,7 +420,7 @@ pub const WARN_CODES: &[&str] = &[
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
     "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
-    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "boot", "boot_version",
+    "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "bench_isolation", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
     "codex_transfer", "codex_tui", "command_capture", "commands", "computer_control", "computer_control_install",

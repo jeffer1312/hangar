@@ -86,6 +86,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
     match (method.as_str(), parts.as_slice()) {
         ("GET", []) => status(st).await,
         ("GET", ["messages"]) => with_store(st, move |store| messages(store, &query)).await,
+        ("GET", ["slack", "channels"]) => slack_channels(routes).await,
         ("POST", ["messages"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -333,7 +334,7 @@ fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Inte
 }
 
 /// O logo de uma integração configurada: o da marca do preset dela ou do endereço (`brand_for`).
-fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
+pub(super) fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
     let url = match &config.transport {
         Transport::RemoteHttp { url, .. } => Some(url.as_str()),
         Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
@@ -354,6 +355,82 @@ pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
     };
     round.steps = hangar_assistant::round_steps(&round.calls, &round.actions, super::round::local_zone(), &logos);
     round
+}
+
+/// Páginas de `conversations.list` lidas para a lista dos canais.
+const SLACK_CHANNEL_PAGES: usize = 20;
+/// Canais por página: a resposta da integração é cortada em 64 KiB, e um JSON cortado não se lê.
+const SLACK_CHANNEL_PAGE_SIZE: u64 = 300;
+
+/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: sem
+/// arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
+async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
+    let st = &*routes.st;
+    let excluded = {
+        let st = routes.st.clone();
+        with_store(&st, |store| store.settings()).await?.excluded_integrations
+    };
+    let configs = st.integrations.registry.list().map_err(|error| Error::new(503, "assistant_unavailable", checked::map_registry_error(error)))?;
+    let slack: Vec<IntegrationConfig> = configs.into_iter().filter(|config| config.enabled && logo_of(config) == Some(IntegrationLogo::Slack)).collect();
+    let Some(config) = slack.iter().find(|config| !excluded.contains(&config.id)).cloned() else {
+        return Err(if slack.is_empty() {
+            Error::new(404, "assistant_slack_missing", "Nenhum Slack ligado nesta máquina.")
+        } else {
+            Error::new(409, "assistant_slack_excluded", "O Slack está fora do Assistente: ligue-o em \"Ele usa\".")
+        });
+    };
+    let mut channels: Vec<hangar_api::assistant::SlackChannel> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..SLACK_CHANNEL_PAGES {
+        let args = cursor.as_ref().map_or_else(|| json!({"limit": SLACK_CHANNEL_PAGE_SIZE}), |cursor| json!({"limit": SLACK_CHANNEL_PAGE_SIZE, "cursor": cursor}));
+        let result = checked::execute_checked_call(st, &routes.api, &st.current_server_id(), &axum::http::HeaderMap::new(),
+            crate::mcp::identity::Origin::Assistant.as_str(), crate::mcp::identity::Origin::Assistant, None, config.clone(), "list_channels", args, None, None, false, Arc::new(AtomicBool::new(false))).await
+            .map_err(|reason| Error::new(503, "assistant_slack_unreadable", reason))?;
+        let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+        if result.is_error == Some(true) {
+            return Err(Error::new(503, "assistant_slack_unreadable", text));
+        }
+        let page = match result.structured_content { Some(page) => page, None => slack_page(&config.id, &text)? };
+        let Some(listed) = page["channels"].as_array() else {
+            return Err(Error::new(503, "assistant_slack_unreadable", "o Slack respondeu fora do formato: sem a lista de canais"));
+        };
+        let mut unreadable = 0usize;
+        for channel in listed.iter().filter(|channel| channel["is_archived"] != true) {
+            match serde_json::from_value(channel.clone()) {
+                Ok(channel) => channels.push(channel),
+                Err(_) => unreadable += 1,
+            }
+        }
+        if unreadable > 0 {
+            tracing::warn!(code = "assistant_slack_channel_unreadable", count = unreadable, "canais do Slack sem id ou nome ficaram fora da lista");
+        }
+        cursor = page["next_cursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    channels.sort_by_key(|channel| channel.name.to_lowercase());
+    // Canal renomeado no Slack: o nome gravado acompanha, para o "Não leia" e a busca por nome valerem.
+    let names: HashMap<String, String> = channels.iter().map(|channel| (channel.id.clone(), channel.name.clone())).collect();
+    let integration = config.id.clone();
+    if let Err(error) = with_store(&routes.st, move |store| store.rename_watched_channels(&integration, &names, Utc::now())).await {
+        tracing::warn!(code = "assistant_watched_rename_failed", detail = ?error.detail, "nome novo dos canais acompanhados não gravou");
+    }
+    Ok(json!({"integration": config.id, "channels": channels, "complete": cursor.is_none()}))
+}
+
+/// Uma página de `list_channels` lida do texto que a chamada devolve, que vem com o aviso de conteúdo externo na frente.
+/// Página cortada ou fora do formato é falha, não "nenhum canal": o dono veria a lista vazia sem saber por quê.
+fn slack_page(integration: &str, text: &str) -> Result<Value, Error> {
+    let unreadable = |why: String| Error::new(503, "assistant_slack_unreadable", why);
+    if text.ends_with(hangar_integrations::TRUNCATION_NOTICE) {
+        return Err(unreadable("a página de canais do Slack passou do tamanho que a integração devolve".into()));
+    }
+    let body = hangar_integrations::unwrap_external_result(integration, text).unwrap_or(text);
+    match serde_json::from_str::<Value>(body) {
+        Ok(page) if page["channels"].is_array() => Ok(page),
+        _ => Err(unreadable(format!("o Slack respondeu fora do formato: {}", body.chars().take(200).collect::<String>()))),
+    }
 }
 
 async fn integrations(st: &AppState) -> Vec<Integration> {
@@ -839,6 +916,18 @@ mod tests {
 
     fn ids(apps: &[Integration]) -> Vec<&str> {
         apps.iter().map(|app| app.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_slack_page_is_read_through_the_external_content_envelope() {
+        let raw = json!({"channels": [{"id": "C1", "name": "geral", "is_private": false}], "next_cursor": ""}).to_string();
+        let wrapped = hangar_integrations::wrap_external_result("slack-1", &raw);
+        assert!(serde_json::from_str::<Value>(&wrapped).is_err(), "o envelope real não é JSON: sem tirar o aviso, a rota falhava sempre");
+        let page = slack_page("slack-1", &wrapped).expect("a página embrulhada se lê");
+        assert_eq!(page["channels"][0]["name"], "geral");
+        let cut = hangar_integrations::wrap_external_result("slack-1", &"x".repeat(hangar_integrations::MAX_RESPONSE_BYTES + 1));
+        assert_eq!(slack_page("slack-1", &cut).map_err(|e| e.code), Err("assistant_slack_unreadable"), "página cortada é falha");
+        assert!(slack_page("slack-1", &hangar_integrations::wrap_external_result("slack-1", "{}")).is_err(), "sem channels é falha");
     }
 
     #[test]

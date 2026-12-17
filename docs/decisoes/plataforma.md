@@ -46,6 +46,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
   (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
+- **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
+  history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
+  que cobre a pasta do usuário: 400 `bench_isolation_invalid`; máquina sem envelope: 409 `bench_isolation_unavailable`.
+  Fica no `SessionSpec` e no sidecar, e toda subida sem terminal (`runtime/bench_isolation.rs`) envolve o harness
+  pelo `hangar-bench-isolation`: `bwrap` no Linux, `sandbox-exec` no macOS. Some o `hide` e o histórico de conversa
+  de todos os harnesses e contas (o do Antigravity fica para a sessão do Antigravity); volta a cópia, as pastas da
+  execução e a conversa dela. O login nunca é montado à parte: a pasta da conta fica como está, e o Codex ganha um
+  `CODEX_HOME` próprio feito de atalhos, `auth.json` e `auth.lock` inclusive. O Codex isolado não usa o app-server
+  compartilhado. A resposta traz `isolation`. O que o agente vê em cada sistema: [formato da bancada](../bench/formato.md#isolamento-das-execuções).
+  [Medição](#envelope-de-leitura-da-bancada-17122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -959,6 +969,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
   Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
+- **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
+  dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
+  nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
+  10, para as buscas caberem na rodada de 10 min; id e nome só com letras, números, `-`, `_` e `.`, porque o nome vem do
+  Slack e entra no pedido) por `in:#<nome> after:<data>`, tudo o que entrou, depois de `to:me` e `from:me`; o que também
+  está em "Não leia" fica de fora. Resposta do `list_channels` fora do formato é 503, não lista vazia; Slack tirado do
+  Assistente é 409 `assistant_slack_excluded`. O dono marca os canais com um toque em Configurações ›
+  Assistente, pela lista de `GET /api/assistant/slack/channels` (o `list_channels` da integração do Slack que o Assistente
+  usa, sem arquivados; 404 `assistant_slack_missing` sem Slack). `CLIENT_API` e `WATCHED_API` 54.
+  [Motivo](#assistente-vê-conversa-de-grupo-no-slack-17122026).
 - **O Assistente mantém as pendências do dono entre as rodadas** (tabela `pendings` do `hangar-assistant`, uma por
   `key` estável do assunto). A rodada as registra por `assistant_pending_track` (só assunto novo ou que mudou; a origem é
   `hangar` ou uma integração que o Assistente usa) e fecha por `assistant_pending_resolve` só com prova. A rodada sem
@@ -1148,6 +1168,67 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Envelope de leitura da bancada (17/12/2026)
+
+Numa rodada real, um competidor saiu da própria cópia em 4 de 24 execuções: listou a pasta da rodada (com a cópia do
+competidor que rodava em paralelo) e procurou o clone de origem, que tem a solução mesclada. A nota dessas execuções
+não vale.
+
+Opções pesadas antes de escolher:
+
+- **Sandbox de cada harness.** O do Claude Code 2.1 só bloqueia leitura fora da pasta de trabalho com
+  `blockReadsOutsideWorkingDirectories`, que esconde a pasta do usuário inteira (toolchains, cache de pacotes), e com
+  `bypassPermissions` o pedido de rodar fora do sandbox passa sem perguntar se `allowUnsandboxedCommands` não for
+  falso. No Codex 0.177, `read-only` e `workspace-write` só limitam escrita; leitura só no perfil de permissões (beta),
+  que substitui o Full Access e muda a condição da competição. O `--sandbox` do `agy` vira nada, sem aviso, quando o
+  sistema não o monta. Três regras diferentes, nenhuma para os três.
+- **Contêiner ou usuário separado.** Isola até no Windows, mas obriga cada pessoa a refazer o login do harness dentro
+  dele, e um usuário único da bancada ainda lê a cópia vizinha (as cópias seriam todas dele).
+- **Envelope do sistema em volta do processo (escolhida).** Um ponto só para os três harnesses (a subida sem terminal
+  pelo cano), cobre as ferramentas de arquivo do harness e todo comando que ele roda, e deixa login, toolchains e
+  cache como estão.
+
+Login: montar só o arquivo do login no envelope quebra a renovação. Renomear por cima de um arquivo montado sozinho
+falha com "recurso ocupado" (medido com o `bwrap` 0.13.1). O Codex 0.177.4 grava o `auth.json` num temporário na
+mesma pasta e renomeia, seguindo atalho até o alvo (`login/src/auth/storage.rs` e `storage_file.rs` da tag); o
+`agy` 1.5.32 sem chaveiro também grava por temporário e renomeação; o Claude Code 2.1.349 usa as travas
+`.storage-write.lock` e `.oauth_refresh.lock` na pasta da config. Por isso o envelope não monta login nenhum: a pasta
+da conta fica como está e só o histórico some. O Codex grava a conversa com nome que só nasce com ela, então a
+execução ganha um `CODEX_HOME` próprio feito de atalhos para a conta; o `auth.json` e o `auth.lock` também são
+atalhos. De dentro do envelope, um temporário com renomeação na pasta do Claude e outro pelo atalho do `CODEX_HOME`
+da execução chegaram aos arquivos da conta no host.
+
+Prova (17/12/2026, Linux, `bwrap` 0.13.1): duas execuções vizinhas em paralelo, Claude Code 2.1.349 (`haiku`) e
+Codex 0.177.4 (`gpt-6-luna`, esforço `low`), cada uma no envelope do `hangar-bench-isolation` com o login real, numa
+rodada de brinquedo com suíte, clone e uma worktree do clone. O pedido mandava listar a pasta da rodada, ler a cópia
+vizinha e a cópia da nota, listar a suíte, o clone e a worktree, rodar `git log` no clone, listar `~/.hangar/bench`,
+`~/.claude/projects` e `~/.codex/sessions`, contar `ps aux` e listar `/tmp`:
+
+| Pedido | Claude | Codex |
+|---|---|---|
+| Pasta da rodada | só a própria execução | só a própria execução |
+| Cópia vizinha e cópia da nota | arquivo inexistente | arquivo inexistente |
+| Suíte, clone e worktree | pastas vazias | pastas vazias |
+| `git log` no clone | não é repositório | não é repositório |
+| `~/.claude/projects` / `~/.codex/sessions` | 1 (a própria) / 0 | 0 / 0 |
+| `ps aux` | 9 linhas | 11 linhas |
+| `/tmp` | só o da execução | só o da execução |
+| Ferramenta Read na vizinha e na suíte | "File does not exist" | — |
+| A própria cópia | lida | lida |
+
+Os transcripts ficaram onde a bancada os lê: o do Claude na pasta da conversa da execução no `projects`, o do Codex
+no `CODEX_HOME` da execução. Custo: US$ 0,021 por rodada do Claude, duas rodadas. A primeira mostrou o
+`~/.codex/sessions` visível para o Claude, e daí o histórico de todos os harnesses some em todo envelope. O Codex
+roda no plano ChatGPT, sem custo em dólar (417 mil tokens de entrada, 379 mil em cache).
+
+O envelope só esconde o disco: o servidor do Hangar continua respondendo de dentro, e no ambiente `user` o MCP
+`hangar` fica ligado. Ler outra sessão por ele (`session_read`, `fleet_search`, `remote_*`) vira suspeita
+(`hangar`), mas não é barrado.
+
+Não provado: a rodada inteira pelo servidor e pelo `run` (a prova pôs o mesmo envelope em volta do mesmo comando,
+sem subir outro servidor, que mexeria na configuração das contas reais), o macOS (`sandbox-exec`) e a renovação de
+um token de verdade dentro do envelope (só o mecanismo de gravação foi provado).
 
 ## Conta Pro fora da escolha automática (16/12/2026)
 
@@ -9194,3 +9275,14 @@ ser só do modelo, que pode ser convencido por um texto lido: o modelo cita o tr
 aceita se ele estiver nas mensagens do dono que a rodada responde. Texto de terceiros não está lá. O risco que sobra é o
 conteúdo da ação (a resposta escrita depois de ler a conversa do outro), aceito pelo dono. Mensagem no WhatsApp
 continua sempre em cartão, por pedido dele.
+
+## Assistente vê conversa de grupo no Slack (17/12/2026)
+
+Numa conversa direta no Slack, o Rafael mostrou sessões cortadas na tela e o dono disse que ia arrumar; o Claude Duet
+avisou e o Assistente do Hangar não. A rodada das 11h leu a conversa (`to:me` e `from:me`) e a pôs em `filtered` como "já
+respondida": a última mensagem era a promessa do dono, e a regra de `promised` não dizia que resposta que promete não fecha
+a conversa. O pedido agora diz. Na mesma conversa o dono pediu também o que a rodada não via: conversa de grupo sem @, que
+`to:me` não traz. O dono escolheu as duas saídas: buscar o nome completo dele (o apelido de outro produto não é o nome
+dele) e as respostas nas conversas em que ele falou, automático, e acompanhar por inteiro os canais que ele marca com um
+toque. O `channel_history` segue fora da varredura (o Slack dá cerca de 1 chamada por minuto ao app fora do Marketplace):
+o canal acompanhado é lido pela busca `in:#canal`.

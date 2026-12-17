@@ -159,3 +159,53 @@ fn the_clean_codex_launch_turns_off_the_user_config_and_says_what_stayed() {
         assert!(normal.iter().any(|a| a.starts_with("model_context_window")), "{bench:?}");
     }
 }
+
+/// O envelope da sessão da bancada isolada: some o pedido e o histórico de todos os harnesses; no Claude volta a pasta
+/// da conversa da execução, no Codex a execução ganha um `CODEX_HOME` de atalhos; o Antigravity vê o histórico dele.
+/// Sem `bench_isolation`, nada muda. O Codex isolado sobe num app-server só dele.
+#[test]
+fn the_isolated_bench_session_gets_an_envelope_per_harness() {
+    use hangar_server::runtime::bench_isolation;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for sub in [".claude/projects/-outra", ".codex/sessions/2026", ".gemini/antigravity-cli/conversations", "w/agent"] {
+        std::fs::create_dir_all(home.join(sub)).unwrap();
+    }
+    std::fs::write(home.join(".codex/auth.json"), "{}").unwrap();
+    let cwd = home.join("w/agent");
+    let isolation = json!({"copy": cwd, "scratch": home.join("w/scratch"), "history": home.join("b/harness"), "hide": [home.join("suite")]});
+    let meta = json!({"cwd": cwd, "bench_env": "clean", "bench_isolation": isolation});
+    let projects = home.join(".claude/projects");
+    let codex_env = BTreeMap::from([("CODEX_HOME".to_owned(), home.join(".codex").to_string_lossy().into_owned())]);
+    let envelope = |provider: &str, env: &BTreeMap<String, String>| bench_isolation::envelope(provider, &meta, &home, &projects, env).unwrap().unwrap();
+
+    let claude = envelope("claude", &BTreeMap::new());
+    assert_eq!(claude.keep, [projects.join(hangar_workspace::worktrees::sanitize_cwd(&cwd.to_string_lossy()))]);
+    assert!(claude.keep[0].is_dir(), "a pasta da conversa nasce antes do Claude");
+    for hidden in [projects.clone(), home.join(".codex/sessions"), home.join(".gemini/antigravity-cli/conversations")] {
+        assert!(claude.hide_history.contains(&hidden), "{hidden:?}: {:?}", claude.hide_history);
+    }
+
+    let codex = envelope("codex", &codex_env);
+    let own = home.join("b/harness/codex-home");
+    assert_eq!(codex.env, [("CODEX_HOME".to_owned(), own.to_string_lossy().into_owned())]);
+    assert_eq!(std::fs::read_link(own.join("auth.json")).unwrap(), home.join(".codex/auth.json"));
+    assert!(codex.hide_history.contains(&home.join(".codex/sessions")) && codex.keep.is_empty());
+
+    let agy = envelope("antigravity", &BTreeMap::new());
+    assert!(!agy.hide_history.iter().any(|path| path.starts_with(home.join(".gemini"))), "o Antigravity grava a conversa ali");
+    assert!(agy.hide_history.contains(&projects));
+
+    let plain = json!({"cwd": cwd, "bench_env": "clean"});
+    assert!(bench_isolation::envelope("claude", &plain, &home, &projects, &BTreeMap::new()).unwrap().is_none());
+    let program = vec!["claude".to_owned(), "-p".to_owned()];
+    assert_eq!(bench_isolation::wrap("claude", &plain, &home, &projects, &BTreeMap::new(), program.clone()).unwrap(), program);
+    assert!(!codex_launch::shared_pool("codex", &json!({"bench_env": "user", "bench_isolation": isolation}), true));
+    assert!(codex_launch::shared_pool("codex", &json!({"bench_env": "user"}), true));
+    let spec = record::claude_from_meta(&json!({"name": "b1", "key": "ef".repeat(16), "cwd": cwd, "session_id": SID,
+        "bench_env": "clean", "bench_isolation": isolation}), "b1", 0.0).unwrap();
+    assert_eq!(serde_json::to_value(spec.bench_isolation).unwrap(), isolation, "o envelope volta no spec que relança a sessão");
+    let broken = json!({"name": "b1", "key": "ef".repeat(16), "cwd": cwd, "session_id": SID, "bench_env": "clean", "bench_isolation": {"copy": 1}});
+    assert!(record::claude_from_meta(&broken, "b1", 0.0).is_err(), "envelope ilegível não vira sessão sem envelope");
+    assert!(bench_isolation::envelope("claude", &broken, &home, &projects, &BTreeMap::new()).is_err());
+}

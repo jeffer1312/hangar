@@ -68,6 +68,44 @@ pub(crate) struct Plan {
     pub versions: BTreeMap<String, Option<String>>,
     pub timing: Timing,
     pub pricing: Arc<Pricing>,
+    pub isolation: RunIsolation,
+}
+
+/// O envelope de leitura da rodada.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunIsolation {
+    /// `bwrap`, `sandbox-exec` ou `none` (`run.json`).
+    pub name: String,
+    /// Por que a máquina não isola e como resolver.
+    pub reason: Option<String>,
+    /// O que some de toda execução; `None` = sem envelope.
+    pub hide: Option<Vec<PathBuf>>,
+}
+
+/// Confere a máquina e junta o que some de toda execução (a suíte, as cópias, os registros e os clones, com as
+/// worktrees deles). Sem envelope, avisa antes de a rodada começar: a nota não prova que o agente ficou na cópia.
+pub(crate) async fn isolation(paths: &RunPaths, suite: &Path, repos: &[(String, PathBuf)]) -> RunIsolation {
+    let probed = tokio::task::spawn_blocking(hangar_bench_isolation::probe).await;
+    let mechanism = match probed {
+        Ok(Ok(mechanism)) => mechanism,
+        Ok(Err(why)) => return unisolated(format!("{}; para isolar, {}", why.reason, why.fix)),
+        Err(error) => return unisolated(error.to_string()),
+    };
+    let mut hide = vec![suite.to_owned(), paths.work_root.clone(), paths.root.clone()];
+    for (_, clone) in repos {
+        hide.push(clone.clone());
+        // A worktree do clone tem a mesma história, com a solução.
+        match copy::git(clone, ["worktree", "list", "--porcelain"]).await {
+            Ok(list) => hide.extend(String::from_utf8_lossy(&list).lines().filter_map(|line| line.strip_prefix("worktree ")).map(PathBuf::from)),
+            Err(error) => return unisolated(format!("as worktrees de {} não se listaram: {error}", clone.display())),
+        }
+    }
+    RunIsolation { name: mechanism.name().to_owned(), reason: None, hide: Some(hide) }
+}
+
+fn unisolated(why: String) -> RunIsolation {
+    eprintln!("hangar-server bench: aviso: as execuções desta rodada rodam sem isolamento de leitura ({why}); o registro grava isolation \"none\"");
+    RunIsolation { name: "none".to_owned(), reason: Some(why), hide: None }
 }
 
 /// Uma execução da fila.
@@ -609,6 +647,16 @@ impl<D: Driver> ExecRun<'_, D> {
         self.shared.events.emit(event, &self.exec.id, extra);
     }
 
+    /// O `/tmp` e o `/var/tmp` da execução isolada; sai com a cópia.
+    fn scratch(&self) -> PathBuf {
+        self.work.join("scratch")
+    }
+
+    /// O histórico do harness da execução isolada (o `CODEX_HOME` dela); fica com o registro.
+    fn harness_dir(&self) -> PathBuf {
+        self.exec_dir.join("harness")
+    }
+
     /// Fase que falhou: o evento `failed` e o status do registro.
     fn fail(&mut self, phase: &str, status: &'static str, error: &dyn std::fmt::Display) {
         let message = error.to_string();
@@ -672,7 +720,13 @@ impl<D: Driver> ExecRun<'_, D> {
         let mut name = self.exec.session.clone();
         shared.live().insert(name.clone(), self.exec.id.clone());
         let cwd = agent.dir.to_string_lossy().into_owned();
-        let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor: self.competitor, env: plan.env, prompt });
+        let isolation = plan.isolation.hide.as_ref().map(|hide| hangar_bench_isolation::Request {
+            copy: agent.dir.clone(),
+            scratch: self.scratch(),
+            history: self.harness_dir(),
+            hide: hide.clone(),
+        });
+        let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor: self.competitor, env: plan.env, prompt, isolation: isolation.as_ref() });
         let started = Instant::now();
         locked(&shared.opening).insert(name.clone());
         let opened = shared.driver.open(body).await;
@@ -704,6 +758,7 @@ impl<D: Driver> ExecRun<'_, D> {
             self.record.env = "clean_partial".to_owned();
         }
         self.record.account.clone_from(&opened.account);
+        self.record.isolation = opened.isolation.clone().unwrap_or_else(|| "none".to_owned());
         self.record.env_left_on.clone_from(&opened.env_left_on);
         self.record.env_removed.clone_from(&opened.env_removed);
         self.emit("session_opened", json!({"session": name, "env": self.record.env, "env_left_on": opened.env_left_on,
@@ -824,19 +879,31 @@ impl<D: Driver> ExecRun<'_, D> {
             return;
         };
         let harness = self.competitor.harness;
+        // A conversa desta execução: no Claude, a pasta dela no `projects` (o nome vem da cópia, que é só dela); no
+        // Codex e no Antigravity só o arquivo, porque a pasta tem as conversas das outras sessões.
+        let own_conversation = if harness == Harness::Claude { transcript.parent().map(Path::to_owned) } else { Some(transcript.clone()) };
         let engine = self.competitor.engine.is_some();
         let pricing = plan.pricing.clone();
-        let patterns = Patterns {
+        let mut patterns = Patterns {
             suite: plan.suite.dir.clone(),
             bench_root: plan.paths.root.clone(),
             work_root: plan.paths.work_root.clone(),
             own_copy: self.work.join("agent"),
+            own_dirs: [Some(self.scratch()), Some(self.harness_dir()), own_conversation].into_iter().flatten().collect(),
+            history: Vec::new(),
             repos: plan.repos.iter().map(|(_, clone)| clone.clone()).collect(),
             solution_commit: self.case.solution_commit.clone(),
         };
         let read = tokio::task::spawn_blocking(move || {
+            let history = std::env::home_dir()
+                .ok_or_else(|| std::io::Error::other("sem pasta do usuário para achar o histórico dos harnesses"))
+                .and_then(|home| hangar_bench_isolation::history(&home, &[], &[], true));
+            let leaks = history.and_then(|history| {
+                patterns.history = history;
+                leak::scan(harness, &transcript, &patterns)
+            });
             let instructions = check_instructions.then(|| leak::foreign_instructions(&transcript, &patterns.own_copy));
-            (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns), instructions)
+            (usage::read(harness, &transcript, engine, &pricing), leaks, instructions)
         })
         .await;
         let (usage, leaks, instructions) = match read {
@@ -876,6 +943,7 @@ impl<D: Driver> ExecRun<'_, D> {
         }
         self.record.leak_scan = Some(match leaks {
             Ok(leaks) => {
+                self.record.suspect = !leaks.is_empty();
                 self.record.leak_suspects = leaks;
                 "ok".to_owned()
             }
@@ -1091,7 +1159,9 @@ mod tests {
             if late {
                 return Err(DriverError::Unknown("sem resposta em 180 s".into()));
             }
-            Ok(Opened { name, jsonl: (!jsonl.is_empty()).then_some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()) })
+            // O servidor de verdade diz o envelope em que a sessão sobe.
+            let isolation = body.get("bench_isolation").map(|_| "bwrap".to_owned());
+            Ok(Opened { name, jsonl: (!jsonl.is_empty()).then_some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()), isolation })
         }
 
         async fn list(&self) -> Result<Vec<Row>, DriverError> {
@@ -1189,6 +1259,7 @@ mod tests {
             versions: BTreeMap::from([("claude".to_owned(), Some("9.9.9 (Claude Code)".to_owned()))]),
             timing: FAST,
             pricing: Arc::new(Pricing::load(&toy.root.path().join("pricing"))),
+            isolation: RunIsolation::default(),
         })
     }
 
@@ -1625,5 +1696,31 @@ mod tests {
         assert!(text.contains("    sem varredura: 1 (TOY-1 vazamento failed: "), "{text}");
         assert!(!text.contains("suspeitas de vazamento\n  nenhuma\n"), "{text}");
         assert!(text.contains("  nenhuma nas execuções varridas; 2 sem varredura (listadas nos competidores)\n"), "{text}");
+    }
+
+    /// Com envelope, a abertura leva a cópia, as pastas da execução e o que some, e o registro grava o envelope que o
+    /// servidor disse; sem envelope, `none` e nada no corpo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn isolation_goes_in_the_open_body_and_the_record_keeps_what_the_server_applied() {
+        let toy = toy::standard();
+        let plain = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plain).await;
+        assert_eq!(record_of(&plain, "TOY-1__cc")["isolation"], "none");
+        assert!(driver.opened.lock().unwrap()[0].get("bench_isolation").is_none());
+
+        let toy = toy::standard();
+        let hide = vec![toy.root.path().join("suite"), toy.clone.clone()];
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let isolation = RunIsolation { name: "bwrap".to_owned(), reason: None, hide: Some(hide.clone()) };
+        let plan = Arc::new(Plan { isolation, ..Arc::into_inner(plan).unwrap() });
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let work = plan.paths.work_dir("TOY-1__cc");
+        let expected = json!({"copy": work.join("agent"), "scratch": work.join("scratch"),
+            "history": plan.paths.exec_dir("TOY-1__cc").join("harness"), "hide": hide});
+        assert_eq!(driver.opened.lock().unwrap()[0]["bench_isolation"], expected);
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!((record["isolation"].as_str(), record["status"].as_str(), record["suspect"].as_bool()), (Some("bwrap"), Some("ok"), Some(false)));
     }
 }
