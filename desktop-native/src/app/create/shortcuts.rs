@@ -119,6 +119,20 @@ impl NewSession {
         }
     }
 
+    /// O seletor de conta mostra a que o atalho ou o cartão aplicou fora do clique, a mesma que vai na criação. Depois de
+    /// quem chamou, como a troca por cota: o seletor pode estar no meio da própria atualização.
+    fn show_wished_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, window, cx| {
+            if let (Some((pick, _)), Some(path)) = (this.config_pick.as_ref(), this.config.clone()) {
+                pick.clone().update(cx, |state, cx| state.set_selected_value(&path, window, cx));
+            }
+            if let Some((pick, _)) = this.codex_pick.as_ref().filter(|_| !this.codex_account.is_empty()) {
+                let id = this.codex_account.clone();
+                pick.clone().update(cx, |state, cx| state.set_selected_value(&id, window, cx));
+            }
+        });
+    }
+
     /// Chamado a cada lista que chega (contas, catálogo): aplica o que já dá e guarda o resto para a próxima.
     pub(super) fn settle_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut wish) = self.wish.take() else { return };
@@ -131,7 +145,7 @@ impl NewSession {
                     if self.accounts().any(|c| c.path == path) {
                         // Como o clique no menu: a sugestão de cota que chegar depois não troca a conta.
                         (self.model_choice_touched, self.account_touched) = (true, true);
-                        if self.config.as_ref() != Some(&path) { self.pick_account(path, window, cx); }
+                        if self.config.as_ref() != Some(&path) { self.pick_account(path, window, cx); self.show_wished_account(window, cx); }
                     } else { wish.missed = true; }
                 },
                 // Sem conta no atalho, ou com uma que sumiu: a padrão do agente, nunca a que estava escolhida.
@@ -142,7 +156,11 @@ impl NewSession {
                         .find(|a| a.id == wanted || a.credential_id.as_deref() == Some(wanted))).map(|a| a.id.clone());
                     if account.is_some() && found.is_none() { wish.missed = true; }
                     let id = found.or_else(|| choose_codex_account(&list, None).map(|n| list[n].id.clone()));
-                    if let Some(id) = id && self.codex_account != id { self.codex_account = id; self.load_models(window, cx); }
+                    if let Some(id) = id && self.codex_account != id {
+                        self.codex_account = id;
+                        self.load_models(window, cx);
+                        self.show_wished_account(window, cx);
+                    }
                 }
                 "antigravity" => {
                     if self.agy.loading || self.agy.value.is_none() { self.wish = Some(wish); return; }
