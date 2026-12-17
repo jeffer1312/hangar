@@ -1483,11 +1483,14 @@ impl Hangar {
         self.assistant.suggest.leaving.insert(id.to_owned(), (Instant::now(), height));
         let (card, dismissal) = (id.to_owned(), new_dismissal());
         let mine = dismissal.clone();
+        let before = self.assistant.messages.ok().and_then(|list| reread_before(list, id));
         run_no_window(&self.runtime, async move {
             let sent = api.server_send(reqwest::Method::POST, &["assistant", "cards", &card, "dismiss"], Some(json!({ "reason": reason, "dismissal": dismissal })),
                 TIMEOUT).await;
             let unsure = match &sent { Ok(value) => serde_json::from_value::<Card>(value.clone()).is_err(), Err(error) => error.uncertain };
-            let reread = if unsure { Some(api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await) } else { None };
+            // A janela da conversa que contém o cartão: o carregado de páginas antigas não está na mais nova.
+            let query: Vec<(&str, &str)> = match before.as_deref() { Some(next) => vec![("before", next), ("limit", PAGE)], None => vec![("limit", PAGE)] };
+            let reread = if unsure { Some(api.server_read(&["assistant", "messages"], &query, TIMEOUT).await) } else { None };
             Ok::<_, Failure>((sent, reread))
         }, cx, {
             let id = id.to_owned();
@@ -1705,6 +1708,13 @@ fn highlight_after(old: Option<&Pick>, sections: &Sections) -> usize {
         .or_else(|| items.iter().position(|i| i.selected && !i.disabled)).unwrap_or(0)
 }
 
+/// A mensagem seguinte ao cartão `id` na conversa carregada: a releitura pede as anteriores a ela, a janela que o contém.
+/// Sem seguinte (o cartão é o último), a página mais nova já o traz.
+fn reread_before(list: &[Message], id: &str) -> Option<String> {
+    let at = list.iter().position(|m| m.card.as_ref().is_some_and(|c| c.id == id))?;
+    list.get(at + 1).map(|m| m.id.clone())
+}
+
 /// O destino do Mandar: o que a frase mostra, o trocado no menu ou o do cartão.
 fn send_target(edited: Option<&str>, card: &Card) -> Option<String> { edited.map(str::to_owned).or_else(|| card_body_send_to(card)) }
 
@@ -1717,7 +1727,7 @@ mod tests {
     use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         prune_restore_errors, sent_launch, Notice, Undo,
-        open_count_text, open_suggestions, opened_of, quick_body, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
+        open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
         settle_start, stack_undo, start_body, started_session, suggested_folders};
     use std::collections::{HashMap, HashSet};
     use crate::api::dto::SessionInfo;
@@ -1839,6 +1849,17 @@ mod tests {
             card("c", task(None, None), CardState::Started, None), card("d", action, CardState::Open, None)];
         assert_eq!(open_suggestions(cards.iter(), |id| id == "b"), 1, "só a tarefa aberta que não está saindo");
         assert_eq!(open_suggestions(cards.iter(), |_| false), 2);
+    }
+
+    #[test]
+    fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
+        let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
+            kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
+            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None };
+        let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
+        assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
+        assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");
+        assert_eq!(reread_before(&list, "outro"), None);
     }
 
     #[test]
