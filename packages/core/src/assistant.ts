@@ -426,3 +426,14 @@ export function splitCardLinks(text: string): AssistantMessagePiece[] {
   flush();
   return out;
 }
+
+/** A prévia em frase da ação do Hangar: o título sem um dois-pontos e o resto. `null` para a prévia crua (argumentos
+ * `chave: valor` de ferramenta sem frase), que segue como código. Mesma regra do desktop: a frase começa com maiúscula. */
+export function hangarPreviewParts(preview: string): [string, string] | null {
+  if (!/^\p{Lu}/u.test(preview)) return null;
+  const cut = preview.indexOf('\n\n');
+  if (cut < 0) return preview.includes('\n') ? null : [preview, ''];
+  const head = preview.slice(0, cut);
+  if (head.includes('\n')) return null;
+  return [head.endsWith(':') ? head.slice(0, -1) : head, preview.slice(cut + 2).trim()];
+}
