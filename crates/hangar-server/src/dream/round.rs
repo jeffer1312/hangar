@@ -849,7 +849,11 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let enabled: Vec<&ProjectState> = state
         .projects
         .iter()
-        .filter(|(id, p)| (ctx.config.all_projects || p.enabled) && private::project_id(id).is_none())
+        // Com `all_projects`, origem já unificada por alias não é projeto e não decide quem paga.
+        .filter(|(id, p)| {
+            let counted = if ctx.config.all_projects { !state.aliases.contains_key(*id) } else { p.enabled };
+            counted && private::project_id(id).is_none()
+        })
         .map(|(_, p)| p)
         .collect();
     let mode = if !enabled.is_empty() && enabled.iter().all(|p| p.mode == Mode::Account) { Mode::Account } else { Mode::Key };
