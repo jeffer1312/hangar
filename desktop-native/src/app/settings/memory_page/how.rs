@@ -5,7 +5,7 @@ use super::*;
 use super::super::page_kit::{Look, grid_columns, icon_tile, press, s2, s3, since_change, svg_icon};
 use gpui_kit::base::Button as Press;
 
-use crate::app::tutorials::{MEMORY_COVER, MEMORY_LENGTH as VIDEO_LENGTH};
+use crate::app::tutorials::{Clip, MEMORY_CLIP};
 
 
 const ICON_CHAT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>"#;
@@ -88,13 +88,13 @@ impl Hangar {
         let side = div().px(px(20.)).py(px(18.)).min_w_0().bg(theme::accent().opacity(0.05))
             .map(|el| if row { el.border_l_1() } else { el.border_t_1() }).border_color(theme::settings_card_border());
         let side = if row || seen {
-            let video = if seen { div().flex().child(self.memory_video_pill(window, cx)) } else { div().mb(px(6.)).child(self.memory_video_card(true, window, cx)) };
+            let video = if seen { div().flex().child(self.video_pill(&MEMORY_CLIP, window, cx)) } else { div().mb(px(6.)).child(self.video_card(&MEMORY_CLIP, true, window, cx)) };
             side.flex().flex_col().justify_center().gap(px(8.)).child(video).child(title).child(text).child(hide)
         } else {
             // Na linha inteira, o vídeo vai à esquerda e o texto à direita; as três linhas do texto repartem a altura que
             // sobra do vídeo, como as linhas da grade do desenho.
             let fill = |mut el: Div| { el.style().flex_grow = Some(1.); el };
-            side.flex().gap(px(20.)).child(self.memory_video_card(false, window, cx))
+            side.flex().gap(px(20.)).child(self.video_card(&MEMORY_CLIP, false, window, cx))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(fill(title)).child(fill(text)).child(fill(hide)))
         };
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
@@ -117,7 +117,7 @@ impl Hangar {
 
 impl Hangar {
     /// Quanto o vídeo está encolhido pelo aperto (0 a 1); com movimento reduzido, nada.
-    fn memory_video_squeeze(&self, key: &'static str, window: &mut Window, cx: &App) -> f32 {
+    fn video_squeeze(&self, key: SharedString, window: &mut Window, cx: &App) -> f32 {
         if cx.reduce_motion() { return 0.; }
         let pressed = self.settings_ui.memory_page.video_press;
         let t = since_change(key, pressed as u64, motion::MEMORY_VIDEO_PRESS, window, cx);
@@ -125,27 +125,32 @@ impl Hangar {
     }
 
     /// O botão sem estilo do vídeo, com o ponteiro e o aperto guardados para as animações. Abre o vídeo no player do app,
-    /// o mesmo da novidade que o anuncia.
-    fn memory_video_press(&self, id: &'static str, label: String, cx: &mut Context<Self>) -> Press {
+    /// o mesmo da novidade que o anuncia. O ponteiro e o aperto ficam no estado da Memória: só uma página aparece por vez.
+    fn video_press(&self, clip: &'static Clip, id: SharedString, label: String, cx: &mut Context<Self>) -> Press {
         Press::new(id).relative().cursor_pointer().accessibility_label(label)
             .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| { this.settings_ui.memory_page.video_hover = *hovered; cx.notify(); }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = true; cx.notify(); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = false; cx.notify(); }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.video_press = false; cx.notify(); }))
-            .on_click(|_, window, cx| crate::app::tutorials::play_memory_video(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // O cartão some debaixo do ponteiro sem o on_hover(false): o aceso não pode passar para o próximo cartão.
+                let page = &mut this.settings_ui.memory_page;
+                (page.video_hover, page.video_press) = (false, false);
+                (clip.play)(window, cx);
+            }))
     }
 
     /// O cartão grande: a capa 16:9 sobre o degradê do destaque, o play no centro e a legenda embaixo. Em cima
     /// dos passos (`wide`) ocupa a largura da coluna; na linha inteira, de 220 a 320 px.
-    fn memory_video_card(&self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Press {
+    pub(in crate::app) fn video_card(&self, clip: &'static Clip, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Press {
         let page = &self.settings_ui.memory_page;
         let still = cx.reduce_motion();
         let hover = page.video_hover;
-        let t = since_change("memory-page-video-hover", hover as u64, motion::MEMORY_VIDEO_PRESS, window, cx);
+        let t = since_change(SharedString::from(format!("{}-video-hover", clip.id)), hover as u64, motion::MEMORY_VIDEO_PRESS, window, cx);
         let lit = if hover { t } else { 1. - t };
         // Sem transformação na GPUI: o quadro recua 2% de cada lado, que é o 0,96 do desenho.
-        let inset = relative(0.02 * self.memory_video_squeeze("memory-page-video-press", window, cx));
+        let inset = relative(0.02 * self.video_squeeze(format!("{}-video-press", clip.id).into(), window, cx));
         let play = 46. * if still { 1. } else { 1. + 0.06 * lit };
         let accent = theme::accent();
         let shade = gpui::black();
@@ -155,7 +160,7 @@ impl Hangar {
                 BoxShadow { color: theme::border_strong(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
                 BoxShadow { color: shade.opacity(0.6), offset: point(px(0.), px(8.)), blur_radius: px(20.), spread_radius: px(-10.), inset: false },
             ])
-            .child(img(MEMORY_COVER.clone()).absolute().inset_0().size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
+            .child(img(Arc::clone(clip.cover)).absolute().inset_0().size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
             .child(div().absolute().inset_0().rounded(px(12.)).border_1().border_color(gpui::white().opacity(0.1)))
             .child(div().absolute().inset_0().flex().items_center().justify_center()
                 .child(div().relative().size(px(play)).rounded_full().flex().items_center().justify_center().bg(shade.opacity(0.55))
@@ -164,21 +169,21 @@ impl Hangar {
             .child(div().absolute().left_0().right_0().bottom_0().flex().justify_between().gap(px(8.)).pt(px(18.)).px(px(10.)).pb(px(8.))
                 .text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM).text_color(gpui::white())
                 .bg(linear_gradient(180., linear_color_stop(shade.opacity(0.), 0.), linear_color_stop(shade.opacity(0.72), 1.)))
-                .child(div().min_w_0().truncate().child(tr("memory_page_video_caption")))
-                .child(div().flex_shrink_0().child(VIDEO_LENGTH)));
-        let label = tr("memory_page_video_label").replace("{length}", VIDEO_LENGTH);
-        self.memory_video_press("memory-page-video", label, cx)
+                .child(div().min_w_0().truncate().child(tr(clip.caption)))
+                .child(div().flex_shrink_0().child(clip.length)));
+        let label = tr(clip.label).replace("{length}", clip.length);
+        self.video_press(clip, format!("{}-video", clip.id).into(), label, cx)
             .map(|el| if wide { el.w_full() } else { el.w(px(320.)).min_w(px(220.)).self_start() })
             .aspect_ratio(16. / 9.).rounded(px(12.))
             .child(frame)
     }
 
     /// O botão compacto depois de visto: o play no círculo do destaque, "Ver vídeo" e a duração.
-    fn memory_video_pill(&self, window: &mut Window, cx: &mut Context<Self>) -> Press {
-        let inset = relative(0.02 * self.memory_video_squeeze("memory-page-video-pill-press", window, cx));
-        let group = "memory-page-video-pill";
-        let label = tr("memory_page_video_pill_label").replace("{length}", VIDEO_LENGTH);
-        self.memory_video_press("memory-page-video-pill", label, cx).group(group)
+    pub(in crate::app) fn video_pill(&self, clip: &'static Clip, window: &mut Window, cx: &mut Context<Self>) -> Press {
+        let inset = relative(0.02 * self.video_squeeze(format!("{}-video-pill-press", clip.id).into(), window, cx));
+        let group = SharedString::from(format!("{}-video-pill", clip.id));
+        let label = tr(clip.pill_label).replace("{length}", clip.length);
+        self.video_press(clip, group.clone(), label, cx).group(group.clone())
             .gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(6.)).rounded_full().whitespace_nowrap()
             .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
             // Borda e não anel de sombra: o fundo é translúcido e a sombra apareceria através dele.
@@ -187,8 +192,8 @@ impl Hangar {
                 .group_hover(group, |s| s.bg(s3())))
             .child(div().size(px(22.)).rounded_full().flex().items_center().justify_center().bg(theme::accent())
                 .child(div().ml(px(1.)).child(svg_icon(crate::news::ICON_PLAY, 11., theme::on_accent()))))
-            .child(div().child(tr("memory_page_video_pill")))
-            .child(div().text_color(theme::faint()).child(VIDEO_LENGTH))
+            .child(div().child(tr(clip.pill)))
+            .child(div().text_color(theme::faint()).child(clip.length))
     }
 }
 

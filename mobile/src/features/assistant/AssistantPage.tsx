@@ -24,6 +24,7 @@ import { useSessions } from '../../stores/sessions';
 import { withAlpha } from '../config/colors';
 import { LOGOS } from './AssistantApps';
 import { AssistantMark } from './AssistantMark';
+import { AssistantVideo } from './AssistantVideo';
 import {
   Button, Collapse, Disclosure, HoldButton, Marquee, PageCard, PingRing, Reveal, SavedIndicator, Shimmer, Spark, Tap, Toggle, useCountUp, usePalette,
   type Palette, type SaveState,
@@ -315,6 +316,12 @@ export function AssistantPage() {
       </View>
       <Reveal delay={60}>
         <Dim on={on}><Stats overview={overview} ready={ready} /></Dim>
+      </Reveal>
+      {/* Fora do esmaecido: o tutorial de configurar serve justamente com o Assistente desligado. */}
+      <Reveal delay={90}>
+        <PageCard icon="CirclePlay" title={m.assistant_page_video_title()} subtitle={m.assistant_page_video_sub()}>
+          <AssistantVideo />
+        </PageCard>
       </Reveal>
       <View onLayout={measure('column')}>
         <Reveal delay={120}>
