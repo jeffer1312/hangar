@@ -14,7 +14,7 @@ const screenOptions = vi.hoisted(() => [] as object[]);
 const stores = vi.hoisted(() => ({ servers: [
   { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'token-a' },
   { id: 'b', label: 'B', baseUrl: 'https://b.test', token: 'token-b' },
-] as Server[], activeId: 'b', chat: { events: [] as ChatEvent[], eventsRevision: 0, stateEvent: null as Pick<StateEvent, 'shells' | 'codex_subagents'> | null } }));
+] as Server[], activeId: 'b', active(): Server | null { return this.servers.find((s) => s.id === this.activeId) ?? null; }, chat: { events: [] as ChatEvent[], eventsRevision: 0, stateEvent: null as Pick<StateEvent, 'shells' | 'codex_subagents'> | null } }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => route.params,
