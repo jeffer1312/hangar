@@ -3,7 +3,7 @@ import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
   dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
-  getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, startDream, stopDream, undoDreamRun, validDreamHour,
+  getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamProgress } from './dream';
 
 it('dá nome às chamadas pela entrada que o analisador leu', () => {
@@ -63,6 +63,7 @@ it('chama cada rota no servidor escolhido com o token dele', async () => {
     [() => undoDreamRun(server, 'r/1'), 'POST', '/api/dream/runs/r%2F1/undo', undefined],
     [() => undoDreamRun(server, 'r/1', 'git:x/y'), 'POST', '/api/dream/runs/r%2F1/undo?project=git%3Ax%2Fy', undefined],
     [() => putDreamProject(server, 'dir:vps/a b', { alias_of: 'git:x' }), 'PUT', '/api/dream/project?id=dir%3Avps%2Fa%20b', { alias_of: 'git:x' }],
+    [() => putDreamProjects(server, ['memory:a', 'memory:b'], { mode: 'account' }), 'PUT', '/api/dream/projects', { ids: ['memory:a', 'memory:b'], mode: 'account' }],
     [() => dismissDreamSuggestion(server, 2), 'POST', '/api/dream/suggestions/dismiss', { index: 2 }],
     [() => stopDream(server), 'POST', '/api/dream/stop', undefined],
     [() => getDreamCalls(server, 'r1', 'git:x/y'), 'GET', '/api/dream/runs/r1/calls?project=git%3Ax%2Fy', undefined],

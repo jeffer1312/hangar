@@ -14,7 +14,7 @@ use hangar_dream::config::Config;
 use hangar_dream::memory::{self, WriteError};
 use hangar_dream::project::memory_dir;
 use hangar_dream::render::{self, Header};
-use hangar_dream::state::Mode;
+use hangar_dream::state::{Mode, ProjectState, State};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -35,6 +35,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/api/dream/runs/{id}/calls/{n}", "GET"),
     ("/api/dream/runs/{id}/undo", "POST"),
     ("/api/dream/project", "PUT"),
+    ("/api/dream/projects", "PUT"),
     ("/api/dream/suggestions/dismiss", "POST"),
     ("/api/dream/inventory", "GET"),
     ("/api/dream/transcript", "GET"),
@@ -44,6 +45,8 @@ const ROUTES: &[(&str, &str)] = &[
 ];
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Teto de IDs por pedido em lote: a tela manda no máximo os projetos visíveis.
+const PROJECTS_BATCH_LIMIT: usize = 1000;
 const USER_MEMORY_LIMIT: usize = 64 * 1024;
 
 pub fn matches(_method: &Method, path: &str) -> bool {
@@ -93,6 +96,7 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
         ("POST", "/api/dream/stop") => stop(),
         ("GET", "/api/dream/runs") => runs(&st, &query).await,
         ("PUT", "/api/dream/project") => put_project(&st, &query, req).await,
+        ("PUT", "/api/dream/projects") => put_projects(&st, req).await,
         ("POST", "/api/dream/suggestions/dismiss") => dismiss(&st, req).await,
         ("GET", "/api/dream/inventory") => serve_inventory(&st, &query).await,
         ("GET", "/api/dream/transcript") => serve_transcript(&st, &query).await,
@@ -189,6 +193,8 @@ fn config_json(st: &AppState, config: &Config) -> Value {
         "month_cap_usd": config.month_cap_usd,
         "machine": config.machine,
         "user_memory": config.user_memory,
+        "new_projects_enabled": config.new_projects_enabled,
+        "new_projects_mode": config.new_projects_mode,
         "this_machine": this_machine(st),
     })
 }
@@ -212,6 +218,8 @@ struct ConfigPatch {
     month_cap_usd: Option<Option<f64>>,
     machine: Option<String>,
     user_memory: Option<bool>,
+    new_projects_enabled: Option<bool>,
+    new_projects_mode: Option<Mode>,
 }
 
 mod double_option {
@@ -257,8 +265,18 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Some(v) = patch.user_memory {
             config.user_memory = v;
         }
+        let previous = config.clone();
+        if let Some(v) = patch.new_projects_enabled {
+            config.new_projects_enabled = v;
+        }
+        if let Some(v) = patch.new_projects_mode {
+            config.new_projects_mode = v;
+        }
         if let Err(field) = config.validate() {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
+        }
+        if (config.new_projects_enabled, config.new_projects_mode) != (previous.new_projects_enabled, previous.new_projects_mode) {
+            freeze_new_projects(st, &previous)?;
         }
         if let Err(e) = config.save(&Paths::of(st).config()) {
             return Err(failure(&format!("dream_io: {e}")));
@@ -287,19 +305,42 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
     ok(config_json(st, &saved))
 }
 
+/// Os projetos listados sem escolha gravada ficam com a que valia antes da troca dos projetos novos.
+fn freeze_new_projects(st: &AppState, previous: &Config) -> Result<(), Response> {
+    if let Some(busy) = round_running() {
+        return Err(busy);
+    }
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+    if !memory.enabled {
+        return Ok(());
+    }
+    let listed = private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
+    let mut state = load_state(st).map_err(|e| failure(&e))?;
+    if private::freeze_new(&mut state, previous, &listed) {
+        state.save(&Paths::of(st).state()).map_err(|e| failure(&format!("dream_io: {e}")))?;
+    }
+    Ok(())
+}
+
 async fn status(st: &Arc<AppState>) -> Response {
     let state = match load_state(st) {
         Ok(s) => s,
         Err(e) => return failure(&e),
     };
     let me = this_machine(st);
+    let config = load_config(st);
     // O teto acompanha o gasto do mês para quem mostra os dois.
-    let cap = load_config(st).ok().and_then(|c| c.month_cap_usd);
+    let cap = config.as_ref().ok().and_then(|c| c.month_cap_usd);
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if memory.enabled {
+        // Sem a configuração não se sabe como ficam os projetos sem escolha.
+        let config = match config {
+            Ok(c) => c,
+            Err(e) => return failure(&e),
+        };
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
-            private::status(&dir, memory.generation, &state, &me).map(|projects| (state,projects))
+            private::status(&dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
         }).await {
             Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
             _ => failure("dream_io"),
@@ -344,6 +385,7 @@ async fn status(st: &Arc<AppState>) -> Response {
             json!({
                 "id": id,
                 "name": id.rsplit(['/', ':']).next().unwrap_or(id),
+                "path": Value::Null,
                 "machines": machines.get(id).cloned().unwrap_or_default(),
                 "new_sessions": new_sessions.as_ref().map(|n| n.get(id).copied().unwrap_or(0)),
                 "enabled": p.enabled, "mode": p.mode, "last_dream_at": p.last_dream_at,
@@ -355,7 +397,7 @@ async fn status(st: &Arc<AppState>) -> Response {
     status_response(state,projects,true,cap)
 }
 
-fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
+fn status_response(mut state: State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
     if !legacy { state.suggestions.clear(); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
@@ -490,23 +532,10 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
         Err(r) => return r,
     };
     let path = Paths::of(st).state();
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
+    let (mut state, _) = match patch_projects(st, std::slice::from_ref(&id), patch.enabled, patch.mode, patch.alias_of.is_some()) {
+        Ok(done) => done,
+        Err(r) => return r,
     };
-    let private = private::project_id(&id).is_some();
-    if private != hangar_memory::settings::enabled(&st.hangar_dir) || (private && patch.alias_of.is_some()) {
-        return error(409,"dream_memory_changed","projeto fora do acervo ativo");
-    }
-    let entry = state.projects.entry(id.clone()).or_insert_with(|| hangar_dream::state::ProjectState {
-        enabled: !private, ..Default::default()
-    });
-    if let Some(v) = patch.enabled {
-        entry.enabled = v;
-    }
-    if let Some(v) = patch.mode {
-        entry.mode = v;
-    }
     if let Some(target) = patch.alias_of {
         if target.is_empty() || target == id {
             state.aliases.remove(&id);
@@ -516,6 +545,70 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
     }
     match state.save(&path) {
         Ok(()) => ok(json!({"ok": true})),
+        Err(e) => failure(&format!("dream_io: {e}")),
+    }
+}
+
+/// Aplica `enabled`/`mode` a cada ID sobre uma só leitura do estado e devolve quantos mudaram
+/// de fato. ID sem escolha gravada parte do que a tela mostra para ele.
+fn patch_projects(st: &AppState, ids: &[String], enabled: Option<bool>, mode: Option<Mode>, aliasing: bool) -> Result<(State, usize), Response> {
+    let mut state = load_state(st).map_err(|e| failure(&e))?;
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+    if ids.iter().any(|id| private::project_id(id).is_some() != memory.enabled) || (memory.enabled && aliasing) {
+        return Err(error(409, "dream_memory_changed", "projeto fora do acervo ativo"));
+    }
+    let fresh: Vec<ProjectState> = if memory.enabled {
+        let config = load_config(st).map_err(|e| failure(&e))?;
+        let listed = private::listed_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
+        ids.iter().map(|id| private::current(&state, &config, id, &listed)).collect()
+    } else {
+        vec![ProjectState::default(); ids.len()]
+    };
+    let mut changed = 0;
+    for (id, fresh) in ids.iter().zip(fresh) {
+        let entry = state.projects.entry(id.clone()).or_insert(fresh);
+        let before = (entry.enabled, entry.mode);
+        if let Some(v) = enabled {
+            entry.enabled = v;
+        }
+        if let Some(v) = mode {
+            entry.mode = v;
+        }
+        if (entry.enabled, entry.mode) != before {
+            changed += 1;
+        }
+    }
+    Ok((state, changed))
+}
+
+#[derive(Deserialize)]
+struct ProjectsPatch {
+    ids: Vec<String>,
+    enabled: Option<bool>,
+    mode: Option<Mode>,
+}
+
+/// O "Todos os projetos" da tela: um carregamento e uma gravação para o lote inteiro.
+async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
+    if let Some(busy) = round_running() {
+        return busy;
+    }
+    let patch: ProjectsPatch = match body(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if patch.ids.is_empty() || patch.ids.len() > PROJECTS_BATCH_LIMIT || (patch.enabled.is_none() && patch.mode.is_none()) {
+        return error(422, "erro_corpo_invalido", "ids (1 a 1000) e enabled ou mode");
+    }
+    let mut ids = patch.ids;
+    ids.sort();
+    ids.dedup();
+    let (state, changed) = match patch_projects(st, &ids, patch.enabled, patch.mode, false) {
+        Ok(done) => done,
+        Err(r) => return r,
+    };
+    match state.save(&Paths::of(st).state()) {
+        Ok(()) => ok(json!({"ok": true, "changed": changed})),
         Err(e) => failure(&format!("dream_io: {e}")),
     }
 }

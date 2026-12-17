@@ -1371,3 +1371,109 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
     assert_eq!(store.get("geral/cache-local").unwrap().title, "Usar cache local");
     assert!(matches!(store.get("decisions/cache-local"), Err(Error::NotFound)));
 }
+
+
+/// Projeto da memória privada com uma nota, pelo caminho que a sessão usa (o registro lembra a pasta).
+fn private_project(app: &crate::routes::AppState, name: &str) -> (String, std::path::PathBuf) {
+    let memory_root = app.hangar_dir.join("memory");
+    let repo = app.hangar_dir.parent().unwrap().join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
+    let store = hangar_memory::project::open_store(&memory_root, &key, Some(&repo)).unwrap();
+    store
+        .save(Draft {
+            title: "nota".into(),
+            body: "corpo".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    (format!("{PREFIX}{key}"), repo)
+}
+
+#[tokio::test]
+async fn dream_private_bulk_route_changes_many_projects_in_one_write() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (a, _) = private_project(&app, "app");
+    let (b, _) = private_project(&app, "loja");
+    let ids = json!([a, b, a]);
+
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": ids, "enabled": true})).await;
+    assert_eq!((code, &body), (200, &json!({"ok": true, "changed": 2})));
+    // Só o modo: quem já sonha continua sonhando.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a], "mode": "account"})).await;
+    assert_eq!((code, body["changed"].clone()), (200, json!(1)));
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&a].enabled && saved.projects[&b].enabled);
+    assert_eq!(saved.projects[&a].mode, hangar_dream::state::Mode::Account);
+    assert_eq!(saved.projects[&b].mode, hangar_dream::state::Mode::Key);
+
+    let many: Vec<String> = (0..1001).map(|i| format!("{PREFIX}{:064x}", i)).collect();
+    for invalid in [json!({"ids": [], "enabled": true}), json!({"ids": [a]}), json!({"ids": many, "enabled": false}), json!({"enabled": true})] {
+        let (code, body) = call(&app, "PUT", "/api/dream/projects", invalid).await;
+        assert_eq!(code, 422, "{body}");
+        assert_eq!(body["detail"]["code"], "erro_corpo_invalido", "{body}");
+    }
+    // Um ID do acervo antigo recusa o lote inteiro, sem gravar nada.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [b, "git:x/y"], "enabled": false})).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_memory_changed", "{body}");
+    assert!(load_state(&app).unwrap().projects[&b].enabled);
+}
+
+#[tokio::test]
+async fn dream_private_new_projects_choice_freezes_the_listed_ones_and_rules_the_rest() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (old, repo) = private_project(&app, "antigo");
+
+    let (code, config) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true, "new_projects_mode": "account"})).await;
+    assert_eq!(code, 200, "{config}");
+    assert_eq!((config["new_projects_enabled"].clone(), config["new_projects_mode"].clone()), (json!(true), json!("account")));
+    // O que já estava listado fica com a escolha de antes: desligado, pela chave.
+    let frozen = load_state(&app).unwrap().projects[&old].clone();
+    assert!(!frozen.enabled);
+    assert_eq!(frozen.mode, hangar_dream::state::Mode::Key);
+
+    let (new, _) = private_project(&app, "novo");
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    let row = |id: &str| status["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap();
+    assert_eq!((row(&old)["enabled"].clone(), row(&old)["mode"].clone()), (json!(false), json!("key")));
+    assert_eq!((row(&new)["enabled"].clone(), row(&new)["mode"].clone()), (json!(true), json!("account")));
+    assert!(row(&old)["path"].as_str().is_some_and(|p| p.ends_with(repo.file_name().unwrap().to_str().unwrap())), "{status}");
+    assert!(!load_state(&app).unwrap().projects.contains_key(&new));
+
+    // Mudar só o modo do projeto que sonha pela escolha dos novos não o desliga.
+    let (code, _) = call(&app, "PUT", &format!("/api/dream/project?id={new}"), json!({"mode": "key"})).await;
+    assert_eq!(code, 200);
+    assert!(load_state(&app).unwrap().projects[&new].enabled);
+
+    // Gravar o mesmo valor não congela nada.
+    let (_, _) = private_project(&app, "terceiro");
+    let before = load_state(&app).unwrap().projects.len();
+    assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await.0, 200);
+    assert_eq!(load_state(&app).unwrap().projects.len(), before);
+}
+
+#[test]
+fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() {
+    use hangar_memory::layer::Layer;
+    let layer = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
+    let project = format!("{PREFIX}{}", "a".repeat(64));
+    let listed = vec![layer.clone(), project.clone()];
+    let state = State::default();
+    let off = Config::default();
+    let on = Config { new_projects_enabled: true, new_projects_mode: hangar_dream::state::Mode::Account, ..Config::default() };
+    assert!(!dreaming(&state, &off, &project, &listed));
+    assert!(!dreaming(&state, &off, &layer, &listed));
+    assert!(dreaming(&state, &on, &project, &listed));
+    assert!(dreaming(&state, &on, &layer, &listed));
+    // A camada sem escolha não herda o pagamento dos projetos novos.
+    assert_eq!(current(&state, &on, &layer, &listed).mode, hangar_dream::state::Mode::Key);
+    assert_eq!(current(&state, &on, &project, &listed).mode, hangar_dream::state::Mode::Account);
+}

@@ -16,6 +16,9 @@ export interface DreamConfig {
   machine: string;
   /** Passada que escreve o arquivo global de preferências; nasce desligada. */
   user_memory: boolean;
+  /** Como entra um projeto da memória privada que ainda não tem escolha (os que aparecem depois). */
+  new_projects_enabled: boolean;
+  new_projects_mode: DreamMode;
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
@@ -23,7 +26,8 @@ export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
   /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */
-  id: string; name: string; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
+  /** `path`: pasta do projeto que o registro da memória lembra, absoluta; `null` quando não lembra. */
+  id: string; name: string; path?: string | null; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
   last_dream_at: string | null; last_cost_usd: number; last_run_id: string | null; last_error: string | null; needs_confirm: boolean;
 }
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
@@ -59,6 +63,7 @@ export interface DreamRunProject { project: string; at: string; cost_usd: number
 export interface DreamRun { run_id: string; projects: DreamRunProject[] }
 export interface DreamUndoResult { project: string; machine: string; root: string; ok: boolean; error: string | null }
 export interface DreamProjectPatch { enabled?: boolean; mode?: DreamMode; alias_of?: string }
+export interface DreamProjectsPatch { enabled?: boolean; mode?: DreamMode }
 /** Uma rodada na página da memória; `at` em segundos Unix. */
 export interface DreamRunSummary { run_id: string; at: number; projects: number; cost_usd: number; notes: { new: number; changed: number; removed: number } }
 export interface DreamRuns { runs: DreamRunSummary[]; month: DreamMonth; month_cap_usd: number | null }
@@ -76,6 +81,9 @@ export const getDreamRun = (server: Server, runId: string) => apiFetchForServer<
 export const undoDreamRun = (server: Server, runId: string, project?: string) => apiFetchForServer<{ results: DreamUndoResult[] }>(server,
   `/api/dream/runs/${encodeURIComponent(runId)}/undo${project ? `?project=${encodeURIComponent(project)}` : ''}`, { method: 'POST' });
 export const putDreamProject = (server: Server, id: string, patch: DreamProjectPatch) => apiFetchForServer<{ ok: true }>(server, `/api/dream/project?id=${encodeURIComponent(id)}`, json('PUT', patch));
+/** Mesma mudança em vários projetos numa gravação só; `changed` = quantos mudaram de fato. */
+export const putDreamProjects = (server: Server, ids: string[], patch: DreamProjectsPatch) =>
+  apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects', json('PUT', { ids, ...patch }));
 export const dismissDreamSuggestion = (server: Server, index: number) => apiFetchForServer<{ ok: true }>(server, '/api/dream/suggestions/dismiss', json('POST', { index }));
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>
