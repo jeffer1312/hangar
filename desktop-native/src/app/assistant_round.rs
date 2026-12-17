@@ -49,6 +49,11 @@ pub(super) fn round_body<'a>(round: Option<&str>, remote: Option<&'a Remote<Opti
     })
 }
 
+/// A linha "Nada pedindo você" só quando nenhuma pendência ficou aberta: com elas, a faixa já diz quantas esperam.
+pub(super) fn quiet_result_shown(open_pendings: Option<u32>) -> bool {
+    open_pendings.unwrap_or(0) == 0
+}
+
 /// As chamadas cruas, no mono apagado de sempre.
 pub(super) fn raw_lines(lines: Vec<String>) -> impl Iterator<Item = Div> {
     lines.into_iter().map(|line| div().pl(px(4.)).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(line))
@@ -71,18 +76,19 @@ fn step_row(step: &RoundStep) -> Div {
 }
 
 impl Hangar {
-    /// Os passos da rodada `round`, entrando um pouco depois do outro, a linha do resultado e os detalhes técnicos.
-    pub(super) fn render_round_steps(&self, round: &Round, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Os passos da rodada `round`, entrando um pouco depois do outro, a linha do resultado (com `result`) e os
+    /// detalhes técnicos.
+    pub(super) fn render_round_steps(&self, round: &Round, result: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = round.id.clone();
         let steps = round.steps.iter().enumerate().map(|(n, step)| {
             let spec = motion::ASSISTANT_STEP_IN.after(n as u64 * motion::ASSISTANT_STEP_STAGGER);
             let t = motion::enter(SharedString::from(format!("assistant-step-{id}-{n}")), spec, window, cx);
             motion::fade_in(step_row(step), t)
         }).collect::<Vec<_>>();
-        let result = div().flex().items_center().gap(px(6.)).mt(px(4.)).px(px(8.)).py(px(6.)).rounded(px(8.))
+        let result = result.then(|| div().flex().items_center().gap(px(6.)).mt(px(4.)).px(px(8.)).py(px(6.)).rounded(px(8.))
             .bg(theme::success().opacity(0.08)).text_size(px(12.5)).text_color(theme::success_text())
             .child(chrome::small_icon(IconName::Check, 13., theme::success_text()))
-            .child(div().min_w_0().whitespace_normal().child(tr_shared("assistant_round_quiet_result", &[])));
+            .child(div().min_w_0().whitespace_normal().child(tr_shared("assistant_round_quiet_result", &[]))));
         let open = self.assistant.round_tech_open.contains(&id);
         let focus = window.use_keyed_state(SharedString::from(format!("assistant-round-tech-focus-{id}")), cx, |_, cx| cx.focus_handle().tab_stop(true))
             .read(cx).clone();
@@ -107,7 +113,7 @@ impl Hangar {
         div().flex().flex_col().pt(px(2.))
             .child(div().pl(px(4.)).pb(px(2.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(tr_shared("assistant_round_checked", &[])))
             .children(steps)
-            .child(result)
+            .children(result)
             .child(toggle)
             .children(calls)
     }
@@ -115,7 +121,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{RoundBody, StepMark, call_text, round_body, step_mark};
+    use super::{RoundBody, StepMark, call_text, quiet_result_shown, round_body, step_mark};
     use super::super::device::Remote;
     use crate::i18n::tr;
     use gpui_kit::assets::IconName;
@@ -153,6 +159,13 @@ mod tests {
         assert_eq!(round_body(Some("r1"), None), RoundBody::Lines(vec![tr("loading")]));
         let gone = Remote { value: Some(Ok(None)), loading: false, seq: 1 };
         assert_eq!(round_body(Some("r1"), Some(&gone)), RoundBody::Lines(vec![tr("assistant_round_gone")]));
+    }
+
+    #[test]
+    fn the_nothing_pending_line_only_shows_with_no_open_pendings() {
+        assert!(quiet_result_shown(None));
+        assert!(quiet_result_shown(Some(0)));
+        assert!(!quiet_result_shown(Some(2)), "contradiria \"· 2 pendências abertas\"");
     }
 
     #[test]

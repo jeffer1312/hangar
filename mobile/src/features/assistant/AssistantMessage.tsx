@@ -95,7 +95,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
         <Text style={styles.quietText}>{[m.assistant_quiet({ time: hhmm(new Date(message.at)) }), quietOpen(message.open_pendings),
           id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
       </Pressable>
-      {roundOpen ? <RoundCalls round={round} /> : null}
+      {roundOpen ? <RoundCalls round={round} pendingsOpen={!!message.open_pendings} /> : null}
     </View>;
   }
   if (message.kind === 'owner') return message.attachments?.length
@@ -504,8 +504,8 @@ function FilteredFooter({ list }: { list: readonly AssistantFiltered[] }) {
 const callsText = (round: AssistantRound) =>
   round.calls.length ? round.calls.map((x) => `${x.tool}(${JSON.stringify(x.arguments ?? {})})`).join('\n') : m.assistant_round_no_calls();
 
-function RoundCalls({ round }: { round?: RoundView }) {
-  if (round && typeof round === 'object' && !('error' in round) && round.steps?.length) return <RoundSteps round={round} steps={round.steps} />;
+function RoundCalls({ round, pendingsOpen }: { round?: RoundView; pendingsOpen: boolean }) {
+  if (round && typeof round === 'object' && !('error' in round) && round.steps?.length) return <RoundSteps round={round} steps={round.steps} pendingsOpen={pendingsOpen} />;
   const text = !round || round === 'loading' ? m.assistant_loading()
     : round === 'gone' ? m.assistant_round_gone()
     : 'error' in round ? round.error
@@ -523,8 +523,9 @@ const STEP_LOOK: Record<AssistantRoundStepApp, { logo: AssistantIntegrationLogo 
 // Cascata curta ao abrir.
 const STEP_ENTER = { distance: 4, duration: 280, slide: 280, curve: [0.23, 1, 0.32, 1] as readonly [number, number, number, number] };
 
-/** "O que ele conferiu": os passos da rodada em palavras do dia a dia; as chamadas cruas ficam nos detalhes técnicos. */
-function RoundSteps({ round, steps }: { round: AssistantRound; steps: readonly AssistantRoundStep[] }) {
+/** "O que ele conferiu": os passos da rodada em palavras do dia a dia; as chamadas cruas ficam nos detalhes técnicos.
+ * Com pendência aberta não diz "Nada pedindo você": a linha da rodada já conta quantas esperam. */
+function RoundSteps({ round, steps, pendingsOpen }: { round: AssistantRound; steps: readonly AssistantRoundStep[]; pendingsOpen: boolean }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   const ok = theme.tokens.status.success;
@@ -537,10 +538,10 @@ function RoundSteps({ round, steps }: { round: AssistantRound; steps: readonly A
         {s.detail ? <Text style={styles.stepDetail}>{s.detail}</Text> : null}
       </View>
     </Animated.View>)}
-    <View style={[styles.stepResult, { backgroundColor: withAlpha(ok, 0.08) }]}>
+    {pendingsOpen ? null : <View style={[styles.stepResult, { backgroundColor: withAlpha(ok, 0.08) }]}>
       <Icon name="Check" size={16} color={ok} />
       <Text style={[styles.stepResultText, { color: ok }]}>{m.assistant_round_quiet_result()}</Text>
-    </View>
+    </View>}
     <View style={styles.tech}>
       <Disclosure title={m.assistant_round_technical()}><Text selectable style={styles.calls}>{callsText(round)}</Text></Disclosure>
     </View>

@@ -194,6 +194,18 @@ it('a rodada com passos mostra "O que ele conferiu" e o resultado; as chamadas c
   expect(host.textContent).toContain('search_messages({"query":"to:me"})');
 });
 
+it('com pendência aberta a rodada não diz "Nada pedindo você"', async () => {
+  messages = [{ ...base[1], open_pendings: 2 }];
+  routes['GET /api/assistant/rounds/r1'] = () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
+    calls: [], steps: [{ app: 'hangar', title: 'Sessões abertas', detail: null }] });
+  await mount();
+  const quiet = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(m.assistant_quiet_show()));
+  await until(() => expect(quiet()).toBeTruthy());
+  await act(async () => { quiet()!.click(); });
+  await until(() => expect(host.textContent).toContain('Sessões abertas'));
+  expect(host.textContent).not.toContain(m.assistant_round_quiet_result());
+});
+
 it('aprovar troca o cartão pelo estado devolvido; ocultar cartão que já não está aberto relê a conversa sem erro', async () => {
   const other = { ...action, id: 'k6', preview: 'text: "Outro."' };
   messages = [...base, { id: 'm6', at, round: 'r2', kind: 'assistant', text: '', card: other }];

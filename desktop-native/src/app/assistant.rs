@@ -1198,7 +1198,7 @@ impl Hangar {
                 let remote = m.round.as_ref().and_then(|r| self.assistant.rounds.get(r));
                 let body = match round_steps::round_body(m.round.as_deref(), remote) {
                     round_steps::RoundBody::Lines(lines) => div().flex().flex_col().gap(px(3.)).children(round_steps::raw_lines(lines)),
-                    round_steps::RoundBody::Steps(round) => self.render_round_steps(round, window, cx),
+                    round_steps::RoundBody::Steps(round) => self.render_round_steps(round, round_steps::quiet_result_shown(m.open_pendings), window, cx),
                 };
                 div().flex().flex_col().gap(px(3.)).mx(px(4.)).px(px(8.)).py(px(7.))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
