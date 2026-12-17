@@ -3592,6 +3592,14 @@ impl Hangar {
                     if visible { self.notice_ignores_changed(&server, cx); }
                     stored.is_some()
                 }
+                // A pílula da Bancada na barra de cima, a página dela aberta e o aviso do fim da rodada.
+                else if frame.event == "bench" {
+                    notify_areas = Some(panes::AreaSet::TOP);
+                    let server = self.active_key();
+                    let read = self.bench_event(&server, &frame.data, cx);
+                    visible = read == Some(true);
+                    read.is_some()
+                }
                 // Chip das linhas e releitura da revisão da sessão aberta (no desenho do painel lateral, pedido aqui).
                 else if frame.event == "work_reviews" {
                     notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::SIDE);

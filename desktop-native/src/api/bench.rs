@@ -1,0 +1,315 @@
+//! Respostas da Bancada de agentes (`/api/bench`, só do dono) e o evento `bench` da lista ao vivo. Tudo tolerante:
+//! campo ausente, nulo ou de outro tipo vira o padrão, e item de lista que não se lê fica de fora, para a página
+//! seguir de pé enquanto o contrato do servidor se ajusta.
+use serde::de::{DeserializeOwned, Deserializer};
+use serde::Deserialize;
+use serde_json::Value;
+
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+fn list<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let value = Value::deserialize(d)?;
+    Ok(value.as_array().map(|items| items.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()).unwrap_or_default())
+}
+
+/// Número ou lista: a lista conta pelo tamanho.
+fn count<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Number(n) => n.as_f64().map_or(0, |n| n.max(0.).round() as u32),
+        Value::Array(items) => items.len() as u32,
+        _ => 0,
+    })
+}
+
+/// Tokens como número ou como as quatro parcelas do registro (entrada, cache lido, cache gravado, saída).
+fn tokens<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Number(n) => n.as_f64(),
+        Value::Array(items) => Some(items.iter().filter_map(Value::as_f64).sum()),
+        _ => None,
+    })
+}
+
+fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Bool(b) => b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Null => false,
+    })
+}
+
+/// Texto, ou o objeto/lista em JSON compacto: o detalhe de uma falha não some por vir num formato inesperado.
+fn text_or_json<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Null => None,
+        Value::String(s) => Some(s).filter(|s| !s.is_empty()),
+        other => Some(other.to_string()),
+    })
+}
+
+/// A sessão da execução: o nome, direto ou dentro de um objeto.
+fn session<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => Some(s).filter(|s| !s.is_empty()),
+        Value::Object(map) => ["name", "session", "id"].iter().find_map(|k| map.get(*k).and_then(Value::as_str)).map(str::to_owned),
+        _ => None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState { Running, Stopping, Interrupted, Stopped, Done, #[default] #[serde(other)] Unknown }
+
+impl RunState {
+    /// Ainda é a rodada ativa do servidor: andando, parando ou esperando o Continuar.
+    pub fn active(self) -> bool { matches!(self, RunState::Running | RunState::Stopping | RunState::Interrupted) }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Competitor {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunningExec {
+    #[serde(deserialize_with = "lenient")] pub exec_id: String,
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub competitor: String,
+    #[serde(deserialize_with = "lenient")] pub since_ts: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunSummary {
+    #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub created_ts: f64,
+    #[serde(deserialize_with = "lenient")] pub suite_name: String,
+    #[serde(deserialize_with = "lenient")] pub state: RunState,
+    #[serde(deserialize_with = "count")] pub total: u32,
+    #[serde(deserialize_with = "count")] pub done: u32,
+    #[serde(deserialize_with = "count")] pub failed: u32,
+    #[serde(deserialize_with = "list")] pub running: Vec<RunningExec>,
+    #[serde(deserialize_with = "lenient")] pub cost_usd: f64,
+    #[serde(deserialize_with = "lenient")] pub estimate_usd: Option<f64>,
+    #[serde(deserialize_with = "list")] pub competitors: Vec<Competitor>,
+    #[serde(deserialize_with = "count")] pub cases: u32,
+    #[serde(deserialize_with = "lenient")] pub env: String,
+    #[serde(deserialize_with = "text_or_json")] pub error: Option<String>,
+}
+
+impl RunSummary {
+    pub fn competitor_name(&self, id: &str) -> String {
+        self.competitors.iter().find(|c| c.id == id).map(|c| if c.name.is_empty() { c.id.clone() } else { c.name.clone() })
+            .unwrap_or_else(|| id.to_owned())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Suite {
+    #[serde(deserialize_with = "lenient")] pub path: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+    #[serde(deserialize_with = "count")] pub cases: u32,
+    #[serde(deserialize_with = "count")] pub front: u32,
+    #[serde(deserialize_with = "count")] pub back: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Overview {
+    #[serde(deserialize_with = "lenient")] pub active: Option<RunSummary>,
+    #[serde(deserialize_with = "list")] pub runs: Vec<RunSummary>,
+    #[serde(deserialize_with = "list")] pub suites: Vec<Suite>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictKind { Tie, Exact, Win, #[default] #[serde(other)] None }
+
+/// A comparação entre os dois primeiros competidores num recorte; a margem é a do acaso calculada pelo servidor.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Verdict {
+    #[serde(deserialize_with = "lenient")] pub kind: VerdictKind,
+    #[serde(deserialize_with = "lenient")] pub a: String,
+    #[serde(deserialize_with = "lenient")] pub b: String,
+    #[serde(deserialize_with = "lenient")] pub mean_a: f64,
+    #[serde(deserialize_with = "lenient")] pub mean_b: f64,
+    #[serde(deserialize_with = "lenient")] pub diff: f64,
+    #[serde(deserialize_with = "lenient")] pub margin: f64,
+    #[serde(deserialize_with = "count")] pub n_paired: u32,
+    #[serde(deserialize_with = "count")] pub differ: u32,
+    #[serde(deserialize_with = "count")] pub graded_a: u32,
+    #[serde(deserialize_with = "count")] pub total_a: u32,
+    #[serde(deserialize_with = "count")] pub graded_b: u32,
+    #[serde(deserialize_with = "count")] pub total_b: u32,
+    #[serde(deserialize_with = "lenient")] pub cost_a: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub cost_b: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub time_a: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub time_b: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub repeat_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Verdicts {
+    #[serde(deserialize_with = "lenient")] pub all: Option<Verdict>,
+    #[serde(deserialize_with = "lenient")] pub front: Option<Verdict>,
+    #[serde(deserialize_with = "lenient")] pub back: Option<Verdict>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecState { Queue, Running, Done, Failed, #[default] #[serde(other)] Unknown }
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Exec {
+    #[serde(deserialize_with = "lenient")] pub exec_id: String,
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub competitor: String,
+    #[serde(deserialize_with = "lenient")] pub state: ExecState,
+    /// De 0 a 100; sem nota quando a sessão caiu.
+    #[serde(deserialize_with = "lenient")] pub pct: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub ok: Option<u32>,
+    #[serde(deserialize_with = "lenient")] pub total: Option<u32>,
+    #[serde(deserialize_with = "count")] pub regressions: u32,
+    #[serde(deserialize_with = "lenient")] pub cost_usd: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub agent_s: Option<f64>,
+    #[serde(deserialize_with = "truthy")] pub leak: bool,
+    #[serde(deserialize_with = "lenient")] pub since_ts: Option<f64>,
+    /// Fora do contrato atual: usado quando o servidor mandar.
+    #[serde(deserialize_with = "tokens")] pub tokens: Option<f64>,
+}
+
+impl Exec {
+    /// A nota, só da execução que terminou com nota.
+    pub fn graded(&self) -> Option<f64> { self.pct.filter(|_| self.state == ExecState::Done) }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CaseInfo {
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub title: String,
+    #[serde(deserialize_with = "lenient")] pub repo: String,
+    #[serde(deserialize_with = "lenient")] pub category: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Reading { #[serde(deserialize_with = "lenient")] pub pct: Option<f64> }
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct QuotaRow {
+    #[serde(deserialize_with = "lenient")] pub label: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub competitors: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub start: Option<Reading>,
+    #[serde(deserialize_with = "lenient")] pub end: Option<Reading>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Quota { #[serde(deserialize_with = "list")] pub accounts: Vec<QuotaRow> }
+
+/// Um caso em que todos os competidores com nota erraram os mesmos testes: pode ser o teste, não o agente.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SuspectCase {
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub tests: Vec<String>,
+}
+
+/// Só o que a página usa do placar do hangar-bench.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Report {
+    #[serde(deserialize_with = "lenient")] pub quota: Quota,
+    #[serde(deserialize_with = "list")] pub suspect_tests: Vec<SuspectCase>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunDetail {
+    #[serde(deserialize_with = "lenient")] pub summary: RunSummary,
+    #[serde(deserialize_with = "lenient")] pub report: Report,
+    #[serde(deserialize_with = "lenient")] pub verdict: Verdicts,
+    #[serde(deserialize_with = "list")] pub execs: Vec<Exec>,
+    #[serde(deserialize_with = "list")] pub cases: Vec<CaseInfo>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ExecDetail {
+    #[serde(deserialize_with = "lenient")] pub failed: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub files: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub diff: String,
+    #[serde(deserialize_with = "truthy")] pub diff_truncated: bool,
+    #[serde(deserialize_with = "lenient")] pub reply: String,
+    #[serde(deserialize_with = "lenient")] pub turns: Option<u32>,
+    #[serde(deserialize_with = "tokens")] pub tokens: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub cost_usd: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub agent_s: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub status: String,
+    #[serde(deserialize_with = "text_or_json")] pub invalid_reason: Option<String>,
+    #[serde(deserialize_with = "text_or_json")] pub detail: Option<String>,
+    #[serde(deserialize_with = "session")] pub session: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Finished {
+    #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub state: RunState,
+}
+
+/// O evento `bench` da lista ao vivo do dono.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Event {
+    #[serde(deserialize_with = "lenient")] pub active: Option<RunSummary>,
+    #[serde(deserialize_with = "lenient")] pub finished: Option<Finished>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_null_or_odd_fields_fall_back_instead_of_failing() {
+        let overview: Overview = serde_json::from_value(json!({
+            "active": {"run_id": "r1", "state": "running", "total": 4, "done": 1, "cases": ["a", "b"], "competitors": [{"id": "x", "name": "X"}, 7]},
+            "runs": [{"run_id": "r0", "state": "new_state", "cost_usd": "free"}, "junk"],
+        })).unwrap();
+        let active = overview.active.unwrap();
+        assert_eq!((active.state, active.total, active.done, active.cases, active.competitors.len()), (RunState::Running, 4, 1, 2, 1));
+        assert_eq!(overview.runs.len(), 1);
+        assert_eq!((overview.runs[0].state, overview.runs[0].cost_usd), (RunState::Unknown, 0.));
+        assert!(overview.suites.is_empty());
+    }
+
+    #[test]
+    fn exec_detail_reads_tokens_and_session_in_either_shape() {
+        let detail: ExecDetail = serde_json::from_value(json!({"tokens": [10, 20, 0, 5], "session": {"name": "bench-a"}, "detail": {"code": 1}})).unwrap();
+        assert_eq!((detail.tokens, detail.session.as_deref(), detail.detail.as_deref()), (Some(35.), Some("bench-a"), Some("{\"code\":1}")));
+        let exec: Exec = serde_json::from_value(json!({"state": "failed", "pct": 50.0, "leak": "read"})).unwrap();
+        assert_eq!((exec.graded(), exec.leak), (None, true));
+    }
+
+    #[test]
+    fn the_list_event_carries_active_and_finished() {
+        let event: Event = serde_json::from_value(json!({"active": null, "finished": {"run_id": "r9", "state": "done"}})).unwrap();
+        assert_eq!(event.active, None);
+        assert_eq!(event.finished, Some(Finished { run_id: "r9".into(), state: RunState::Done }));
+    }
+}

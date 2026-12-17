@@ -1,0 +1,152 @@
+//! O andamento da rodada ativa, lido do servidor: progresso real, gasto até agora, a grade das execuções e o Parar com
+//! confirmação; interrompida, o Continuar.
+use super::*;
+use super::result::{bench_card, card_head, chip, competitor_ids, pct, usd};
+use crate::api::bench::{ExecState, RunDetail, RunState, RunSummary};
+
+/// "12 min" ou "1 h 05 min".
+pub(super) fn elapsed(seconds: f64) -> String {
+    let minutes = (seconds.max(0.) / 60.).floor() as u64;
+    if minutes < 60 { tr("bench_elapsed_min").replace("{n}", &minutes.to_string()) }
+    else { tr("bench_elapsed_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
+}
+
+/// O estado de uma execução na grade: o resumo da rodada diz quem está trabalhando agora, mais novo que a grade lida.
+#[derive(Debug, PartialEq)]
+pub(super) enum Cell { Queue, Working(f64), Ready(Option<f64>, Option<f64>), Dropped, Missing }
+
+pub(super) fn cell(run: &RunSummary, detail: Option<&RunDetail>, case: &str, competitor: &str) -> Cell {
+    if let Some(r) = run.running.iter().find(|r| r.case == case && r.competitor == competitor) { return Cell::Working(r.since_ts.unwrap_or(run.created_ts)); }
+    let Some(exec) = detail.and_then(|d| d.execs.iter().find(|e| e.case == case && e.competitor == competitor)) else { return Cell::Missing };
+    match exec.state {
+        ExecState::Queue => Cell::Queue,
+        ExecState::Running => Cell::Working(exec.since_ts.unwrap_or(run.created_ts)),
+        ExecState::Done => Cell::Ready(exec.pct, exec.cost_usd),
+        ExecState::Failed => Cell::Dropped,
+        ExecState::Unknown => Cell::Missing,
+    }
+}
+
+impl Hangar {
+    pub(super) fn render_bench_live(&mut self, run: &RunSummary, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let detail = self.bench_detail_for(&run.run_id).cloned();
+        let now = chrono::Utc::now().timestamp() as f64;
+        let finished = run.done + run.failed;
+        let (pill, color) = match run.state {
+            RunState::Stopping => (tr("bench_live_stopping"), theme::warning_text()),
+            RunState::Interrupted => (tr("bench_live_interrupted"), theme::warning_text()),
+            _ => (tr("bench_live_running"), theme::accent_text()),
+        };
+        let mut status = tr("bench_live_status").replace("{feitas}", &finished.to_string()).replace("{total}", &run.total.to_string())
+            .replace("{tempo}", &elapsed(now - run.created_ts)).replace("{gasto}", &usd(run.cost_usd));
+        if let Some(estimate) = run.estimate_usd { status.push(' '); status.push_str(&tr("bench_live_estimate").replace("{previsto}", &usd(estimate))); }
+        let progress = if run.total == 0 { 0. } else { finished as f32 * 100. / run.total as f32 };
+        let note = tr(if run.state == RunState::Interrupted { "bench_live_interrupted_note" } else { "bench_live_note" });
+        let summary = detail.as_ref().filter(|d| !d.summary.competitors.is_empty()).map_or(run, |d| &d.summary);
+        let mut chips = Vec::new();
+        if let Some(v) = detail.as_ref().and_then(|d| d.verdict.all.as_ref()).filter(|v| v.n_paired > 0) {
+            chips.push(chip(tr("bench_live_partial").replace("{n}", &v.n_paired.to_string()).replace("{a}", &summary.competitor_name(&v.a))
+                .replace("{nota_a}", &pct(v.mean_a)).replace("{b}", &summary.competitor_name(&v.b)).replace("{nota_b}", &pct(v.mean_b)), IconName::Dices, false));
+        }
+        if run.failed > 0 {
+            let key = if run.failed == 1 { "bench_live_failed_one" } else { "bench_live_failed_many" };
+            chips.push(chip(tr(key).replace("{n}", &run.failed.to_string()), IconName::TriangleAlert, true));
+        }
+        let page = &self.settings_ui.bench;
+        let busy = page.action.loading;
+        let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
+        let id = run.run_id.clone();
+        let stop = Button::new("bench-stop").danger().small().icon(IconName::CircleStop).label(tr("bench_stop")).disabled(busy)
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), window, cx)));
+        let id = run.run_id.clone();
+        let resume = Button::new("bench-continue").primary().small().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
+            .on_click(cx.listener(move |this, _, _, cx| this.bench_action(id.clone(), "continue", cx)));
+        let actions = div().flex().items_center().gap(px(8.)).map(|el| match run.state {
+            RunState::Interrupted => el.child(resume).child(stop),
+            RunState::Stopping => el.child(Button::new("bench-stopping").small().disabled(true).label(tr("bench_live_stopping_button"))),
+            _ => el.child(stop),
+        });
+        let top = bench_card().p(px(20.)).gap(px(12.))
+            .child(div().flex().items_start().gap(px(14.))
+                .child(div().flex_shrink_0().mt(px(1.)).flex().items_center().gap(px(6.)).px(px(10.)).py(px(4.)).rounded_full().border_1()
+                    .border_color(color.opacity(0.5)).bg(color.opacity(0.1)).text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(color)
+                    .when(run.state == RunState::Running, |el| el.child(div().size(px(6.)).rounded_full().bg(color)))
+                    .child(pill))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(10.))
+                    .child(div().text_size(px(14.)).text_color(theme::text()).whitespace_normal().child(status))
+                    .child(gpui_kit::component::progress::Progress::new("bench-live-progress").value(progress).color(color)
+                        .accessibility_label(tr("bench_pill_aria").replace("{feitas}", &finished.to_string()).replace("{total}", &run.total.to_string())))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note))))
+            .when(!chips.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(8.)).children(chips)))
+            .children(run.error.clone().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .child(actions);
+        let grid = self.bench_live_grid(run, detail.as_ref());
+        div().flex().flex_col().gap(px(16.)).child(top).child(grid).into_any_element()
+    }
+
+    fn bench_live_grid(&self, run: &RunSummary, detail: Option<&RunDetail>) -> Div {
+        let card = bench_card().child(card_head(tr("bench_live_execs"), Some(tr("bench_live_execs_sub"))));
+        let Some(detail) = detail else {
+            let text = match &self.settings_ui.bench.run.value {
+                Some(Err(error)) if !self.settings_ui.bench.run.loading => error.clone(),
+                _ => tr("loading"),
+            };
+            return card.child(div().px(px(20.)).pb(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(text));
+        };
+        let ids = competitor_ids(detail, run);
+        let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
+        let mut cases: Vec<(String, Option<String>)> = detail.cases.iter().map(|c| (c.case.clone(), c.category.clone())).collect();
+        for exec in &detail.execs {
+            if !cases.iter().any(|(c, _)| c == &exec.case) { cases.push((exec.case.clone(), None)); }
+        }
+        let now = chrono::Utc::now().timestamp() as f64;
+        let draw = |state: Cell| {
+            let (icon, text, color) = match state {
+                Cell::Queue => (None, tr("bench_cell_queue"), theme::faint()),
+                Cell::Working(since) => (Some(IconName::LoaderCircle), tr("bench_cell_working").replace("{n}", &(((now - since).max(0.) / 60.).floor() as u64).to_string()), theme::accent_text()),
+                Cell::Ready(grade, cost) => (Some(IconName::Check),
+                    [grade.map(pct), cost.map(usd)].into_iter().flatten().collect::<Vec<_>>().join(" · "), theme::success_text()),
+                Cell::Dropped => (Some(IconName::CircleAlert), tr("bench_cell_dropped"), theme::danger_text()),
+                Cell::Missing => (None, "—".to_owned(), theme::faint()),
+            };
+            div().w(px(200.)).flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(color)
+                .children(icon.map(|i| chrome::small_icon(i, 13., color))).child(text)
+        };
+        let header = div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
+            .child(div().flex_1().min_w(px(160.)).child(tr("bench_cases_case")))
+            .children(ids.iter().map(|id| div().w(px(200.)).flex_shrink_0().truncate().child(summary.competitor_name(id))));
+        let rows = cases.into_iter().map(|(case, category)| div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(9.)).border_b_1().border_color(theme::border())
+            .child(div().flex_1().min_w(px(160.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
+                .child(div().font_family(theme::MONO).text_color(theme::text()).child(case.clone()))
+                .children(super::result::category_tag(category.as_deref())))
+            .children(ids.iter().map(|id| draw(cell(run, Some(detail), &case, id)))));
+        card.child(div().id("bench-live-grid").overflow_x_scroll().child(div().min_w(px(180. + 208. * ids.len() as f32)).child(header).children(rows)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cell, cell, elapsed};
+    use crate::api::bench::{Exec, ExecState, RunDetail, RunSummary, RunningExec};
+
+    #[test]
+    fn the_grid_cell_prefers_who_the_summary_says_is_working() {
+        let exec = |state| Exec { case: "c1".into(), competitor: "a".into(), state, pct: Some(50.), ..Default::default() };
+        let detail = RunDetail { execs: vec![exec(ExecState::Queue)], ..Default::default() };
+        let mut run = RunSummary::default();
+        assert_eq!(cell(&run, Some(&detail), "c1", "a"), Cell::Queue);
+        run.running = vec![RunningExec { case: "c1".into(), competitor: "a".into(), since_ts: Some(10.), ..Default::default() }];
+        assert_eq!(cell(&run, Some(&detail), "c1", "a"), Cell::Working(10.));
+        let done = RunDetail { execs: vec![exec(ExecState::Failed)], ..Default::default() };
+        assert_eq!(cell(&RunSummary::default(), Some(&done), "c1", "a"), Cell::Dropped);
+        assert_eq!(cell(&RunSummary::default(), None, "c1", "a"), Cell::Missing);
+    }
+
+    #[test]
+    fn elapsed_time_reads_in_minutes_then_hours() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(elapsed(125.), "2 min");
+        assert_eq!(elapsed(3900.), "1 h 05 min");
+    }
+}

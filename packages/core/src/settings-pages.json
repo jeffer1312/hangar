@@ -176,6 +176,10 @@
       "area": "violet",
       "icon": "zap"
     },
+    "bench": {
+      "area": "violet",
+      "icon": "flask-conical"
+    },
     "windows": {
       "area": "sky",
       "icon": "app-window"
