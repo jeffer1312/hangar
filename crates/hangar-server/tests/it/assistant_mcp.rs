@@ -392,6 +392,13 @@ async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
     let missing = round.call("assistant_media", json!({"path": "nao-existe.ogg"})).await;
     let missing = failure(&missing);
     assert!(missing.starts_with("assistant_media_missing: "), "{missing}");
+    // O anexo do Slack vai por integration e file_id; misturar com path, ou faltar um dos dois, é pedido errado.
+    for wrong in [json!({"path": "a.ogg", "integration": "slack-app", "file_id": "F1"}), json!({"integration": "slack-app"}), json!({})] {
+        let reply = round.call("assistant_media", wrong.clone()).await;
+        assert!(failure(&reply).starts_with("assistant_invalid_arguments:"), "{wrong}: {reply}");
+    }
+    let unknown = round.call("assistant_media", json!({"integration": "slack-nao-existe", "file_id": "F1"})).await;
+    assert!(!failure(&unknown).starts_with("assistant_invalid_arguments:"), "{unknown}");
     // Fora da pasta ou da lista é pedido errado do modelo e não conta; o WhatsApp não instalado deixa a mídia sem ler.
     let writes = scene.state.assistant.end_round("agenda").unwrap();
     assert_eq!(writes.read_failures.iter().map(|(source, _)| source.as_str()).collect::<Vec<_>>(), ["whatsapp"], "{:?}", writes.read_failures);

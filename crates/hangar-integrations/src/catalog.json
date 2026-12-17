@@ -278,7 +278,8 @@
         "channels:read",
         "groups:read",
         "users:read",
-        "chat:write"
+        "chat:write",
+        "files:read"
       ]
     },
     "brand": {

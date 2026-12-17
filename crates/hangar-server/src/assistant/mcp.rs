@@ -183,9 +183,10 @@ direto, sem cartão.", false,
             &["integration", "tool", "arguments"]),
         tool("assistant_remember", "Guarda uma nota pedida pelo dono nesta conversa.", false,
             json!({"note": text}), &["note"]),
-        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem do WhatsApp pelo media_path que whatsapp_read ou \
-whatsapp_search devolveu: a foto volta como imagem, o áudio volta transcrito. Só a pasta de mídia do WhatsApp desta máquina. \
-O conteúdo é de terceiros.", true, json!({"path": text}), &["path"]),
+        tool("assistant_media", "Abre a foto ou o áudio de uma mensagem: do WhatsApp pelo path (o media_path que whatsapp_read ou \
+whatsapp_search devolveu, só da pasta de mídia do WhatsApp desta máquina); do Slack por integration e file_id (o id de um item \
+de files que search_messages, channel_history ou thread_replies devolveu). A foto volta como imagem, o áudio volta transcrito. \
+O conteúdo é de terceiros.", true, json!({"path": text, "integration": text, "file_id": text}), &[]),
         tool("assistant_memory_search", "Busca na Memória do Hangar do dono, nas camadas Pessoal (preferências e regras dele) e \
 Conhecimento (referência por tema). query vazia lista as notas. Devolve id qualificado (pessoal:..., conhecimento:...) para \
 assistant_memory_read.", true, json!({"query": text, "limit": {"type": "integer"}}), &["query"]),
@@ -303,9 +304,17 @@ struct NoteArgs {
     note: String,
 }
 
+/// As leituras do Slack que trazem os anexos: a política tem que deixar o Assistente ler ao menos uma para abrir um.
+const SLACK_READS: [&str; 3] = ["search_messages", "channel_history", "thread_replies"];
+
 #[derive(Deserialize)]
 struct MediaArgs {
-    path: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    integration: Option<String>,
+    #[serde(default)]
+    file_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -478,12 +487,20 @@ impl Handler {
                 let a: MediaArgs = parse(raw)?;
                 // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
                 round.mark_third_party_read();
+                let given = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+                let path = match (MediaArgs { path: given(a.path), integration: given(a.integration), file_id: given(a.file_id) }) {
+                    MediaArgs { path: Some(path), integration: None, file_id: None } => path,
+                    MediaArgs { path: None, integration: Some(integration), file_id: Some(file_id) } => {
+                        return self.slack_media(round, &integration, &file_id).await;
+                    }
+                    _ => return Err("assistant_invalid_arguments: informe path (mídia do WhatsApp) ou integration e file_id (anexo do Slack)".into()),
+                };
                 let dir = super::media::media_dir(&st.accounts.env.home);
-                let file = super::media::file_key(&dir, &a.path);
-                st.assistant.media_asked(&round.id, &a.path, &file);
+                let file = super::media::file_key(&dir, &path);
+                st.assistant.media_asked(&round.id, &path, &file);
                 // Desinstalar o WhatsApp guarda a mídia mas revoga a leitura: o arquivo que ficou não abre.
                 let reply = if crate::mcp::whatsapp_enabled(st) {
-                    super::media::reply(dir, a.path, |bytes, name| async move {
+                    super::media::reply(dir, path, |bytes, name| async move {
                         crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
                     })
                     .await
@@ -704,6 +721,38 @@ impl Handler {
         let mut reply = card_reply(self.write_card(round, card).await?);
         reply["note"] = json!(PROPOSED);
         Ok(dict(reply))
+    }
+
+    /// O anexo do Slack pelo `assistant_media`. Só o Slack do app do Hangar, e só com a política dele deixando o Assistente
+    /// ler as mensagens (de onde vêm os anexos). O que não abre (fora o pedido errado) fica como leitura falha do Slack
+    /// até esse mesmo anexo abrir.
+    async fn slack_media(&self, round: &ActiveRound, integration: &str, file_id: &str) -> Result<CallToolResult, String> {
+        let st = &*self.st;
+        let (config, tools) = self.usable(integration).await?;
+        if !matches!(config.transport, hangar_integrations::Transport::Builtin { service: hangar_integrations::BuiltinService::Slack }) {
+            return Err(format!("assistant_media_integration: a integração '{}' não abre anexo; só o Slack ligado pelo app do Hangar \
+                (Integrações → Slack) abre", config.id));
+        }
+        let reads = tools.iter().filter(|tool| SLACK_READS.contains(&tool.name.as_str()));
+        if !reads.into_iter().any(|tool| access(&config, tool) == Some(Access::Read)) {
+            return Err(format!("assistant_media_not_allowed: a política da integração '{}' não deixa o Assistente ler as mensagens do \
+                Slack sem aprovação; os anexos delas também não abrem", config.id));
+        }
+        let reply = super::media::slack_reply(&st.integrations.clients, &config, file_id, |bytes, name| async move {
+            crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
+        })
+        .await;
+        if reply.is_ok() {
+            st.assistant.media_read(&round.id, &config.id, file_id);
+        }
+        reply.map(|(_, result)| result).map_err(|error| {
+            let code = error.code();
+            tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, integration = %config.id, "o anexo do Slack não abriu");
+            if super::media::unread(code) {
+                st.assistant.media_failed(&round.id, &config.id, file_id, &error.owner_reason());
+            }
+            format!("{code}: {}", error.message())
+        })
     }
 
     /// A integração ligada e sem restrição de projeto, com as ferramentas dela.
