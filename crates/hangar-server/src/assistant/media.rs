@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::future::Future;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use hangar_assistant::media::{AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, MediaKind, media_kind};
@@ -73,13 +73,28 @@ pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, file: &str
     }
 }
 
-/// O arquivo que o pedido alcança: o de verdade quando existe (o apelido da pasta e o caminho relativo dão no mesmo),
-/// senão o caminho pedido.
+/// O arquivo que o pedido alcança: o de verdade quando existe (o apelido da pasta e o caminho relativo dão no mesmo).
+/// O que ainda não existe (o arquivo, ou a pasta sem o WhatsApp) é o caminho que terá ao aparecer: a parte que existe
+/// resolvida e o resto como pedido, para a falha de antes e a leitura de depois serem o mesmo arquivo.
 pub(crate) fn file_key(dir: &Path, path: &str) -> String {
     let path = path.trim();
     let asked = Path::new(path);
     let full = if asked.is_absolute() { asked.to_path_buf() } else { dir.join(asked) };
-    full.canonicalize().map_or_else(|_| path.to_owned(), |real| real.to_string_lossy().into_owned())
+    let parts: Vec<Component<'_>> = full.components().collect();
+    for cut in (1..=parts.len()).rev() {
+        let Ok(mut real) = parts[..cut].iter().collect::<PathBuf>().canonicalize() else { continue };
+        for part in &parts[cut..] {
+            match part {
+                Component::ParentDir => {
+                    real.pop();
+                }
+                Component::Normal(name) => real.push(name),
+                _ => {}
+            }
+        }
+        return real.to_string_lossy().into_owned();
+    }
+    path.to_owned()
 }
 
 /// A pasta `media` do pacote WhatsApp (`hangar_whatsapp::install::Paths::data`).
@@ -456,6 +471,20 @@ mod tests {
         assert_eq!(file_key(&dir, "apelido.ogg"), real);
         assert_ne!(file_key(&dir, "outro.ogg"), real);
         assert_eq!(file_key(&dir, "/sumiu/x.ogg"), "/sumiu/x.ogg", "sem arquivo, vale o caminho pedido");
+    }
+
+    #[test]
+    fn a_file_asked_before_it_exists_has_the_key_it_gets_when_it_arrives() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = media_dir(home.path());
+        // Sem o WhatsApp, nem a pasta existe.
+        let before = [file_key(&dir, "a.ogg"), file_key(&dir, "./a.ogg"), file_key(&dir, dir.join("a.ogg").to_str().unwrap())];
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.ogg"), b"OggS-audio").unwrap();
+        let real = dir.join("a.ogg").canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(before, [real.clone(), real.clone(), real.clone()]);
+        assert_eq!(file_key(&dir, "a.ogg"), real);
+        assert_eq!(file_key(&dir, "./x/../a.ogg"), real);
     }
 
     #[test]
