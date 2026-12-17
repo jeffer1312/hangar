@@ -20,6 +20,8 @@ const DONE_FLASH: Duration = Duration::from_millis(700);
 /// A troca de valor de uma parte da frase e a saída do cartão descartado.
 const SWAP: Duration = Duration::from_millis(220);
 const LEAVE: Duration = Duration::from_millis(260);
+/// A passagem do painel para o verde quando a sessão abre.
+const OPENED_TINT: Duration = Duration::from_millis(300);
 /// Largura do menu de uma parte da frase.
 pub(super) const MENU_WIDTH: f32 = 320.;
 /// Os níveis do Codex quando o modelo escolhido não diz os dele.
@@ -44,7 +46,7 @@ pub(super) struct Launch {
     pub(super) account: Option<String>,
 }
 
-/// Uma parte da frase que abre menu; `Dismiss` é o X do canto.
+/// Uma parte da escolha que abre menu; `Dismiss` é o "Dispensar" da barra de ações.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Token { Machine, Folder, Agent, Account, Target, Dismiss }
 
@@ -53,7 +55,7 @@ impl Token {
         match self { Token::Machine => "machine", Token::Folder => "folder", Token::Agent => "agent", Token::Account => "account",
             Token::Target => "target", Token::Dismiss => "dismiss" }
     }
-    fn searchable(self) -> bool { matches!(self, Token::Machine | Token::Folder | Token::Target) }
+    fn searchable(self) -> bool { matches!(self, Token::Machine | Token::Folder | Token::Account | Token::Target) }
 }
 
 fn clean(value: Option<&str>) -> Option<String> { value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned) }
@@ -449,7 +451,13 @@ enum Pick { Machine(Option<String>), Folder(String), Model(Option<String>), Effo
 
 /// A marca à esquerda da linha.
 #[derive(Clone)]
-enum Mark { Icon(IconName, Hsla), Glyph(Hsla, &'static str) }
+enum Mark {
+    Icon(IconName, Hsla),
+    /// O logo do agente (o desenho dele em `assets/providers`), ou a letra quando não há desenho.
+    Logo(String),
+    /// A marca do Assistente, girando enquanto `true`: a conta automática, que ele escolhe.
+    Assistant(SharedString, bool),
+}
 
 #[derive(Clone)]
 struct Item {
@@ -480,12 +488,36 @@ type Sections = Vec<(String, Vec<Item>)>;
 fn mark_view(mark: &Mark, size: f32) -> Div {
     let tile = div().size(px(size)).flex_shrink_0().rounded(px(5.)).flex().items_center().justify_center();
     match mark {
-        Mark::Icon(icon, color) => tile.bg(theme::hover()).child(chrome::small_icon(icon.clone(), size - 6., *color)),
-        Mark::Glyph(color, glyph) => tile.bg(color.opacity(0.16)).text_size(px(size * 0.6)).font_weight(FontWeight::BOLD).text_color(*color).child(*glyph),
+        Mark::Icon(icon, color) => tile.child(chrome::small_icon(icon.clone(), size - 4., *color)),
+        Mark::Logo(provider) => {
+            let (color, glyph) = theme::provider(provider);
+            match chrome::provider_logo(provider, size - 4., color) {
+                Some(logo) => tile.child(logo),
+                None => tile.bg(color.opacity(0.16)).text_size(px(size * 0.6)).font_weight(FontWeight::BOLD).text_color(color).child(glyph),
+            }
+        }
+        Mark::Assistant(key, running) => tile.child(AssistantMark::new(key.clone(), size - 2., if *running { MarkMode::Running } else { MarkMode::Still })
+            .colors(theme::text(), theme::accent_text())),
     }
 }
 
-fn provider_mark(provider: &str) -> Mark { let (color, glyph) = theme::provider(provider); Mark::Glyph(color, glyph) }
+fn provider_mark(provider: &str) -> Mark { Mark::Logo(provider.to_owned()) }
+
+/// O que uma tecla faz com o foco no próprio cartão: ↵ aciona o principal, ⌘⌫ (Ctrl+⌫ fora do macOS) abre o Dispensar.
+#[derive(Debug, PartialEq, Eq)]
+enum CardKey { Primary, Dismiss }
+
+fn card_key(key: &str, modifiers: &Modifiers) -> Option<CardKey> {
+    let command = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
+    match key {
+        "enter" if !modifiers.modified() => Some(CardKey::Primary),
+        "backspace" if command && !modifiers.shift && !modifiers.alt => Some(CardKey::Dismiss),
+        _ => None,
+    }
+}
+
+/// A tecla do Dispensar como o sistema a escreve.
+const DISMISS_KEYS: &str = if cfg!(target_os = "macos") { "⌘⌫" } else { "Ctrl ⌫" };
 
 impl Hangar {
     pub(super) fn suggestion_machines(&self) -> Machines {
@@ -522,7 +554,7 @@ impl Hangar {
         self.remote.get(key).map(|list| list.sessions.as_slice()).unwrap_or_default()
     }
 
-    fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
+    pub(super) fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
         match machines.key(machine) {
             Some(key) => self.machine_label(&key, cx),
             None => machine.unwrap_or_default().to_owned(),
@@ -583,7 +615,7 @@ impl Hangar {
     // ------------------------------------------------------------------------------------------------- desenho
 
     /// O cartão inteiro: a fonte (da pendência ligada, quando há), o título, o porquê, a citação e a frase.
-    pub(super) fn render_suggestion_card(&self, place: &str, card: &Card, why: &[String], feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_suggestion_card(&self, place: &str, card: &Card, why: &[String], feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Task { title, context, .. } = &card.body else { return div().into_any_element() };
         if self.suggestion_gone(card) { return div().into_any_element(); }
         let pending = feed.task_pending(&card.id, &self.assistant.pendings);
@@ -592,12 +624,14 @@ impl Hangar {
         let group = SharedString::from(format!("assistant-sug-{place}-{}", card.id));
         let logo = pending.and_then(|p| integrations.iter().find(|i| i.id == p.source).and_then(|i| i.logo)
             .or_else(|| match p.source.as_str() { s if s.starts_with("slack") => Some(IntegrationLogo::Slack), s if s.starts_with("gmail") => Some(IntegrationLogo::Gmail), _ => None }));
-        let source = div().size(px(34.)).flex_shrink_0().rounded(px(10.)).flex().items_center().justify_center().bg(theme::raised())
+        // Sem app de origem, a marca do Assistente: gira enquanto a sugestão espera e assenta quando ela abre.
+        let source = div().size(px(32.)).flex_shrink_0().rounded(px(8.)).flex().items_center().justify_center().bg(theme::raised())
             .border_1().border_color(theme::border_strong())
             .child(match logo {
                 Some(logo) => img(logo_image(logo)).size(px(18.)).object_fit(ObjectFit::Contain).into_any_element(),
                 None if pending.is_some_and(|p| p.source == "hangar") => chrome::small_icon(IconName::SquareTerminal, 17., theme::muted()).into_any_element(),
-                None => chrome::small_icon(IconName::Sparkles, 17., theme::accent_text()).into_any_element(),
+                None => AssistantMark::new(SharedString::from(format!("{group}-mark")), 18., if card_open(card) { MarkMode::Running } else { MarkMode::Still })
+                    .colors(theme::text(), theme::accent_text()).into_any_element(),
             });
         let meta: Vec<String> = pending.map(|p| {
             [p.who.clone().filter(|w| !w.trim().is_empty()), Some(source_name(&p.source, integrations).to_owned()), Some(since(&p.at)).filter(|s| !s.is_empty())]
@@ -610,21 +644,6 @@ impl Hangar {
                 dot.into_iter().chain([text.into_any_element()])
             })));
         let badge = self.render_suggestion_badge(card, &machines);
-        let dismiss_anchor = format!("{group}-dismiss");
-        let menu_open = self.suggestion_menu_open(&card.id, Token::Dismiss, &dismiss_anchor);
-        // Com o Iniciar ou o Mandar em andamento, ou o ✓ ainda na tela, descartar não vale.
-        let locked = self.assistant.busy.contains(&card.id) || self.suggestion_flash(&card.id);
-        let dismiss = card_open(card).then(|| {
-            let (id, anchor) = (card.id.clone(), dismiss_anchor.clone());
-            popup::anchor(div().flex_shrink_0().opacity(if menu_open { 1. } else { 0. }).group_hover(group.clone(), |s| s.opacity(1.)), dismiss_anchor.clone())
-                .child(Press::new(SharedString::from(format!("{group}-x"))).size(px(28.)).rounded(px(8.)).cursor_pointer()
-                    .accessibility_label(tr("assistant_sug_dismiss"))
-                    .hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::hover())).focus_visible(|s| s.bg(theme::hover()))
-                    .when(menu_open, |el| el.bg(theme::hover()))
-                    .disabled(locked)
-                    .child(chrome::small_icon(IconName::Close, 15., if locked { theme::faint() } else { theme::muted() }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(id.clone(), Token::Dismiss, anchor.clone(), window, cx))))
-        });
         // O porquê: o que a mensagem diz embaixo do link, ou a pendência; sem nenhum, o pedido do cartão.
         let reason: Vec<String> = if !why.is_empty() { why.to_vec() }
             else { pending.map(|p| p.why.clone()).filter(|w| !w.trim().is_empty()).map_or_else(|| vec![context.clone()], |w| vec![w]) };
@@ -635,16 +654,41 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title.clone()))
                     .children(badge))
-                .children(meta))
-            .children(dismiss);
+                .children(meta));
+        // O foco do cartão vive enquanto ele está na tela (estado por chave): some junto com o cartão.
+        let focus = window.use_keyed_state(SharedString::from(format!("{group}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let focused = focus.is_focused(window);
         let body = div().id(group.clone()).group(group.clone()).relative().w_full().p(px(16.)).pb(px(14.)).rounded(px(14.))
             .bg(theme::ask_card_bg()).border_1().border_color(theme::border()).shadow(theme::card_shadow())
-            .hover(|s| s.border_color(theme::border_strong()))
+            // O hover vem depois do foco no GPUI: com o foco, ele apagaria o anel.
+            .when(!focused, |el| el.hover(|s| s.border_color(theme::border_strong())))
+            .map(|el| {
+                let (id, anchor, mine) = (card.id.clone(), format!("{group}-dismiss"), focus.clone());
+                // Os atalhos ↵ e ⌘⌫ do cartão não entram no cadastro de teclas (keyboard.rs): valem só com o foco no próprio
+                // cartão, como o ↵ de um botão focado, e não competem com atalho global nenhum.
+                el.track_focus(&focus).focus(|s| s.border_color(theme::accent()))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| if !mine.contains_focused(window, cx) { mine.focus(window, cx) })
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        // Só com o foco no próprio cartão: num seletor ou botão dele, o ↵ é daquele controle.
+                        if !focus.is_focused(window) { return; }
+                        match card_key(&event.keystroke.key, &event.keystroke.modifiers) {
+                            // O ↵ segurado não repete: o cartão que virou aberto não abre a sessão sozinho.
+                            Some(CardKey::Primary) => if !event.is_held { this.suggestion_primary(&id, window, cx) },
+                            // O mesmo bloqueio do botão: com o Iniciar em andamento ou o ✓ na tela, dispensar não vale.
+                            Some(CardKey::Dismiss) => if this.assistant_card(&id).is_some_and(card_open)
+                                && !this.assistant.busy.contains(&id) && !this.suggestion_flash(&id) {
+                                this.toggle_suggestion_menu(id.clone(), Token::Dismiss, anchor.clone(), window, cx);
+                            },
+                            None => return,
+                        }
+                        cx.stop_propagation();
+                    }))
+            })
             .child(top)
-            .children(reason.into_iter().map(|line| div().ml(px(46.)).mt(px(8.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(line)))
-            .children(quote.map(|q| div().ml(px(46.)).mt(px(8.)).pl(px(11.)).py(px(6.)).pr(px(10.)).border_l_2().border_color(theme::accent().opacity(0.35))
+            .children(reason.into_iter().map(|line| div().ml(px(44.)).mt(px(8.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(line)))
+            .children(quote.map(|q| div().ml(px(44.)).mt(px(8.)).pl(px(11.)).py(px(6.)).pr(px(10.)).border_l_2().border_color(theme::accent().opacity(0.35))
                 .rounded_r(px(8.)).bg(theme::hover()).text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(q)))
-            .child(div().mt(px(14.)).child(self.render_suggestion_launch(&group, card, &machines, cx)));
+            .child(div().mt(px(12.)).child(self.render_suggestion_launch(&group, card, &machines, true, focused, cx)));
         let body = popup::anchor(div().w_full(), format!("{group}-frame")).child(body);
         match self.assistant.suggest.leaving.get(&card.id).copied() {
             // Saindo: a altura fecha e o cartão apaga, sem esperar a resposta do servidor.
@@ -690,7 +734,10 @@ impl Hangar {
 
     /// A escolha em lista (rótulo à esquerda, valor à direita) e, embaixo, "voltar à sugestão" e o Iniciar (ou Mandar);
     /// aberta, só leitura com "Abrir sessão". `place` separa o mesmo cartão desenhado em dois lugares.
-    pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, cx: &mut Context<Self>) -> AnyElement {
+    /// `standalone`: o cartão solto, com o Dispensar dele e a barra como a faixa de baixo do cartão; dentro da pendência
+    /// quem dispensa é a pendência, e a escolha fica num painel.
+    /// `focused`: o cartão tem o foco, e as ações mostram as teclas ↵ e ⌘⌫.
+    pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, standalone: bool, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let CardBody::Task { send_to, .. } = &card.body else { return div().into_any_element() };
         let open = card_open(card);
         let sends = self.suggestion_sends(card);
@@ -702,39 +749,43 @@ impl Hangar {
             let anchor = format!("{place}-{}", token.key());
             let expanded = self.suggestion_menu_open(&id, token, &anchor);
             let (card, anchor_for_click) = (id.clone(), anchor.clone());
-            let label = div().flex().items_center().gap(px(5.)).child(value.clone()).children(sub.map(|s| div().text_color(theme::muted()).child(s)));
+            let label = div().min_w_0().flex().items_center().gap(px(5.)).overflow_hidden()
+                .child(div().flex_shrink_0().child(value.clone()))
+                .children(sub.map(|s| div().min_w_0().truncate().text_color(theme::faint()).child(s)));
             // A troca de valor entra com um esmaecer curto; a primeira vista não anima.
             let label = if changed && !cx.reduce_motion() {
-                div().relative().child(label).with_animation(SharedString::from(format!("{anchor}-v-{value}")), Animation::new(SWAP).with_easing(motion::ease_out),
+                div().relative().min_w_0().child(label).with_animation(SharedString::from(format!("{anchor}-v-{value}")), Animation::new(SWAP).with_easing(motion::ease_out),
                     |el, t| el.opacity(t).top(px(3. * (1. - t)))).into_any_element()
             } else { label.into_any_element() };
-            let button = Press::new(SharedString::from(format!("{anchor}-token"))).relative().h(px(28.)).pl(px(5.)).pr(px(8.)).gap(px(6.)).rounded(px(8.))
-                .text_size(px(13.)).text_color(theme::text()).whitespace_nowrap()
-                .bg(if expanded { theme::accent_dim() } else { theme::hover() })
-                .border_1().border_color(if expanded { theme::accent().opacity(0.45) } else { theme::border() })
+            // Aberto, um seletor com caixa e seta; depois de iniciado, só o texto do que abriu.
+            let button = Press::new(SharedString::from(format!("{anchor}-token"))).relative().w_full().h(px(36.)).pl(px(if settled { 2. } else { 10. })).pr(px(8.))
+                .gap(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text()).whitespace_nowrap()
                 .accessibility_label(value.clone())
                 .child(mark_view(&mark, 18.))
-                .child(label)
-                .when(!settled, |el| el.cursor_pointer().hover(|s| s.bg(theme::accent_dim())).active(|s| s.bg(theme::accent_dim().opacity(0.8)))
-                    .focus_visible(|s| s.border_color(theme::accent()))
-                    .child(chrome::small_icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }, 11., theme::faint()))
+                .child(div().flex_1().min_w_0().child(label))
+                .when(!settled, |el| el.cursor_pointer().bg(theme::raised()).border_1()
+                    .border_color(if expanded { theme::accent() } else { theme::border_strong() })
+                    .hover(|s| s.border_color(theme::text().opacity(0.3))).focus_visible(|s| s.border_color(theme::accent()))
+                    .child(chrome::small_icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }, 13., if expanded { theme::text() } else { theme::muted() }))
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(card.clone(), token, anchor_for_click.clone(), window, cx))))
                 .when(changed && !settled, |el| el.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(8.)).rounded_full().bg(theme::accent())
                     .border_2().border_color(theme::ask_card_bg())));
-            popup::anchor(div().flex_shrink_0(), anchor).child(button).into_any_element()
+            popup::anchor(div().w_full(), anchor).child(button).into_any_element()
         };
-        let row = |label: String, value: AnyElement| div().w_full().min_h(px(32.)).flex().items_center().justify_between().gap(px(12.))
-            .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(label))
+        // O nome pequeno em cima e o seletor embaixo; aos pares, a grade fica em 4 colunas no cartão largo e em 2 no estreito
+        // (3 + 1 nunca aparece). Mais estreito que dois seletores, o par encolhe e um desce para baixo do outro, sem recorte.
+        let cell = |label: String, value: AnyElement| div().flex_1().min_w(px(140.)).flex().flex_col().gap(px(4.))
+            .child(div().pl(px(2.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label))
             .child(value).into_any_element();
+        let pair = |a: AnyElement, b: AnyElement| div().flex_1().flex_basis(px(300.)).min_w_0().flex().flex_wrap().gap(px(8.)).child(a).child(b).into_any_element();
         let shared = |key: &str| tr_shared(key, &[]);
-        let mut parts: Vec<AnyElement> = Vec::new();
         let initial = self.suggestion_initial(card, machines);
         let current = self.suggestion_launch(card, machines);
-        if let Some(target) = send_to.as_ref().filter(|_| sends) {
+        let fields = if let Some(target) = send_to.as_ref().filter(|_| sends) {
             let target = self.assistant.suggest.targets.get(&card.id).cloned().filter(|_| open).or_else(|| card.session.clone().filter(|_| !open)).unwrap_or_else(|| target.clone());
             let changed = open && target != *send_to.as_ref().unwrap_or(&target);
             let value = token(Token::Target, Mark::Icon(IconName::SquareTerminal, theme::muted()), target, None, changed, cx);
-            parts.push(row(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" }), value));
+            div().w_full().child(cell(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" }), value)).into_any_element()
         } else {
             let (launch, auto) = match card.opened.clone().filter(|_| !open) {
                 None => (current.clone(), false),
@@ -743,41 +794,97 @@ impl Hangar {
             let changed = if open { edited(&initial, &launch) } else { Vec::new() };
             let key = machines.key(launch.machine.as_deref());
             let provider = launch.provider.clone().unwrap_or_else(|| "claude".into());
-            let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx), None,
-                changed.contains(&Token::Machine), cx);
-            parts.push(row(shared("assistant_suggest_row_machine"), machine));
+            let own = key.as_deref().is_some_and(|k| machines.is_owner(k));
+            let machine_sub = own.then(|| format!("· {}", shared("assistant_suggest_assistant_machine")));
+            let machine = token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx),
+                machine_sub, changed.contains(&Token::Machine), cx);
             let folder = launch.cwd.as_deref().map(basename).filter(|f| !f.is_empty()).map_or_else(|| tr("assistant_sug_pick_folder"), str::to_owned);
-            parts.push(row(shared("assistant_suggest_row_folder"), token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, None, changed.contains(&Token::Folder), cx)));
-            let agent = token(Token::Agent, provider_mark(&provider), self.suggestion_agent_text(key.as_deref(), &launch), None, changed.contains(&Token::Agent), cx);
-            parts.push(row(shared("assistant_suggest_row_agent"), agent));
-            let account = self.suggestion_account_text(key.as_deref(), &provider, launch.account.as_deref());
-            let sub = auto.then(|| format!("· {}", shared("assistant_suggest_auto")));
-            let mark = if launch.account.is_none() && open { Mark::Icon(IconName::Sparkles, theme::accent_text()) } else { Mark::Icon(IconName::UserRound, theme::muted()) };
-            parts.push(row(shared("assistant_suggest_row_account"), token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx)));
-        }
+            let folder_sub = launch.cwd.as_deref().map(|cwd| match crate::app::search::home_short(cwd) { s if s == "~" => "· ~/".to_owned(), s => format!("· {s}") });
+            let folder = token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, folder_sub, changed.contains(&Token::Folder), cx);
+            // O agente em destaque e o modelo e o esforço em cinza ao lado.
+            let agent_text = self.suggestion_agent_text(key.as_deref(), &launch);
+            let (agent_main, agent_sub) = match agent_text.split_once(" · ") { Some((a, b)) => (a.to_owned(), Some(format!("· {b}"))), None => (agent_text, None) };
+            let agent = token(Token::Agent, provider_mark(&provider), agent_main, agent_sub, changed.contains(&Token::Agent), cx);
+            // Sem conta, a automática com o que ela faz ao lado; aberta por ela, o nome da escolhida com "automática" ao lado.
+            let (account, sub) = match launch.account.as_deref() {
+                None => (shared("assistant_suggest_auto_title"), Some(format!("· {}", shared("assistant_suggest_auto_sub")))),
+                Some(account) => (self.suggestion_account_text(key.as_deref(), &provider, Some(account)), auto.then(|| format!("· {}", shared("assistant_suggest_auto")))),
+            };
+            let mark = if launch.account.is_none() || auto { Mark::Assistant(SharedString::from(format!("{place}-account-mark")), open) }
+                else { Mark::Icon(IconName::UserRound, theme::muted()) };
+            let account = token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx);
+            div().w_full().flex().flex_wrap().gap(px(8.))
+                .child(pair(cell(shared("assistant_suggest_row_machine"), machine), cell(shared("assistant_suggest_row_folder"), folder)))
+                .child(pair(cell(shared("assistant_suggest_row_agent"), agent), cell(shared("assistant_suggest_row_account"), account)))
+                .into_any_element()
+        };
         // Trocar o destino por sessão nova também é mudança: o "voltar à sugestão" volta ao Mandar.
         let changed_any = open && if sends { self.assistant.suggest.targets.contains_key(&card.id) }
             else { initial != current || send_to.is_some() };
-        let actions = self.render_suggestion_actions(place, card, sends, changed_any, busy, flash, cx);
+        let actions = self.render_suggestion_actions(place, card, sends, changed_any, busy, flash, standalone, focused, cx);
         // O erro local é da tentativa que não abriu; o cartão já aberto ou entregue não o mostra mais.
         let local = self.assistant.card_errors.get(&card.id).filter(|_| !matches!(card.state, CardState::Started | CardState::Sent));
         let error = local.cloned().or_else(|| card_failure(card))
             .map(|e| div().id(SharedString::from(format!("{place}-error"))).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(e));
-        let state = (!open && !matches!(card.state, CardState::Started | CardState::Sent | CardState::Failed)).then(|| state_text(card)).flatten()
-            .map(|text| div().text_xs().text_color(theme::muted()).child(text));
         let started = matches!(card.state, CardState::Started | CardState::Sent);
-        let launch_box = div().w_full().flex().flex_col().gap(px(8.)).py(px(8.)).pl(px(12.)).pr(px(8.)).rounded(px(12.))
-            .bg(if started { theme::success().opacity(0.05) } else { theme::inset() })
-            .border_1().border_color(if started { theme::success().opacity(0.18) } else { theme::border() })
-            .child(div().w_full().flex().flex_col().gap(px(2.)).children(parts))
-            .child(actions);
-        div().w_full().flex().flex_col().gap(px(6.)).child(launch_box).children(error).children(state).into_any_element()
+        let session = card.session.as_deref().filter(|s| !s.is_empty()).map(|s| session_place(s, None).1.to_owned());
+        let status = match (card.state, session) {
+            (CardState::Started, Some(s)) => tr_shared("assistant_suggest_status_started", &[("session", &s)]),
+            (CardState::Started, None) => shared("assistant_suggest_status_started_plain"),
+            (CardState::Sent, Some(s)) => tr_shared("assistant_suggest_status_sent", &[("session", &s)]),
+            (CardState::Sent, None) => shared("assistant_suggest_status_sent_plain"),
+            _ if open => shared(if sends { "assistant_suggest_status_send" } else { "assistant_suggest_status_open" }),
+            // A falha já aparece na linha do erro, embaixo do painel.
+            (CardState::Failed, _) => String::new(),
+            _ => state_text(card).unwrap_or_default(),
+        };
+        // Só o Iniciar desta tela anima a passagem para o verde; o cartão que já chega aberto aparece pronto.
+        let fresh = started && !cx.reduce_motion() && self.assistant.suggest.done.get(&card.id).is_some_and(|at| at.elapsed() < OPENED_TINT * 2);
+        // A barra de ações: o estado à esquerda, as ações à direita; aberta, ela e o painel passam a verde.
+        let tint = |el: Div, t: f32| el.bg(theme::success().opacity(0.06 * t)).border_color(theme::success().opacity(0.18 * t));
+        // Solto, a barra ocupa a borda de baixo do cartão: as margens negativas desfazem o respiro dele (16 dos lados, 14 embaixo).
+        let bar = div().min_h(px(48.)).flex().flex_wrap().items_center().gap(px(12.)).pl(px(16.)).pr(px(10.)).py(px(8.)).border_t_1()
+            .map(|el| if standalone { el.mt(px(16.)).mx(px(-16.)).mb(px(-14.)).rounded_b(px(13.)).bg(theme::text().opacity(0.025)) } else { el.w_full() })
+            .when(!started, |el| el.border_color(theme::border()))
+            .child(div().flex_1().min_w(px(160.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(status))
+            .child(div().ml_auto().child(actions));
+        if standalone {
+            let error = error.map(|e| e.mt(px(10.)));
+            let bar = if fresh {
+                bar.with_animation(SharedString::from(format!("{place}-opened")), Animation::new(OPENED_TINT).with_easing(motion::ease_out), move |el, t| tint(el, t)).into_any_element()
+            } else if started { tint(bar, 1.).into_any_element() } else { bar.into_any_element() };
+            return div().w_full().flex().flex_col().child(fields).children(error).child(bar).into_any_element();
+        }
+        let panel = div().w_full().flex().flex_col().rounded(px(12.)).overflow_hidden().border_1()
+            .bg(if started { theme::success().opacity(0.04) } else { theme::inset() })
+            .border_color(if started { theme::success().opacity(0.18) } else { theme::border() })
+            .child(div().w_full().p(px(12.)).child(fields));
+        let bar = if fresh {
+            bar.with_animation(SharedString::from(format!("{place}-opened")), Animation::new(OPENED_TINT).with_easing(motion::ease_out), move |el, t| tint(el, t)).into_any_element()
+        } else if started { tint(bar, 1.).into_any_element() } else { bar.into_any_element() };
+        div().w_full().flex().flex_col().gap(px(6.)).child(panel.child(bar)).children(error).into_any_element()
+    }
+
+    /// O principal pelo teclado: aberto, o Iniciar (ou o Mandar); aberta ou entregue, abre a sessão.
+    fn suggestion_primary(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.assistant_card(id).cloned() else { return };
+        if card_open(&card) {
+            if !self.assistant.busy.contains(id) && !self.suggestion_flash(id) { self.suggestion_go(id, window, cx); }
+            return;
+        }
+        if let Some(session) = card.session.clone().filter(|s| !s.is_empty() && matches!(card.state, CardState::Started | CardState::Sent)) {
+            let machine = card.opened.as_ref().and_then(|o| o.machine.clone());
+            self.open_suggestion_session(machine.as_deref(), &session, window, cx);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_suggestion_actions(&self, place: &str, card: &Card, send: bool, changed: bool, busy: bool, flash: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_suggestion_actions(&self, place: &str, card: &Card, send: bool, changed: bool, busy: bool, flash: bool, dismissable: bool, focused: bool,
+        cx: &mut Context<Self>) -> AnyElement {
         let id = card.id.clone();
-        let row = div().flex_shrink_0().ml_auto().flex().items_center().gap(px(6.));
+        let row = div().flex_shrink_0().flex().items_center().gap(px(6.));
+        let keycap = |keys: &'static str, on: Hsla| div().flex_none().px(px(5.)).py(px(1.)).rounded(px(5.)).bg(on.opacity(0.16))
+            .font_family(theme::MONO).text_size(px(10.5)).text_color(on).child(keys);
         if !card_open(card) && !flash {
             let open = match card.state {
                 CardState::Started | CardState::Sent => card.session.clone().filter(|s| !s.is_empty()),
@@ -786,7 +893,12 @@ impl Hangar {
             let label = if card.state == CardState::Sent { tr_shared("assistant_suggest_view_session", &[]) } else { tr("assistant_open_session") };
             return row.children(open.map(|session| {
                 let machine = card.opened.as_ref().and_then(|o| o.machine.clone());
-                Button::new(SharedString::from(format!("{place}-open"))).small().outline().icon(IconName::ExternalLink).label(label)
+                let ink = gpui::white();
+                Press::new(SharedString::from(format!("{place}-open"))).h(px(32.)).pl(px(12.)).pr(px(6.)).gap(px(8.)).rounded(px(7.)).cursor_pointer()
+                    .bg(theme::success()).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
+                    .hover(|s| s.opacity(0.92)).focus_visible(|s| s.border_2().border_color(theme::accent()))
+                    .accessibility_label(label.clone())
+                    .child(chrome::small_icon(IconName::ExternalLink, 14., ink)).child(label).when(focused, |el| el.child(keycap("↵", ink)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_suggestion_session(machine.as_deref(), &session, window, cx)))
             })).into_any_element();
         }
@@ -797,16 +909,33 @@ impl Hangar {
                 .child(tr_shared("assistant_suggest_reset", &[]))
                 .on_click(cx.listener(move |this, _, _, cx| this.reset_suggestion(&card, cx)))
         });
+        // Com o Iniciar ou o Mandar em andamento, ou o ✓ ainda na tela, dispensar não vale.
+        let locked = busy || flash;
+        let anchor = format!("{place}-dismiss");
+        let menu_open = self.suggestion_menu_open(&id, Token::Dismiss, &anchor);
+        let dismiss = {
+            let (card, anchor) = (id.clone(), anchor.clone());
+            Press::new(SharedString::from(format!("{place}-dismiss-button"))).h(px(32.)).pl(px(10.)).pr(px(6.)).gap(px(8.)).rounded(px(7.)).cursor_pointer()
+                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if locked { theme::faint() } else { theme::muted() })
+                .hover(|s| s.bg(theme::hover()).text_color(theme::text())).focus_visible(|s| s.bg(theme::hover()))
+                .when(menu_open, |el| el.bg(theme::hover()).text_color(theme::text()))
+                .disabled(locked)
+                .accessibility_label(tr_shared("assistant_suggest_dismiss", &[]))
+                .child(tr_shared("assistant_suggest_dismiss_action", &[])).when(focused, |el| el.child(popup::key_hint(DISMISS_KEYS)))
+                .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(card.clone(), Token::Dismiss, anchor.clone(), window, cx)))
+        };
+        let dismiss = dismissable.then(|| popup::anchor(div().flex_shrink_0(), anchor).child(dismiss));
+        let divider = dismissable.then(|| div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(theme::border_strong()));
         let (label, icon) = if send { (tr_shared("assistant_suggest_send", &[]), IconName::ArrowRight) } else { (tr("assistant_start"), IconName::Zap) };
         let go = if flash {
             Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label)
         } else {
             let card = id.clone();
             Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label).loading(busy).disabled(busy)
-                .child(div().ml(px(2.)).px(px(5.)).rounded(px(5.)).bg(theme::on_accent().opacity(0.12)).font_family(theme::MONO).text_size(px(11.)).child("↵"))
+                .when(focused, |el| el.child(div().ml(px(2.)).px(px(5.)).rounded(px(5.)).bg(theme::on_accent().opacity(0.12)).font_family(theme::MONO).text_size(px(11.)).child("↵")))
                 .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx)))
         };
-        row.children(reset).child(go).into_any_element()
+        row.children(reset).children(dismiss).children(divider).child(go).into_any_element()
     }
 
     /// O aviso do descarte no pé da conversa, com o Desfazer e a barra do tempo.
@@ -840,7 +969,8 @@ impl Hangar {
         let launch = self.suggestion_launch(&found, &machines);
         let key = machines.key(launch.machine.as_deref());
         let query = token.searchable().then(|| {
-            let placeholder = tr(match token { Token::Machine => "assistant_sug_search_machine", Token::Folder => "assistant_sug_search_folder", _ => "assistant_sug_search_session" });
+            let placeholder = tr(match token { Token::Machine => "assistant_sug_search_machine", Token::Folder => "assistant_sug_search_folder",
+                Token::Account => "assistant_sug_search_account", _ => "assistant_sug_search_session" });
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         });
         let sub = query.as_ref().map(|input| cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
@@ -1017,7 +1147,7 @@ impl Hangar {
             }
             Token::Account => {
                 let provider = launch.provider.as_deref().unwrap_or("claude");
-                let mut auto = Item::new(Pick::Account(None), tr_shared("assistant_suggest_auto_title", &[]), Mark::Icon(IconName::Sparkles, theme::accent_text()));
+                let mut auto = Item::new(Pick::Account(None), tr_shared("assistant_suggest_auto_title", &[]), Mark::Assistant("assistant-sug-auto-row".into(), true));
                 auto.desc = Some(tr("assistant_sug_auto_desc"));
                 auto.selected = launch.account.is_none();
                 // O uso como a Nova sessão mostra: a janela de sessão ou de semana mais cheia, sem as que já viraram.
@@ -1040,7 +1170,7 @@ impl Hangar {
                         .map(|a| account_item(a.id.clone(), a.name.clone(), a.credential_id.as_deref().and_then(used)))),
                     _ => {}
                 }
-                sections.push((tr("assistant_sug_account_of").replace("{agente}", create::provider_name(provider)), items));
+                sections.push((tr("assistant_sug_account_of").replace("{agente}", create::provider_name(provider)), items.into_iter().filter(|i| i.wanted(&query)).collect()));
                 reason(&reasons.account)
             }
             Token::Target => {
@@ -1151,7 +1281,7 @@ impl Hangar {
             }
         }
         if n == 0 && token != Token::Agent {
-            let text = if typed.is_empty() { tr("ctl_no_results") } else { tr("assistant_sug_nothing").replace("{busca}", &typed) };
+            let text = if typed.is_empty() { tr("ctl_no_results") } else { tr_shared("assistant_suggest_no_match", &[("query", &typed)]) };
             list = list.child(div().px(px(10.)).py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(text));
         }
         let hint = |keys: &'static str, text: &str| div().flex().items_center().gap(px(4.)).child(popup::key_hint(keys)).child(text.to_owned());
@@ -1704,7 +1834,7 @@ impl Hangar {
 
     /// "Abrir sessão" / "Ver na sessão": `máquina::nome` abre naquela máquina; só o nome, na `machine` do cartão (id de
     /// peer) ou, sem ela, na dona.
-    fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (machine, name) = session_place(session, machine);
         match self.suggestion_machines().key(machine) {
             Some(key) => self.open_assistant_session_on(key, name.to_owned(), window, cx),
@@ -1762,7 +1892,7 @@ fn card_body_send_to(card: &Card) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
+    use super::{Attempt, CardKey, card_key, Created, Dismissed, Item, Launch, Mark, NAME_MAX, Pick, Reread, Settle, Token, attempt_landed, card_failure, drop_restored,
         edited, effort_for, folder_on_machine, highlight_after, launch_from, menu_efforts, model_query, models_key, forget_unshown_restore_errors, new_dismissal, notice_after_restore,
         prune_restore_errors, sent_launch, Notice, Undo,
         footer_count_text, open_count_text, open_suggestions, opened_of, quick_body, reread_before, reread_dismissal, send_target, sends_opened, session_account, session_name, session_place,
@@ -1893,7 +2023,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None };
+            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");
@@ -2106,7 +2236,7 @@ mod tests {
 
     #[test]
     fn assistant_suggestion_highlight_follows_the_option_when_a_list_arrives() {
-        let row = |pick: Pick, selected: bool| { let mut item = Item::new(pick, "x", Mark::Glyph(Default::default(), "x")); item.selected = selected; item };
+        let row = |pick: Pick, selected: bool| { let mut item = Item::new(pick, "x", Mark::Logo("claude".into())); item.selected = selected; item };
         let before = vec![("esforço".to_owned(), vec![row(Pick::Effort("low".into()), false), row(Pick::Effort("medium".into()), false)])];
         assert_eq!(highlight_after(None, &before), 0);
         let after = vec![("modelo".to_owned(), vec![row(Pick::Model(None), true), row(Pick::Model(Some("gpt-5.5".into())), false)]), before[0].clone()];
@@ -2127,5 +2257,15 @@ mod tests {
         let from_event = footer_count_text(None, Some(4)).unwrap();
         assert!(from_event.contains('4') && from_event != open_count_text(4), "o número do evento inclui ações: {from_event}");
         assert_eq!(footer_count_text(None, None), None);
+    }
+
+    #[test]
+    fn assistant_suggestion_card_keys_are_enter_and_command_backspace() {
+        let mods = |platform: bool, control: bool| gpui::Modifiers { platform, control, ..Default::default() };
+        let command = if cfg!(target_os = "macos") { mods(true, false) } else { mods(false, true) };
+        assert_eq!(card_key("enter", &gpui::Modifiers::default()), Some(CardKey::Primary));
+        assert_eq!(card_key("backspace", &command), Some(CardKey::Dismiss));
+        assert_eq!(card_key("backspace", &gpui::Modifiers::default()), None, "⌫ sozinho apaga texto, não dispensa");
+        assert_eq!(card_key("enter", &command), None, "↵ com modificador é de outro atalho");
     }
 }

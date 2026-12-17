@@ -62,6 +62,44 @@ async fn news_only_from_target_and_destructive_warning_until_applied() {
     assert_eq!(notes["warnings"], json!([]));
 }
 
+/// O vídeo do cartão sai só com os quatro campos e os três arquivos em https no site do Hangar; senão o cartão fica
+/// sem ele. Correção não tem cartão, nem vídeo.
+#[tokio::test]
+async fn video_only_with_every_file_on_the_hangar_site() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git_in(dir, &["init", "-q", "-b", "main"]);
+    write(dir, "docs/novidades/README.md", "formato");
+    git_in(dir, &["add", "."]);
+    git_in(dir, &["commit", "-qm", "base"]);
+    let base = git_in(dir, &["rev-parse", "HEAD"]);
+    let site = "https://hangar.dev.br/assets/media/tutorials";
+    let video = |url: &str, poster: &str, duration: &str| format!("video: {url}\nprevia: {site}/v-preview.mp4\ncapa: {poster}\nduracao: {duration}\n");
+    write(dir, "docs/novidades/2026-03-01-ok.md", &news("melhoria", "todos", &video(&format!("{site}/v.mp4"), &format!("{site}/v.jpg"), "1:23")));
+    write(dir, "docs/novidades/2026-03-02-http.md", &news("melhoria", "todos", &video("http://hangar.dev.br/v.mp4", &format!("{site}/v.jpg"), "1:23")));
+    write(dir, "docs/novidades/2026-03-03-outro-host.md", &news("melhoria", "todos", &video(&format!("{site}/v.mp4"), "https://hangar.dev.br.evil.com/v.jpg", "1:23")));
+    write(dir, "docs/novidades/2026-03-04-sem-duracao.md", &news("melhoria", "todos", &video(&format!("{site}/v.mp4"), &format!("{site}/v.jpg"), "")));
+    write(dir, "docs/novidades/2026-03-05-duracao-ruim.md", &news("melhoria", "todos", &video(&format!("{site}/v.mp4"), &format!("{site}/v.jpg"), "83s")));
+    write(dir, "docs/novidades/2026-03-06-conserto.md", &news("correcao", "todos", &video(&format!("{site}/v.mp4"), &format!("{site}/v.jpg"), "1:23")));
+    git_in(dir, &["add", "."]);
+    git_in(dir, &["commit", "-qm", "alvo"]);
+    let target = git_in(dir, &["rev-parse", "HEAD"]);
+    git_in(dir, &["update-ref", "refs/remotes/origin/main", &target]);
+    git_in(dir, &["reset", "-q", "--hard", &base]);
+    let notes = collect(dir, "origin/main", dir).await.unwrap();
+    let videos: Vec<(String, Value)> = notes["news"].as_array().unwrap().iter()
+        .map(|n| (n["id"].as_str().unwrap().to_owned(), n.get("video").cloned().unwrap_or(Value::Null))).collect();
+    assert_eq!(videos, vec![
+        ("2026-03-01-ok".to_owned(), json!({"url": format!("{site}/v.mp4"), "preview": format!("{site}/v-preview.mp4"),
+            "poster": format!("{site}/v.jpg"), "duration": "1:23"})),
+        ("2026-03-02-http".to_owned(), Value::Null),
+        ("2026-03-03-outro-host".to_owned(), Value::Null),
+        ("2026-03-04-sem-duracao".to_owned(), Value::Null),
+        ("2026-03-05-duracao-ruim".to_owned(), Value::Null),
+        ("2026-03-06-conserto".to_owned(), Value::Null),
+    ]);
+}
+
 /// Registro ilegível: não se sabe o que já rodou; erro (503), nunca todos os avisos de novo.
 #[tokio::test]
 async fn unreadable_registry_is_an_error() {

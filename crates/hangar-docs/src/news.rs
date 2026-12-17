@@ -35,7 +35,41 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     let mut item = json!({"id": id, "title": title, "kind": kind, "text": body, "platforms": platforms, "try_it": opt("experimente"), "animation": animation});
     // Ausente sai sem a chave: o JSON de quem não usa o campo continua o de antes.
     if let Some(anchor) = opt("ancora") { item["anchor"] = Value::String(anchor); }
+    let video = if kind == "fix" { None } else { video(&opt) };
+    let app = match opt("app") { Some(level) => app_level(&level).ok_or("app invalido")?, None => 0 };
+    // App sem o player mostraria o cartão sem o vídeo e marcaria visto.
+    let app = if video.is_some() { app.max(1) } else { app };
+    if let Some(video) = video { item["video"] = video; }
+    if app > 0 { item["app"] = json!(app); }
     Ok(Some((rank, item)))
+}
+
+/// De 1 a 99, a mesma regra do `_app` do `scripts/montar-pacote.py`.
+fn app_level(text: &str) -> Option<u32> {
+    (text.bytes().all(|b| b.is_ascii_digit()) && text.len() <= 2).then(|| text.parse().ok()).flatten().filter(|level| *level >= 1)
+}
+
+/// `video`, `previa`, `capa` e `duracao` juntos viram o vídeo do cartão. O app toca o endereço direto, sem
+/// perguntar: só sai com os três arquivos no site do Hangar; faltando um campo, ou fora dele, o cartão fica sem vídeo.
+/// A mesma regra do `_video` do `scripts/montar-pacote.py`.
+fn video(opt: &impl Fn(&str) -> Option<String>) -> Option<Value> {
+    let (url, preview, poster, duration) = (opt("video")?, opt("previa")?, opt("capa")?, opt("duracao")?);
+    if ![&url, &preview, &poster].into_iter().all(|u| hosted_media(u)) || !clock(&duration) { return None; }
+    Some(json!({"url": url, "preview": preview, "poster": poster, "duration": duration}))
+}
+
+/// `https://hangar.dev.br/<caminho>`, sem espaço, aspas nem `@` ou `\` que um leitor de URL possa tomar por outro host.
+fn hosted_media(url: &str) -> bool {
+    url.strip_prefix("https://hangar.dev.br/").is_some_and(|path| !path.is_empty()
+        && path.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '@' | '\\' | '"' | '\'' | '<' | '>')))
+}
+
+/// `m:ss` ou `h:mm:ss`, como a pílula mostra.
+fn clock(text: &str) -> bool {
+    let parts: Vec<&str> = text.split(':').collect();
+    (2..=3).contains(&parts.len()) && parts.iter().enumerate().all(|(i, p)| {
+        !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()) && (i == 0 || p.len() == 2)
+    })
 }
 
 /// O item do histórico: o de `news_item` mais `date`, `summary`, `more` e, quando o artigo

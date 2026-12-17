@@ -1,6 +1,7 @@
 //! O que cada atualização do servidor trouxe de novidade e até onde cada aparelho já viu, em
 //! `~/.hangar/update-news.json`. Aparelho que aparece pela primeira vez recebe só o que chegou nas
-//! últimas 24 h.
+//! últimas 24 h. Novidade com `app` acima do nível do app que leu fica guardada no aparelho até um app
+//! com o nível dela ler.
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -13,6 +14,7 @@ use serde_json::Value;
 const MAX_ARRIVALS: usize = 50;
 const MAX_DEVICES: usize = 50;
 const FIRST_CONTACT_HOURS: i64 = 24;
+const MAX_HELD: usize = 50;
 
 /// Novidades que o aparelho ainda não viu; `through` é o que ele devolve ao marcar visto.
 #[derive(Debug, Default, Serialize)]
@@ -49,7 +51,23 @@ struct Arrival {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-struct Device { cursor: u64, at: String }
+struct Device {
+    cursor: u64,
+    at: String,
+    /// Novidades que o cursor já passou e o app do aparelho ainda não sabia mostrar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held: Vec<Held>,
+}
+
+/// O `seq` da chegada deixa a volta de versão tirar a cópia guardada.
+#[derive(Debug, Deserialize, Serialize)]
+struct Held { seq: u64, news: Value }
+
+/// Sem `app`, qualquer app; vídeo gravado antes do campo já pedia o nível 1.
+fn needs(item: &Value) -> u64 {
+    let video = u64::from(item.get("video").is_some());
+    item.get("app").and_then(Value::as_u64).unwrap_or(0).max(video)
+}
 
 impl Kind {
     fn is_hangar(&self) -> bool { *self == Kind::Hangar }
@@ -69,7 +87,8 @@ pub fn record(home: &Path, from: &str, to: &str, news: Vec<Value>) -> io::Result
             && store.arrivals[at].from == to
             && store.arrivals[at].to == from
         {
-            store.arrivals.remove(at);
+            let undone = store.arrivals.remove(at).seq;
+            for device in store.devices.values_mut() { device.held.retain(|kept| kept.seq != undone); }
         }
         push(store, Kind::Hangar, from, to, news)
     })
@@ -91,12 +110,13 @@ pub fn record_component(home: &Path, kind: Kind, from: &str, to: &str, news: Vec
 pub fn known_version(home: &Path) -> io::Result<Option<String>> { Ok(read(&path(home))?.version) }
 
 /// Novidades das chegadas depois do cursor do aparelho, sem id repetido: a chegada mais nova vem
-/// primeiro e vence o id repetido; dentro dela a ordem é a gravada. Aparelho desconhecido é
-/// registrado antes das chegadas das últimas 24 h (`first_cursor`).
+/// primeiro e vence o id repetido; dentro dela a ordem é a gravada. Depois delas, as guardadas que o
+/// nível `app` já mostra. Novidade acima do nível fica de fora, e o `mark_seen` a guarda. Aparelho
+/// desconhecido é registrado antes das chegadas das últimas 24 h (`first_cursor`).
 ///
 /// # Errors
 /// Id de aparelho inválido ou falha ao gravar o aparelho novo.
-pub fn unseen(home: &Path, device: &str) -> io::Result<Unseen> {
+pub fn unseen(home: &Path, device: &str, app: u64) -> io::Result<Unseen> {
     check(device)?;
     let path = path(home);
     // Leitura sem trava: a gravação troca o arquivo inteiro. Só o aparelho novo grava, e relê sob a trava.
@@ -106,35 +126,57 @@ pub fn unseen(home: &Path, device: &str) -> io::Result<Unseen> {
         store = read(&path)?;
         if !store.devices.contains_key(device) {
             let cursor = first_cursor(&store);
-            store.devices.insert(device.to_owned(), Device { cursor, at: now() });
+            store.devices.insert(device.to_owned(), Device { cursor, at: now(), held: Vec::new() });
             write(&path, &mut store)?;
         }
     }
-    let cursor = store.devices[device].cursor;
+    let entry = &store.devices[device];
+    let cursor = entry.cursor;
     let mut ids = HashSet::new();
     let mut news = Vec::new();
     let mut through = cursor;
-    for arrival in store.arrivals.iter().rev().filter(|arrival| arrival.seq > cursor) {
+    let arrived = store.arrivals.iter().rev().filter(|arrival| arrival.seq > cursor).flat_map(|arrival| {
         through = through.max(arrival.seq);
-        for item in &arrival.news {
-            let fresh = item.get("id").and_then(Value::as_str).is_none_or(|id| ids.insert(id.to_owned()));
-            if fresh { news.push(item.clone()); }
-        }
+        &arrival.news
+    });
+    for item in arrived.chain(entry.held.iter().map(|kept| &kept.news)).filter(|item| needs(item) <= app) {
+        let fresh = item.get("id").and_then(Value::as_str).is_none_or(|id| ids.insert(id.to_owned()));
+        if fresh { news.push(item.clone()); }
     }
     Ok(Unseen { news, through })
 }
 
-/// Avança o cursor do aparelho até `through` (cortado no `seq`), nunca para trás.
+/// Avança o cursor do aparelho até `through` (cortado no `seq`), nunca para trás. O que o cursor passa
+/// acima do nível `app` fica guardado; a guardada que o nível já mostra sai, porque o `unseen` a entregou, e
+/// também a do mesmo id que o cursor passa numa revisão que o nível mostra.
 ///
 /// # Errors
 /// Id de aparelho inválido ou falha ao gravar.
-pub fn mark_seen(home: &Path, device: &str, through: u64) -> io::Result<u64> {
+pub fn mark_seen(home: &Path, device: &str, through: u64, app: u64) -> io::Result<u64> {
     check(device)?;
     update(home, |store| {
         let target = through.min(store.seq);
         // Primeiro contato também por aqui começa como no `unseen`.
         let cursor = first_cursor(store);
-        let entry = store.devices.entry(device.to_owned()).or_insert(Device { cursor, at: String::new() });
+        let entry = store.devices.entry(device.to_owned()).or_insert(Device { cursor, at: String::new(), held: Vec::new() });
+        entry.held.retain(|kept| needs(&kept.news) > app);
+        let from = entry.cursor;
+        let passed = store.arrivals.iter().filter(|arrival| arrival.seq > from && arrival.seq <= target)
+            .flat_map(|arrival| arrival.news.iter().map(|item| (arrival.seq, item)));
+        // Da chegada mais velha para a mais nova: o mesmo id fica com o texto mais novo.
+        for (seq, item) in passed {
+            let id = item.get("id");
+            let same = id.and_then(|id| entry.held.iter().position(|kept| kept.news.get("id") == Some(id)));
+            let held = Held { seq, news: item.clone() };
+            match (needs(item) > app, same) {
+                (true, Some(at)) => entry.held[at] = held,
+                (true, None) => entry.held.push(held),
+                (false, Some(at)) => { entry.held.remove(at); }
+                (false, None) => {}
+            }
+        }
+        let extra = entry.held.len().saturating_sub(MAX_HELD);
+        entry.held.drain(..extra);
         entry.cursor = entry.cursor.max(target);
         entry.at = now();
         entry.cursor

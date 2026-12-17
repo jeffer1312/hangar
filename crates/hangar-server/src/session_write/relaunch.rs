@@ -133,6 +133,25 @@ pub(crate) fn bench_env_of(home: &std::path::Path, name: &str) -> Option<crate::
     record::read(home, meta.get("key")?.as_str()?).ok().flatten()?.bench_env
 }
 
+/// Como [bench_env_of], para quem decide a porta pela marca: registro ou sidecar ilegível é erro, não
+/// "fora da bancada". Só a ausência é `Ok(None)`; chave fora do formato nunca teve registro.
+pub(crate) fn bench_env_checked(home: &std::path::Path, name: &str) -> std::io::Result<Option<crate::session_open::BenchEnv>> {
+    use crate::session_open::record;
+    let never_recorded = |e: &std::io::Error| e.kind() == std::io::ErrorKind::InvalidInput;
+    let spec = match record::live(home, name) {
+        Err(e) if never_recorded(&e) => record::from_sidecars(home, name)?,
+        other => other?,
+    };
+    if let Some(spec) = spec { return Ok(spec.bench_env); }
+    let dir = crate::runtime::antigravity_sidecar::dir(home);
+    let Some(meta) = crate::runtime::codex_sidecar::read(&crate::runtime::codex_sidecar::path(&dir, name))? else { return Ok(None) };
+    let Some(key) = meta.get("key").and_then(serde_json::Value::as_str) else { return Ok(None) };
+    match record::read(home, key) {
+        Err(e) if never_recorded(&e) => Ok(None),
+        other => Ok(other?.and_then(|spec| spec.bench_env)),
+    }
+}
+
 /// O corpo opcional de `POST /recarregar`: vazio ou `{}` = recarga completa; `{"plugins_only": true}` (ou query
 /// `?plugins_only=1`/`true`) tenta `control_request: reload_plugins` ao vivo antes do fallback completo.
 fn reload_plugins_only(query: Option<&str>, headers: &axum::http::HeaderMap, bytes: &[u8]) -> Option<bool> {

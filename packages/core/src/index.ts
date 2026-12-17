@@ -104,6 +104,7 @@ export * from './plugins';
 
 export * from './scheduledTasks';
 export * from './dream';
+export * from './dreamProjects';
 export * from './assistant';
 export * from './assistantPending';
 export * from './assistantSuggestion';
@@ -120,3 +121,5 @@ export * from './orgs';
 export * from './webhooks';
 export * from './apiKeys';
 export * from './memoryVideo';
+export * from './assistantVideo';
+export * from './newsVideo';

@@ -146,7 +146,7 @@ fn window_around(len: usize, focus: Option<usize>, before: usize, after: usize) 
 }
 
 /// `/home/<usuário>/x` como `~/x`, como a lista de sessões mostra.
-fn home_short(path: &str) -> String {
+pub(in crate::app) fn home_short(path: &str) -> String {
     for root in ["/home/", "/Users/"] {
         if let Some(rest) = path.strip_prefix(root) {
             return match rest.split_once('/') { Some((_, tail)) => format!("~/{tail}"), None => "~".into() };

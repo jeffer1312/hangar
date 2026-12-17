@@ -1,5 +1,8 @@
 //! Animações das novidades da atualização: cada uma é desenhada com as mesmas partes do app que ela mostra.
 
+mod video;
+pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
+
 mod account_tags;
 mod api_keys;
 mod assistant;

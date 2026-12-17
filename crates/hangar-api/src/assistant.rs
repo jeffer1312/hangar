@@ -32,6 +32,84 @@ pub struct Message {
     /// Na rodada "nada novo": quantas pendências seguiam abertas quando ela terminou.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_pendings: Option<u32>,
+    /// A ação que o Assistente fez (ou tentou) direto, na mensagem `System`: os clientes desenham o cartão dela; o
+    /// cliente antigo segue mostrando `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<DoneAction>,
+}
+
+/// O registro de uma ação direta do Assistente. Os clientes montam o título pelo `kind` no idioma deles; os outros
+/// campos são dados (nomes, pasta, motivo da falha como o servidor escreveu).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoneAction {
+    pub kind: DoneKind,
+    /// O que fica em destaque no título: a sessão, a tarefa, a nota, o destinatário ou a ação na integração.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// O texto que foi junto (recado, mensagem, descrição), cortado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A sessão que abriu ou recebeu o recado (`nome` ou `servidor::nome`), para o "Abrir sessão".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Tarefa agendada: a próxima vez que ela roda (UTC, RFC 3339).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Sessão renomeada: o nome de antes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Integração: o nome dela, o id, o logo e a ferramenta.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<IntegrationLogo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Não deu: o motivo, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Deu, com um porém (a sessão abriu sem a ligação pedida): o aviso, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Saiu sem resposta (o envio pode ter acontecido): o motivo. Nem feita nem falha: confira antes de repetir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
+}
+
+/// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneKind {
+    Send,
+    NewSession,
+    CloseSession,
+    RenameSession,
+    DescribeSession,
+    TaskCreate,
+    TaskDelete,
+    TaskChange,
+    TaskRun,
+    TaskEnable,
+    TaskDisable,
+    Memory,
+    /// Mensagem mandada por uma integração (Slack, e-mail).
+    Message,
+    /// Outra escrita numa integração.
+    Integration,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 /// Uma pendência: conversa em que a última palavra não é do dono, promessa dele sem entrega, ou sessão do Hangar que
@@ -411,6 +489,8 @@ pub struct Settings {
     pub instructions: String,
     /// Ids das integrações conectadas que o Assistente não usa (Configurações › Assistente › "Ele usa").
     pub excluded_integrations: Vec<String>,
+    /// Canais do Slack que a rodada lê por inteiro desde a última, além do que chega ao dono (Configurações › Assistente).
+    pub watched_channels: Vec<WatchedChannel>,
     /// Acompanha quem espera o dono (`PendingKind::Waiting`).
     pub watch_waiting: bool,
     /// Acompanha o que o dono prometeu (`PendingKind::Promised`).
@@ -459,6 +539,34 @@ pub const IGNORED_ITEM_MAX: usize = 80;
 
 /// Teto do texto de `Settings::instructions`.
 pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// Um canal do Slack que o Assistente acompanha: o id é o que a busca usa; o nome é o que a tela e o pedido mostram.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedChannel {
+    pub id: String,
+    pub name: String,
+    /// A integração do Slack de onde ele veio (`GET /api/assistant/slack/channels` devolve o id); sem ela, o canal vale
+    /// para o Slack em uso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+}
+
+/// Teto de `Settings::watched_channels`: cada canal é uma busca a mais numa rodada que tem 10 min.
+pub const WATCHED_MAX: usize = 10;
+
+/// A API do servidor em que a configuração ganhou `watched_channels` e a rota `GET /api/assistant/slack/channels`.
+pub const WATCHED_API: u32 = 54;
+
+/// Um canal da lista de `GET /api/assistant/slack/channels`, para marcar ou desmarcar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackChannel {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub num_members: Option<u64>,
+}
 
 /// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
 /// a que não existe no servidor vem `not_connected`.
@@ -659,6 +767,7 @@ impl Default for Settings {
             notes: Vec::new(),
             instructions: String::new(),
             excluded_integrations: Vec::new(),
+            watched_channels: Vec::new(),
             watch_waiting: true,
             watch_promised: true,
             watch_hangar: true,

@@ -26,6 +26,7 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ASSISTANT_GLOW } from './AssistantMark';
 import { AppLogo } from './AssistantApps';
+import { DoneCard } from './DoneCard';
 import { Button, Disclosure } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
@@ -42,6 +43,8 @@ export interface CardHandlers {
   suggestion?: SuggestionHandlers;
   /** Abre a sessão que o cartão de tarefa abriu (`card.session`). */
   onOpenSession: (card: AssistantCard) => void;
+  /** Abre uma sessão pelo nome (`nome` ou `servidor::nome`): o "Abrir sessão" do registro de ação. */
+  onOpenRef?: (session: string) => void;
   /** As ações das pendências; sem elas (animação das novidades) as linhas só mostram o estado. */
   pending?: PendingHandlers;
 }
@@ -87,6 +90,8 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
 }) {
   const { theme } = useUnistyles();
   const ts = Date.parse(message.at) / 1000;
+  if (message.done) return <View style={styles.item}><DoneCard message={message} done={message.done} ownerServerId={handlers.suggestion?.ownerServerId ?? serverId}
+    onOpenSession={handlers.onOpenRef} /></View>;
   if (message.kind === 'quiet') {
     const id = message.round;
     return <View style={styles.quietWrap}>

@@ -354,6 +354,8 @@ async fn child_identity(home: &std::path::Path, inherited: Option<&str>) -> Valu
         .env("HANGAR_INTERNAL_SECRET","proof").env("CP_AUTH_TOKEN","proof")
         .env(hangar_boot::settings::KEEP_INHERITED,"1")
         .current_dir(home).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Num aborto dos testes o `Drop` que o mata não roda, e ele seguia segurando as portas da máquina.
+    hangar_core::terminal_process::die_with_parent_std(&mut command);
     if cfg!(windows) {
         for key in ["SystemRoot", "WINDIR"] {
             if let Some(value) = std::env::var_os(key) { command.env(key, value); }

@@ -160,7 +160,10 @@ impl Hangar {
                 div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::page_backdrop()).shadow(focus_ring(focused)).text_size(px(13.5))
                     .child(Textarea::new(input).appearance(false).aria_label(tr("memory_page_fix_label")))
             }
-            None => div().text_size(px(13.5)).line_height(relative(1.6)).text_color(theme::body_text()).whitespace_normal().child(note.body.clone()),
+            // Nota é markdown: sai formatada, selecionável, com os links abrindo no navegador.
+            None => div().min_w_0().text_size(px(13.5)).line_height(relative(1.6)).text_color(theme::body_text())
+                .child(gpui_kit::base::TextView::markdown(SharedString::from(format!("memory-note-body-{}", note.id)), note.body.clone())
+                    .selectable(true).scrollable(false).style(theme::conversation_markdown(cx))),
         };
         let editing = editor.is_some();
         let fix = small("memory-detail-fix", if editing { Look::Primary } else { Look::Plain }).disabled(busy.is_some())

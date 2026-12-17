@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hangar-antigravity.workspace = true
+hangar-bench-isolation.workspace = true
 hangar-core.workspace = true
 hangar-quota-priority.workspace = true
 indexmap.workspace = true

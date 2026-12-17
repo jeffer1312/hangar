@@ -1,0 +1,13 @@
+[package]
+name = "hangar-bench-isolation"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+serde = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tempfile.workspace = true

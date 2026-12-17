@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureApi, type UpdateNotes } from '@hangar/core';
+import { configureApi, NEWS_APP_LEVEL, type UpdateNotes } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), store: new Map<string, string>() }));
@@ -81,6 +81,12 @@ vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null 
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
+// A prévia toca no expo-video, módulo nativo; aqui só importa onde ela aparece.
+vi.mock('./NewsVideo', () => ({
+  NewsVideo: ({ title }: { title: string }) => React.createElement('figure', { 'data-news-video': title }),
+  ScrollWatch: React.createContext(null),
+  useScrollWatch: () => ({ value: null, onScroll: () => {} }),
+}));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { createMachineChecks, type ConfirmRequest } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -157,6 +163,14 @@ describe('folha "Atualizar?"', () => {
     await act(async () => update.click());
     expect(request.resolve).toHaveBeenCalledWith(true, { srv: { ids: ['w1'] } });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('cartão com vídeo mostra a prévia no lugar da animação e, sem "Experimente", diz onde tocar', async () => {
+    const video = { url: 'https://hangar.dev.br/v.mp4', preview: 'https://hangar.dev.br/p.mp4', poster: 'https://hangar.dev.br/c.jpg', duration: '1:23' };
+    await open(() => json({ ...notes, warnings: [], news: [{ ...notes.news[0], try_it: null, animation: 'memory-team', video }] }));
+    expect(el.querySelector('[data-news-video]')?.getAttribute('data-news-video')).toBe('fixture-card');
+    expect(el.textContent).not.toContain(m.memory_team_review());
+    expect(el.textContent).toContain(m.update_notes_try_it({ text: m.update_news_video_try_tap() }));
   });
 
   it('falha ao ler os avisos mostra uma linha e deixa atualizar', async () => {
@@ -309,21 +323,21 @@ describe('folha "Atualizar?"', () => {
   });
 
   const seenCalls = () => mocks.fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/update/arrived/seen'))
-    .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number });
+    .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number; app: number });
 
   it('"O que chegou para você" mostra a lista do servidor filtrada e marca visto ao abrir', async () => {
     const { loadArrivedNews, WhatsNewSheet } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 9 }) : json({ news: notes.news, through: 9 }));
     expect(await loadArrivedNews(server)).toBe(true);
     const [[url]] = mocks.fetch.mock.calls;
-    expect(String(url)).toMatch(/^https:\/\/notes\.test\/api\/update\/arrived\?device=[A-Za-z0-9_-]{1,64}$/);
+    expect(String(url)).toMatch(new RegExp(`^https://notes\\.test/api/update/arrived\\?device=[A-Za-z0-9_-]{1,64}&app=${NEWS_APP_LEVEL}$`));
     expect(seenCalls()).toEqual([]);
     await act(async () => root.render(<WhatsNewSheet serverId={server.id} onClose={vi.fn()} />));
     await act(async () => { await vi.waitFor(() => expect(seenCalls()).toHaveLength(1)); });
     expect(el.textContent).toContain('fixture-card');
     expect(el.textContent).not.toContain('fixture-desktop-only');
     expect(el.textContent).toContain(m.update_notes_fixes({ n: '1' }));
-    expect(seenCalls()).toEqual([{ device: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/), through: 9 }]);
+    expect(seenCalls()).toEqual([{ device: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/), through: 9, app: NEWS_APP_LEVEL }]);
     // O id fica gravado: a próxima leitura usa o mesmo aparelho.
     expect(mocks.store.get('update.deviceId.v1')).toBe(seenCalls()[0].device);
     // A mesma chegada não volta nesta abertura do app.
