@@ -101,6 +101,8 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Os motores em que a rodada roda, na ordem; vazia é a ordem automática. Servidor anterior a `ASSISTANT_ENGINES_API` não manda. */
+  engines?: AssistantEngineSlot[];
   /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
   quota_ceiling_pct?: number;
   /** Teto em dólar do servidor anterior ao teto de uso: só volta no `PUT` da máquina que substitui tudo. */
@@ -114,6 +116,12 @@ export interface AssistantSettings {
   /** Canais, pessoas ou e-mails que ele não lê, como o dono escreveu (até `IGNORED_MAX`, cada um até `IGNORED_ITEM_MAX`). */
   ignored?: string[];
 }
+/** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão. */
+export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** A API em que a configuração ganhou `engines` (`hangar_api::assistant::ENGINES_API`). */
+export const ASSISTANT_ENGINES_API = 54;
+/** `hangar_api::assistant::ENGINES_MAX`. */
+export const ASSISTANT_ENGINES_MAX = 8;
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
  * campo ausente fica como está gravado. */
 export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;

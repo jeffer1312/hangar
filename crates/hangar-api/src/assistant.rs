@@ -393,7 +393,11 @@ pub struct Settings {
     pub times: Vec<String>,
     /// Domingo = 0, como nas tarefas agendadas.
     pub weekdays: Vec<u32>,
+    /// O modelo do Claude na ordem automática (`engines` vazia), e o único que a máquina anterior a `ENGINES_API` lê.
     pub model: String,
+    /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
+    /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.
+    pub engines: Vec<EngineSlot>,
     /// Uso da conta Claude (janela de 5 h ou semana, a mais cheia) a partir do qual a rodada não roda nela; de
     /// `QUOTA_CEILING_MIN` a 100.
     pub quota_ceiling_pct: u32,
@@ -418,6 +422,30 @@ pub struct Settings {
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
     pub ignored: Vec<String>,
 }
+
+/// Um motor da lista do Assistente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineSlot {
+    pub provider: EngineProvider,
+    /// Como a lista de contas do motor a identifica: no Claude a pasta de config, no Codex o id do catálogo, no
+    /// Antigravity o nome da conta. `None` é a padrão.
+    #[serde(default)]
+    pub account: Option<String>,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineProvider {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+/// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
+pub const ENGINES_API: u32 = 54;
+/// Teto de `Settings::engines`.
+pub const ENGINES_MAX: usize = 8;
 
 /// O menor `Settings::quota_ceiling_pct` aceito.
 pub const QUOTA_CEILING_MIN: u32 = 50;
@@ -624,6 +652,7 @@ impl Default for Settings {
                 .to_vec(),
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
+            engines: Vec::new(),
             quota_ceiling_pct: 90,
             budget_usd: None,
             notes: Vec::new(),
