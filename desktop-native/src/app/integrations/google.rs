@@ -20,6 +20,8 @@ struct OwnProjectForm {
     video_url: Option<String>,
     video_minutes: Option<u32>,
     redirect_uri: Option<String>,
+    /// As integrações que já existiam ao abrir: a do preset que aparecer depois disso foi criada por este diálogo.
+    known: BTreeSet<String>,
     saving: bool,
     error: Option<String>,
 }
@@ -51,6 +53,7 @@ impl IntegrationsPage {
             video_url,
             video_minutes,
             redirect_uri,
+            known: existing.iter().map(|item| item.id.clone()).collect(),
             saving: false,
             error: None,
         });
@@ -90,20 +93,31 @@ impl OwnProjectForm {
             return;
         }
         (self.saving, self.error) = (true, None);
-        let api = self.api.clone();
+        let (api, known) = (self.api.clone(), self.known.clone());
         run(
             &self.runtime,
             async move {
+                // A lista de agora antes de criar: numa nova tentativa, o serviço cuja resposta se perdeu já existe e não
+                // se cria de novo. Sem a lista, segue como antes e o servidor recusa o id repetido.
+                let fresh = api.server_read(&["integrations"], &[], READ_SECONDS).await.ok()
+                    .and_then(|value| serde_json::from_value::<IntegrationsListResponse>(value).ok())
+                    .map(|list| list.integrations)
+                    .unwrap_or_default();
                 let mut results = Vec::new();
                 for (preset, body) in bodies {
-                    let result = api.server_send(reqwest::Method::POST, &["integrations"], Some(body), MUTATION_SECONDS).await;
+                    // `Err` leva o id da que já existe.
+                    let found = fresh.iter().find(|item| item.preset.as_deref() == Some(preset.as_str()) && !known.contains(&item.id));
+                    let result = match found {
+                        Some(item) => Err(item.id.clone()),
+                        None => Ok(api.server_send(reqwest::Method::POST, &["integrations"], Some(body), MUTATION_SECONDS).await),
+                    };
                     results.push((preset, result));
                 }
                 Ok(results)
             },
             window,
             cx,
-            move |this: &mut Self, result: Result<Vec<(String, Result<Value, Failure>)>, Failure>, window, cx| {
+            move |this: &mut Self, result: Result<Vec<(String, Result<Result<Value, Failure>, String>)>, Failure>, window, cx| {
                 this.saving = false;
                 let results = match result {
                     Ok(results) => results,
@@ -114,7 +128,23 @@ impl OwnProjectForm {
                 };
                 let mut first = true;
                 let mut login_id = None;
+                let mut already = false;
                 for (preset, result) in results {
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(found) => {
+                            // Criada na tentativa anterior: sai das marcadas, aparece na lista recarregada e, sem login
+                            // aberto neste lote, fica no detalhe.
+                            if let Some(slot) = this.services.iter_mut().find(|(candidate, _)| candidate.id == preset) {
+                                slot.1 = false;
+                            }
+                            already = true;
+                            if first && login_id.is_none() {
+                                login_id = Some(found);
+                            }
+                            continue;
+                        }
+                    };
                     let created = result.map_err(|error| integrations_failure(&error)).and_then(|value| {
                         let raw = value.get("integration").cloned().ok_or_else(|| tr("invalid_response"))?;
                         // Criada no servidor, mesmo que a resposta não se leia: sai das marcadas, e tentar de novo não a
@@ -138,7 +168,10 @@ impl OwnProjectForm {
                         }
                     }
                 }
-                if !first {
+                if already {
+                    let _ = this.page.update(cx, |page, cx| page.reload_items(false, window, cx));
+                }
+                if !first || login_id.is_some() {
                     // O detalhe mostra a integração cujo login abriu no navegador, não a última criada.
                     let _ = this.page.update(cx, |page, cx| {
                         if let Some(id) = login_id.take() {
@@ -223,10 +256,16 @@ impl Render for OwnProjectForm {
                 )
                 .on_click(move |_, _, cx| cx.open_url(&url))
         });
-        let steps = ["integrations_own_step1", "integrations_own_step2", "integrations_own_step3"]
+        // O guia completo do primeiro marcado (os três usam o mesmo projeto); servidor sem guia fica com o resumo.
+        let guide = self.services.iter().find(|(_, on)| *on).or(self.services.first())
+            .and_then(|(preset, _)| preset.setup_guide.as_ref())
+            .map(|guide| guide.steps.clone())
+            .filter(|steps| !steps.is_empty());
+        let steps = guide
+            .unwrap_or_else(|| ["integrations_own_step1", "integrations_own_step2", "integrations_own_step3"].map(|key| tr_shared(key, &[])).to_vec())
             .into_iter()
             .enumerate()
-            .map(|(n, key)| {
+            .map(|(n, step)| {
                 div()
                     .flex()
                     .items_start()
@@ -248,7 +287,7 @@ impl Render for OwnProjectForm {
                             .text_color(theme::muted())
                             .child((n + 1).to_string()),
                     )
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(tr_shared(key, &[])))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(step))
             });
         let manual = self.reuse_from.is_none();
         let reuse = (!self.sources.is_empty()).then(|| {

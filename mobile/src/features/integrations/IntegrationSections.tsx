@@ -90,7 +90,7 @@ export function HowItWorks({ onHide }: { onHide: () => void }) {
   );
 }
 
-/** Faixa de uma integração que parou: Ver abre o detalhe, Fazer login segue o login de sempre. */
+/** Faixa de uma integração que parou: Ver abre o detalhe; Fazer login (e o texto que pede login) só quando o login a conserta. */
 export function AttentionBanner({ item, onView, onLogin }: { item: IntegrationView; onView: () => void; onLogin?: () => void }) {
   const p = usePalette();
   const { theme } = useUnistyles();
@@ -98,7 +98,7 @@ export function AttentionBanner({ item, onView, onLogin }: { item: IntegrationVi
     <Card tone="warning" compact>
       <View style={styles.bannerLine}>
         <Icon name="TriangleAlert" size={16} color={theme.tokens.status.warning} />
-        <Text style={[styles.bannerText, { color: p.ink }]}>{m.integrations_attention_banner({ name: item.name })}</Text>
+        <Text style={[styles.bannerText, { color: p.ink }]}>{onLogin ? m.integrations_attention_banner({ name: item.name }) : m.integrations_attention_broken({ name: item.name })}</Text>
       </View>
       <View style={[styles.buttons, styles.end]}>
         <ActionButton kind="ghost" label={m.integrations_attention_view()} a11yLabel={`${m.integrations_attention_view()} ${item.name}`} onPress={onView} />

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   createIntegration,
+  listIntegrations,
   presetIntegrationInput,
   suggestIntegrationId,
   youtubeThumbnailUrl,
@@ -38,20 +39,26 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
 }) {
   const p = usePalette();
   const { theme } = useUnistyles();
-  const guide = presets.find((preset) => preset.setup_guide)?.setup_guide ?? null;
-  // Link vindo do servidor (pode ser outra máquina): só página https.
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(presets.map((preset) => preset.id)));
+  // O guia do servidor é o do primeiro marcado; sem nenhum marcado, o primeiro que tiver guia.
+  const guide = (presets.find((preset) => picked.has(preset.id) && preset.setup_guide)
+    ?? presets.find((preset) => preset.setup_guide))?.setup_guide ?? null;
+  // Links vindos do servidor (pode ser outra máquina): só página https.
   const videoUrl = guide?.video_url && /^https:\/\//i.test(guide.video_url) ? guide.video_url : null;
+  const docsUrl = guide?.docs_url && /^https:\/\//i.test(guide.docs_url) ? guide.docs_url : null;
   const thumb = youtubeThumbnailUrl(videoUrl);
   const videoLen = guide?.video_minutes ? m.integrations_google_own_video_len({ n: guide.video_minutes }) : null;
   const redirectUri = guide?.redirect_uri ?? null;
   const reusable = existingIntegrations.filter((item) => item.can_reuse_google_credentials === true);
-  const [picked, setPicked] = useState<Set<string>>(() => new Set(presets.map((preset) => preset.id)));
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [reuseFrom, setReuseFrom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [thumbFailed, setThumbFailed] = useState(false);
+  const [openedWith] = useState(() => new Set(existingIntegrations.map((item) => item.id)));
+  // Lote que falhou no meio: a criação que deu erro pode ter entrado no servidor sem a resposta chegar.
+  const partialRef = useRef(false);
 
   const openVideo = () => {
     if (videoUrl) Linking.openURL(videoUrl).catch(() => toast.erro(m.integrations_open_failed()));
@@ -75,10 +82,20 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
     if (!reuseFrom && !clientId.trim()) { setError(m.integrations_validation_client_id()); haptic.error(); return; }
     setBusy(true);
     setError('');
-    const used = new Set(existingIntegrations.map((item) => item.id));
     const created: IntegrationView[] = [];
     try {
+      let known = existingIntegrations;
+      if (partialRef.current) {
+        // Relê antes de tentar de novo: o serviço que ganhou integração depois que a folha abriu já foi criado.
+        known = await listIntegrations(server);
+        for (const preset of chosen) {
+          const arrived = known.find((item) => item.preset === preset.id && !openedWith.has(item.id));
+          if (arrived) created.push(arrived);
+        }
+      }
+      const used = new Set(known.map((item) => item.id));
       for (const preset of chosen) {
+        if (created.some((item) => item.preset === preset.id)) continue;
         const id = suggestIntegrationId(preset.id, used);
         used.add(id);
         const body = presetIntegrationInput(preset, id, reuseFrom ? { reuseFrom } : { clientId, clientSecret });
@@ -90,6 +107,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
     } finally {
       setBusy(false);
     }
+    partialRef.current = created.length < chosen.length;
     if (created.length === 0) return;
     // O que já foi criado sai das marcadas: tentar de novo não cria a mesma conta duas vezes.
     setPicked((cur) => new Set([...cur].filter((id) => !created.some((item) => item.preset === id))));
@@ -120,15 +138,27 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
         </Pressable>
       ) : null}
 
-      <View style={styles.steps}>
-        <StepRow n={1} title={m.integrations_own_step1()} />
-        <StepRow n={2} title={m.integrations_own_step2()} />
-        <StepRow n={3} title={m.integrations_own_step3()} />
-      </View>
+      {guide ? (
+        <>
+          <Text style={[styles.label, { color: p.ink }]} accessibilityRole="header">{guide.title}</Text>
+          {guide.docs_hint ? <Text style={[styles.body, { color: p.sub }]}>{guide.docs_hint}</Text> : null}
+          <View style={styles.steps}>
+            {guide.steps.map((step, idx) => <StepRow key={idx} n={idx + 1} title={step} />)}
+          </View>
+        </>
+      ) : (
+        <View style={styles.steps}>
+          {[m.integrations_own_step1(), m.integrations_own_step2(), m.integrations_own_step3()].map((step, idx) => <StepRow key={idx} n={idx + 1} title={step} />)}
+        </View>
+      )}
 
-      {redirectUri ? (
+      {redirectUri || docsUrl ? (
         <MachineGroup>
-          <MachineRow
+          {docsUrl ? (
+            <MachineRow title={m.integrations_setup_open_docs()} action
+              onPress={() => { Linking.openURL(docsUrl).catch(() => toast.erro(m.integrations_open_failed())); }} />
+          ) : null}
+          {redirectUri ? <MachineRow
             title={redirectUri}
             description={m.integrations_setup_redirect()}
             value={m.integrations_copy()}
@@ -137,7 +167,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
                 .then(() => toast.ok(m.integrations_copied()))
                 .catch(() => toast.erro(m.integrations_copy_failed()));
             }}
-          />
+          /> : null}
         </MachineGroup>
       ) : null}
 
@@ -155,7 +185,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
 
       {reuseFrom ? null : (
         <MachineGroup>
-          <MachineField label={m.integrations_field_client_id()} value={clientId} editable={!busy} placeholder="123…apps.googleusercontent.com"
+          <MachineField label={m.integrations_field_client_id()} value={clientId} editable={!busy} placeholder={m.integrations_field_client_id_placeholder()}
             onChangeText={(t) => { setError(''); setClientId(t); }} />
           <MachineField label={m.integrations_field_client_secret()} value={clientSecret} editable={!busy} secureTextEntry autoComplete="off"
             textContentType="none" placeholder="GOCSPX-…" onChangeText={setClientSecret} />

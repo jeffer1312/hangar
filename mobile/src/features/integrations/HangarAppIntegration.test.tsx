@@ -61,7 +61,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsy
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }) }));
-vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn(), aviso: vi.fn() } }));
 
 const srv = { id: 'a', label: 'a', baseUrl: 'https://a.test', token: 't' };
 
@@ -351,4 +351,46 @@ it('projeto próprio cria os serviços marcados com as credenciais já salvas e 
   ]);
   expect(mocks.startIntegrationOAuth).toHaveBeenCalledTimes(1);
   expect(mocks.startIntegrationOAuth).toHaveBeenCalledWith(expect.anything(), 'google-gmail-2', expect.objectContaining({ origin_client: 'mobile' }));
+});
+
+it('projeto próprio mostra os passos do guia do primeiro marcado e, ao tentar de novo um lote que falhou no meio, relê a lista sem recriar', async () => {
+  const own = (id: string, name: string): IntegrationPreset => ({
+    ...gmailAppPreset,
+    id,
+    name,
+    short_name: name,
+    auth_kind: 'oauth_manual_client',
+    url: `https://${id}.googleapis.test/mcp`,
+    default_scopes: [`scope-${id}`],
+    setup_guide: { title: 'guide', steps: [`Passo de ${id}`] },
+  });
+  const manual = { kind: 'oauth_manual_client' as const, client_id: '', scopes: [] };
+  const saved = gmailApp({
+    id: 'google-gmail', name: 'Gmail (projeto próprio)', preset: 'google-gmail', status: 'ready',
+    auth: { kind: 'oauth_manual_client', client_id: 'cid', scopes: [] }, can_reuse_google_credentials: true,
+  });
+  mocks.listCatalog.mockResolvedValue([gmailAppPreset, own('google-gmail', 'Gmail (projeto próprio)'), own('google-drive', 'Drive (projeto próprio)')]);
+  mocks.listIntegrations.mockResolvedValue([saved]);
+  await renderScreen();
+  await act(async () => { button(m.integrations_google_own_link())!.click(); });
+  const ownSheet = () => container.querySelector(`section[aria-label="${m.integrations_own_title()}"]`);
+  expect(ownSheet()!.textContent).toContain('Passo de google-gmail');
+  await act(async () => { button(`${saved.name} (${saved.id})`)!.click(); });
+
+  // A criação do Drive falha do lado do app, mas entra no servidor.
+  const createdGmail = gmailApp({ id: 'google-gmail-2', preset: 'google-gmail', auth: manual });
+  const lateDrive = gmailApp({ id: 'google-drive', name: 'Drive', preset: 'google-drive', auth: manual });
+  mocks.createIntegration.mockResolvedValueOnce(createdGmail).mockRejectedValueOnce(new Error('timeout'));
+  await act(async () => { ownSheet()!.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_connect()}"]`)!.click(); });
+  expect(mocks.createIntegration).toHaveBeenCalledTimes(2);
+  expect(mocks.startIntegrationOAuth).not.toHaveBeenCalled();
+  // Sobrou só o Drive marcado: o guia passa a ser o dele.
+  expect(ownSheet()!.textContent).toContain('Passo de google-drive');
+
+  mocks.listIntegrations.mockResolvedValue([saved, createdGmail, lateDrive]);
+  mocks.startIntegrationOAuth.mockResolvedValueOnce({ mode: 'handoff_desktop', authorize_url: 'https://accounts.google.com/x', redirect_uri: 'http://127.0.0.1:8765/cb' });
+  await act(async () => { ownSheet()!.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_connect()}"]`)!.click(); });
+  expect(mocks.createIntegration).toHaveBeenCalledTimes(2);
+  expect(ownSheet()).toBeNull();
+  expect(mocks.startIntegrationOAuth).toHaveBeenCalledWith(expect.anything(), 'google-drive', expect.objectContaining({ origin_client: 'mobile' }));
 });

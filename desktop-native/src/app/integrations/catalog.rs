@@ -505,9 +505,10 @@ mod tests {
         let catalog = catalog();
         assert_eq!(ids(grid_presets(&catalog, "", None)), vec!["notion", "linear", "cloudflare"]);
         assert_eq!(ids(grid_presets(&catalog, "gmail", None)), Vec::<&str>::new());
-        // Servidor sem `group`: o Google fica na grade como qualquer outro.
-        let old = [preset("google-drive", "Google Drive", "productivity", false)];
-        assert_eq!(ids(grid_presets(&old, "", None)), vec!["google-drive"]);
+        // Servidor sem `group`: os presets conhecidos do Google continuam no cartão da família.
+        let old = [preset("google-drive", "Google Drive", "productivity", false), preset("drive-outro", "Outro", "productivity", false)];
+        assert!(old[0].is_google());
+        assert_eq!(ids(grid_presets(&old, "", None)), vec!["drive-outro"]);
     }
 
     #[test]

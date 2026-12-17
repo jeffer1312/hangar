@@ -15,6 +15,7 @@ import {
   listAgentMcpServers,
   listCatalog,
   listIntegrations,
+  presetGroup,
   registrarDiag,
   suggestIntegrationId,
   supportsIntegrationOAuth,
@@ -84,7 +85,11 @@ export default function IntegrationsScreen() {
   const [error, setError] = useState('');
   const [foundAgent, setFoundAgent] = useState<AgentMcpAgent | null>(null);
   const [howShown, setHowShown] = useState(() => !readHowHidden());
-  const [ownOpen, setOwnOpen] = useState(false);
+  // Instância da folha do projeto próprio aberta; `null` fechada.
+  const [ownOpen, setOwnOpen] = useState<number | null>(null);
+  const ownSeqRef = useRef(0);
+  const ownOpenRef = useRef<number | null>(null);
+  ownOpenRef.current = ownOpen;
   const [connecting, setConnecting] = useState<string | null>(null);
   // O estado só chega no próximo render: dois toques seguidos passariam pela checagem dele.
   const connectingRef = useRef(false);
@@ -93,6 +98,8 @@ export default function IntegrationsScreen() {
   const header = useHeaderHeight();
   const { theme } = useUnistyles();
   const [selection, setSelection] = useState<SelectionState | null>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [found, setFound] = useState<AgentMcpScan | null>(null);
   const [foundError, setFoundError] = useState('');
@@ -221,7 +228,7 @@ export default function IntegrationsScreen() {
     setError('');
     setSelection(null);
     setEditor(null);
-    setOwnOpen(false);
+    setOwnOpen(null);
     setConnecting(null);
     connectingRef.current = false;
     foundLoadedRef.current = false;
@@ -308,12 +315,16 @@ export default function IntegrationsScreen() {
     }
     connectingRef.current = true;
     setConnecting(preset.id);
+    // Se a pessoa abrir outro detalhe enquanto a criação corre, a resposta não o troca pela integração nova.
+    const selectionAtStart = selectionRef.current;
     try {
       const created = await createIntegration(current, input);
       if (!sameServerScope(key)) return;
       toast.ok(m.integrations_created());
       addCreated([created]);
-      setSelection({ serverKey: key, id: created.id, pendingNew: created, autoStartOAuth: true });
+      if ((selectionRef.current?.id ?? null) === (selectionAtStart?.id ?? null)) {
+        setSelection({ serverKey: key, id: created.id, pendingNew: created, autoStartOAuth: true });
+      }
       load({ silent: true, listOnly: true });
     } catch (e) {
       if (sameServerScope(key)) toast.erro(integrationErrorText(e));
@@ -394,7 +405,7 @@ export default function IntegrationsScreen() {
                 ownVideoMinutes={ownVideoMinutes}
                 onConnect={connectPreset}
                 onOpen={(item) => open(item)}
-                onOwn={() => setOwnOpen(true)}
+                onOwn={() => setOwnOpen(++ownSeqRef.current)}
               />
             </TourAnchor>
           ) : null}
@@ -420,17 +431,19 @@ export default function IntegrationsScreen() {
         </>
       ) : null}
 
-      {server && serverKey && ownOpen ? (
+      {server && serverKey && ownOpen !== null ? (
         <OwnProjectSheet
+          key={ownOpen}
           server={server}
           presets={ownPresets}
           existingIntegrations={integrations ?? []}
-          onClose={() => setOwnOpen(false)}
+          onClose={() => setOwnOpen(null)}
           onCreated={(created, complete) => {
             if (!sameServerScope(serverKey)) return;
             addCreated(created);
-            if (complete) {
-              setOwnOpen(false);
+            // Folha fechada (ou reaberta) durante o lote: a lista recebe o que entrou, mas nada fecha nem abre login.
+            if (complete && ownOpenRef.current === ownOpen) {
+              setOwnOpen(null);
               setSelection({ serverKey, id: created[0].id, pendingNew: created[0], autoStartOAuth: true });
             }
             load({ silent: true, listOnly: true });
@@ -440,9 +453,11 @@ export default function IntegrationsScreen() {
 
       {server && serverKey && activeSelection && selected ? (
         <IntegrationDetailSheet
+          // Uma instância por alvo: trocar de integração não herda o `busy` do login da anterior.
+          key={`${activeSelection.serverKey}:${selected.id}`}
           server={server}
           integration={selected}
-          presetGroup={presets.find((p) => p.id === selected.preset)?.group}
+          presetGroup={selected.preset ? presetGroup(presets.find((p) => p.id === selected.preset) ?? { id: selected.preset }) : null}
           autoStartOAuth={activeSelection.autoStartOAuth}
           onClose={() => {
             if (!sameServerScope(activeSelection.serverKey)) return;
