@@ -218,6 +218,7 @@ pub const TIPS: [Tip; 69] = [
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
 ];
 

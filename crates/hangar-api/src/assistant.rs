@@ -85,6 +85,9 @@ pub struct DoneAction {
     /// Saiu sem resposta (o envio pode ter acontecido): o motivo. Nem feita nem falha: confira antes de repetir.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncertain: Option<String>,
+    /// O endereço do que a ação criou ou mudou fora do Hangar (a PM no Help), para o "Abrir no Help".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.
@@ -107,6 +110,10 @@ pub enum DoneKind {
     Message,
     /// Outra escrita numa integração.
     Integration,
+    /// PM criada no Help (pelo `ppc help-pm`).
+    HelpCreate,
+    /// Comentário numa PM do Help.
+    HelpComment,
     #[default]
     #[serde(other)]
     Other,

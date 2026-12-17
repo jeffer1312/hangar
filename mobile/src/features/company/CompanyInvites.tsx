@@ -27,7 +27,7 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { notify } from '../../ui/notify';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
+import { formatMemberLabel, isConnectUnlinkedError, orgErrorText, pausesConnectInvitesPoll } from './helpers';
 import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
 import { OrgPhoto } from './OrgPhoto';
 import { CreateSessionSheet, type PairOpenBody } from '../create/CreateSessionSheet';
@@ -35,6 +35,8 @@ import { CreateSessionSheet, type PairOpenBody } from '../create/CreateSessionSh
 export { CompanyInvitesButton, useCompanyInvites };
 
 const POLL_MS = 20_000;
+/** Sem o Connect ligado ou sem autorização da máquina, confere só de vez em quando (espelha o nativo). */
+export const CONNECT_OFF_RECHECK_MS = 600_000;
 const EMPTY_IDS: string[] = [];
 
 let pollSeq = 0;
@@ -43,8 +45,13 @@ let publishedSeq = 0;
 let manualInFlightKey = '';
 let manualInFlightCount = 0;
 let currentPollKey = '';
+let connectOffAt: number | null = null;
 // Recebidos da última leitura boa do servidor ativo: só o que entra depois dela avisa.
 let lastReceived: { key: string; ids: string[] } | null = null;
+
+export function shouldPollCompanyInvites(connectOffForMs: number | null): boolean {
+  return connectOffForMs === null || connectOffForMs >= CONNECT_OFF_RECHECK_MS;
+}
 
 function announceInvite(inv: OrgSessionInvite, serverKey: string): void {
   const who = formatMemberLabel(inv.from_account, inv.from_display_name);
@@ -87,6 +94,7 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
   try {
     const res = await listOrgSessionInvites(server);
     if (isStale()) return;
+    connectOffAt = null;
     let received = res.received;
     const pendingIds = useCompanyInvites.getState().pendingCompleteByServer[recoveryKey] ?? [];
     if (pendingIds.length > 0) {
@@ -113,6 +121,9 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
     for (const inv of received) if (fresh.has(inv.id)) announceInvite(inv, expectedKey);
   } catch (err) {
     if (isStale()) return;
+    if (pausesConnectInvitesPoll(err)) {
+      connectOffAt = Date.now();
+    }
     if (isConnectUnlinkedError(err)) {
       if (userInitiated) manualSeq += 1;
       useCompanyInvites.getState().setUnlinked(expectedKey, recoveryKey);
@@ -143,6 +154,7 @@ export function useCompanyInvitesPolling() {
     publishedSeq = pollSeq;
     manualInFlightKey = '';
     manualInFlightCount = 0;
+    connectOffAt = null;
     lastReceived = null;
     if (!server || server.invite || !activeKey) {
       useCompanyInvites.getState().clear('', '');
@@ -150,7 +162,11 @@ export function useCompanyInvitesPolling() {
     }
     useCompanyInvites.getState().clear(activeKey, recKey);
     void pollServer(server, activeKey, recKey);
-    const id = setInterval(() => void pollServer(server, activeKey, recKey), POLL_MS);
+    const id = setInterval(() => {
+      if (shouldPollCompanyInvites(connectOffAt === null ? null : Date.now() - connectOffAt)) {
+        void pollServer(server, activeKey, recKey);
+      }
+    }, POLL_MS);
     return () => clearInterval(id);
   }, [activeKey, recKey]);
 }

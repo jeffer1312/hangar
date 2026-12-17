@@ -9,6 +9,8 @@ use super::costs::page_frame;
 mod done;
 #[path = "assistant_feed.rs"]
 mod feed;
+#[path = "assistant_help.rs"]
+mod help;
 #[path = "assistant_mark.rs"]
 mod mark;
 #[path = "assistant_onboarding.rs"]
@@ -130,6 +132,8 @@ pub(super) struct Assistant {
     pending_menu: Option<String>,
     /// O rascunho de resposta em edição: o cartão e o campo.
     reply_edit: Option<(String, Entity<TextareaState>)>,
+    /// O título em edição junto do rascunho, no cartão que tem um (a PM do Help).
+    reply_title: Option<Entity<gpui_kit::component::input::InputState>>,
     /// Mensagens com a lista do "Deixei de fora" aberta.
     filtered_open: HashSet<String>,
     /// Os cartões de sugestão: a frase trocada, o menu aberto, as listas por máquina e o descarte com Desfazer.
@@ -1169,7 +1173,12 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, window, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) {
+            let view = self.render_assistant_card(card, feed, window, cx);
+            // O cartão de ação já vem na coluna da conversa; o de sugestão solto (o da rodada que ainda escreve, antes do
+            // resumo citá-lo) entra nela também, com a largura que terá depois.
+            out.push(if matches!(card.body, CardBody::Task { .. }) { in_column(view).py(px(6.)).into_any_element() } else { view });
+        }
         out
     }
 
@@ -1228,6 +1237,7 @@ impl Hangar {
     /// O cartão da conversa: a tarefa vira o cartão de sugestão; a ação, o cartão de pedido com Ocultar e Aprovar ligados.
     fn render_assistant_card(&self, card: &Card, feed: &FeedCache, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, window, cx); }
+        if help::is_help_create(card) { return self.render_help_card(card, cx); }
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
@@ -1236,6 +1246,21 @@ impl Hangar {
             go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
         ])
     }
+}
+
+/// O `integration` do cartão de ação que o Assistente propõe pelo Hangar (`mcp::HANGAR` no servidor).
+const HANGAR_INTEGRATION: &str = "Hangar";
+
+/// A prévia em frase da ação do Hangar ("Recado para x:\n\ntexto"): o título sem os dois-pontos e o resto. `None` para a
+/// prévia crua (argumentos `chave: valor`, de ferramenta sem frase), que segue como código. A frase começa com maiúscula; a
+/// prévia crua, com o nome do argumento.
+fn hangar_preview_parts(preview: &str) -> Option<(String, Option<String>)> {
+    if !preview.chars().next().is_some_and(char::is_uppercase) { return None; }
+    Some(match preview.split_once("\n\n") {
+        Some((head, text)) if !head.contains('\n') => (head.strip_suffix(':').unwrap_or(head).to_owned(), Some(text.to_owned()).filter(|t| !t.trim().is_empty())),
+        _ if preview.contains('\n') => return None,
+        _ => (preview.to_owned(), None),
+    })
 }
 
 /// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
@@ -1250,6 +1275,16 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
                 .when(!place.is_empty(), |el| el.child(faint_line(place.join(" · "))))
                 .children(links.iter().map(|link| faint_line(link.clone()))),
              tr("assistant_start"))
+        }
+        // A ação do Hangar se lê como frase: o título dela em cima e o texto que vai junto em citação, como no cartão de ação
+        // feita. Só a integração mostra os argumentos como código.
+        CardBody::Action { integration, preview, .. } if integration == HANGAR_INTEGRATION && hangar_preview_parts(preview).is_some() => {
+            let (head, text) = hangar_preview_parts(preview).unwrap_or_default();
+            (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(head))
+                .children(text.map(|text| div().pl(px(10.)).border_l_2().border_color(theme::border_strong()).text_sm()
+                    .text_color(theme::body_text()).whitespace_normal().child(text))),
+             tr("assistant_approve"))
         }
         CardBody::Action { integration, tool, preview, .. } => (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
                 .child(faint_line(format!("{integration} · {tool}")))
@@ -1386,6 +1421,11 @@ impl Hangar {
                 { "id": "m2", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": started },
                 { "id": "m3", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": task("k3", "Gravar o vídeo do Assistente", "open") },
                 { "id": "m4", "at": at, "round": "r2", "kind": "assistant", "summary": true, "text": "**Bom dia**\n1 coisa espera você.", "pendings": ["p1"] },
+                { "id": "m5", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": { "id": "k5", "type": "action", "state": "open",
+                    "integration": "Hangar", "tool": "send", "arguments": { "alvo": "redesign-configuracoes-hangar", "texto": "Acompanhe o CI do PR #1066 até ficar verde e me avise." },
+                    "preview": "Recado para redesign-configuracoes-hangar:\n\nAcompanhe o CI do PR #1066 até ficar verde e me avise.", "config_fingerprint": "Hangar" } },
+                { "id": "m6", "at": at, "round": "r2", "kind": "assistant", "text": "", "card": { "id": "k6", "type": "action", "state": "open",
+                    "integration": "Hangar", "tool": "ferramenta_nova", "arguments": { "alvo": "x" }, "preview": "alvo: x\nmodo: rápido", "config_fingerprint": "Hangar" } },
             ],
             "pendings": [{ "id": "p1", "key": "slack:D1", "kind": "waiting", "source": "slack", "who": "Ana", "title": "Ana pediu o vídeo",
                 "why": "DM no Slack", "quote": "consegue fazer o vídeo?", "link": null, "at": at, "state": "open", "session": null, "reply_card": null,
@@ -1393,6 +1433,7 @@ impl Hangar {
         });
         self.take_message_pendings(Some(pending::parse_pendings(&value)));
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        self.preview_suggestion_lists("Notebook");
         cx.notify();
     }
 }
@@ -1423,6 +1464,16 @@ impl Hangar {
             done("d10", serde_json::json!({ "kind": "new_session", "target": "deploy-prod", "failed": "a máquina Notebook não respondeu" })),
             done("d11", serde_json::json!({ "kind": "message", "app": "Slack", "integration": "slack", "logo": "slack", "target": "#geral",
                 "failed": "o Slack recusou: not_in_channel" })),
+            done("d12", serde_json::json!({ "kind": "help_create", "target": "ABC-123", "text": "Som de entrada no iOS",
+                "url": "https://help.example.com/pm/ABC-123" })),
+            done("d13", serde_json::json!({ "kind": "help_comment", "target": "ABC-120", "text": "Conferi no iOS 18: o som toca depois do primeiro toque na tela.",
+                "url": "https://help.example.com/pm/ABC-120" })),
+            { "id": "d14", "at": at, "round": "r1", "kind": "assistant", "text": "", "card": { "id": "k14", "type": "action", "state": "open",
+                "integration": "Hangar", "tool": "help_create", "arguments": { "titulo": "Som de entrada não toca no app iOS",
+                    "body": "Na sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
+                    "tipo": "Bug", "responsavel": "triagem", "versoes": "2.4" },
+                "preview": "Criar PM no Help: Som de entrada não toca no app iOS:\n\ntipo: Bug\nresponsavel: triagem\n\nNa sala de espera do app, o som de paciente entrando não toca no iOS; no web e no Android toca. Esperado: tocar igual nas três.",
+                "config_fingerprint": "Hangar" } },
         ] });
         self.take_message_pendings(Some(Ok(Vec::new())));
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
@@ -1432,7 +1483,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after,
+    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after, hangar_preview_parts,
         beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times, state_text, tr, unreachable_machines};
     use serde_json::json;
 
@@ -1557,5 +1608,13 @@ mod tests {
     fn card_provider_maps_only_known_agents() {
         assert_eq!(known_provider("codex"), Some("codex"));
         assert_eq!(known_provider("gpt"), None);
+    }
+
+    #[test]
+    fn a_hangar_proposal_splits_into_title_and_quote() {
+        assert_eq!(hangar_preview_parts("Recado para x:\n\nAcompanhe o CI"), Some(("Recado para x".to_owned(), Some("Acompanhe o CI".to_owned()))));
+        assert_eq!(hangar_preview_parts("Fechar a sessão x"), Some(("Fechar a sessão x".to_owned(), None)));
+        assert_eq!(hangar_preview_parts("alvo: x\ntexto: oi"), None, "a prévia crua segue como código");
+        assert_eq!(hangar_preview_parts("Recado para x::\n\noi").map(|p| p.0), Some("Recado para x:".to_owned()), "só um dois-pontos sai");
     }
 }

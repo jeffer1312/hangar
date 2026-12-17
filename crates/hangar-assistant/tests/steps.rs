@@ -441,3 +441,17 @@ fn the_memory_and_a_web_page_read_like_the_owner_would_say_it() {
     assert_eq!(reading_source(&calls[0], &names).as_deref(), Some("sua memória"));
     assert_eq!(reading_source(&calls[2], &names).as_deref(), Some("x.com"));
 }
+
+#[test]
+fn a_slack_attachment_is_a_slack_read_not_whatsapp() {
+    let photo = call("assistant_media", json!({"integration": "slack-app", "file_id": "F1"}));
+    let lost = RoundCall { unread: true, ..failed("assistant_media", json!({"integration": "slack-app", "file_id": "F2"})) };
+    assert_eq!(steps(&[photo.clone(), lost], &[]), vec![
+        line(RoundStepApp::Slack, "Anexos no Slack", None),
+        line(RoundStepApp::Slack, "Anexos no Slack", Some("não conseguiu ler")),
+    ]);
+    let names = HashMap::from([("slack-app".to_owned(), "Slack".to_owned())]);
+    assert_eq!(reading_source(&photo, &names).as_deref(), Some("Slack"));
+    let other = call("assistant_media", json!({"integration": "notion", "file_id": "F1"}));
+    assert_eq!(steps(&[other], &[]), vec![line(RoundStepApp::Other, "Anexos em Notion", None)], "fora do Slack, o nome da integração");
+}

@@ -480,23 +480,27 @@ impl Store {
         })
     }
 
-    /// O Editar do rascunho: troca `text` no campo de texto do cartão de ação aberto (`editable_field`); `preview`
-    /// refaz a prévia como na proposta.
+    /// O Editar do rascunho: troca `text` no campo de texto do cartão de ação aberto (`editable_field`) e `title` no
+    /// `titulo` do cartão que tem um (a PM do Help); `preview` refaz a prévia como na proposta.
     ///
     /// # Errors
     ///
     /// - `assistant_not_found` para cartão que não existe.
     /// - `assistant_card_not_open` (409) para cartão já usado.
-    /// - `assistant_invalid` para texto vazio, cartão sem campo de texto, o erro de `preview` ou o cartão que passou
-    ///   dos limites.
+    /// - `assistant_invalid` para texto ou título vazio, cartão sem campo de texto (ou sem título, com `title`), o erro
+    ///   de `preview` ou o cartão que passou dos limites.
     pub fn edit_action_card(
         &self,
         id: &str,
         text: &str,
+        title: Option<&str>,
         preview: impl FnOnce(&serde_json::Value) -> Result<String, Error>,
     ) -> Result<Card, Error> {
         if text.trim().is_empty() || text.contains('\0') {
             return Err(Error::invalid("O rascunho precisa de texto."));
+        }
+        if title.is_some_and(|title| title.trim().is_empty() || title.contains('\0')) {
+            return Err(Error::invalid("O título não pode ficar vazio."));
         }
         self.transaction(|tx| {
             let mut message = card_message(tx, id)?;
@@ -508,6 +512,12 @@ impl Store {
                 return Err(Error::invalid("Só o cartão de ação tem texto para editar."));
             };
             let field = editable_field(arguments).ok_or_else(|| Error::invalid("Este cartão não tem texto para editar."))?;
+            if let Some(title) = title {
+                if !arguments.get("titulo").is_some_and(serde_json::Value::is_string) {
+                    return Err(Error::invalid("Este cartão não tem título para editar."));
+                }
+                arguments["titulo"] = serde_json::Value::String(title.trim().to_owned());
+            }
             arguments[field] = serde_json::Value::String(text.to_owned());
             *shown = preview(arguments)?;
             validate_card(&card.body)?;

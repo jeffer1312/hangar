@@ -20,6 +20,21 @@ fn should_read(connect_off_for: Option<Duration>) -> bool {
     connect_off_for.is_none_or(|elapsed| elapsed >= CONNECT_OFF_RECHECK)
 }
 
+/// Códigos em que o servidor recusa os convites por falta de vínculo ou autorização da máquina no Connect:
+/// repetir a cada 20 s não resolve sozinho, então o poll espaça para `CONNECT_OFF_RECHECK`.
+fn pauses_connect_poll(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "connect_not_linked"
+                | "connect_unlinked"
+                | "connect_account_machine_unknown"
+                | "connect_account_machine_revoked"
+                | "connect_account_machine_pending"
+        )
+    )
+}
+
 /// Recebidos que a leitura anterior não tinha. Na primeira leitura da conexão, só os criados depois que ela começou
 /// (`since`, segundos): os que já esperavam antes não tocam.
 fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite], since: f64) -> Vec<OrgSessionInvite> {
@@ -1275,9 +1290,12 @@ impl Hangar {
                             this.redraw(panes::Area::Nav, cx);
                         }
                     }
-                    Some(Err(err)) if matches!(err.code.as_deref(), Some("connect_not_linked" | "connect_not_running" | "connect_unlinked")) => {
-                        // Ligado e ainda subindo passa sozinho em segundos: só o desligado espaça a consulta.
-                        if err.code.as_deref() != Some("connect_not_running") {
+                    Some(Err(err))
+                        if pauses_connect_poll(err.code.as_deref())
+                            || err.code.as_deref() == Some("connect_not_running") =>
+                    {
+                        // Ligado e ainda subindo passa sozinho em segundos: só desligado ou não reconhecido espaça a consulta.
+                        if pauses_connect_poll(err.code.as_deref()) {
                             this.company_inbox.connect_off = Some(std::time::Instant::now());
                         }
                         if !this.company_inbox.incoming.is_empty() || !this.company_inbox.outgoing.is_empty() {
@@ -1450,5 +1468,21 @@ mod tests {
         assert!(!should_read(Some(Duration::from_secs(20))));
         assert!(!should_read(Some(Duration::from_secs(599))));
         assert!(should_read(Some(Duration::from_secs(600))));
+    }
+
+    #[test]
+    fn invites_poll_pauses_on_unlinked_and_unrecognized_machine_but_not_while_starting() {
+        for code in [
+            "connect_not_linked",
+            "connect_unlinked",
+            "connect_account_machine_unknown",
+            "connect_account_machine_revoked",
+            "connect_account_machine_pending",
+        ] {
+            assert!(pauses_connect_poll(Some(code)), "{code}");
+        }
+        assert!(!pauses_connect_poll(Some("connect_not_running")));
+        assert!(!pauses_connect_poll(Some("connect_service_unreachable")));
+        assert!(!pauses_connect_poll(None));
     }
 }

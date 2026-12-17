@@ -542,7 +542,12 @@ async fn advance(
         Ok(values) => values,
         Err(failure) => {
             st.embeddings.remember(grant, failure, sending.version);
-            if !matches!(failure, Failure::Unconfirmed | Failure::Rejected) {
+            if matches!(failure, Failure::Unconfirmed | Failure::Rejected) {
+                tracing::warn!(
+                    failure = ?failure,
+                    "busca pelo sentido suspensa após falha sem confirmação no lote"
+                );
+            } else {
                 receipt.finish()?;
             }
             if failure == Failure::Unavailable {
@@ -563,6 +568,8 @@ async fn advance(
     .unwrap_or(Err(Error::Unavailable));
     if matches!(saved, Ok(()) | Err(Error::Conflict)) {
         receipt.finish()?;
+    } else if let Err(error) = &saved {
+        tracing::warn!(?error, "busca pelo sentido suspensa ao gravar embeddings do lote");
     }
     saved?;
     Ok(true)
