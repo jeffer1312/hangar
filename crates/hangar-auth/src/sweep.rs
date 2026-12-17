@@ -8,7 +8,7 @@ pub const PREFIX: &str = "hangar-auth-";
 pub const ALIVE: &str = "state.alive";
 /// Folga entre o backend criar o marcador e travá-lo; bem acima de qualquer subida.
 pub const MIN_AGE: Duration = Duration::from_secs(6 * 3600);
-/// Pasta sem marcador é do backend Python, que não sobe mais: o contador parado há tanto tempo não tem dono.
+/// Pasta sem marcador só nascia do backend Python, que não sobe mais; a idade protege a volta para uma versão com ele.
 pub const LEGACY_MIN_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// `skipped`: pastas com o prefixo que não deu para comparar com a nossa (ou entradas ilegíveis da raiz) e por isso
@@ -39,7 +39,10 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
         let _held = match fs::symlink_metadata(&marker) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
-                None
+                // A trava de transação do contador: ocupada, alguém está escrevendo nele agora.
+                let Ok(transaction) = fs::File::open(dir.join("state.lock")) else { continue };
+                if transaction.try_lock().is_err() { continue; }
+                Some(transaction)
             }
             _ => {
                 if !aged(&marker, now, MIN_AGE) { continue; }
@@ -127,6 +130,11 @@ mod tests {
         age_state(&legacy, LEGACY_MIN_AGE - Duration::from_secs(1));
         let abandoned = folder(&root, "hangar-auth-abandoned", None);
         age_state(&abandoned, LEGACY_MIN_AGE);
+        File::create(abandoned.join("state.lock")).unwrap();
+        let busy = folder(&root, "hangar-auth-busy", None);
+        age_state(&busy, LEGACY_MIN_AGE);
+        let writer = File::create(busy.join("state.lock")).unwrap();
+        writer.lock().unwrap();
         let other = folder(&root, "outro-prefixo", Some(old()));
         let target = folder(&outside, "hangar-auth-target", Some(old()));
         std::os::unix::fs::symlink(&target, root.join("hangar-auth-link")).unwrap();
@@ -139,11 +147,13 @@ mod tests {
         assert!(recent.join("state.json").exists(), "saiu a pasta recente");
         assert!(legacy.join("state.json").exists(), "saiu a pasta sem marcador com o contador recente");
         assert!(!abandoned.exists(), "a pasta sem marcador com o contador parado há uma semana ficou");
+        assert!(busy.join("state.json").exists(), "saiu a pasta sem marcador no meio de uma transação");
         assert!(other.join("state.json").exists(), "saiu a pasta de outro prefixo");
         assert!(target.join("state.json").exists(), "o link simbólico foi seguido");
         assert!(fs::symlink_metadata(root.join("hangar-auth-link")).is_ok(), "o link simbólico saiu");
         assert_eq!(outcome, Sweep { removed: 2, ..Sweep::default() });
         drop(holder);
+        drop(writer);
     }
 
     #[test]

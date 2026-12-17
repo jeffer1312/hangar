@@ -6829,7 +6829,13 @@ varria. Desde 16/11/2026 o Python saiu do servidor, e o Rust só anexa (`mode: "
 que um pai lhe passa: nada cria pasta nova. As antigas ficaram: 127 nesta máquina em 17/12/2026,
 todas de 29/10 a 10/11, só com `state.json` e `state.lock`, e quem abre a `~/.hangar` acha que é
 vírus. Os 7 dias cobrem a volta para uma versão que ainda sobe pelo Python: o contador dela muda a
-cada falha de login, e uma volta parada há uma semana já não tem o servidor novo rodando ao lado.
+cada falha de login. Antes de apagar, a varredura pega a trava exclusiva do `state.lock` (a mesma de
+cada transação do contador) e a segura até o fim; ocupada, a pasta fica.
+
+**Risco aceito.** Fora de uma transação o dono não segura nada na pasta. Uma versão antiga que sobe
+pelo Python, viva há 7 dias sem login errado, perde o contador se um servidor novo subir na mesma
+máquina ao mesmo tempo; a autenticação dela responde 503 até reiniciar. Na versão atual nenhum
+processo define `HANGAR_AUTH_CONTEXT`, então nada abre essas pastas.
 
 ## Navegador remoto e contador compartilhado de autenticação (28/10/2026)
 
