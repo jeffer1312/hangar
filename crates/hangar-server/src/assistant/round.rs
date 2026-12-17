@@ -150,6 +150,8 @@ fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
 enum Outcome {
     Done,
     Limited,
+    /// Nenhuma conta com login, com as que foram tentadas.
+    NotLoggedIn(Vec<String>),
     /// Nenhuma conta abaixo de `Settings::quota_ceiling_pct`, com ele.
     OverCeiling(u32),
     Failed(String),
@@ -207,6 +209,8 @@ pub async fn run_round(
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
         Outcome::OverCeiling(pct) => (RoundStatus::Limited, Some((MessageKind::System, format!(
             "Todas as contas Claude estão acima de {pct}% de uso, o teto do Assistente. Ele tenta de novo no próximo horário.")))),
+        Outcome::NotLoggedIn(accounts) => (RoundStatus::Failed, Some((MessageKind::System, format!(
+            "Nenhuma conta Claude com login ({}). Entre numa delas em Configurações › Contas.", accounts.join(", "))))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
         Outcome::Failed(reason) => {
             let reason = reason.replace(&token, "[token]");
@@ -407,12 +411,15 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     // Montado uma vez: as tentativas em outra conta levam a mesma linha.
     let turn = (!attached.blocks.is_empty()).then(|| cli::Turn::new(std::mem::take(&mut attached.blocks), &text));
     let input = turn.as_ref().map_or(cli::Input::Text(&text), cli::Input::Turn);
-    let Some(mut current) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().next() else {
+    let mut candidates = under_ceiling(&rows, settings.quota_ceiling_pct);
+    let Some(mut current) = candidates.first().cloned() else {
         return Outcome::OverCeiling(settings.quota_ceiling_pct);
     };
-    let mut tries = 0;
+    let mut tried: Vec<Option<String>> = Vec::new();
+    let mut logged_out = Vec::new();
+    let mut limited = false;
     loop {
-        tries += 1;
+        tried.push(current.clone());
         *account = Some(current.clone());
         let result = executor
             .run(Attempt {
@@ -424,28 +431,42 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 stop: stop.clone(),
             })
             .await;
-        let outcome = classify(result);
-        if !matches!(outcome, Outcome::Limited) || tries == 2 {
-            return outcome;
-        }
+        let hit_limit = match classify(result) {
+            Outcome::Limited => true,
+            Outcome::NotLoggedIn(_) => {
+                logged_out.push(account_label(current.as_deref()));
+                false
+            }
+            outcome => return outcome,
+        };
+        limited |= hit_limit;
+        // Conta no limite pesa mais que a sem login: a rodada volta no próximo horário.
+        let exhausted = |logged_out: Vec<String>| if limited { Outcome::Limited } else { Outcome::NotLoggedIn(logged_out) };
         if stop.has_changed().unwrap_or(false) {
             return Outcome::Stopped;
         }
         // O que já foi gravado pelo MCP sairia repetido na outra conta.
         if st.assistant.writes(&round.id).is_some_and(|w| w.messages > 0) {
-            return Outcome::Limited;
+            return exhausted(logged_out);
         }
-        // A leitura em cache pode ser velha: relê antes de escolher a outra.
-        let rows = match executor.quotas(true).await {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::warn!(code = "assistant_quotas_failed", round = %round.id, "cotas ilegíveis ({e}) ao trocar de conta");
-                return Outcome::Failed(format!("cotas ilegíveis: {e}"));
-            }
-        };
-        let Some(next) = under_ceiling(&rows, settings.quota_ceiling_pct).into_iter().find(|a| *a != current) else { return Outcome::Limited };
+        // Só o limite pede reler: a leitura em cache pode ser velha. Conta sem login não muda a cota das outras.
+        if hit_limit {
+            candidates = match executor.quotas(true).await {
+                Ok(rows) => under_ceiling(&rows, settings.quota_ceiling_pct),
+                Err(e) => {
+                    tracing::warn!(code = "assistant_quotas_failed", round = %round.id, "cotas ilegíveis ({e}) ao trocar de conta");
+                    return Outcome::Failed(format!("cotas ilegíveis: {e}"));
+                }
+            };
+        }
+        let Some(next) = candidates.iter().find(|a| !tried.contains(a)).cloned() else { return exhausted(logged_out) };
         current = next;
     }
+}
+
+/// O nome que a mensagem mostra: a pasta da conta ou "padrão".
+fn account_label(account: Option<&str>) -> String {
+    account.map_or_else(|| "padrão".to_owned(), str::to_owned)
 }
 
 /// As contas na ordem de `claude_p::order` cujo uso (a janela geral mais cheia: 5 h ou semana) está abaixo do teto do
@@ -472,6 +493,7 @@ fn classify(result: Result<Output, Failure>) -> Outcome {
             Err(ModelError::Limited) => Outcome::Limited,
             Err(ModelError::Budget { .. }) => Outcome::Failed(format!("passou do freio de segurança de US$ {ROUND_SAFETY_USD:.0} numa rodada.")),
             Err(ModelError::NoCredit) => Outcome::Failed("a conta está sem crédito.".into()),
+            Err(ModelError::NotLoggedIn) => Outcome::NotLoggedIn(Vec::new()),
             Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
                 Outcome::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))
             }

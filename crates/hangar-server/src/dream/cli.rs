@@ -275,7 +275,8 @@ pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
     let result: Option<Value> = out.stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| v["type"] == "result"));
     let cost = result.as_ref().and_then(|r| r["total_cost_usd"].as_f64()).unwrap_or(0.0);
     let text = result.as_ref().and_then(|r| r["result"].as_str()).unwrap_or("").to_string();
-    let errors = result.as_ref().map(|r| r["errors"].to_string()).unwrap_or_default();
+    // Sem `errors` na linha, o campo não entra: `Value::Null` viraria o motivo "null".
+    let errors = result.as_ref().map(|r| errors_text(&r["errors"])).unwrap_or_default();
     let all = format!("{text}\n{errors}\n{}", out.stderr);
     // Sucesso primeiro: uma resposta boa pode citar "credit balance too low" de uma transcrição.
     match result.as_ref() {
@@ -283,9 +284,19 @@ pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
         Some(r) if r["subtype"] == "error_max_budget_usd" => Err(ModelError::Budget { cost_usd: cost }),
         _ if NO_CREDIT.is_match(&all) => Err(ModelError::NoCredit),
         _ if crate::claude_p::limited(out) => Err(ModelError::Limited),
+        _ if hangar_claude_engine::refuses_login(&all) => Err(ModelError::NotLoggedIn),
         // Sem a linha de resultado não há custo nem motivo confiável; só o código sai daqui.
         None => Err(ModelError::Other("dream_unparsed_output".into())),
-        _ => Err(ModelError::Other(last_line(&all))),
+        // O `result` de uma resposta com erro é a frase do motivo; `errors` e stderr só quando ele vem vazio.
+        _ => Err(ModelError::Other([&text, &errors, &out.stderr].into_iter().find(|t| !t.trim().is_empty()).map_or_else(|| last_line(""), |t| last_line(t)))),
+    }
+}
+
+fn errors_text(errors: &Value) -> String {
+    match errors {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned)).collect::<Vec<_>>().join("; "),
+        _ => String::new(),
     }
 }
 
@@ -325,6 +336,12 @@ mod tests {
         let credit = out(1, r#"{"type":"result","subtype":"success","is_error":true,"result":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.","total_cost_usd":0}"#);
         assert_eq!(classify(&credit).err(), Some(ModelError::NoCredit));
         assert_eq!(classify(&out(1, "lixo")).err(), Some(ModelError::Other("dream_unparsed_output".into())));
+        let logged_out = out(1, r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","total_cost_usd":0}"#);
+        assert_eq!(classify(&logged_out).err(), Some(ModelError::NotLoggedIn));
+        let refused = out(1, r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Falhou ao abrir o MCP"}"#);
+        assert_eq!(classify(&refused).err(), Some(ModelError::Other("Falhou ao abrir o MCP".into())));
+        let listed = out(1, r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["MCP fora do ar"]}"#);
+        assert_eq!(classify(&listed).err(), Some(ModelError::Other("MCP fora do ar".into())));
         assert_eq!(
             hangar_dream::run::DreamError::Model(ModelError::Other("dream_unparsed_output".into())).to_string(),
             "dream_unparsed_output"

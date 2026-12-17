@@ -19,6 +19,8 @@ const READ_WITH_LIMIT: &str = r#"{"type":"user","message":{"content":[{"type":"t
 const SUCCESS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"nada a avisar","total_cost_usd":0.01}"#;
 const BROKEN: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["conexão caiu"],"total_cost_usd":0.02}"#;
 const LIMIT_STDERR: &str = "You've hit your usage limit · resets 3pm";
+/// A linha medida do `claude` 2.1.341 numa conta sem login: `is_error` sem `errors`, stderr vazio, saída 1.
+const LOGGED_OUT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","total_cost_usd":0}"#;
 const OTHER_ACCOUNT: &str = "/tmp/conta-b";
 
 /// Cada tentativa devolve a próxima resposta: as linhas do stream (todas passam pelo `on_line`), o código
@@ -192,6 +194,33 @@ async fn assistant_round_limit_on_every_account_is_limited() {
     assert_eq!(fake.accounts().len(), 2, "uma segunda tentativa só");
     assert_eq!(round.status, RoundStatus::Limited);
     assert_eq!(last.kind, MessageKind::System);
+}
+
+#[tokio::test]
+async fn assistant_round_default_account_without_login_runs_on_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(two_accounts(), vec![(vec![LOGGED_OUT], 1, ""), (vec![SUCCESS], 0, "")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(fake.accounts(), [None, Some(OTHER_ACCOUNT.to_owned())]);
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(round.account.as_deref(), Some(OTHER_ACCOUNT));
+    assert_eq!(last.kind, MessageKind::Quiet);
+}
+
+#[tokio::test]
+async fn assistant_round_without_login_anywhere_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(two_accounts(), vec![(vec![LOGGED_OUT], 1, ""), (vec![LOGGED_OUT], 1, "")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(fake.accounts().len(), 2, "cada conta uma vez");
+    assert_eq!(round.status, RoundStatus::Failed);
+    assert_eq!(last.kind, MessageKind::System);
+    assert!(last.text.contains("login") && last.text.contains("padrão") && last.text.contains(OTHER_ACCOUNT), "{}", last.text);
+    assert!(!last.text.contains("null"), "{}", last.text);
 }
 
 /// Pede a parada como o desligar faria e só sai quando ela chega à tentativa.
