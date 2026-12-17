@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, RefreshControl } from 'react-native';
+import { AppState, Platform, RefreshControl, type LayoutChangeEvent, type ScrollView } from 'react-native';
 import { Stack } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { useUnistyles } from 'react-native-unistyles';
 import {
-  agentMcpAddress,
-  fold,
+  agentMcpAgents,
+  createIntegration,
+  googleCardPresets,
+  googleOwnPresets,
+  groupIntegrations,
+  hangarAppIntegrationInput,
+  integrationNeedsAttention,
   keepSameAgentMcpScan,
   listAgentMcpServers,
   listCatalog,
   listIntegrations,
+  presetGroup,
   registrarDiag,
+  suggestIntegrationId,
   supportsIntegrationOAuth,
+  type AgentMcpAgent,
   type AgentMcpScan,
   type AgentMcpServer,
   type IntegrationPreset,
@@ -17,18 +27,32 @@ import {
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
-import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
+import { MachineGroup, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
-import { PluginsField } from '../../src/features/plugins/parts';
-import { CatalogPresetRow, ConfiguredIntegrationRow } from '../../src/features/integrations/IntegrationRows';
-import { FoundAgentServerRow } from '../../src/features/integrations/FoundAgentPieces';
 import { IntegrationDetailSheet } from '../../src/features/integrations/IntegrationSheets';
 import { IntegrationEditorSheet } from '../../src/features/integrations/IntegrationEditorSheet';
+import { OwnProjectSheet } from '../../src/features/integrations/OwnProjectSheet';
+import { SectionHead } from '../../src/features/integrations/IntegrationPageParts';
+import {
+  AttentionBanner,
+  CatalogSection,
+  CustomFooter,
+  FoundSection,
+  GoogleCard,
+  HowItWorks,
+  IntegrationsHero,
+  MineList,
+} from '../../src/features/integrations/IntegrationSections';
+import { readHowHidden, saveHowHidden } from '../../src/features/integrations/howPref';
 import { integrationErrorText } from '../../src/features/integrations/errors';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { useServers } from '../../src/stores/servers';
 import { onOAuthFinished } from '../../src/stores/oauthPending';
+import { toast } from '../../src/ui/Toast';
+import { haptic } from '../../src/ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+const IOS = Platform.OS === 'ios';
 
 type EditorDraft =
   | { mode: 'custom' }
@@ -59,8 +83,23 @@ export default function IntegrationsScreen() {
   const [presets, setPresets] = useState<IntegrationPreset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
+  const [foundAgent, setFoundAgent] = useState<AgentMcpAgent | null>(null);
+  const [howShown, setHowShown] = useState(() => !readHowHidden());
+  // Instância da folha do projeto próprio aberta; `null` fechada.
+  const [ownOpen, setOwnOpen] = useState<number | null>(null);
+  const ownSeqRef = useRef(0);
+  const ownOpenRef = useRef<number | null>(null);
+  ownOpenRef.current = ownOpen;
+  const [connecting, setConnecting] = useState<string | null>(null);
+  // O estado só chega no próximo render: dois toques seguidos passariam pela checagem dele.
+  const connectingRef = useRef(false);
+  const scrollRef = useRef<ScrollView>(null);
+  const addY = useRef<number | null>(null);
+  const header = useHeaderHeight();
+  const { theme } = useUnistyles();
   const [selection, setSelection] = useState<SelectionState | null>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [found, setFound] = useState<AgentMcpScan | null>(null);
   const [foundError, setFoundError] = useState('');
@@ -124,7 +163,8 @@ export default function IntegrationsScreen() {
       });
   }, []);
 
-  const load = useCallback((opts?: { silent?: boolean }) => {
+  // `listOnly`: depois de criar, só a lista muda; o catálogo continua o mesmo.
+  const load = useCallback((opts?: { silent?: boolean; listOnly?: boolean }) => {
     const silent = opts?.silent ?? false;
     const now = ++generation.current;
     const current = serverRef.current;
@@ -136,13 +176,13 @@ export default function IntegrationsScreen() {
       setError('');
     }
     loadFound(opts);
-    void Promise.all([listIntegrations(current), listCatalog(current)])
+    void Promise.all([listIntegrations(current), opts?.listOnly ? null : listCatalog(current)])
       .then(([list, catalog]) => {
         if (now !== generation.current || serverKeyRef.current !== currentKey) return;
         hasLoadedRef.current = true;
         setError('');
         setIntegrations(list);
-        setPresets(catalog);
+        if (catalog) setPresets(catalog);
         setSelection((cur) => {
           if (!cur || cur.serverKey !== currentKey) return cur;
           if (list.some((item) => item.id === cur.id)) {
@@ -188,6 +228,9 @@ export default function IntegrationsScreen() {
     setError('');
     setSelection(null);
     setEditor(null);
+    setOwnOpen(null);
+    setConnecting(null);
+    connectingRef.current = false;
     foundLoadedRef.current = false;
     setFound(null);
     setFoundError('');
@@ -213,36 +256,22 @@ export default function IntegrationsScreen() {
     if (serverId === serverRef.current?.id) load({ silent: hasLoadedRef.current });
   }), [load]);
 
-  const q = fold(query.trim());
-  const configuredShown = useMemo(() => {
-    if (!integrations) return [];
-    if (!q) return integrations;
-    return integrations.filter((i) => fold(`${i.name} ${i.id} ${i.preset ?? ''}`).includes(q));
-  }, [integrations, q]);
-
-  // Os escondidos ficam em `presets` só para o editor das integrações antigas.
-  const addablePresets = useMemo(() => presets.filter((p) => !p.hidden), [presets]);
-
-  const presetsShown = useMemo(() => {
-    if (!q) return addablePresets;
-    return addablePresets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
-  }, [addablePresets, q]);
-
-  const foundShown = useMemo(() => {
-    if (!found) return [];
-    if (!q) return found.servers;
-    return found.servers.filter((s) => fold(`${s.name} ${s.suggested_id} ${agentMcpAddress(s)}`).includes(q));
-  }, [found, q]);
-
   const addFound = useCallback((picked: AgentMcpServer) => openEditor({ mode: 'imported', found: picked }), [openEditor]);
 
-  const countByPreset = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const item of integrations ?? []) {
-      if (item.preset) map.set(item.preset, (map.get(item.preset) ?? 0) + 1);
-    }
-    return map;
-  }, [integrations]);
+  const groups = useMemo(() => groupIntegrations(integrations ?? [], presets), [integrations, presets]);
+  const connectedCount = useMemo(() => (integrations ?? []).filter((i) => i.status === 'ready').length, [integrations]);
+  const attention = useMemo(() => (integrations ?? []).filter(integrationNeedsAttention), [integrations]);
+  const google = useMemo(() => googleCardPresets(presets), [presets]);
+  const ownPresets = useMemo(() => googleOwnPresets(presets), [presets]);
+  const ownVideoMinutes = ownPresets.find((p) => p.setup_guide)?.setup_guide?.video_minutes;
+  const hasAddable = useMemo(() => presets.some((p) => !p.hidden), [presets]);
+  const foundAgents = useMemo(() => agentMcpAgents(found?.servers ?? []), [found]);
+  const activeAgent = foundAgent && foundAgents.includes(foundAgent) ? foundAgent : null;
+  const foundShown = useMemo(() => {
+    if (!found) return [];
+    if (!activeAgent) return found.servers;
+    return found.servers.filter((s) => s.sources.some((src) => src.agent === activeAgent));
+  }, [found, activeAgent]);
 
   const existingIds = useMemo(() => (integrations ?? []).map((i) => i.id), [integrations]);
 
@@ -256,31 +285,83 @@ export default function IntegrationsScreen() {
 
   const sameServerScope = (ownerKey: string) => serverKeyRef.current === ownerKey;
 
-  const foundGroup = (
-    <MachineGroup>
-      {!found && foundError ? (
-        <>
-          <MachineRow title={m.integrations_found_error()} description={foundError} danger />
-          <MachineRow title={m.integrations_retry()} action onPress={() => loadFound()} />
-        </>
-      ) : !found ? (
-        <MachineRow title={m.integrations_found_loading()} />
-      ) : found.servers.length === 0 ? (
-        <MachineRow title={m.integrations_found_empty()} description={m.integrations_found_empty_hint()} />
-      ) : (
-        foundShown.map((item) => <FoundAgentServerRow key={item.suggested_id} server={item} onAdd={addFound} />)
-      )}
-    </MachineGroup>
-  );
+  const open = (item: IntegrationView, autoStartOAuth = false) => {
+    if (!serverKey) return;
+    setSelection({ serverKey, id: item.id, autoStartOAuth });
+  };
+
+  // Login de novo: OAuth pela folha (no aparelho ou repassado ao computador); token pelo formulário de edição.
+  const loginAgain = (item: IntegrationView) => {
+    if (supportsIntegrationOAuth(item)) open(item, true);
+    else openEditor({ mode: 'edit', integration: item });
+  };
+
+  const addCreated = (created: IntegrationView[]) => {
+    setIntegrations((cur) => {
+      const ids = new Set(created.map((x) => x.id));
+      return [...(cur ?? []).filter((x) => !ids.has(x.id)), ...created];
+    });
+  };
+
+  // Um clique pelo app do Hangar: o cartão já conta o aviso do provedor, então cria e vai direto ao login.
+  const connectHangarApp = async (preset: IntegrationPreset) => {
+    const current = serverRef.current;
+    const key = serverKeyRef.current;
+    if (!current || !key || connectingRef.current) return;
+    const input = hangarAppIntegrationInput(preset, suggestIntegrationId(preset.id, existingIds));
+    if (!input) {
+      toast.erro(m.integrations_unknown_kind());
+      return;
+    }
+    connectingRef.current = true;
+    setConnecting(preset.id);
+    // Se a pessoa abrir outro detalhe enquanto a criação corre, a resposta não o troca pela integração nova.
+    const selectionAtStart = selectionRef.current;
+    try {
+      const created = await createIntegration(current, input);
+      if (!sameServerScope(key)) return;
+      toast.ok(m.integrations_created());
+      addCreated([created]);
+      if ((selectionRef.current?.id ?? null) === (selectionAtStart?.id ?? null)) {
+        setSelection({ serverKey: key, id: created.id, pendingNew: created, autoStartOAuth: true });
+      }
+      load({ silent: true, listOnly: true });
+    } catch (e) {
+      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+    } finally {
+      if (sameServerScope(key)) {
+        connectingRef.current = false;
+        setConnecting(null);
+      }
+    }
+  };
+
+  const connectPreset = (preset: IntegrationPreset) => {
+    haptic.selection();
+    // O Slack segue pela folha, que mostra o aviso dele antes de conectar.
+    if (preset.auth_kind === 'oauth_hangar_app' && preset.id !== 'slack-app') void connectHangarApp(preset);
+    else openEditor({ mode: 'preset', preset });
+  };
+
+  const scrollToY = (y: number | null) => {
+    if (y === null) return;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - (IOS ? header : 0) - theme.base.space[2]), animated: true });
+  };
+  const goAdd = () => scrollToY(addY.current);
+  const toggleHow = () => {
+    setHowShown(!howShown);
+    saveHowHidden(howShown);
+  };
+  const trackY = (ref: { current: number | null }) => (e: LayoutChangeEvent) => { ref.current = e.nativeEvent.layout.y; };
 
   return (
     <Pagina
+      scrollRef={scrollRef}
       refreshControl={
         server ? <RefreshControl refreshing={loading && integrations !== null} onRefresh={() => load()} /> : undefined
       }
     >
       <Stack.Screen options={{ title: m.integrations_title() }} />
-      <MachineHelp>{m.integrations_subtitle()}</MachineHelp>
 
       {!server ? (
         <InfoNotice text={m.integrations_load_error()} />
@@ -296,95 +377,87 @@ export default function IntegrationsScreen() {
       ) : integrations ? (
         <>
           {error ? <Notice text={error} error /> : null}
-          <PluginsField
-            icon="Search"
-            value={query}
-            onChangeText={setQuery}
-            placeholder={m.native_settings_search()}
-            returnKeyType="search"
-          />
+          <IntegrationsHero connected={connectedCount} attention={attention.length} onHow={toggleHow} onAdd={goAdd} />
+          {howShown ? <HowItWorks onHide={toggleHow} /> : null}
+          {attention.map((item) => (
+            <AttentionBanner
+              key={item.id}
+              item={item}
+              onView={() => open(item)}
+              onLogin={supportsIntegrationOAuth(item) || item.auth.kind === 'bearer' ? () => loginAgain(item) : undefined}
+            />
+          ))}
 
-          <MachineHelp>{m.integrations_configured_heading()}</MachineHelp>
-          {integrations.length === 0 ? (
-            <InfoNotice text={m.integrations_empty()} />
-          ) : configuredShown.length === 0 ? (
-            <InfoNotice text={m.native_settings_search_none()} />
-          ) : (
-            <MachineGroup>
-              {configuredShown.map((item) => (
-                <ConfiguredIntegrationRow
-                  key={item.id}
-                  integration={item}
-                  onPress={(picked) => {
-                    if (!serverKey) return;
-                    setSelection({ serverKey, id: picked.id, autoStartOAuth: false });
-                  }}
-                />
-              ))}
-            </MachineGroup>
-          )}
+          <SectionHead title={m.integrations_mine_heading()} hint={integrations.length ? m.integrations_mine_hint_touch() : undefined} />
+          {integrations.length === 0 ? <InfoNotice text={m.integrations_empty()} /> : null}
+          <MineList groups={groups} onOpen={(item) => open(item)} onAdd={goAdd} />
 
-          <MachineHelp>{m.integrations_found_heading()}</MachineHelp>
-          <MachineHelp>{m.integrations_found_hint()}</MachineHelp>
-          {found && foundError ? <Notice text={foundError} error /> : null}
-          {found && found.unreadable.length > 0 ? (
-            <InfoNotice text={m.integrations_found_unreadable({ files: found.unreadable.map((u) => u.file).join(', ') })} />
+          <SectionHead title={m.integrations_add_heading()} hint={m.integrations_add_hint()} onLayout={trackY(addY)} />
+          {!hasAddable ? <InfoNotice text={m.integrations_catalog_empty()} /> : null}
+          {google ? (
+            <TourAnchor id="settings-integrations-google">
+              <GoogleCard
+                mode={google.mode}
+                presets={google.presets}
+                integrations={integrations}
+                busyId={connecting}
+                ownAvailable={ownPresets.length > 0}
+                ownVideoMinutes={ownVideoMinutes}
+                onConnect={connectPreset}
+                onOpen={(item) => open(item)}
+                onOwn={() => setOwnOpen(++ownSeqRef.current)}
+              />
+            </TourAnchor>
           ) : null}
-          {found && found.servers.length > 0 && foundShown.length === 0 ? (
-            <InfoNotice text={m.native_settings_search_none()} />
-          ) : (
-            found && found.servers.length > 0 ? (
-              // A dica diz "toque para adicionar": só aponta a seção quando há o que adicionar.
-              <TourAnchor id="settings-integrations-found">{foundGroup}</TourAnchor>
-            ) : (
-              foundGroup
-            )
-          )}
+          <CatalogSection
+            presets={presets}
+            integrations={integrations}
+            busyId={connecting}
+            onConnect={connectPreset}
+            onOpen={(item) => open(item)}
+          />
+          <CustomFooter onCustom={() => openEditor({ mode: 'custom' })} onRefresh={() => load()} refreshing={loading} />
 
-          <MachineGroup>
-            <MachineRow
-              title={m.integrations_add_custom()}
-              action
-              onPress={() => openEditor({ mode: 'custom' })}
-            />
-            <MachineRow
-              title={m.integrations_refresh()}
-              disabled={loading}
-              onPress={() => load()}
-            />
-          </MachineGroup>
-
-          <MachineHelp>{m.integrations_catalog_heading()}</MachineHelp>
-          <InfoNotice text={m.integrations_catalog_hint()} />
-          {addablePresets.length === 0 ? (
-            <InfoNotice text={m.integrations_catalog_empty()} />
-          ) : presetsShown.length === 0 ? (
-            <InfoNotice text={m.native_settings_search_none()} />
-          ) : (
-            <MachineGroup>
-              {presetsShown.map((preset) => {
-                const row = (
-                  <CatalogPresetRow
-                    key={preset.id}
-                    preset={preset}
-                    connectedCount={countByPreset.get(preset.id) ?? 0}
-                    onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
-                  />
-                );
-                const anchor = preset.id === 'slack-app'
-                  ? 'settings-integrations-slack'
-                  : preset.id === 'google-gmail-app' ? 'settings-integrations-google' : null;
-                return anchor ? <TourAnchor key={preset.id} id={anchor}>{row}</TourAnchor> : row;
-              })}
-            </MachineGroup>
-          )}
+          <FoundSection
+            found={found}
+            foundError={foundError}
+            shown={foundShown}
+            agents={foundAgents}
+            agent={activeAgent}
+            onAgent={setFoundAgent}
+            onAdd={addFound}
+            onRetry={() => loadFound()}
+          />
         </>
+      ) : null}
+
+      {server && serverKey && ownOpen !== null ? (
+        <OwnProjectSheet
+          key={ownOpen}
+          server={server}
+          presets={ownPresets}
+          existingIntegrations={integrations ?? []}
+          onClose={() => setOwnOpen(null)}
+          onCreated={(created, complete) => {
+            if (!sameServerScope(serverKey)) return;
+            addCreated(created);
+            // Folha fechada (ou reaberta) durante o lote: a lista recebe o que entrou, mas nada fecha nem abre login.
+            if (complete && ownOpenRef.current === ownOpen) {
+              setOwnOpen(null);
+              setSelection({ serverKey, id: created[0].id, pendingNew: created[0], autoStartOAuth: true });
+            }
+            load({ silent: true, listOnly: true });
+          }}
+        />
       ) : null}
 
       {server && serverKey && activeSelection && selected ? (
         <IntegrationDetailSheet
+          // Uma instância por alvo: trocar de integração não herda o `busy` do login da anterior.
+          key={`${activeSelection.serverKey}:${selected.id}`}
           server={server}
           integration={selected}
+          presetGroup={selected.preset ? presetGroup(presets.find((p) => p.id === selected.preset) ?? { id: selected.preset }) : null}
           autoStartOAuth={activeSelection.autoStartOAuth}
           onClose={() => {
             if (!sameServerScope(activeSelection.serverKey)) return;

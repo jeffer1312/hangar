@@ -39,6 +39,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   CircleCheck: 'checkmark.circle',
   CircleDollarSign: 'dollarsign.circle',
   CircleHelp: 'questionmark.circle',
+  CirclePlay: 'play.circle',
   CircleUser: 'person.crop.circle',
   CircleX: 'xmark.circle',
   ClipboardCheck: 'list.bullet.clipboard',

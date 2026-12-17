@@ -63,7 +63,7 @@ impl Page {
         match self {
             Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
-            Page::Assistant | Page::Memory => PageWidth::Full,
+            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
             _ => PageWidth::Comfortable,
         }
     }
