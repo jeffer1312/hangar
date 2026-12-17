@@ -59,6 +59,7 @@ impl IntegrationsPage {
     pub(super) fn render_mine(&self, items: &[IntegrationItem], wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A escolha é acertada quando a lista chega; aqui só se lê.
         let selected = current_selection(items, self.selected.as_deref());
+        let scroll = self.hangar.upgrade().map(|hangar| hangar.read(cx).settings_ui.scroll.clone());
         let head = self.mark_section(
             section_head(
                 IconName::Plug,
@@ -112,25 +113,18 @@ impl IntegrationsPage {
                     heading.into_iter().chain(rows)
                 }))
                 .child(div().mt(px(8.)).child(self.add_service_button(cx).w_full()));
-            let detail = items
-                .iter()
-                .find(|item| selected.as_deref() == Some(item.id.as_str()))
-                .map(|item| self.render_detail(item, wide, cx));
+            // "Ver" rola até o detalhe, não até o começo da seção: no estreito a lista inteira vem antes dele.
+            let detail = items.iter().find(|item| selected.as_deref() == Some(item.id.as_str())).map(|item| {
+                self.render_detail(item, wide, cx)
+                    .relative()
+                    .when_some(scroll.clone(), |el, scroll| el.child(reveal_here(scroll, self.reveal_mine.clone())))
+            });
             settings_box()
                 .map(|el| if wide { el.flex_row() } else { el })
                 .child(list)
                 .children(detail)
         };
-        let scroll = self.hangar.upgrade().map(|hangar| hangar.read(cx).settings_ui.scroll.clone());
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(head)
-            .child(body)
-            .when_some(scroll, |el, scroll| el.child(reveal_here(scroll, self.reveal_mine.clone())))
-            .into_any_element()
+        div().flex().flex_col().gap_2().child(head).child(body).into_any_element()
     }
 
     /// O "+ Adicionar serviço" do fim da lista: rola até o catálogo.
@@ -435,7 +429,8 @@ impl IntegrationsPage {
     /// O conserto mais provável de uma integração parada: o login de novo ou o token, pela edição.
     pub(super) fn fix_button(&self, prefix: &str, item: &IntegrationItem, cx: &mut Context<Self>) -> Option<Button> {
         let id = item.id.clone();
-        let login = item.is_oauth();
+        // Entrar de novo só conserta login vencido ou pendente; erro de uma chamada não se resolve assim.
+        let login = item.is_oauth() && matches!(item.status, IntegrationStatus::AuthExpired | IntegrationStatus::AuthRequired);
         let (suffix, key, disabled) = if login {
             ("login", "integrations_login_again", self.locked(&id) || !item.enabled)
         } else if item.fixed_by_token() {
@@ -603,7 +598,8 @@ impl IntegrationsPage {
                 (tr_shared("integrations_tool_write_short", &[]), true)
             };
             let (access_text, access_color) = tool_access_label(tool.effective_access);
-            let access = if is_read {
+            // Só nessa política o servidor consulta a lista de liberadas; nas outras a escolha não mudaria nada.
+            let access = if is_read || item.policy != PermissionPolicy::ReadFreeAskWrite {
                 div().text_size(px(12.)).text_color(access_color).child(access_text).into_any_element()
             } else {
                 let allowed = item.allowed_tools.contains(&tool.name);
@@ -1037,6 +1033,10 @@ mod tests {
         assert!(!item("e", None, IntegrationStatus::AuthRequired, Some("  ")).needs_attention());
         assert!(!item("f", None, IntegrationStatus::Ready, Some("velho")).needs_attention());
         assert!(!item("g", None, IntegrationStatus::Disabled, None).needs_attention());
+        // A faixa do topo fica só com o que o login resolve.
+        assert!(item("a", None, IntegrationStatus::AuthExpired, None).asks_for_login());
+        assert!(item("c", None, IntegrationStatus::AuthRequired, Some("falha na descoberta OAuth")).asks_for_login());
+        assert!(!item("b", None, IntegrationStatus::Error, Some("INVALID_PARAMS")).asks_for_login());
     }
 
     #[test]

@@ -872,16 +872,29 @@ export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'aut
 
 type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;
 
-const isGoogleFamily = (p: Pick<IntegrationPreset, 'group'>) => p.group === 'google';
+// Servidor antigo não manda `group`: os seis presets do Google se reconhecem pelo id.
+const GOOGLE_PRESET_IDS: ReadonlySet<string> = new Set([
+  'google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app',
+]);
+
+/** Grupo do preset: o `group` do servidor ou, sem ele, `google` para os seis presets do Google. */
+export function presetGroup(p: Pick<IntegrationPreset, 'id' | 'group'>): string | null {
+  return p.group ?? (GOOGLE_PRESET_IDS.has(p.id) ? 'google' : null);
+}
+
+const isGoogleFamily = (p: Pick<IntegrationPreset, 'id' | 'group'>) => presetGroup(p) === 'google';
 
 /** Erro, ou login pendente que falhou com motivo: fazer login de novo não resolve sozinho. */
 export function integrationIsBroken(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
   return i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
 }
 
-/** Login vencido ou com erro: entra na faixa de atenção. */
+/**
+ * Problema de login (vencido, ou pendente que falhou com motivo): entra na faixa de atenção. Erro sozinho (o servidor
+ * MCP não respondeu) fica só como "Erro" na lista e no detalhe: fazer login não o resolve.
+ */
 export function integrationNeedsAttention(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
-  return i.status === 'auth_expired' || integrationIsBroken(i);
+  return i.status === 'auth_expired' || (i.status === 'auth_required' && !!i.last_error);
 }
 
 const CATEGORY_LABELS: Record<string, () => string> = {
@@ -1010,7 +1023,7 @@ export function youtubeVideoId(url: string | null | undefined): string | null {
   const host = parsed.hostname.replace(/^(www|m)\./, '');
   let id: string | null = null;
   if (host === 'youtu.be') id = parsed.pathname.split('/')[1] ?? null;
-  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+  else if (/^youtube(-nocookie)?\.com$/.test(host)) {
     id = parsed.pathname === '/watch'
       ? parsed.searchParams.get('v')
       : /^\/(?:embed|shorts|live)\/([^/]+)/.exec(parsed.pathname)?.[1] ?? null;

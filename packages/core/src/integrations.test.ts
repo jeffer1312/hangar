@@ -47,6 +47,7 @@ import {
   groupIntegrations,
   integrationNeedsAttention,
   presetConnection,
+  presetGroup,
   suggestIntegrationId,
   youtubeThumbnailUrl,
   youtubeVideoId,
@@ -711,9 +712,19 @@ describe('página de integrações', () => {
     expect(groups[3].label).toBeNull();
   });
 
-  it('pede atenção no login vencido, no erro e no login pendente com falha registrada', () => {
+  it('grupo do preset vem do servidor e, sem ele, reconhece os seis do Google pelo id', () => {
+    expect(presetGroup({ id: 'google-gmail', group: 'outro' })).toBe('outro');
+    for (const id of ['google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app']) {
+      expect(presetGroup({ id })).toBe('google');
+    }
+    expect(presetGroup({ id: 'google-photos' })).toBeNull();
+    expect(presetGroup({ id: 'notion', group: null })).toBeNull();
+  });
+
+  it('pede atenção no login vencido e no login pendente com falha registrada, não no erro de conexão', () => {
     expect(integrationNeedsAttention(view('a', { status: 'auth_expired' }))).toBe(true);
-    expect(integrationNeedsAttention(view('a', { status: 'error' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'error' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'error', last_error: 'connection refused' }))).toBe(false);
     expect(integrationNeedsAttention(view('a', { status: 'auth_required' }))).toBe(false);
     expect(integrationNeedsAttention(view('a', { status: 'auth_required', last_error: 'oauth discovery' }))).toBe(true);
     expect(integrationNeedsAttention(view('a', { status: 'disabled', last_error: 'x' }))).toBe(false);
@@ -737,8 +748,9 @@ describe('página de integrações', () => {
     const hidden = preset('google-calendar-app', 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app', hidden: true });
     expect(googleCardPresets([...own, ...app, hidden])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
     expect(googleCardPresets(own)).toMatchObject({ mode: 'own', presets: [{ id: 'google-gmail' }, { id: 'google-drive' }, { id: 'google-calendar' }] });
-    // Servidor sem `group`: nada de cartão, os serviços ficam na grade.
-    expect(googleCardPresets([preset('google-gmail-app', 'productivity', { auth_kind: 'oauth_hangar_app' })])).toBeNull();
+    // Servidor antigo sem `group`: o id reconhece os do Google.
+    expect(googleCardPresets([preset('google-gmail-app', 'productivity', { auth_kind: 'oauth_hangar_app' })]))
+      .toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }] });
     expect(googleCardPresets([preset('notion', 'productivity')])).toBeNull();
   });
 

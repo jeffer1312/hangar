@@ -113,7 +113,7 @@ export function IntegrationDetailSheet({
   const savedProjects = view.projects.join('\n');
   useEffect(() => {
     setProjectsText(savedProjects);
-    if (savedProjects) setSomeProjects(true);
+    setSomeProjects(savedProjects !== '');
   }, [savedProjects]);
 
   useEffect(() => {
@@ -382,7 +382,8 @@ export function IntegrationDetailSheet({
     ]);
   };
 
-  const attention = integrationNeedsAttention(view);
+  // O erro de conexão fica fora da faixa da lista, mas o detalhe mostra a caixa com o motivo.
+  const attention = integrationNeedsAttention(view) || view.status === 'error';
   const needsLogin = view.status === 'auth_required' || view.status === 'auth_expired';
   const friendly = friendlyError(view);
   // Endereço e comando só mudam onde a conexão não vem do preset (app do Hangar) nem é de tipo desconhecido.
@@ -437,7 +438,7 @@ export function IntegrationDetailSheet({
             <Text selectable style={[styles.raw, { color: p.sub, backgroundColor: p.canvas }]}>{view.last_error}</Text>
           ) : null}
           <View style={styles.buttons}>
-            {supportsOAuth || bearerMissing ? (
+            {(supportsOAuth && needsLogin) || bearerMissing ? (
               <ActionButton kind="primary" label={supportsOAuth ? loginLabel : m.integrations_add_token()}
                 disabled={busy || !view.enabled} onPress={loginAction} />
             ) : null}

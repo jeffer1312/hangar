@@ -265,6 +265,12 @@ impl IntegrationItem {
         }
     }
 
+    /// O que vai à faixa e à contagem do topo: só o que a pessoa resolve entrando de novo. `Error` sozinho é falha de
+    /// uma chamada, que não impede a próxima; fica na linha e no detalhe.
+    fn asks_for_login(&self) -> bool {
+        self.status != IntegrationStatus::Error && self.needs_attention()
+    }
+
     /// O que identifica a conta na tela: a conta conectada, o endereço ou o comando.
     fn account_line(&self) -> String {
         match &self.transport {
@@ -3110,6 +3116,8 @@ pub(super) fn auth_choice_label(choice: AuthKindChoice) -> String {
 pub(crate) const SLACK_APP_PRESET: &str = "slack-app";
 pub(crate) const GMAIL_APP_PRESET: &str = "google-gmail-app";
 const GOOGLE_GROUP: &str = "google";
+const GOOGLE_PRESETS: [&str; 6] =
+    ["google-gmail", "google-drive", "google-calendar", "google-gmail-app", "google-drive-app", "google-calendar-app"];
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
 /// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
@@ -3231,9 +3239,15 @@ impl CatalogPreset {
         }
     }
 
+    /// O grupo do preset. Servidor anterior ao campo não manda `group`; os seis do Google ainda se reconhecem pelo id,
+    /// para o cartão da família e o reaproveitamento das credenciais.
+    pub(super) fn preset_group(&self) -> Option<&str> {
+        self.group.as_deref().or_else(|| GOOGLE_PRESETS.contains(&self.id.as_str()).then_some(GOOGLE_GROUP))
+    }
+
     /// Da família do Google, que mora no cartão próprio em vez da grade.
     pub(super) fn is_google(&self) -> bool {
-        self.group.as_deref() == Some(GOOGLE_GROUP)
+        self.preset_group() == Some(GOOGLE_GROUP)
     }
 
     /// O nome dentro do cartão da família; servidor sem `short_name` fica com o nome inteiro.

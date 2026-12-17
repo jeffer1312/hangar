@@ -39,7 +39,7 @@ impl Render for IntegrationsPage {
             Some(Ok(items)) => Some(items),
             _ => None,
         };
-        let attention: Vec<&IntegrationItem> = items.unwrap_or_default().iter().filter(|item| item.needs_attention()).collect();
+        let attention: Vec<&IntegrationItem> = items.unwrap_or_default().iter().filter(|item| item.asks_for_login()).collect();
         let mut page = div()
             .id("integrations-page")
             .flex()

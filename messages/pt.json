@@ -14666,6 +14666,7 @@
   "integrations_field_env_hint": "Uma por linha; valores ficam cifrados e não são reexibidos.",
   "integrations_field_auth": "Autenticação",
   "integrations_field_client_id": "Client ID",
+  "integrations_field_client_id_placeholder": "123…apps.googleusercontent.com",
   "integrations_field_client_secret": "Client Secret",
   "integrations_google_credential_source": "Usar as credenciais do Google já salvas",
   "integrations_google_credential_manual": "Informar credenciais manualmente",
