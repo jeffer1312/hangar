@@ -1244,16 +1244,14 @@ fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiR
     let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
         401 => Some(ApiRefusal::Auth),
-        403 => {
-            // No OpenRouter, HTTP 403 também é usado para moderação por entrada: não pausa a chave inteira.
-            if provider == "openrouter" {
-                let body_text = text();
-                if body_text.contains("moderation") || body_text.contains("flagged") {
-                    return None;
-                }
-            }
-            Some(ApiRefusal::Auth)
-        }
+        // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): pausa apenas quando a
+        // mensagem fala da chave, lida em `error.message` para o texto da entrada ecoado no corpo não contar.
+        403 if provider == "openrouter" => serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_ascii_lowercase))
+            .is_some_and(|message| message.contains("key"))
+            .then_some(ApiRefusal::Auth),
+        403 => Some(ApiRefusal::Auth),
         402 => Some(ApiRefusal::Billing),
         400 => {
             let body_text = text();
@@ -1282,10 +1280,6 @@ impl ApiCooldown {
         self.until.retain(|_, until| now < *until);
         self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
     }
-
-    fn clear(&mut self, provider: &'static str, key_hash: &str) {
-        self.until.remove(&(provider, key_hash.to_owned()));
-    }
 }
 
 fn api_cooldown_state() -> (&'static Instant, &'static Mutex<ApiCooldown>) {
@@ -1311,12 +1305,6 @@ fn api_pause(provider: &'static str, key_hash: String) {
     let (born, lock) = api_cooldown_state();
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     guard.pause(provider, key_hash, born.elapsed());
-}
-
-fn api_clear_pause(provider: &'static str, key_hash: &str) {
-    let (_, lock) = api_cooldown_state();
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    guard.clear(provider, key_hash);
 }
 
 async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
@@ -1390,7 +1378,6 @@ pub(super) async fn run_anthropic_messages(
     if !response.status().is_success() {
         return Err(record_api_error("anthropic", "Anthropic", key_hash, model, response).await);
     }
-    api_clear_pause("anthropic", &key_hash);
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
     let text = parsed["content"]
@@ -1450,7 +1437,6 @@ pub(super) async fn run_openrouter_chat(
     if !response.status().is_success() {
         return Err(record_api_error("openrouter", "OpenRouter", key_hash, model, response).await);
     }
-    api_clear_pause("openrouter", &key_hash);
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
     let text = parsed
@@ -1695,9 +1681,17 @@ mod tests {
         assert_eq!(classify_api_refusal("anthropic", 401, b"{}"), Some(ApiRefusal::Auth));
         assert_eq!(classify_api_refusal("anthropic", 403, b"{}"), Some(ApiRefusal::Auth));
         assert_eq!(classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Key disabled"}}"#), Some(ApiRefusal::Auth));
-        // Moderação por entrada no OpenRouter (403) não pausa a chave inteira.
+        // Bloqueio só da entrada no OpenRouter (403) não pausa a chave inteira.
         assert_eq!(
             classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your chosen model requires moderation and your input was flagged"}}"#),
+            None
+        );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Request blocked: prompt injection patterns detected","metadata":{"patterns":["ignore_previous"]}}}"#),
+            None
+        );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your input was flagged","metadata":{"flagged_input":"my api key"}}}"#),
             None
         );
         assert_eq!(classify_api_refusal("anthropic", 400, br#"{"error":{"message":"invalid prompt"}}"#), None);
@@ -1718,7 +1712,5 @@ mod tests {
         assert!(!cooldown.is_paused("openrouter", "k1", t + Duration::from_secs(60)));
         // Ao expirar a janela, libera para nova tentativa.
         assert!(!cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN));
-        cooldown.clear("anthropic", "k1");
-        assert!(!cooldown.is_paused("anthropic", "k1", t));
     }
 }

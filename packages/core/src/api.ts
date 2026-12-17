@@ -257,7 +257,7 @@ export function rotaGenerica(path: string): string {
  *  `is_expected_http`) e não devem entrar no diário nem nas falhas recentes como erro.
  *  Recebe o caminho bruto (sem query string, antes de `rotaGenerica`). */
 export function isExpectedHttp(method: string, rawPath: string, status: number, code?: string): boolean {
-  const at = rawPath.indexOf('/api/');
+  const at = rawPath.lastIndexOf('/api/');
   const path = at >= 0 ? rawPath.slice(at) : rawPath;
   if (method === 'GET' && path === '/api/fs/branches' && status === 404) return true;
   if (method === 'GET' && path === '/api/cotas/sugestao' && status === 404) return true;

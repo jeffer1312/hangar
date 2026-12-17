@@ -1634,7 +1634,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
-    let path = path.find("/api/").map_or(path, |at| &path[at..]);
+    let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
     matches!(
         (method, path, status, code),
         ("GET", "/api/fs/branches", 404, _)
@@ -2501,6 +2501,7 @@ mod tests {
     fn expected_http_suppresses_only_intentional_not_applicable_replies() {
         assert!(super::is_expected_http("GET", "/api/fs/branches", 404, Some("erro_criacao_sessao")));
         assert!(super::is_expected_http("GET", "/hangar/api/fs/branches", 404, Some("erro_criacao_sessao")));
+        assert!(super::is_expected_http("GET", "/api/hangar/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/cotas/sugestao", 404, None));
         assert!(super::is_expected_http("GET", "/hangar/api/orgs/invites", 409, Some("connect_not_linked")));

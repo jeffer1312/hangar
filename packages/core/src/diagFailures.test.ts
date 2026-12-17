@@ -96,8 +96,8 @@ describe('fila de falhas recentes', () => {
   });
 
   it('respostas esperadas de ausência ou fora de escopo não entram nas falhas nem no diário', async () => {
-    const eventos: Evento[] = [];
-    configureDiag({ registrar: (ev) => eventos.push(ev), novoReq: () => 'req-1' });
+    const events: Evento[] = [];
+    configureDiag({ registrar: (ev) => events.push(ev), novoReq: () => 'req-1' });
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(erro(409, 'connect_not_linked'))
       .mockResolvedValueOnce(erro(422, 'erro_prewarm_nao_suportado'))
@@ -105,18 +105,19 @@ describe('fila de falhas recentes', () => {
     await expect(listOrgSessionInvites(serverA)).rejects.toThrow();
     await expect(prewarmSessionForServer(serverA, { cwd: '/repo', provider: 'claude', headless: true }, 'c1')).rejects.toThrow();
     expect(recentFailuresFor(serverA)).toEqual([]);
-    expect(eventos).toEqual([]);
+    expect(events).toEqual([]);
 
     // Erro real na mesma rota continua entrando normalmente.
     await expect(listOrgSessionInvites(serverA)).rejects.toThrow();
     expect(recentFailuresFor(serverA)).toHaveLength(1);
     expect(recentFailuresFor(serverA)[0]).toMatchObject({ route: 'GET /api/orgs/invites', status: 502, code: 'connect_service_unreachable' });
-    expect(eventos).toHaveLength(1);
+    expect(events).toHaveLength(1);
   });
 
   it('isExpectedHttp filtra só os contratos esperados de cada rota', () => {
     expect(isExpectedHttp('GET', '/api/fs/branches', 404, 'erro_criacao_sessao')).toBe(true);
     expect(isExpectedHttp('GET', '/hangar/api/fs/branches', 404, 'erro_criacao_sessao')).toBe(true);
+    expect(isExpectedHttp('GET', '/api/hangar/api/fs/branches', 404)).toBe(true);
     expect(isExpectedHttp('GET', '/api/cotas/sugestao', 404)).toBe(true);
     expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_not_linked')).toBe(true);
     expect(isExpectedHttp('GET', '/api/orgs/invites', 409, 'connect_unlinked')).toBe(true);
