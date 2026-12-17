@@ -74,9 +74,10 @@ impl Hangar {
             .map(|(day, weekday)| format!("{day} · {weekday}")).unwrap_or_else(|| item.date.clone());
         let started = *self.guide.started.get_or_insert_with(Instant::now);
         // O vídeo toma o lugar da animação, como no cartão do aviso.
-        let video = item.video.as_ref().map(|video| crate::news::video_slot(&item.id, &item.title, video, Some(self.runtime.handle()), window, cx));
+        let shown = item.video.as_ref().filter(|video| video.hosted());
+        let video = shown.map(|video| crate::news::video_slot(&item.id, &item.title, video, Some(self.runtime.handle()), window, cx));
         let animation = item.animation.as_deref().and_then(crate::news::animation).filter(|_| video.is_none());
-        let try_it = item.try_it.clone().or_else(|| item.video.as_ref().map(|_| tr_shared("update_news_video_try_click", &[])));
+        let try_it = item.try_it.clone().or_else(|| shown.map(|_| tr_shared("update_news_video_try_click", &[])));
         let body = if item.text.is_empty() { item.summary.clone() } else { item.text.clone() };
         let note = guide::note(&item.id, item.anchor.as_deref(), &item.title, item.try_it.clone().unwrap_or_else(|| item.summary.clone()));
         let show = note.map(|note| self.show_in_app_button("updates-show-in-app", note, cx));

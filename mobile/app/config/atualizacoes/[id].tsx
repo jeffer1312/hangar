@@ -8,10 +8,11 @@ import { Pagina } from '../../../src/features/config/Pagina';
 import { Pill } from '../../../src/features/config/PageHeader';
 import { useSettingsColors } from '../../../src/features/config/colors';
 import { animationFor } from '../../../src/features/updates/animations';
-import { NewsVideo } from '../../../src/features/updates/NewsVideo';
+import { NewsVideo, ScrollWatch, useScrollWatch } from '../../../src/features/updates/NewsVideo';
 import { dayLabel, forPhone, useNewsHistory } from '../../../src/features/updates/docs';
 import { DocStatus, EmptyText, KindPill } from '../../../src/features/updates/DocParts';
 import { useServers } from '../../../src/stores/servers';
+import { newsVideo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function NewsPage() {
@@ -23,16 +24,19 @@ export default function NewsPage() {
   const server = useServers((s) => s.active());
   const [state, retry] = useNewsHistory(server, false);
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
+  const watch = useScrollWatch();
   const item = state.status === 'ok' ? state.data.news.find((n) => n.id === id && forPhone(n.platforms)) : undefined;
   // O vídeo toma o lugar da animação, como no cartão da novidade.
-  const Animation = item?.video ? null : animationFor(item?.animation ?? null);
-  const tryIt = item?.try_it ?? (item?.video ? m.update_news_video_try_tap() : null);
+  const video = newsVideo(item?.video);
+  const Animation = video ? null : animationFor(item?.animation ?? null);
+  const tryIt = item?.try_it ?? (video ? m.update_news_video_try_tap() : null);
   const back = <Stack.Screen options={{ headerBackTitle: m.updates_history_title() }} />;
 
   if (state.status !== 'ok') return <Pagina>{back}<DocStatus state={state} onRetry={retry} /></Pagina>;
   if (!item) return <Pagina>{back}<EmptyText text={m.updates_history_not_found()} /></Pagina>;
   return (
-    <Pagina>
+    <ScrollWatch.Provider value={watch.value}>
+    <Pagina onScroll={watch.onScroll}>
       {back}
       <View style={styles.top}>
         <Text selectable style={[styles.date, { color: c.muted }]}>{dayLabel(item.date, true)}</Text>
@@ -42,7 +46,7 @@ export default function NewsPage() {
         </View>
       </View>
       {/* Largura da página menos o recuo dela dos dois lados. */}
-      {item.video ? <NewsVideo video={item.video} title={item.title} /> : null}
+      {video ? <NewsVideo video={video} title={item.title} /> : null}
       {Animation ? <Animation width={width - theme.base.space[3] * 2} /> : null}
       {item.text ? <View style={styles.body}><EnrichedMarkdownText markdown={item.text} markdownStyle={md} flavor="github" /></View> : null}
       {tryIt ? <Text selectable style={[styles.tryIt, { color: c.muted }]}>{m.update_notes_try_it({ text: tryIt })}</Text> : null}
@@ -53,6 +57,7 @@ export default function NewsPage() {
         </View>
       ) : null}
     </Pagina>
+    </ScrollWatch.Provider>
   );
 }
 

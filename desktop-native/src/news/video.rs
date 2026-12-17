@@ -17,6 +17,11 @@ pub(crate) struct NewsVideo {
     pub(crate) duration: String,
 }
 
+impl NewsVideo {
+    /// Os três arquivos no site do Hangar; fora dele o cartão fica sem vídeo em vez de um play que não abre nada.
+    pub(crate) fn hosted(&self) -> bool { [&self.url, &self.preview, &self.poster].into_iter().all(|url| hosted_media(url)) }
+}
+
 /// Arquivo no site do Hangar, a mesma regra do servidor (`crates/hangar-docs`).
 pub(crate) fn hosted_media(url: &str) -> bool {
     url.strip_prefix("https://hangar.dev.br/").is_some_and(|path| !path.is_empty()

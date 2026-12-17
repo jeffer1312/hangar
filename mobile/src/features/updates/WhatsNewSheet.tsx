@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import type { UpdateNews } from '@hangar/core';
+import { newsVideo, type UpdateNews } from '@hangar/core';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
@@ -56,11 +56,12 @@ function NewsCard({ item, width }: { item: UpdateNews; width: number }) {
   const t = useNewsTones();
   const md = useSmallMarkdown(c.muted);
   // O vídeo toma o lugar da animação; sem "Experimente" no arquivo, o cartão diz onde tocar.
-  const Animation = item.video ? null : animationFor(item.animation);
-  const tryIt = item.try_it ?? (item.video ? m.update_news_video_try_tap() : null);
+  const video = newsVideo(item.video);
+  const Animation = video ? null : animationFor(item.animation);
+  const tryIt = item.try_it ?? (video ? m.update_news_video_try_tap() : null);
   const kind = item.kind === 'new' ? m.update_news_kind_new() : item.kind === 'improvement' ? m.update_news_kind_improvement() : null;
   return <View style={[styles.card, { backgroundColor: t.card, borderColor: t.cardLine }]}>
-    {item.video ? <NewsVideo video={item.video} title={item.title} /> : null}
+    {video ? <NewsVideo video={video} title={item.title} /> : null}
     {Animation ? <Animation width={width} /> : null}
     <View style={styles.cardTitle}>
       <Text style={[styles.cardName, { color: c.text }]}>{item.title}</Text>

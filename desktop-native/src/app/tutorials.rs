@@ -136,7 +136,7 @@ fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(
             .title(title.clone()).on_ok(enter_to_focused)
             .child(div().w_full().h(px(height)).child(player.clone()))
             .on_close(move |_, window, cx| {
-                PLAYING.set(None);
+                PLAYING.with_borrow_mut(|open| if open.as_ref().is_some_and(|open| open.entity_id() == closed.entity_id()) { *open = None });
                 closed.update(cx, |player, cx| player.release(window, cx));
             });
         match link.clone() {
@@ -200,8 +200,15 @@ pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) 
             Ok(Err(e)) => { crate::log_line(&format!("novidade: capa do vídeo não veio de {key}: {e}")); None }
             Err(e) => { crate::log_line(&format!("novidade: capa do vídeo: {e}")); None }
         };
-        POSTERS.with_borrow_mut(|posters| posters.insert(key, image));
+        let failed = image.is_none();
+        POSTERS.with_borrow_mut(|posters| posters.insert(key.clone(), image));
         cx.update(|cx| cx.refresh_windows());
+        // Falhou: sem rede ao abrir, por exemplo. Um minuto depois a entrada sai e o próximo quadro tenta de novo.
+        if failed {
+            cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+            POSTERS.with_borrow_mut(|posters| posters.remove(&key));
+            cx.update(|cx| cx.refresh_windows());
+        }
     }).detach();
     None
 }

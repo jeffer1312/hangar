@@ -358,7 +358,8 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
         .child(TextView::markdown(SharedString::from(format!("update-news-{}", item.id)), item.text.clone()).selectable(true).scrollable(false)));
     let base = div().rounded(px(10.)).border_1().border_color(palette::edge()).bg(palette::fill(0.035));
     // O vídeo toma o lugar da animação.
-    let video = item.video.as_ref().map(|video| {
+    let shown = item.video.as_ref().filter(|video| video.hosted());
+    let video = shown.map(|video| {
         let runtime = crate::app::tutorials::runtime(cx);
         crate::news::video_slot(&item.id, &item.title, video, runtime.as_ref(), window, cx)
     });
@@ -370,7 +371,7 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(heading).children(text));
     };
     // Sem "Experimente" no arquivo, o cartão com vídeo diz onde clicar.
-    let try_it = item.try_it.clone().or_else(|| item.video.as_ref().map(|_| tr_shared("update_news_video_try_click", &[])));
+    let try_it = item.try_it.clone().or_else(|| shown.map(|_| tr_shared("update_news_video_try_click", &[])));
     base.flex().flex_col().gap(px(10.)).p(px(12.))
         .children(video)
         .when_some(animation, |el, draw| el.child(stage_slot(&item.id, stage, draw, started, window, cx)))
