@@ -807,7 +807,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   marcador; a subida do Rust apaga as órfãs (`hangar_auth::sweep_orphans`, Linux, macOS e Windows). A
   pasta sem marcador é do backend Python, que não sobe mais. Evidência em
   [plataforma.md](#pastas-órfãs-do-contador-de-autenticação-10112026) e
-  [pastas antigas](#pastas-hangar-auth-sem-marcador-saem-17122026).
+  [pastas antigas](#pastas-hangar-auth--sem-marcador-saem-17122026).
 
 ### Integrações e recursos à parte
 
@@ -6822,7 +6822,8 @@ varre a máquina.
 **Regra.** Na subida, `hangar_auth::sweep_orphans` também apaga a pasta `hangar-auth-*` sem
 `state.alive` cujo `state.json` (arquivo comum) não muda há 7 dias, em todo sistema. As demais
 condições da varredura (prefixo, pasta de verdade, contexto atual, `CP_RUST_NO_ORPHAN_SWEEP=1`)
-continuam.
+continuam. A subida passa à varredura a pasta do `HANGAR_AUTH_CONTEXT` herdado como a atual, que
+nunca sai; contexto ilegível não varre nada.
 
 **Por quê.** A regra de 10/11/2026 deixava a pasta sem marcador para sempre, e o Windows nunca
 varria. Desde 16/11/2026 o Python saiu do servidor, e o Rust só anexa (`mode: "attach"`) a pasta
@@ -6830,7 +6831,8 @@ que um pai lhe passa: nada cria pasta nova. As antigas ficaram: 127 nesta máqui
 todas de 29/10 a 10/11, só com `state.json` e `state.lock`, e quem abre a `~/.hangar` acha que é
 vírus. Os 7 dias cobrem a volta para uma versão que ainda sobe pelo Python: o contador dela muda a
 cada falha de login. Antes de apagar, a varredura pega a trava exclusiva do `state.lock` (a mesma de
-cada transação do contador) e a segura até o fim; ocupada, a pasta fica.
+cada transação do contador) e a segura até o fim; ocupada, a pasta fica. Sob a trava confere de novo
+o marcador (um `attach` no Unix o cria) e a idade do `state.json`.
 
 **Risco aceito.** Fora de uma transação o dono não segura nada na pasta. Uma versão antiga que sobe
 pelo Python, viva há 7 dias sem login errado, perde o contador se um servidor novo subir na mesma

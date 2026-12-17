@@ -42,6 +42,8 @@ pub fn sweep_orphans(root: &Path, current: Option<&Path>, now: SystemTime) -> st
                 // A trava de transação do contador: ocupada, alguém está escrevendo nele agora.
                 let Ok(transaction) = fs::File::open(dir.join("state.lock")) else { continue };
                 if transaction.try_lock().is_err() { continue; }
+                // Sob a trava: um `attach` no Unix pode ter criado o marcador, ou o dono gravado o contador, desde a primeira olhada.
+                if fs::symlink_metadata(&marker).is_ok() || !aged(&dir.join("state.json"), now, LEGACY_MIN_AGE) { continue; }
                 Some(transaction)
             }
             _ => {
@@ -128,6 +130,7 @@ mod tests {
         let recent = folder(&root, "hangar-auth-recent", Some(MIN_AGE - Duration::from_secs(1)));
         let legacy = folder(&root, "hangar-auth-legacy", None);
         age_state(&legacy, LEGACY_MIN_AGE - Duration::from_secs(1));
+        File::create(legacy.join("state.lock")).unwrap();
         let abandoned = folder(&root, "hangar-auth-abandoned", None);
         age_state(&abandoned, LEGACY_MIN_AGE);
         File::create(abandoned.join("state.lock")).unwrap();

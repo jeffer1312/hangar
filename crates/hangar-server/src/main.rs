@@ -321,7 +321,17 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         // O servidor de ensaio não varre a máquina, como em `startup.rs`.
         if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_some_and(|value| value == "1") { return; }
         let root = hangar_server::accounts::environment::AccountEnvironment::capture().home.join(".hangar");
-        match tokio::task::spawn_blocking(move || hangar_auth::sweep_orphans(&root, None, std::time::SystemTime::now())).await {
+        // A pasta herdada é a deste servidor e nunca entra na varredura; contexto que não se lê não varre nada.
+        let current = match std::env::var_os("HANGAR_AUTH_CONTEXT") {
+            None => None,
+            Some(raw) => match raw.to_str().and_then(|raw| serde_json::from_str::<hangar_auth::AuthConfig>(raw).ok())
+                .and_then(|config| config.state_path.parent().map(std::path::Path::to_path_buf)) {
+                Some(dir) => Some(dir),
+                None => { tracing::warn!(code = "auth_orphans_context_unreadable", "contexto do contador ilegível; varredura do contador de login não rodou"); return; }
+            },
+        };
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(hangar_core::clock::wall_now());
+        match tokio::task::spawn_blocking(move || hangar_auth::sweep_orphans(&root, current.as_deref(), now)).await {
             Ok(Ok(outcome)) if outcome.failed > 0 || outcome.skipped > 0 => tracing::warn!(code = "auth_orphans_kept", removed = outcome.removed, failed = outcome.failed,
                 skipped = outcome.skipped, first = ?outcome.first_failure, "pastas do contador de login que a varredura não tirou ou não conferiu"),
             Ok(Ok(outcome)) if outcome.removed > 0 => tracing::info!(code = "auth_orphans_removed", removed = outcome.removed, "pastas órfãs do contador de login apagadas"),
