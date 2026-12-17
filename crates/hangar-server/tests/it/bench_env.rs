@@ -205,4 +205,7 @@ fn the_isolated_bench_session_gets_an_envelope_per_harness() {
     let spec = record::claude_from_meta(&json!({"name": "b1", "key": "ef".repeat(16), "cwd": cwd, "session_id": SID,
         "bench_env": "clean", "bench_isolation": isolation}), "b1", 0.0).unwrap();
     assert_eq!(serde_json::to_value(spec.bench_isolation).unwrap(), isolation, "o envelope volta no spec que relança a sessão");
+    let broken = json!({"name": "b1", "key": "ef".repeat(16), "cwd": cwd, "session_id": SID, "bench_env": "clean", "bench_isolation": {"copy": 1}});
+    assert!(record::claude_from_meta(&broken, "b1", 0.0).is_err(), "envelope ilegível não vira sessão sem envelope");
+    assert!(bench_isolation::envelope("claude", &broken, &home, &projects, &BTreeMap::new()).is_err());
 }

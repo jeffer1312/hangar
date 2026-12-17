@@ -602,7 +602,8 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
         bench_env,
-        bench_isolation: crate::session_open::record::isolation_of(meta),
+        // O envelope ilegível já recusou a subida da origem (`runtime::bench_isolation::envelope`): ela nunca rodou.
+        bench_isolation: crate::session_open::record::isolation_of(meta).ok().flatten(),
     }
 }
 

@@ -328,7 +328,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
         bench_env,
-        bench_isolation: isolation_of(meta),
+        bench_isolation: isolation_of(meta)?,
     })
 }
 
@@ -371,13 +371,18 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
         bench_env,
-        bench_isolation: isolation_of(&meta),
+        bench_isolation: isolation_of(&meta)?,
     }))
 }
 
-/// O envelope de leitura da bancada gravado no sidecar.
-pub(crate) fn isolation_of(meta: &Value) -> Option<hangar_bench_isolation::Request> {
-    serde_json::from_value(meta["bench_isolation"].clone()).ok()
+/// O envelope de leitura da bancada gravado no sidecar. Ilegível é erro: o spec sem ele regravaria o sidecar, e a
+/// sessão subiria sem o envelope pedido.
+pub(crate) fn isolation_of(meta: &Value) -> io::Result<Option<hangar_bench_isolation::Request>> {
+    match meta.get("bench_isolation") {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => serde_json::from_value(raw.clone()).map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("bench_isolation ilegível no sidecar: {error}"))),
+    }
 }
 
 #[cfg(test)]

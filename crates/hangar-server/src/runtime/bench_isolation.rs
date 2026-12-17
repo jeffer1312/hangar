@@ -51,7 +51,8 @@ pub fn envelope(provider: &str, meta: &Value, home: &Path, claude_projects: &Pat
         .map_or_else(|| claude_projects.to_owned(), |dir| Path::new(dir).join("projects"));
     let claude_config = projects.parent().unwrap_or(&projects).to_owned();
     let codex_home = env.get("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
-    envelope.hide_history = hangar_bench_isolation::history(home, &[claude_config], std::slice::from_ref(&codex_home), provider != "antigravity");
+    envelope.hide_history =
+        hangar_bench_isolation::history(home, &[claude_config], std::slice::from_ref(&codex_home), provider != "antigravity").map_err(failed)?;
     match provider {
         "claude" => {
             let cwd = meta["cwd"].as_str().ok_or_else(|| refused("bench_isolation_invalid", "sessão da bancada sem cwd"))?;

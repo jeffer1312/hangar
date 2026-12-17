@@ -95,8 +95,9 @@ pub(crate) async fn isolation(paths: &RunPaths, suite: &Path, repos: &[(String, 
     for (_, clone) in repos {
         hide.push(clone.clone());
         // A worktree do clone tem a mesma história, com a solução.
-        if let Ok(list) = copy::git(clone, ["worktree", "list", "--porcelain"]).await {
-            hide.extend(String::from_utf8_lossy(&list).lines().filter_map(|line| line.strip_prefix("worktree ")).map(PathBuf::from));
+        match copy::git(clone, ["worktree", "list", "--porcelain"]).await {
+            Ok(list) => hide.extend(String::from_utf8_lossy(&list).lines().filter_map(|line| line.strip_prefix("worktree ")).map(PathBuf::from)),
+            Err(error) => return unisolated(format!("as worktrees de {} não se listaram: {error}", clone.display())),
         }
     }
     RunIsolation { name: mechanism.name().to_owned(), reason: None, hide: Some(hide) }
@@ -894,9 +895,15 @@ impl<D: Driver> ExecRun<'_, D> {
             solution_commit: self.case.solution_commit.clone(),
         };
         let read = tokio::task::spawn_blocking(move || {
-            patterns.history = std::env::home_dir().map(|home| hangar_bench_isolation::history(&home, &[], &[], true)).unwrap_or_default();
+            let history = std::env::home_dir()
+                .ok_or_else(|| std::io::Error::other("sem pasta do usuário para achar o histórico dos harnesses"))
+                .and_then(|home| hangar_bench_isolation::history(&home, &[], &[], true));
+            let leaks = history.and_then(|history| {
+                patterns.history = history;
+                leak::scan(harness, &transcript, &patterns)
+            });
             let instructions = check_instructions.then(|| leak::foreign_instructions(&transcript, &patterns.own_copy));
-            (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns), instructions)
+            (usage::read(harness, &transcript, engine, &pricing), leaks, instructions)
         })
         .await;
         let (usage, leaks, instructions) = match read {

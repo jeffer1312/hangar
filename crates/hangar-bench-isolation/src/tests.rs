@@ -88,14 +88,14 @@ fn history_covers_every_harness_account_and_antigravity_only_when_asked() {
     std::fs::write(home.join(".codex/state_5.sqlite"), "").unwrap();
     std::fs::write(home.join(".codex/auth.json"), "").unwrap();
     let configs = [home.join("elsewhere/claude")];
-    let found = history(home, &configs, &[], true);
+    let found = history(home, &configs, &[], true).unwrap();
     for expected in [".claude/projects", ".claude/file-history", ".claude/history.jsonl", ".claude-work/todos", ".codex/sessions",
         ".codex/state_5.sqlite", ".codex-other/archived_sessions", ".gemini/antigravity-cli/conversations", ".antigravity-x/brain",
         "elsewhere/claude/projects"] {
         assert!(found.contains(&home.join(expected)), "{expected}: {found:?}");
     }
     assert!(!found.iter().any(|path| path.ends_with(".claude.json") || path.ends_with("auth.json") || path.ends_with("skills")), "{found:?}");
-    let without = history(home, &[], &[], false);
+    let without = history(home, &[], &[], false).unwrap();
     assert!(!without.iter().any(|path| path.starts_with(home.join(".gemini")) || path.starts_with(home.join(".antigravity-x"))), "{without:?}");
 }
 
@@ -138,6 +138,6 @@ fn without_a_blank_folder_over_it_what_claude_reads_back_stays() {
     }
     let mut envelope = Envelope::new(request(&root, vec![root.join("suite")]));
     envelope.hide_history = ["c/projects", "c/todos", "c/shell-snapshots"].iter().map(|sub| root.join(sub)).collect();
-    assert_eq!(envelope.hidden(true).len(), 4);
-    assert_eq!(envelope.hidden(false), [root.join("c/projects"), root.join("suite")], "no macOS o Claude relê o que grava");
+    assert_eq!(envelope.hidden(true).unwrap().len(), 4);
+    assert_eq!(envelope.hidden(false).unwrap(), [root.join("c/projects"), root.join("suite")], "no macOS o Claude relê o que grava");
 }

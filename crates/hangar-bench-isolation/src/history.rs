@@ -27,10 +27,13 @@ fn is_codex_history(name: &str) -> bool {
 
 /// O histórico de conversa de todas as contas dos harnesses: as da pasta do usuário (`~/.claude*`, `~/.codex*`, as do
 /// Antigravity) mais as pastas de conta dadas (a de config do Claude e o `CODEX_HOME` da sessão). Só o que existe.
-#[must_use]
-pub fn history(home: &Path, claude_configs: &[PathBuf], codex_homes: &[PathBuf], antigravity: bool) -> Vec<PathBuf> {
+///
+/// # Errors
+///
+/// Pasta que existe e não se lê: o histórico dela ficaria visível sem ninguém saber.
+pub fn history(home: &Path, claude_configs: &[PathBuf], codex_homes: &[PathBuf], antigravity: bool) -> io::Result<Vec<PathBuf>> {
     let (mut claude, mut codex, mut agy) = (claude_configs.to_vec(), codex_homes.to_vec(), Vec::new());
-    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+    for entry in entries(home)? {
         let (name, dir) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         if !dir.is_dir() {
             continue;
@@ -47,14 +50,27 @@ pub fn history(home: &Path, claude_configs: &[PathBuf], codex_homes: &[PathBuf],
     }
     let mut out: Vec<PathBuf> = claude.iter().flat_map(|dir| CLAUDE_HISTORY.map(|name| dir.join(name))).collect();
     for dir in &codex {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        out.extend(entries.filter(|entry| is_codex_history(&entry.file_name().to_string_lossy())).map(|entry| entry.path()));
+        out.extend(entries(dir)?.into_iter().filter(|entry| is_codex_history(&entry.file_name().to_string_lossy())).map(|entry| entry.path()));
     }
     if antigravity {
         out.extend(agy.iter().flat_map(|dir| ANTIGRAVITY_HISTORY.map(|name| dir.join(name))));
     }
-    out.retain(|path| path.exists());
-    out
+    let mut existing = Vec::new();
+    for path in out {
+        if path.try_exists()? {
+            existing.push(path);
+        }
+    }
+    Ok(existing)
+}
+
+/// As entradas de uma pasta; a que não existe é vazia.
+fn entries(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(list) => list.collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io::Error::new(error.kind(), format!("{}: {error}", dir.display()))),
+    }
 }
 
 /// A pasta da conversa desta execução no `projects` do Claude, criada para o transcript gravar onde o servidor procura;

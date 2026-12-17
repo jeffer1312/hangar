@@ -44,7 +44,9 @@ impl Request {
                 return Err(format!("bench_isolation.{field}: caminho relativo {}", path.display()));
             }
         }
-        match self.hide.iter().find(|path| home.starts_with(path)) {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let home = real(home);
+        match self.hide.iter().find(|path| home.starts_with(real(path))) {
             Some(path) => Err(format!("bench_isolation.hide: {} cobre a pasta do usuário", path.display())),
             None => Ok(()),
         }
@@ -134,11 +136,19 @@ impl Envelope {
         Self { request, hide_history: Vec::new(), keep: Vec::new(), env: Vec::new() }
     }
 
-    /// O que some, real (sem atalho) e sem o que já está dentro de outro que some; o inexistente sai. Sem pasta vazia
-    /// por cima (`blank_over` falso), o que o Claude lê de volta do que grava fica.
-    fn hidden(&self, blank_over: bool) -> Vec<PathBuf> {
+    /// O que some, real (sem atalho) e sem o que já está dentro de outro que some; só o inexistente sai, e o que não
+    /// se resolve por outro motivo é erro. Sem pasta vazia por cima (`blank_over` falso), o que o Claude lê de volta do
+    /// que grava fica.
+    fn hidden(&self, blank_over: bool) -> io::Result<Vec<PathBuf>> {
         let history = self.hide_history.iter().filter(|path| blank_over || !history::claude_rereads(path));
-        let mut out: Vec<PathBuf> = self.request.hide.iter().chain(history).filter_map(|path| std::fs::canonicalize(path).ok()).collect();
+        let mut out = Vec::new();
+        for path in self.request.hide.iter().chain(history) {
+            match std::fs::canonicalize(path) {
+                Ok(real) => out.push(real),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", path.display()))),
+            }
+        }
         out.sort();
         out.dedup();
         let mut kept: Vec<PathBuf> = Vec::new();
@@ -147,12 +157,17 @@ impl Envelope {
                 kept.push(path);
             }
         }
-        kept
+        Ok(kept)
     }
 
-    /// O que volta, na ordem: a cópia, as pastas da execução e as da conversa dela.
+    /// O que volta, real (o `--bind` cai no mesmo caminho que o que some cobriu), na ordem: a cópia, as pastas da
+    /// execução e as da conversa dela.
     fn visible(&self) -> Vec<PathBuf> {
-        [&self.request.copy, &self.request.scratch, &self.request.history].into_iter().cloned().chain(self.keep.iter().cloned()).collect()
+        [&self.request.copy, &self.request.scratch, &self.request.history]
+            .into_iter()
+            .chain(&self.keep)
+            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            .collect()
     }
 }
 
@@ -166,7 +181,7 @@ pub fn wrap(mechanism: Mechanism, envelope: &Envelope, program: &[String]) -> io
     for dir in [&envelope.request.copy, &envelope.request.history].into_iter().chain(&envelope.keep) {
         std::fs::create_dir_all(dir)?;
     }
-    let hidden = envelope.hidden(mechanism == Mechanism::Bwrap);
+    let hidden = envelope.hidden(mechanism == Mechanism::Bwrap)?;
     match mechanism {
         Mechanism::Bwrap => bwrap::argv(envelope, &hidden, program),
         Mechanism::SandboxExec => seatbelt::argv(envelope, &hidden, program),

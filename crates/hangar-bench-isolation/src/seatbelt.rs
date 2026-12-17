@@ -16,8 +16,7 @@ pub(crate) fn probe_argv() -> Vec<String> {
 pub(crate) fn argv(envelope: &Envelope, hidden: &[PathBuf], program: &[String]) -> io::Result<Vec<String>> {
     let tmp = envelope.request.scratch.join("tmp");
     std::fs::create_dir_all(&tmp)?;
-    let visible: Vec<PathBuf> = envelope.visible().iter().map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())).collect();
-    let mut argv = vec![SANDBOX_EXEC.to_owned(), "-p".to_owned(), profile(hidden, &visible), "/usr/bin/env".to_owned()];
+    let mut argv = vec![SANDBOX_EXEC.to_owned(), "-p".to_owned(), profile(hidden, &envelope.visible()), "/usr/bin/env".to_owned()];
     argv.push(format!("TMPDIR={}", text(&tmp)));
     argv.extend(envelope.env.iter().map(|(key, value)| format!("{key}={value}")));
     argv.extend_from_slice(program);
