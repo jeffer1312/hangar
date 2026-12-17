@@ -162,7 +162,7 @@ pub(super) fn path_matches_project(raw_session_path: &str, project_entry: &str) 
     }
     // Só o nome da pasta (o projeto da cópia vinda de outra máquina, `sync::import`): casa a pasta da sessão, nunca
     // um ancestral dela, que abriria a integração a todo repositório dentro de uma pasta de mesmo nome.
-    if !project_trimmed.contains(['/', '\\']) && last_folder(session_trimmed) == Some(project_trimmed) {
+    if !project_trimmed.contains(['/', '\\']) && last_folder(session_trimmed).is_some_and(|folder| folder_is(folder, project_trimmed)) {
         return true;
     }
     let norm_session = normalize_path(Path::new(session_trimmed));
@@ -200,13 +200,19 @@ fn last_folder(path: &str) -> Option<&str> {
     stack.pop()
 }
 
+/// A pasta da sessão tem o nome `name`, como está ou como o slug a escreve.
+fn folder_is(folder: &str, name: &str) -> bool {
+    folder == name || hangar_projects::slug_label(folder) == name
+}
+
 /// Caminhos de uma máquina contra projetos de outra: a casa muda (`/home/a/hangar` e `C:\code\hangar`), então o
-/// projeto gravado como caminho casa também pela última pasta dos dois lados.
+/// projeto gravado como caminho casa também pela última pasta dos dois lados, e o slug pela pasta sem o hash.
 pub(crate) fn peer_paths_match_projects(paths: &[String], projects: &[String]) -> bool {
     paths_match_projects(paths, projects)
-        || projects.iter().filter_map(|project| last_folder(project.trim())).any(|name| {
-            paths.iter().any(|path| last_folder(path.trim()) == Some(name))
-        })
+        || projects
+            .iter()
+            .filter_map(|project| hangar_projects::slug_folder(project.trim()).or_else(|| last_folder(project.trim())))
+            .any(|name| paths.iter().any(|path| last_folder(path.trim()).is_some_and(|folder| folder_is(folder, name))))
 }
 
 async fn resolve_session_paths(st: &AppState, session_name: &str) -> Result<Vec<String>, String> {
@@ -1863,6 +1869,11 @@ mod tests {
         assert!(peer_paths_match_projects(&paths(&[r"C:\code\api"]), &paths(&["/home/a/api"])));
         assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["/home/a/api"])));
         assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["api"])));
+        // Slug de outra casa: casa a pasta de mesmo nome, nunca o ancestral.
+        let slug = hangar_projects::slug("/home/a/my api");
+        assert!(peer_paths_match_projects(&paths(&[r"C:\code\my api"]), std::slice::from_ref(&slug)));
+        assert!(!peer_paths_match_projects(&paths(&["/work/my api/src"]), std::slice::from_ref(&slug)));
+        assert!(path_matches_project("/work/my api", "my-api"), "o nome que a cópia grava do slug");
     }
 
     #[test]

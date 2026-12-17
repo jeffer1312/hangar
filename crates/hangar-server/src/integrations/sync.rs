@@ -85,15 +85,31 @@ fn records_path(hangar_dir: &Path) -> PathBuf {
 
 fn record_copy(st: &AppState, id: &str, server_id: &str, status: CopyStatus, message: Option<String>) {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    change_records(&st.hangar_dir, |records| {
+        records.entry(id.to_owned()).or_default().insert(server_id.to_owned(), CopyRecord { status, message, at });
+    });
+}
+
+/// Muda o registro das cópias sob a trava; registro ilegível fica como está.
+fn change_records(hangar_dir: &Path, change: impl FnOnce(&mut CopyRecords)) {
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
-    let path = records_path(&st.hangar_dir);
+    let path = records_path(hangar_dir);
     let Ok(mut records) = super::remote::read_json::<CopyRecords>(&path) else {
         return;
     };
-    records.entry(id.to_owned()).or_default().insert(server_id.to_owned(), CopyRecord { status, message, at });
+    change(&mut records);
     if let Err(error) = super::remote::write_json(&path, &records) {
         tracing::warn!(code = "integrations_sync_records_write_failed", %error, "não gravou o resultado da cópia");
     }
+}
+
+/// A integração `id` saiu daqui: o resultado das cópias e os envios que esperavam saem junto, para a que for criada
+/// com o mesmo id não herdar cópia que não tem.
+pub(crate) fn forget(hangar_dir: &Path, id: &str) {
+    change_records(hangar_dir, |records| {
+        records.remove(id);
+    });
+    change_pending(hangar_dir, |queue| queue.retain(|item| item.id != id));
 }
 
 /// `copies` da integração na visão dos apps: `[{"server_id", "status", "message"?, "at"}]`.
@@ -355,7 +371,7 @@ async fn send_to_members(st: &AppState, config: &IntegrationConfig) {
     let mut gone = Vec::new();
     for member in config.login_members.iter().filter(|m| **m != me) {
         let sent = match machines.iter().find(|m| server_id(m) == member) {
-            Some(machine) if machine.online => send_token(st, &machine.id, &config.id).await,
+            Some(machine) if machine.online => send_token(st, &machine.id, &config.id, member).await,
             Some(_) => Delivery::Retry,
             None if left_peers(st, &machines, member).await => {
                 gone.push(member.clone());
@@ -454,13 +470,16 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
             json!({}),
         );
     }
-    // O projeto gravado como caminho é da casa da origem: aqui fica o nome da pasta, que `path_matches_project` casa
-    // com a pasta de mesmo nome. O caminho inteiro não casaria sessão nenhuma, e tirar o filtro abriria a integração.
+    // O projeto gravado como caminho ou slug é da casa da origem: aqui fica o nome da pasta, que
+    // `path_matches_project` casa com a pasta de mesmo nome. O caminho inteiro ou o hash do slug não casariam sessão
+    // nenhuma, e tirar o filtro abriria a integração.
     for project in &mut config.projects {
         if project.contains(['/', '\\'])
             && let Some(name) = project.split(['/', '\\']).filter(|part| !part.trim().is_empty()).next_back()
         {
             *project = name.trim().to_owned();
+        } else if let Some(name) = hangar_projects::slug_folder(project.trim()) {
+            *project = name.to_owned();
         }
     }
     config.normalize();
@@ -539,7 +558,10 @@ pub(crate) async fn import(st: &AppState, body: ImportIn) -> Response {
 /// qualquer token diferente do daqui. `true` = trocou.
 async fn adopt(st: &AppState, config: &IntegrationConfig, incoming: OAuthTokens, force: bool) -> Result<bool, SecretStoreError> {
     let fingerprint = config_fingerprint(config);
-    if incoming.config_fingerprint.is_some_and(|fp| fp != fingerprint) || incoming.auth_expired {
+    // Acesso vencido só serve com refresh para renovar: sem ele, a cópia ficaria com um token morto.
+    let dead = incoming.expires_at.is_some_and(|at| at <= now_unix_secs())
+        && incoming.refresh_token.as_ref().is_none_or(|refresh| refresh.trim().is_empty());
+    if incoming.config_fingerprint.is_some_and(|fp| fp != fingerprint) || incoming.auth_expired || dead {
         return Ok(false);
     }
     st.integrations
@@ -619,14 +641,24 @@ struct TokenLatestIn {
     oauth: OAuthTokens,
 }
 
-/// `GET /api/integrations/{id}/token-latest?group=<login_group>` → `{"oauth": <token com a geração>}`. O corpo sai
-/// direto em bytes: o token não passa por `Value`.
-pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>) -> Response {
-    let Some(group) = group else {
+/// `GET /api/integrations/{id}/token-latest?group=<login_group>&for=<server_id>` → `{"oauth": <token com a geração>}`.
+/// Só para quem é do grupo de login: a máquina que só usa por repasse nunca leva o token. O corpo sai direto em
+/// bytes: o token não passa por `Value`.
+pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>, asker: Option<String>) -> Response {
+    let (Some(group), Some(asker)) = (group, asker) else {
         return invalid_body();
     };
-    if let Err(response) = member(st, id, &group) {
-        return response;
+    let config = match member(st, id, &group) {
+        Ok(config) => config,
+        Err(response) => return response,
+    };
+    if !config.login_members.contains(&asker) {
+        return detail(
+            StatusCode::FORBIDDEN,
+            "integration_not_member",
+            "a máquina que pede não tem cópia deste login",
+            json!({}),
+        );
     }
     let oauth = match st.integrations.secrets.get(id).await {
         Ok(secrets) => secrets.and_then(|secrets| secrets.oauth).filter(|oauth| !oauth.auth_expired && !oauth.access_token.trim().is_empty()),
@@ -645,8 +677,28 @@ pub(crate) async fn token_latest(st: &AppState, id: &str, group: Option<String>)
 // O token renovado aqui vai às cópias; o que a máquina desligada perdeu, quando ela volta
 // ---------------------------------------------------------------------------
 
-/// Leva o token de `id`, como está agora, à máquina `key`.
-async fn send_token(st: &AppState, key: &str, id: &str) -> Delivery {
+/// Leva o token de `id` à máquina `key` (`member` no grupo). A que responde que não tem mais a integração sai do
+/// grupo e do registro das cópias; a falha que não é rede fica no log.
+async fn send_token(st: &AppState, key: &str, id: &str, member: &str) -> Delivery {
+    let sent = token_delivery(st, key, id, member).await;
+    if let Delivery::Done(CopyStatus::Failed, message) = &sent {
+        tracing::warn!(code = "integrations_sync_token_failed", integration = %id, machine = %member, ?message, "o token não chegou à outra cópia");
+    }
+    sent
+}
+
+fn drop_member(st: &AppState, id: &str, member: &str) {
+    if let Err(error) = st.integrations.registry.remove_login_members(id, &[member.to_owned()]) {
+        tracing::warn!(code = "integrations_sync_members_failed", integration = %id, %error, "grupo de login não gravou");
+    }
+    change_records(&st.hangar_dir, |records| {
+        if let Some(by_machine) = records.get_mut(id) {
+            by_machine.remove(member);
+        }
+    });
+}
+
+async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Delivery {
     let Ok(Some(config)) = st.integrations.registry.get(id) else {
         return Delivery::Done(CopyStatus::Failed, None);
     };
@@ -657,9 +709,14 @@ async fn send_token(st: &AppState, key: &str, id: &str) -> Delivery {
         Ok(secrets) => secrets.and_then(|secrets| secrets.oauth),
         Err(_) => return Delivery::Retry,
     };
-    let Some(oauth) = oauth.filter(|oauth| oauth.generation.is_some()) else {
-        return Delivery::Done(CopyStatus::Failed, None);
+    // Login sem OAuth (chave fixa) não tem token a levar.
+    let Some(mut oauth) = oauth else {
+        return Delivery::Done(CopyStatus::Copied, None);
     };
+    // Token gravado antes da geração existir: vale a menor, desta máquina, e a cópia que não tem nenhuma o aceita.
+    if oauth.generation.is_none() {
+        oauth.generation = Some(TokenGeneration { n: 0, server_id: st.current_server_id() });
+    }
     #[derive(Serialize)]
     struct TokenSyncOut<'a> {
         login_group: &'a str,
@@ -673,6 +730,10 @@ async fn send_token(st: &AppState, key: &str, id: &str) -> Delivery {
     let path = format!("/api/integrations/{}/token-sync", encode(id));
     match st.peers.send_secret(false, key, Method::PUT, &path, Some((body, "application/json")), MAX_BODY).await {
         Ok(_) => Delivery::Done(CopyStatus::Copied, None),
+        Err(PeerError::Refused { detail, .. }) if detail.get("code").and_then(Value::as_str) == Some("integration_not_found") => {
+            drop_member(st, id, member);
+            Delivery::Done(CopyStatus::Failed, Some("a outra máquina apagou a cópia; saiu do grupo de login".into()))
+        }
         Err(error) => refused(&error, key),
     }
 }
@@ -718,7 +779,7 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
         };
         let sent = match item.kind {
             Kind::Copy => send_copy(&st, key, &item.id, &item.server_id).await,
-            Kind::Token => send_token(&st, key, &item.id).await,
+            Kind::Token => send_token(&st, key, &item.id, &item.server_id).await,
         };
         match sent {
             Delivery::Retry => {}
@@ -758,7 +819,7 @@ async fn ask_members(st: &AppState, config: &IntegrationConfig, only_online: boo
     if keys.is_empty() {
         return Vec::new();
     }
-    let path = format!("/api/integrations/{}/token-latest?group={}", encode(&config.id), encode(group));
+    let path = format!("/api/integrations/{}/token-latest?group={}&for={}", encode(&config.id), encode(group), encode(&st.current_server_id()));
     let asks = keys.iter().map(|key| {
         let path = path.as_str();
         async move {

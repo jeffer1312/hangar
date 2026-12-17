@@ -120,6 +120,14 @@ pub trait LoginSync: Send + Sync {
     fn group_generation<'a>(&'a self, integration_id: &'a str) -> BoxFuture<'a, Option<TokenGeneration>>;
 }
 
+/// O que as outras cópias do login trouxeram ao refresh.
+enum FromCopies {
+    Nothing,
+    Fresh(String),
+    /// Gravou um token mais novo cujo acesso já venceu (com refresh, ou a cópia não o aceitaria).
+    Expired,
+}
+
 /// Gerenciador local de autorização, callback e renovação de tokens OAuth 2.1.
 pub struct OAuthManager {
     registry: Arc<IntegrationRegistry>,
@@ -631,7 +639,12 @@ impl OAuthManager {
     pub async fn refresh_access_token(&self, integration_id: &str) -> Result<String, OAuthError> {
         let lock = self.refresh_lock_for(integration_id);
         let _guard = lock.lock().await;
+        self.refresh_locked(integration_id, true).await
+    }
 
+    /// O refresh sob a trava. `ask_copies`: pergunta às cópias antes e depois da recusa do provedor; a volta que
+    /// renova o token vencido trazido de uma cópia não pergunta de novo.
+    async fn refresh_locked(&self, integration_id: &str, ask_copies: bool) -> Result<String, OAuthError> {
         let config = self
             .registry
             .get(integration_id)?
@@ -761,8 +774,12 @@ impl OAuthManager {
         }
 
         // Outra cópia pode já ter renovado: refresh que troca a cada uso não pode ir ao provedor velho.
-        if let Some(newer) = self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), false).await? {
-            return Ok(newer);
+        if ask_copies {
+            match self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), false).await? {
+                FromCopies::Fresh(newer) => return Ok(newer),
+                FromCopies::Expired => return Box::pin(self.refresh_locked(integration_id, false)).await,
+                FromCopies::Nothing => {}
+            }
         }
         let token = match self
             .post_token_request(hangar_app, &token_endpoint, &form_params, true)
@@ -770,8 +787,12 @@ impl OAuthManager {
         {
             Ok(tok) => tok,
             Err(OAuthError::InvalidGrant(reason)) => {
-                if let Some(newer) = self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), true).await? {
-                    return Ok(newer);
+                if ask_copies {
+                    match self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), true).await? {
+                        FromCopies::Fresh(newer) => return Ok(newer),
+                        FromCopies::Expired => return Box::pin(self.refresh_locked(integration_id, false)).await,
+                        FromCopies::Nothing => {}
+                    }
                 }
                 // Só marca a integração como expirada se ela ainda apontar para a mesma configuração.
                 if self
@@ -915,25 +936,31 @@ impl OAuthManager {
     }
 
     /// Outra cópia do mesmo login pode ter renovado com o refresh que esta ainda tem: antes de pedir login de novo,
-    /// traz o token dela. Devolve o token novo, se uma cópia tinha.
+    /// traz o token dela. O acesso dela já vencido volta `Expired`: gravado aqui, ainda precisa renovar.
     async fn newer_from_copies(
         &self,
         integration_id: &str,
         expected_access: &Zeroizing<String>,
         expected_refresh: Option<&Zeroizing<String>>,
         refused: bool,
-    ) -> Result<Option<String>, OAuthError> {
+    ) -> Result<FromCopies, OAuthError> {
         let Some(sync) = self.login_sync.get() else {
-            return Ok(None);
+            return Ok(FromCopies::Nothing);
         };
         if !sync.fetch_newer(integration_id, refused).await {
-            return Ok(None);
+            return Ok(FromCopies::Nothing);
         }
         let stored = self.secrets.get(integration_id).await?;
-        Ok(stored
+        let Some(oauth) = stored
             .and_then(|secrets| secrets.oauth)
             .filter(|oauth| !oauth.auth_expired && !oauth_tokens_match(oauth, expected_access, expected_refresh))
-            .map(|oauth| oauth.access_token.as_str().to_owned()))
+        else {
+            return Ok(FromCopies::Nothing);
+        };
+        if oauth.expires_at.is_some_and(|at| at <= now_unix_secs()) {
+            return Ok(FromCopies::Expired);
+        }
+        Ok(FromCopies::Fresh(oauth.access_token.as_str().to_owned()))
     }
 
     fn refresh_lock_for(&self, integration_id: &str) -> Arc<AsyncMutex<()>> {

@@ -299,7 +299,7 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
             Err(resp) => resp,
         },
         (Method::GET, Route::TokenLatest(id)) => {
-            super::sync::token_latest(state, &id, query_value(&request, "group")).await
+            super::sync::token_latest(state, &id, query_value(&request, "group"), query_value(&request, "for")).await
         }
         (Method::POST, Route::Approval(request_id)) => {
             answer_approval(state, &request_id, request).await
@@ -1287,6 +1287,7 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
 
     match state.integrations.registry.delete(id) {
         Ok(_) => {
+            super::sync::forget(&state.hangar_dir, id);
             invalidate_integration_runtime(state, id).await;
             if let Err(err) = state.integrations.secrets.delete(id).await {
                 return secret_store_error(err);
@@ -1296,6 +1297,7 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
         // Permite concluir DELETE anterior que removeu config.json mas falhou ao apagar o segredo.
         Err(RegistryError::NotFound(_)) => match state.integrations.secrets.get(id).await {
             Ok(Some(_)) => {
+                super::sync::forget(&state.hangar_dir, id);
                 invalidate_integration_runtime(state, id).await;
                 if let Err(err) = state.integrations.secrets.delete(id).await {
                     return secret_store_error(err);

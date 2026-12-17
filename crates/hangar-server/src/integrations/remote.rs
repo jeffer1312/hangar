@@ -122,14 +122,23 @@ impl Owner<'_> {
     }
 
     /// C1: abre a chamada na dona e devolve o `request_id`. O mesmo `call_id` nunca executa duas vezes, então
-    /// uma falha de rede no envio é repetida uma vez.
+    /// uma falha de rede no envio é repetida uma vez. Se algum envio chegou a sair (a resposta é que se perdeu), a
+    /// dona pode estar executando: o erro é de efeito desconhecido, não de máquina fora do ar.
     pub(crate) async fn open(&self, id: &str, body: &Value) -> Result<String, RemoteError> {
         let path = format!("/api/integrations/{}/calls", encode(id));
-        let mut sent = self.peers.call(self.key, Method::POST, &path, Some(body)).await;
-        if matches!(&sent, Err(error) if error.is_transport()) {
-            sent = self.peers.call(self.key, Method::POST, &path, Some(body)).await;
+        let mut sent = self.peers.call_unsent(self.key, Method::POST, &path, Some(body)).await;
+        let mut reached = matches!(&sent, Err((error, false)) if error.is_transport());
+        if matches!(&sent, Err((error, _)) if error.is_transport()) {
+            sent = self.peers.call_unsent(self.key, Method::POST, &path, Some(body)).await;
+            reached |= matches!(&sent, Err((error, false)) if error.is_transport());
         }
-        let answer = sent.map_err(|e| self.fail(e))?;
+        let answer = match sent {
+            Ok(answer) => answer,
+            Err((error, _)) if reached && error.is_transport() && !error.is_unreadable_answer() => {
+                return Err(RemoteError::Dropped(error.text(self.key)));
+            }
+            Err((error, _)) => return Err(self.fail(error)),
+        };
         answer
             .as_ref()
             .and_then(|v| v.get("request_id"))

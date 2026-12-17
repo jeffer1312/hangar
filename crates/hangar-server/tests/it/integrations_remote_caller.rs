@@ -311,3 +311,56 @@ async fn integrations_remote_caller_project_bound_follows_the_session_folder() {
     .await
     .expect("prazo do teste");
 }
+
+/// Dona que recebe o POST da chamada e cai sem responder: o pedido chegou, o efeito lá é desconhecido.
+async fn owner_that_drops_the_call() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = posts.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                if head.starts_with("POST ") && head.contains("/calls ") {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                let body = if head.contains("/api/peers/identificador") { r#"{"id": "dona"}"# } else { r#"{"integrations": []}"# };
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (url, posts, task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_remote_caller_lost_answer_is_unknown_effect_not_offline() {
+    tokio::time::timeout(LIMIT, async {
+        let pair = pair().await;
+        let (url, posts, task) = owner_that_drops_the_call().await;
+        write_peers(&pair.peers, &[("notebook", url)]);
+        pair.caller.state.fleet.refresh(&pair.caller.state).await;
+
+        let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
+        let call = mcp.call("integration_call", json!({"integration": "gmail@notebook", "tool": "read_info"})).await;
+        let text = first_text(&call);
+        assert!(is_error(&call) && text.contains("confira antes de repetir") && !text.contains("não atendeu"), "{call}");
+        assert!(posts.load(std::sync::atomic::Ordering::SeqCst) >= 1, "o POST chegou à dona");
+        task.abort();
+    })
+    .await
+    .expect("prazo do teste");
+}

@@ -351,13 +351,24 @@ async fn integrations_copy_token_sync_takes_only_a_newer_generation() {
         assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some("t-b"));
         let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(sync("x", 9, "z", "outro-grupo"))).await;
         assert_eq!((status, &body["detail"]["code"]), (409, &json!("integration_conflict")), "{body}");
+        // Acesso já vencido sem refresh para renovar não entra.
+        let mut dead = sync("morto", 9, "z", &shared);
+        dead["oauth"]["expires_at"] = json!(1.0);
+        let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(dead)).await;
+        assert_eq!((status, &body["accepted"]), (200, &json!(false)), "{body}");
+        assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some("t-b"));
 
-        let latest = format!("/api/integrations/{SLACK}/token-latest?group={shared}");
+        let latest = format!("/api/integrations/{SLACK}/token-latest?group={shared}&for=dona");
         let (status, body) = send(&m.destino, reqwest::Method::GET, &latest, None).await;
         assert_eq!((status, &body["oauth"]["access_token"]), (200, &json!("t-b")), "{body}");
-        let (status, body) = send(&m.destino, reqwest::Method::GET, &format!("/api/integrations/{SLACK}/token-latest?group=outro"), None).await;
+        // Máquina que só usa por repasse sabe o grupo, mas não é do login: não leva o token.
+        let outsider = format!("/api/integrations/{SLACK}/token-latest?group={shared}&for=terceira");
+        let (status, body) = send(&m.destino, reqwest::Method::GET, &outsider, None).await;
+        assert_eq!((status, &body["detail"]["code"]), (403, &json!("integration_not_member")), "{body}");
+        assert!(body["oauth"].is_null(), "{body}");
+        let (status, body) = send(&m.destino, reqwest::Method::GET, &format!("/api/integrations/{SLACK}/token-latest?group=outro&for=dona"), None).await;
         assert_eq!((status, &body["detail"]["code"]), (409, &json!("integration_conflict")), "{body}");
-        let (status, _) = send(&m.destino, reqwest::Method::GET, "/api/integrations/nada/token-latest?group=outro", None).await;
+        let (status, _) = send(&m.destino, reqwest::Method::GET, "/api/integrations/nada/token-latest?group=outro&for=dona", None).await;
         assert_eq!(status, 404);
     })
     .await
@@ -485,13 +496,16 @@ async fn integrations_copy_import_keeps_the_project_folder_and_says_why_it_refus
     tokio::time::timeout(LIMIT, async {
         let m = machines().await;
         register(&m.dona, "mail", "https://mcp.example.com/mcp");
-        let projects = Some(json!({"projects": ["/home/dono/hangar"]}));
+        let slug = hangar_projects::slug("/home/dono/web ui");
+        let projects = Some(json!({"projects": ["/home/dono/hangar", slug]}));
         let (status, body) = send(&m.dona, reqwest::Method::PATCH, "/api/integrations/mail", projects).await;
         assert_eq!(status, 200, "{body}");
         let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
         assert_eq!(outcome(&body, "destino"), "copied", "{body}");
         let copied = m.destino.state.integrations.registry.get("mail").unwrap().unwrap();
-        assert_eq!(copied.projects, ["hangar"], "o caminho da origem vira o nome da pasta");
+        let mut projects = copied.projects.clone();
+        projects.sort();
+        assert_eq!(projects, ["hangar", "web-ui"], "o caminho e o slug da origem viram o nome da pasta");
 
         // Recusa que não é tipo nem preset desconhecido chega com o motivo, não como versão antiga.
         let mut config = serde_json::to_value(m.dona.state.integrations.registry.get("mail").unwrap().unwrap()).unwrap();
@@ -499,6 +513,116 @@ async fn integrations_copy_import_keeps_the_project_folder_and_says_why_it_refus
         let (status, body) = send(&m.destino, reqwest::Method::PUT, "/api/integrations/import", Some(json!({"config": config}))).await;
         assert_eq!((status, &body["detail"]["code"]), (422, &json!("integration_import_invalid")), "{body}");
         assert!(body["detail"]["msg"].as_str().is_some_and(|msg| !msg.is_empty()), "{body}");
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+/// Grava direto o vencimento do token de uma máquina.
+async fn expire_token(scene: &TestScene, access: &'static str) {
+    scene
+        .state
+        .integrations
+        .secrets
+        .update_with(SLACK, move |slot| {
+            let oauth = slot.as_mut().and_then(|s| s.oauth.as_mut()).expect("login gravado");
+            oauth.access_token = zeroize::Zeroizing::new(access.to_owned());
+            oauth.expires_at = Some(1.0);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_expired_token_from_a_copy_is_renewed_not_handed_back() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        login_slack_app(m.dona.addr).await;
+        let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+
+        // A dona renova sem alcançar o destino, e o acesso dela vence antes de o destino precisar.
+        write_peers(&m.dona_peers, &[("desk", closed_port().await)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        assert_eq!(m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap(), "xoxp-2");
+        expire_token(&m.dona, "xoxp-vencido").await;
+
+        // O destino adota o da dona (geração 2, com refresh) e renova com ele, em vez de devolver o vencido.
+        assert_eq!(m.destino.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap(), "xoxp-2");
+        assert_eq!(token(&m.destino, SLACK).await, Some(("xoxp-2".into(), Some((3, "destino".into())))));
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_deleted_copies_leave_no_trace() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        register(&m.dona, "mail", "https://mcp.example.com/mcp");
+        let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+        let pending = m.dona.state.hangar_dir.join("integrations/pending-sync.json");
+        write_peers(&m.dona_peers, &[("desk", closed_port().await)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        register(&m.dona, "doc", "https://mcp.example.com/doc");
+        let (_, body) = copy(&m.dona, "doc", &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "queued", "{body}");
+
+        // Apaga e recria com o mesmo id: a tela não diz mais que o destino tem cópia, e nada espera na fila.
+        for id in ["mail", "doc"] {
+            let (status, body) = send(&m.dona, reqwest::Method::DELETE, &format!("/api/integrations/{id}"), None).await;
+            assert_eq!(status, 200, "{body}");
+            register(&m.dona, id, "https://mcp.example.com/mcp");
+            let item = view(&m.dona, id).await;
+            assert!(item["copies"].as_array().is_none_or(Vec::is_empty), "{item}");
+        }
+        let queue = std::fs::read_to_string(&pending).unwrap();
+        assert!(!queue.contains("\"doc\""), "{queue}");
+
+        // O destino apaga a cópia dele: o próximo token que a dona leva tira o destino do grupo e do registro.
+        write_peers(&m.dona_peers, &[("desk", format!("http://{}", m.destino.addr))]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        login_slack_app(m.dona.addr).await;
+        let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+        let (status, body) = send(&m.destino, reqwest::Method::DELETE, &format!("/api/integrations/{SLACK}"), None).await;
+        assert_eq!(status, 200, "{body}");
+        m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap();
+        let members = || m.dona.state.integrations.registry.get(SLACK).unwrap().unwrap().login_members;
+        eventually(&m.dona, "o destino sai do grupo de login", || async { !members().contains(&"destino".to_owned()) }).await;
+        let item = view(&m.dona, SLACK).await;
+        assert!(item["copies"].as_array().is_none_or(Vec::is_empty), "{item}");
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_token_saved_before_generations_still_reaches_the_copy() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        login_slack_app(m.dona.addr).await;
+        // Login de antes da geração existir.
+        m.dona
+            .state
+            .integrations
+            .secrets
+            .update_with(SLACK, |slot| {
+                slot.as_mut().and_then(|s| s.oauth.as_mut()).expect("login gravado").generation = None;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+
+        // A lista final de membros vai pelo token-sync, que agora sai com a geração 0 desta máquina.
+        eventually(&m.dona, "o token sem geração chega à cópia", || async {
+            token(&m.destino, SLACK).await == Some(("xoxp-1".into(), Some((0, "dona".into()))))
+        })
+        .await;
     })
     .await
     .expect("prazo do teste");

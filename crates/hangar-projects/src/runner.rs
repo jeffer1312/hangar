@@ -27,11 +27,9 @@ pub struct Runner {
     pub source: String,
     pub is_dev_guess: bool,
 }
-pub fn slug(cwd: &str) -> String {
-    let base = Path::new(cwd)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
+/// O nome de pasta como entra no slug: fora de `[A-Za-z0-9_-]` vira `-`.
+pub fn slug_label(folder: &str) -> String {
+    folder
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
@@ -40,7 +38,20 @@ pub fn slug(cwd: &str) -> String {
                 '-'
             }
         })
-        .collect::<String>();
+        .collect()
+}
+
+/// O nome da pasta de um slug (`hangar-3f9a1c` → `hangar`): a forma de `slug`, sem o hash do caminho. `None` quando
+/// `entry` não tem essa forma.
+pub fn slug_folder(entry: &str) -> Option<&str> {
+    let (base, hash) = entry.rsplit_once('-')?;
+    let hash_ok = hash.len() == 6 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let base_ok = !base.is_empty() && base.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    (hash_ok && base_ok).then_some(base)
+}
+
+pub fn slug(cwd: &str) -> String {
+    let base = slug_label(&Path::new(cwd).file_name().unwrap_or_default().to_string_lossy());
     format!(
         "{}-{}",
         if base.is_empty() { "proj" } else { &base },
@@ -455,5 +466,20 @@ impl Service {
             out[i].is_dev_guess = true;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slug, slug_folder};
+
+    #[test]
+    fn slug_folder_is_the_slug_without_the_path_hash() {
+        assert_eq!(slug_folder(&slug("/home/a/hangar")), Some("hangar"));
+        assert_eq!(slug_folder(&slug("/home/a/my app")), Some("my-app"));
+        assert_eq!(slug_folder(&slug("/home/a/web-ui")), Some("web-ui"));
+        for entry in ["hangar", "hangar-3F9A1C", "hangar-3f9a1", "-3f9a1c", "/home/a/hangar-3f9a1c"] {
+            assert_eq!(slug_folder(entry), None, "{entry}");
+        }
     }
 }
