@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getArrivedNews, markArrivedSeen } from './api';
+import { getArrivedNews, markArrivedSeen, NEWS_APP_LEVEL } from './api';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import type { Server } from './servers';
 
@@ -19,23 +19,23 @@ describe('novidades que chegaram pela atualização', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
 
-  it('GET leva o aparelho codificado na query e o token do servidor', async () => {
+  it('GET leva o aparelho codificado e o nível do app na query, e o token do servidor', async () => {
     fetchMock.mockResolvedValue(json({ news: [item], through: 7 }));
     expect(await getArrivedNews(server, 'a b/c', fetchMock)).toEqual({ news: [item], through: 7 });
     const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe('https://casa.test/api/update/arrived?device=a%20b%2Fc');
+    expect(String(url)).toBe(`https://casa.test/api/update/arrived?device=a%20b%2Fc&app=${NEWS_APP_LEVEL}`);
     expect((init?.method ?? 'GET').toUpperCase()).toBe('GET');
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-casa');
   });
 
-  it('POST seen manda aparelho e through em JSON', async () => {
+  it('POST seen manda aparelho, through e nível do app em JSON', async () => {
     fetchMock.mockResolvedValue(json({ through: 7 }));
     expect(await markArrivedSeen(server, 'dev-1', 9, fetchMock)).toEqual({ through: 7 });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://casa.test/api/update/arrived/seen');
     expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
-    expect(JSON.parse(String(init?.body))).toEqual({ device: 'dev-1', through: 9 });
+    expect(JSON.parse(String(init?.body))).toEqual({ device: 'dev-1', through: 9, app: NEWS_APP_LEVEL });
   });
 
   it.each([404, 405])('servidor sem a rota (%i) devolve null', async (status) => {

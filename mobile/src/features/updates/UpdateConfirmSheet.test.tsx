@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configureApi, type UpdateNotes } from '@hangar/core';
+import { configureApi, NEWS_APP_LEVEL, type UpdateNotes } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), store: new Map<string, string>() }));
@@ -323,21 +323,21 @@ describe('folha "Atualizar?"', () => {
   });
 
   const seenCalls = () => mocks.fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/update/arrived/seen'))
-    .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number });
+    .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number; app: number });
 
   it('"O que chegou para você" mostra a lista do servidor filtrada e marca visto ao abrir', async () => {
     const { loadArrivedNews, WhatsNewSheet } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 9 }) : json({ news: notes.news, through: 9 }));
     expect(await loadArrivedNews(server)).toBe(true);
     const [[url]] = mocks.fetch.mock.calls;
-    expect(String(url)).toMatch(/^https:\/\/notes\.test\/api\/update\/arrived\?device=[A-Za-z0-9_-]{1,64}$/);
+    expect(String(url)).toMatch(new RegExp(`^https://notes\\.test/api/update/arrived\\?device=[A-Za-z0-9_-]{1,64}&app=${NEWS_APP_LEVEL}$`));
     expect(seenCalls()).toEqual([]);
     await act(async () => root.render(<WhatsNewSheet serverId={server.id} onClose={vi.fn()} />));
     await act(async () => { await vi.waitFor(() => expect(seenCalls()).toHaveLength(1)); });
     expect(el.textContent).toContain('fixture-card');
     expect(el.textContent).not.toContain('fixture-desktop-only');
     expect(el.textContent).toContain(m.update_notes_fixes({ n: '1' }));
-    expect(seenCalls()).toEqual([{ device: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/), through: 9 }]);
+    expect(seenCalls()).toEqual([{ device: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/), through: 9, app: NEWS_APP_LEVEL }]);
     // O id fica gravado: a próxima leitura usa o mesmo aparelho.
     expect(mocks.store.get('update.deviceId.v1')).toBe(seenCalls()[0].device);
     // A mesma chegada não volta nesta abertura do app.
