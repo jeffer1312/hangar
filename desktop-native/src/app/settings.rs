@@ -1110,7 +1110,7 @@ impl Hangar {
         } else {
             let navigation = &mut self.settings_ui.navigation;
             let rows = navigation.rows(page, guides);
-            let list = div().id("settings-nav").aria_label(tr("settings")).h_full().overflow_y_scroll()
+            let list = div().id("settings-nav").h_full().overflow_y_scroll()
                 .track_scroll(&navigation.scroll).flex().flex_col().pr(px(10.)).gap(px(2.))
                 .children(rows.into_iter().map(|row| match row {
                     navigation::Row::Page(item) => nav_item(item, page, cx),
@@ -1124,8 +1124,12 @@ impl Hangar {
                         navigation::heading(key, open, count, active, dot, window, cx)
                     }
                 }));
-            div().relative().flex_1().min_h_0().child(list)
-                .child(div().absolute().inset_0().child(Scrollbar::vertical(&navigation.scroll).mode(ScrollbarMode::Always)))
+            // Sobre fica fora da rolagem, mas pertence ao mesmo conjunto de abas.
+            div().id("settings-tabs").role(Role::TabList).aria_label(tr("settings")).flex().flex_col().flex_1().min_h_0()
+                .child(div().relative().flex_1().min_h_0().child(list)
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&navigation.scroll).mode(ScrollbarMode::Always))))
+                .child(div().flex_shrink_0().border_t_1().border_color(theme::border()).py(px(4.))
+                    .child(nav_item(Page::About, page, cx)))
                 .into_any_element()
         };
         let server = self.render_server_picker(cx);
@@ -1144,8 +1148,6 @@ impl Hangar {
             .child(div().flex_shrink_0().px(px(8.)).pb(px(8.)).flex().items_center().gap_2()
                 .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr("settings_group_server")).child(server))
             .child(menu)
-            .when(!searching, |el| el.child(div().flex_shrink_0().border_t_1().border_color(theme::border()).py(px(4.))
-                .child(nav_item(Page::About, page, cx))))
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
                     .child(div().w_full().flex().items_center().gap_2()

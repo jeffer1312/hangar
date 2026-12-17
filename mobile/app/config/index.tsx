@@ -128,8 +128,10 @@ export default function ConfigIndex() {
   const scroll = useRef<ScrollView>(null);
   const viewport = useRef({ height: 0, content: 0, y: 0 });
   const [more, setMore] = useState(false);
+  const [atTop, setAtTop] = useState(true);
   function measure(change: Partial<typeof viewport.current>) {
     const view = Object.assign(viewport.current, change);
+    setAtTop(view.y <= 0);
     setMore(view.height > 0 && view.content > view.height + Math.max(0, view.y) + 1);
   }
   const [expanded, setExpanded] = useState<ReadonlySet<Group>>(() => new Set<Group>(['preferences']));
@@ -211,7 +213,7 @@ export default function ConfigIndex() {
             const dot = (id === 'system' && statusDot) || (badge ? { color: c.accentText, label: badge } : undefined);
             return (
               <Fragment key={id}>
-                <TourAnchor id={focused && id === 'preferences' ? 'settings-groups' : null}>
+                <TourAnchor id={focused && atTop && id === 'preferences' ? 'settings-groups' : null}>
                   <SettingsGroupButton title={headings[id]()} expanded={shown} count={pages.length}
                     dot={shown ? undefined : dot} onPress={() => toggle(id, pages[0])} />
                 </TourAnchor>

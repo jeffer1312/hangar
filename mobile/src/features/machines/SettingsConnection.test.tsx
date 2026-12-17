@@ -15,7 +15,7 @@ vi.mock('react-native', async (original) => {
     Pressable: ({ hitSlop, accessibilityHint, ...props }: React.ComponentProps<typeof native.Pressable>) =>
       React.createElement(native.Pressable, props),
     ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
-      React.createElement(native.ScrollView, props),
+      React.createElement(native.ScrollView, { ...props, accessibilityLabel: 'settings-scroll' }),
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: React.ComponentProps<typeof native.TextInput>) =>
       React.createElement('input', { value, placeholder, 'aria-label': accessibilityLabel, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value) }),
   };
@@ -114,6 +114,19 @@ afterEach(async () => {
 });
 
 describe('conexão do servidor nas configurações', () => {
+  it('a dica dos grupos não cobre a busca quando o título sai da área visível', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    const list = container.querySelector('[aria-label="settings-scroll"]')!;
+    const scroll = (y: number) => act(async () => {
+      list.dispatchEvent(Object.assign(new Event('scroll'), { contentOffset: { y } }));
+    });
+    expect(anchorNode('settings-groups')).not.toBeNull();
+    await scroll(150);
+    expect(anchorNode('settings-groups')).toBeNull();
+    await scroll(0);
+    expect(anchorNode('settings-groups')).not.toBeNull();
+  });
+
   it('retira a dica dos grupos ao entrar em outra tela e a registra de novo ao voltar', async () => {
     await act(async () => root.render(React.createElement(ConfigIndex)));
     expect(anchorNode('settings-groups')).not.toBeNull();
