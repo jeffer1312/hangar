@@ -326,6 +326,35 @@ fn a_read_that_failed_and_then_worked_is_not_unread() {
 }
 
 #[test]
+fn a_read_of_another_window_does_not_clear_the_failed_one_and_another_page_size_does() {
+    let linear = |arguments: Value| json!({"integration": "linear", "tool": "list_issues", "arguments": arguments});
+    let other_window = vec![
+        failed("whatsapp_read", json!({"chat": "Sandy", "since": "2026-12-16"})),
+        call("whatsapp_read", json!({"chat": "Sandy", "since": "2026-12-17"})),
+        failed("whatsapp_read", json!({"chat": "Beto", "before_id": "m1"})),
+        call("whatsapp_read", json!({"chat": "Beto", "before_id": "m9"})),
+        failed("integration_call", linear(json!({"updatedAfter": "2026-12-16"}))),
+        call("integration_call", linear(json!({"updatedAfter": "2026-12-17"}))),
+    ];
+    assert_eq!(steps(&other_window, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
+        line(RoundStepApp::Other, "List issues", Some("linear")),
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", Some("não conseguiu ler")),
+        line(RoundStepApp::Other, "List issues", Some("não conseguiu ler")),
+    ]);
+    let other_size = vec![
+        failed("whatsapp_read", json!({"chat": "Sandy", "since": "2026-12-16", "limit": 50})),
+        call("whatsapp_read", json!({"chat": "Sandy", "since": "2026-12-16", "limit": 20})),
+        failed("integration_call", linear(json!({"updatedAfter": "2026-12-16", "limit": 50}))),
+        call("integration_call", linear(json!({"updatedAfter": "2026-12-16", "limit": 20}))),
+    ];
+    assert_eq!(steps(&other_size, &[]), vec![
+        line(RoundStepApp::Whatsapp, "Conversas do WhatsApp", None),
+        line(RoundStepApp::Other, "List issues", Some("linear")),
+    ]);
+}
+
+#[test]
 fn a_media_file_reached_by_another_path_is_the_same_file() {
     let real = "/home/x/.hangar/whatsapp/media/a.ogg";
     let media = |path: &str| RoundCall { file: Some(real.into()), ..call("assistant_media", json!({"path": path})) };

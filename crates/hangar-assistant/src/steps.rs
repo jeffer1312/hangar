@@ -18,6 +18,9 @@ const READS: [&str; 9] = [
     "remote_list", "remote_status",
 ];
 
+/// Quantos itens a leitura traz: a tentativa com outro tamanho lê o mesmo que a que falhou.
+const PAGE_SIZE: [&str; 6] = ["limit", "count", "max_results", "maxResults", "page_size", "pageSize"];
+
 /// O detalhe da linha de uma leitura que falhou.
 const UNREAD: &str = "não conseguiu ler";
 
@@ -191,20 +194,27 @@ fn same_read(a: &RoundCall, b: &RoundCall) -> bool {
     a.tool == b.tool && read_key(a) == read_key(b)
 }
 
-fn read_key(call: &RoundCall) -> Vec<Option<&str>> {
+fn read_key(call: &RoundCall) -> Vec<Value> {
     let args = &call.arguments;
     // Cortado pelo store, o trecho que ficou é o que se compara.
-    if let Value::String(cut) = args {
-        return vec![Some(cut.as_str())];
+    if args.is_string() {
+        return vec![args.clone()];
     }
-    let inner = args.get("arguments").unwrap_or(&Value::Null);
+    let pick = |keys: &[&str]| -> Vec<Value> { keys.iter().map(|key| text(args, key).map_or(Value::Null, Value::from)).collect() };
     match call.tool.as_str() {
-        "integration_call" => vec![text(args, "integration"), text(args, "tool"), text(inner, "query").or_else(|| text(inner, "q"))],
-        "whatsapp_read" => vec![text(args, "chat")],
-        "whatsapp_search" | "fleet_search" => vec![text(args, "query"), text(args, "chat")],
-        "session_read" => vec![text(args, "alvo")],
-        "remote_read" | "remote_list" | "remote_status" => vec![text(args, "machine"), text(args, "root"), text(args, "path")],
-        "assistant_media" => vec![media_file(call)],
+        // A tool da integração lê pelos argumentos dela (consulta, período, id, cursor), menos o tamanho da página.
+        "integration_call" => {
+            let mut inner = args.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
+            inner.retain(|key, _| !PAGE_SIZE.contains(&key.as_str()));
+            let mut key = pick(&["integration", "tool"]);
+            key.push(Value::Object(inner));
+            key
+        }
+        "whatsapp_read" => pick(&["chat", "since", "until", "before_id"]),
+        "whatsapp_search" | "fleet_search" => pick(&["query", "chat"]),
+        "session_read" => pick(&["alvo"]),
+        "remote_read" | "remote_list" | "remote_status" => pick(&["machine", "root", "path"]),
+        "assistant_media" => vec![media_file(call).map_or(Value::Null, Value::from)],
         _ => Vec::new(),
     }
 }
