@@ -43,6 +43,8 @@ async fn every_oauth_preset_discovers_its_login_on_the_real_server() {
                 created_at: 1_700_000_000.0,
                 updated_at: 1_700_000_000.0,
                 share: Default::default(),
+                login_group: None,
+                login_members: Vec::new(),
             })
             .unwrap();
         let input = OAuthStartInput {

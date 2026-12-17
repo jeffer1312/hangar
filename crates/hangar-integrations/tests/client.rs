@@ -91,6 +91,8 @@ fn stdio_config(
         created_at: 1.0,
         updated_at: 1.0,
         share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -115,6 +117,8 @@ fn http_config(
         created_at: 1.0,
         updated_at: 1.0,
         share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 

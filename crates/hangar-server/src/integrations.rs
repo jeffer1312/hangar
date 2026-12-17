@@ -5,6 +5,7 @@ pub mod calls;
 pub mod http;
 pub mod keyring;
 pub(crate) mod remote;
+pub mod sync;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +43,8 @@ pub struct IntegrationsService {
     voice_confirmations: Mutex<HashMap<VoiceConfirmationKey, Instant>>,
     /// Chamadas que outras máquinas do dono repassaram para cá.
     pub calls: calls::RemoteCalls,
+    /// Cópias desta máquina em outras e o envio dos tokens renovados.
+    pub sync: sync::SyncState,
 }
 
 impl IntegrationsService {
@@ -132,6 +135,7 @@ impl IntegrationsService {
             locks: Mutex::new(HashMap::new()),
             voice_confirmations: Mutex::new(HashMap::new()),
             calls: calls::RemoteCalls::default(),
+            sync: sync::SyncState::default(),
         }
     }
 

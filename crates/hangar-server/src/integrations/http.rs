@@ -58,6 +58,16 @@ enum Route {
     Remote,
     /// "Usar daqui" de uma integração remota (C3b).
     RemoteHidden,
+    /// Cópia desta integração para outras máquinas do dono (C4), na origem.
+    Copy(String),
+    /// Cópia que chega de outra máquina (C4), no destino.
+    Import,
+    /// "Copiar para esta máquina": pede a cópia à dona.
+    CopyHere,
+    /// Token renovado numa cópia do mesmo login (C5).
+    TokenSync(String),
+    /// O token mais novo daqui, para uma cópia que ficou para trás (C5).
+    TokenLatest(String),
 }
 
 impl Route {
@@ -70,8 +80,10 @@ impl Route {
             | Self::Tools(_)
             | Self::CallWait(_)
             | Self::Shared
-            | Self::Remote => *method == Method::GET,
-            Self::RemoteHidden => *method == Method::PUT,
+            | Self::Remote
+            | Self::TokenLatest(_) => *method == Method::GET,
+            Self::RemoteHidden | Self::Import | Self::TokenSync(_) => *method == Method::PUT,
+            Self::Copy(_) | Self::CopyHere => *method == Method::POST,
             Self::Approval(_) => matches!(*method, Method::POST | Method::DELETE),
             Self::Item(_) => matches!(*method, Method::PATCH | Method::DELETE),
             Self::OAuthStart(_) | Self::OAuthOpenOnDesktop(_) | Self::Test(_) | Self::Calls(_) => {
@@ -103,6 +115,8 @@ fn classify_path(method: &Method, path: &str) -> Option<Route> {
         ["api", "integrations", "shared"] if *method == Method::GET => Some(Route::Shared),
         ["api", "integrations", "remote"] if *method == Method::GET => Some(Route::Remote),
         ["api", "integrations", "remote", "hidden"] => Some(Route::RemoteHidden),
+        ["api", "integrations", "remote", "copy-here"] => Some(Route::CopyHere),
+        ["api", "integrations", "import"] if *method == Method::PUT => Some(Route::Import),
         ["api", "integrations", "calls", id, "wait"] if !id.is_empty() => {
             Some(Route::CallWait((*id).to_owned()))
         }
@@ -130,6 +144,15 @@ fn classify_path(method: &Method, path: &str) -> Option<Route> {
         }
         ["api", "integrations", id, "tools"] if !id.is_empty() && !reserved(id) => {
             Some(Route::Tools((*id).to_owned()))
+        }
+        ["api", "integrations", id, "copy"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::Copy((*id).to_owned()))
+        }
+        ["api", "integrations", id, "token-sync"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::TokenSync((*id).to_owned()))
+        }
+        ["api", "integrations", id, "token-latest"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::TokenLatest((*id).to_owned()))
         }
         _ => None,
     }
@@ -254,6 +277,25 @@ async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request
         (Method::GET, Route::CallWait(request_id)) => super::calls::wait(state, &request_id).await,
         (Method::GET, Route::Remote) => json_response(StatusCode::OK, super::remote::view(state).await),
         (Method::PUT, Route::RemoteHidden) => set_remote_hidden(state, request).await,
+        (Method::POST, Route::Copy(id)) => match read_json_body(request).await {
+            Ok(body) => super::sync::copy(state, &id, body).await,
+            Err(resp) => resp,
+        },
+        (Method::PUT, Route::Import) => match read_json_body(request).await {
+            Ok(body) => super::sync::import(state, body).await,
+            Err(resp) => resp,
+        },
+        (Method::POST, Route::CopyHere) => match read_json_body(request).await {
+            Ok(body) => super::sync::copy_here(state, body).await,
+            Err(resp) => resp,
+        },
+        (Method::PUT, Route::TokenSync(id)) => match read_json_body(request).await {
+            Ok(body) => super::sync::token_sync(state, &id, body).await,
+            Err(resp) => resp,
+        },
+        (Method::GET, Route::TokenLatest(id)) => {
+            super::sync::token_latest(state, &id, query_values(&request, "group").into_iter().next()).await
+        }
         (Method::POST, Route::Approval(request_id)) => {
             answer_approval(state, &request_id, request).await
         }
@@ -282,6 +324,9 @@ struct IntegrationView {
     brand: Option<hangar_integrations::Brand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_reuse_google_credentials: Option<bool>,
+    /// O último resultado da cópia para cada máquina (C4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<serde_json::Value>,
 }
 
 fn google_credentials<'a>(
@@ -318,6 +363,7 @@ fn build_view(
         last_error,
         brand,
         can_reuse_google_credentials,
+        copies: Vec::new(),
     }
 }
 
@@ -583,6 +629,7 @@ async fn list_integrations(state: &AppState) -> Response {
         Err(err) => return registry_error(err),
     };
     let errors = state.integrations.last_errors_snapshot();
+    let mut copies = super::sync::copy_records(&state.hangar_dir);
     let mut views = Vec::with_capacity(configs.len());
     for cfg in configs {
         let secrets = match state.integrations.secrets.get(&cfg.id).await {
@@ -590,7 +637,10 @@ async fn list_integrations(state: &AppState) -> Response {
             Err(err) => return secret_store_error(err),
         };
         let last_err = errors.get(&cfg.id).cloned();
-        views.push(build_view(cfg, secrets.as_ref(), last_err));
+        let id = cfg.id.clone();
+        let mut view = build_view(cfg, secrets.as_ref(), last_err);
+        view.copies = copies.remove(&id).unwrap_or_default();
+        views.push(view);
     }
     json_response(StatusCode::OK, json!({"integrations": views}))
 }
@@ -683,6 +733,8 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         created_at: now,
         updated_at: now,
         share: body.share,
+        login_group: None,
+        login_members: Vec::new(),
     };
     if let Some(source_id) = body.reuse_google_credentials_from {
         if !valid_slug(&source_id, 64)
@@ -1566,6 +1618,7 @@ async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response 
             "status": view.status,
             "policy": view.config.policy,
             "account_label": view.config.account_label,
+            "login_group": view.config.login_group,
         }));
     }
     json_response(StatusCode::OK, json!({"integrations": out}))
@@ -1728,7 +1781,7 @@ fn cancel_approval(state: &AppState, request_id: &str) -> Response {
 // Auxiliares e mapeamentos de erro
 // ---------------------------------------------------------------------------
 
-fn invalid_body() -> Response {
+pub(super) fn invalid_body() -> Response {
     detail(
         StatusCode::UNPROCESSABLE_ENTITY,
         "erro_corpo_invalido",
@@ -1737,7 +1790,7 @@ fn invalid_body() -> Response {
     )
 }
 
-fn not_found_integration(id: &str) -> Response {
+pub(super) fn not_found_integration(id: &str) -> Response {
     detail(
         StatusCode::NOT_FOUND,
         "integration_not_found",
@@ -1746,7 +1799,7 @@ fn not_found_integration(id: &str) -> Response {
     )
 }
 
-fn registry_error(err: RegistryError) -> Response {
+pub(super) fn registry_error(err: RegistryError) -> Response {
     match err {
         RegistryError::Validation(v) => detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1776,7 +1829,7 @@ fn registry_error(err: RegistryError) -> Response {
     }
 }
 
-fn secret_store_error(err: SecretStoreError) -> Response {
+pub(super) fn secret_store_error(err: SecretStoreError) -> Response {
     match err {
         SecretStoreError::InvalidId => invalid_body(),
         SecretStoreError::KeyLost
@@ -1989,7 +2042,7 @@ h1{{font-size:1.25rem;margin-bottom:12px;}}</style></head>\
     )
 }
 
-fn now_unix_secs() -> f64 {
+pub(super) fn now_unix_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

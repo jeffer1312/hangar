@@ -568,7 +568,7 @@ impl SceneBuilder {
         self
     }
 
-    fn slack_api_base(mut self, base: &str) -> Self {
+    pub(crate) fn slack_api_base(mut self, base: &str) -> Self {
         self.slack_api_base = Some(base.to_owned());
         self
     }
@@ -788,6 +788,8 @@ impl TestScene {
             created_at: 100.0,
             updated_at: 100.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         })
     }
 
@@ -1005,6 +1007,8 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "unpinned".into(),
@@ -1024,6 +1028,8 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "disabled".into(),
@@ -1043,6 +1049,8 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "slow".into(),
@@ -1062,6 +1070,8 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
 
         let mut session = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1163,6 +1173,8 @@ async fn mcp_pinned_fallback_works_after_restart_without_prior_list_tools() {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         let mut mcp_a = McpClient::open(scene_a.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
         let long_mcp_name = mcp_a
@@ -1219,6 +1231,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "disabled-int".into(),
@@ -1238,6 +1252,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "bearer-missing".into(),
@@ -1257,6 +1273,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "oauth-local-exp".into(),
@@ -1276,6 +1294,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene
             .state
@@ -1297,6 +1317,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
                         config_fingerprint: None,
                         resource: None,
                         auth_expired: true,
+                        generation: None,
                     }),
                     ..Default::default()
                 },
@@ -1322,6 +1343,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene
             .state
@@ -1343,6 +1366,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
                         config_fingerprint: None,
                         resource: None,
                         auth_expired: false,
+                        generation: None,
                     }),
                     ..Default::default()
                 },
@@ -1472,6 +1496,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         let mut bad_mcp =
             McpClient::open(bad_keys_scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1519,6 +1545,8 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1664,6 +1692,8 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
                 created_at: 1.0,
                 updated_at: 1.0,
                 share: Default::default(),
+                login_group: None,
+                login_members: Vec::new(),
             })
             .unwrap();
         let _ = mcp
@@ -1848,6 +1878,8 @@ async fn project_filter_body() {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "only-path".into(),
@@ -1867,6 +1899,8 @@ async fn project_filter_body() {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "only-wt".into(),
@@ -1886,6 +1920,8 @@ async fn project_filter_body() {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
 
         // Sessão em `proj/sub`: casa com `only-slug` e `only-path`, não com `only-wt`.
@@ -2019,6 +2055,8 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "ro-int".into(),
@@ -2038,6 +2076,8 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "all-int".into(),
@@ -2057,6 +2097,8 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -2291,6 +2333,8 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "scoped-ask".into(),
@@ -2310,6 +2354,8 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
         scene.register(IntegrationConfig {
             id: "global-ro".into(),
@@ -2329,6 +2375,8 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         });
 
         let voice = voice_signature(SECRET).unwrap();
@@ -3028,14 +3076,14 @@ async fn mcp_transport_failure_returns_the_wrapped_reason() {
 
 /// Dublê da Web API do Slack: login, `auth.test`, renovação, busca e envio; grava método e token de cada pedido.
 #[derive(Default)]
-struct FakeSlackApi {
+pub(crate) struct FakeSlackApi {
     calls: StdMutex<Vec<(String, String)>>,
     replies: StdMutex<std::collections::HashMap<&'static str, (StatusCode, Value)>>,
     refresh_error: StdMutex<Option<&'static str>>,
 }
 
 impl FakeSlackApi {
-    async fn start() -> (String, Arc<Self>) {
+    pub(crate) async fn start() -> (String, Arc<Self>) {
         let state = Arc::new(Self::default());
         let app = Router::new()
             .route("/api/{method}", post(fake_slack_api))
@@ -3054,7 +3102,7 @@ impl FakeSlackApi {
         self.replies.lock().unwrap().insert(method, (status, body));
     }
 
-    fn fail_refresh(&self, error: &'static str) {
+    pub(crate) fn fail_refresh(&self, error: &'static str) {
         *self.refresh_error.lock().unwrap() = Some(error);
     }
 }
@@ -3276,7 +3324,7 @@ async fn slack_app_logs_in_through_the_callback_and_serves_its_tools_over_mcp() 
 
 
 /// Cria a integração `slack-app` e completa o login pelo retorno colado na rota de callback.
-async fn login_slack_app(addr: SocketAddr) {
+pub(crate) async fn login_slack_app(addr: SocketAddr) {
     let (status, created) = owner_json(
         addr,
         reqwest::Method::POST,

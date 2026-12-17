@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -27,7 +27,7 @@ use crate::model::{
     AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, Transport, config_fingerprint,
 };
 use crate::registry::{IntegrationRegistry, RegistryError};
-use crate::secrets::{IntegrationSecrets, OAuthTokens, SecretStore, SecretStoreError};
+use crate::secrets::{IntegrationSecrets, OAuthTokens, SecretStore, SecretStoreError, TokenGeneration};
 
 /// Caminho padrão de callback OAuth atendido localmente pelo servidor do Hangar.
 pub const OAUTH_CALLBACK_PATH: &str = "/api/integrations/oauth/callback";
@@ -106,6 +106,20 @@ pub enum OAuthError {
     Validation(String),
 }
 
+/// Cópias da mesma integração em outras máquinas do dono, com o mesmo login. O servidor registra; este crate só
+/// avisa e pergunta, sem saber das outras máquinas.
+pub trait LoginSync: Send + Sync {
+    /// Esta máquina, no carimbo da geração de cada token gravado aqui.
+    fn machine(&self) -> String;
+    /// Um token novo foi gravado (renovação ou novo login): leva-o às cópias.
+    fn renewed(&self, integration_id: &str);
+    /// Traz das cópias um token mais novo que o daqui. `refused`: o provedor já recusou o daqui, então serve
+    /// qualquer token válido e diferente; sem isso, só geração mais nova. `true` = gravou um.
+    fn fetch_newer<'a>(&'a self, integration_id: &'a str, refused: bool) -> BoxFuture<'a, bool>;
+    /// A maior geração que as cópias ligadas conhecem: o login novo passa dela, mesmo vindo de máquina atrasada.
+    fn group_generation<'a>(&'a self, integration_id: &'a str) -> BoxFuture<'a, Option<TokenGeneration>>;
+}
+
 /// Gerenciador local de autorização, callback e renovação de tokens OAuth 2.1.
 pub struct OAuthManager {
     registry: Arc<IntegrationRegistry>,
@@ -116,6 +130,7 @@ pub struct OAuthManager {
     refresh_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     state_ttl: Duration,
     builtin: BuiltinApi,
+    login_sync: OnceLock<Arc<dyn LoginSync>>,
 }
 
 /// Tentativa pendente em memória; não implementa `Debug` para proteger `code_verifier` e `client_secret`.
@@ -238,6 +253,22 @@ impl OAuthManager {
             refresh_locks: StdMutex::new(HashMap::new()),
             state_ttl: DEFAULT_STATE_TTL,
             builtin: BuiltinApi::default(),
+            login_sync: OnceLock::new(),
+        }
+    }
+
+    /// Liga as cópias da integração em outras máquinas (uma vez; a segunda chamada não troca a primeira).
+    pub fn set_login_sync(&self, sync: Arc<dyn LoginSync>) {
+        let _ = self.login_sync.set(sync);
+    }
+
+    fn machine(&self) -> String {
+        self.login_sync.get().map(|sync| sync.machine()).unwrap_or_default()
+    }
+
+    fn announce_renewed(&self, integration_id: &str) {
+        if let Some(sync) = self.login_sync.get() {
+            sync.renewed(integration_id);
         }
     }
 
@@ -516,6 +547,11 @@ impl OAuthManager {
 
         let registry = Arc::clone(&self.registry);
         let check_id = integration_id.clone();
+        let machine = self.machine();
+        let group_generation = match self.login_sync.get() {
+            Some(sync) => sync.group_generation(&integration_id).await,
+            None => None,
+        };
         let persist_res = self
             .secrets
             .update_with(&integration_id, move |slot| {
@@ -535,6 +571,7 @@ impl OAuthManager {
                     return Ok(Err(OAuthError::Registry(err)));
                 }
                 let secrets = slot.get_or_insert_with(IntegrationSecrets::default);
+                let previous = secrets.oauth.as_ref().and_then(|tokens| tokens.generation.clone()).max(group_generation);
                 secrets.oauth = Some(OAuthTokens {
                     access_token: Zeroizing::new(token.access_token),
                     refresh_token: token
@@ -551,11 +588,13 @@ impl OAuthManager {
                     config_fingerprint: Some(expected_fp),
                     resource: resource_uri,
                     auth_expired: false,
+                    generation: Some(TokenGeneration::after(previous.as_ref(), machine)),
                 });
                 Ok(Ok(()))
             })
             .await?;
         persist_res?;
+        self.announce_renewed(&integration_id);
 
         if let Some((service, auth)) = account_auth {
             let used = auth.access_token.clone();
@@ -721,12 +760,19 @@ impl OAuthManager {
             form_params.push(("client_secret", secret.as_str()));
         }
 
+        // Outra cópia pode já ter renovado: refresh que troca a cada uso não pode ir ao provedor velho.
+        if let Some(newer) = self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), false).await? {
+            return Ok(newer);
+        }
         let token = match self
             .post_token_request(hangar_app, &token_endpoint, &form_params, true)
             .await
         {
             Ok(tok) => tok,
             Err(OAuthError::InvalidGrant(reason)) => {
+                if let Some(newer) = self.newer_from_copies(integration_id, &expected_access, expected_refresh.as_ref(), true).await? {
+                    return Ok(newer);
+                }
                 // Só marca a integração como expirada se ela ainda apontar para a mesma configuração.
                 if self
                     .ensure_oauth_integration(integration_id, initial_fp)
@@ -757,6 +803,7 @@ impl OAuthManager {
 
         let registry = Arc::clone(&self.registry);
         let check_id = integration_id.to_owned();
+        let machine = self.machine();
         let returned_access = self
             .secrets
             .update_with(integration_id, move |slot| {
@@ -810,10 +857,12 @@ impl OAuthManager {
                 current_oauth.token_endpoint = Some(token_endpoint);
                 current_oauth.config_fingerprint = Some(initial_fp);
                 current_oauth.auth_expired = false;
+                current_oauth.generation = Some(TokenGeneration::after(current_oauth.generation.as_ref(), machine));
                 Ok(Ok(fresh_access))
             })
             .await??;
 
+        self.announce_renewed(integration_id);
         Ok(returned_access)
     }
 
@@ -863,6 +912,28 @@ impl OAuthManager {
             }
             _ => Err(OAuthError::UnsupportedAuth),
         }
+    }
+
+    /// Outra cópia do mesmo login pode ter renovado com o refresh que esta ainda tem: antes de pedir login de novo,
+    /// traz o token dela. Devolve o token novo, se uma cópia tinha.
+    async fn newer_from_copies(
+        &self,
+        integration_id: &str,
+        expected_access: &Zeroizing<String>,
+        expected_refresh: Option<&Zeroizing<String>>,
+        refused: bool,
+    ) -> Result<Option<String>, OAuthError> {
+        let Some(sync) = self.login_sync.get() else {
+            return Ok(None);
+        };
+        if !sync.fetch_newer(integration_id, refused).await {
+            return Ok(None);
+        }
+        let stored = self.secrets.get(integration_id).await?;
+        Ok(stored
+            .and_then(|secrets| secrets.oauth)
+            .filter(|oauth| !oauth.auth_expired && !oauth_tokens_match(oauth, expected_access, expected_refresh))
+            .map(|oauth| oauth.access_token.as_str().to_owned()))
     }
 
     fn refresh_lock_for(&self, integration_id: &str) -> Arc<AsyncMutex<()>> {
@@ -2149,6 +2220,8 @@ mod tests {
             created_at: 1.0,
             updated_at: 1.0,
             share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         }
     }
 
@@ -2198,6 +2271,7 @@ mod tests {
                     oauth: Some(OAuthTokens {
                         access_token: Zeroizing::new("tok".to_owned()),
                         auth_expired: true,
+                        generation: None,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2212,6 +2286,7 @@ mod tests {
                     oauth: Some(OAuthTokens {
                         access_token: Zeroizing::new("tok".to_owned()),
                         auth_expired: false,
+                        generation: None,
                         ..Default::default()
                     }),
                     ..Default::default()

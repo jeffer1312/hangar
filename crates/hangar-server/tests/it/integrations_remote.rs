@@ -128,6 +128,8 @@ impl Scene {
                 created_at: 1.0,
                 updated_at: 1.0,
                 share,
+                login_group: None,
+                login_members: Vec::new(),
             })
             .unwrap();
     }
@@ -387,6 +389,8 @@ async fn integrations_remote_old_integration_named_shared_stays_editable() {
             created_at: 1.0,
             updated_at: 1.0,
             share: everyone(),
+            login_group: None,
+            login_members: Vec::new(),
         };
         let path = scene.state.integrations.registry.path().to_owned();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

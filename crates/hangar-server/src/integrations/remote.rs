@@ -26,7 +26,7 @@ const SHARED_TIMEOUT: Duration = Duration::from_secs(3);
 const WAIT_NETWORK_RETRIES: u32 = 3;
 const WAIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
 /// Campos do C2 que ficam guardados aqui; o resto que a dona mande fica de fora.
-const SHARED_FIELDS: [&str; 7] = ["id", "name", "preset", "brand", "status", "policy", "account_label"];
+const SHARED_FIELDS: [&str; 8] = ["id", "name", "preset", "brand", "status", "policy", "account_label", "login_group"];
 const MAX_HIDDEN_KEY_BYTES: usize = 256;
 
 /// Por que a dona não atendeu. Nenhuma variante leva segredo: o texto vem da rede ou da recusa da dona.
@@ -233,7 +233,7 @@ fn hidden_path(hangar_dir: &Path) -> PathBuf {
 }
 
 /// Arquivo ausente vale vazio; ilegível volta `Err`, para quem grava não apagar por cima o que não leu.
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, ()> {
+pub(super) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, ()> {
     let Ok(raw) = hangar_core::fs::read_replaced(path) else {
         return Ok(T::default());
     };
@@ -242,7 +242,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T,
     })
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -313,14 +313,19 @@ pub(crate) struct RemoteMachine {
     pub integrations: Vec<Value>,
 }
 
-/// As outras máquinas do último retrato da frota (sem rede), com o que a última volta viu de cada uma.
+/// As outras máquinas do último retrato da frota (sem rede), com o que a última volta viu de cada uma. A integração
+/// do mesmo grupo de login de uma que já existe aqui fica de fora: é a mesma conta, e a daqui atende. Duas donas do
+/// mesmo login aparecem uma vez só: a ligada, e no empate a de menor `server_id`.
 pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
     let Some(snapshot) = st.fleet.cached(&st.hangar_dir).await else {
         return Vec::new();
     };
     let me = st.current_server_id();
     let cache: BTreeMap<String, Seen> = read_json(&cache_path(&st.hangar_dir)).unwrap_or_default();
-    snapshot
+    let here: BTreeSet<String> =
+        st.integrations.registry.list().unwrap_or_default().into_iter().filter_map(|config| config.login_group).collect();
+    let copied_here = |item: &Value| item["login_group"].as_str().is_some_and(|group| here.contains(group));
+    let mut machines: Vec<RemoteMachine> = snapshot
         .machines
         .into_iter()
         .filter(|m| !m.this_machine)
@@ -333,10 +338,27 @@ pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
                 online: m.online,
                 last_seen: seen.last_seen,
                 outdated: seen.outdated,
-                integrations: seen.integrations,
+                integrations: seen.integrations.into_iter().filter(|item| !copied_here(item)).collect(),
             })
         })
-        .collect()
+        .collect();
+    let mut owner: BTreeMap<String, (bool, String)> = BTreeMap::new();
+    for machine in &machines {
+        for group in machine.integrations.iter().filter_map(|item| item["login_group"].as_str()) {
+            let candidate = (!machine.online, machine.server_id.clone());
+            let best = owner.entry(group.to_owned()).or_insert_with(|| candidate.clone());
+            if candidate < *best {
+                *best = candidate;
+            }
+        }
+    }
+    for machine in &mut machines {
+        let server_id = machine.server_id.clone();
+        machine.integrations.retain(|item| {
+            item["login_group"].as_str().is_none_or(|group| owner.get(group).is_none_or(|(_, best)| *best == server_id))
+        });
+    }
+    machines
 }
 
 /// C3b: `<id>@<server_id>` que esta máquina usa daqui mesmo, escondidas da lista do MCP e da linha dos agentes.

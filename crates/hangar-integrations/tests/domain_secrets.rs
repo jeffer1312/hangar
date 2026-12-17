@@ -41,6 +41,8 @@ fn gmail_instance(id: &str, name: &str, url: &str) -> IntegrationConfig {
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
         share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -78,6 +80,8 @@ fn domain_types_serialize_as_snake_case_and_validate_boundaries() {
         created_at: 10.0,
         updated_at: 10.0,
         share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     };
     local.validate().expect("stdio local válido deve passar");
 

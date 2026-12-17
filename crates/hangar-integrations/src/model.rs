@@ -68,6 +68,12 @@ pub struct IntegrationConfig {
     /// Outras máquinas do dono que usam esta integração por repasse; o token fica só nesta.
     #[serde(default)]
     pub share: IntegrationShare,
+    /// Cópias desta integração em outras máquinas do dono com o mesmo login: quem renova o token leva-o às outras.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_group: Option<String>,
+    /// `server_id` das máquinas com cópia deste login (esta inclusa): só elas recebem o token renovado.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_members: Vec<String>,
 }
 
 /// Repasse da integração às outras máquinas do dono, por `server_id`.
@@ -287,6 +293,12 @@ impl IntegrationConfig {
         }
         if self.share.machines.len() > MAX_SHARE_MACHINES
             || self.share.machines.iter().any(|machine| !valid_bounded_text(machine, MAX_SERVER_ID_BYTES))
+        {
+            return Err(ValidationError::InvalidShare);
+        }
+        if self.login_group.as_ref().is_some_and(|group| !valid_bounded_text(group, MAX_SERVER_ID_BYTES))
+            || self.login_members.len() > MAX_SHARE_MACHINES
+            || self.login_members.iter().any(|machine| !valid_bounded_text(machine, MAX_SERVER_ID_BYTES))
         {
             return Err(ValidationError::InvalidShare);
         }

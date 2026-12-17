@@ -194,6 +194,8 @@ fn existing(id: &str, url: &str) -> IntegrationConfig {
         created_at: 0.0,
         updated_at: 0.0,
         share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 

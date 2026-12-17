@@ -37,12 +37,12 @@ pub use model::{
     validate_config_and_secrets,
 };
 pub use oauth::{
-    DEFAULT_STATE_TTL, OAUTH_CALLBACK_PATH, OAuthCallbackResult, OAuthError, OAuthManager,
+    DEFAULT_STATE_TTL, LoginSync, OAUTH_CALLBACK_PATH, OAuthCallbackResult, OAuthError, OAuthManager,
     OAuthOrigin, OAuthStartInput, OAuthStartOutcome, compute_status, loopback_redirect_uri,
 };
 pub use registry::{IntegrationRegistry, IntegrationUpdate, RegistryError, config_path};
 pub use secrets::{
     IntegrationSecrets, MemoryKeyStore, OAuthTokens, SECRET_KEY_LEN, SECRETS_FORMAT_VERSION,
-    SecretKey, SecretKeyError, SecretKeyStore, SecretStore, SecretStoreError, secrets_path,
+    SecretKey, SecretKeyError, SecretKeyStore, SecretStore, SecretStoreError, TokenGeneration, secrets_path,
 };
 pub use tools_cache::{DiscoveredTool, ToolsCache, classify_tool_access};

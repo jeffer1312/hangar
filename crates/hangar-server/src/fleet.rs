@@ -671,6 +671,8 @@ async fn collect_snapshot(st: &Arc<AppState>, previous: Option<&FleetSnapshot>) 
     machines.push(local_entry);
     machines.extend(remotes);
     crate::integrations::remote::record(st, &machines, shared);
+    // O que espera uma máquina que voltou segue sem segurar a volta da frota.
+    tokio::spawn(crate::integrations::sync::deliver_pending(st.clone(), machines.clone()));
     FleetSnapshot { updated_at: now_secs(), local_id, machines }
 }
 
