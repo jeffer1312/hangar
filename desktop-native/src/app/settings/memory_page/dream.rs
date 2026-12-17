@@ -225,7 +225,11 @@ impl Hangar {
         let on = status.projects.iter().filter(|p| p.enabled).count();
         let supports_scope = status.all_projects.is_some();
         let all_projects = status.all_projects == Some(true);
-        let scope_busy = busy.contains("projects:all") || busy.contains("projects:batch");
+        let dream_page = dream.read(cx);
+        let dreamer_ready = dream_page.dreamer_resolved();
+        let any_project_busy = busy.iter().any(|k| k.starts_with("project:"));
+        let scope_busy = !dreamer_ready || busy.contains("projects:all") || busy.contains("projects:batch");
+        let batch_busy = scope_busy || any_project_busy;
         let summary_label = if all_projects {
             tr("memory_page_dream_projects_all").replace("{total}", &total.to_string())
         } else {
@@ -260,7 +264,6 @@ impl Hangar {
                     }))
         });
         let header = div().flex().items_center().justify_between().gap(px(10.)).child(summary).children(scope_seg);
-        let dream_page = dream.read(cx);
         let running = dream_page.dreaming();
         let now = Local::now();
         let list = open.then(|| {
@@ -271,8 +274,8 @@ impl Hangar {
                 if on < total {
                     let dream = dream.clone();
                     let el = link("memory-dream-select-all", tr("memory_page_dream_select_all"))
-                        .when(scope_busy, |el| el.opacity(0.45).cursor_default())
-                        .when(!scope_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                        .when(batch_busy, |el| el.opacity(0.45).cursor_default())
+                        .when(!batch_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
                             this.memory_dream_change(&dream, "projects:batch", tr("memory_page_dream_all_marked"), window, cx,
                                 move |d, window, cx| d.set_all_projects_enabled(true, window, cx));
                         })));
@@ -281,8 +284,8 @@ impl Hangar {
                 if on > 0 {
                     let dream = dream.clone();
                     let el = link("memory-dream-clear-all", tr("memory_page_dream_clear_all"))
-                        .when(scope_busy, |el| el.opacity(0.45).cursor_default())
-                        .when(!scope_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                        .when(batch_busy, |el| el.opacity(0.45).cursor_default())
+                        .when(!batch_busy, |el| el.on_click(cx.listener(move |this, _, window, cx| {
                             this.memory_dream_change(&dream, "projects:batch", tr("memory_page_dream_all_cleared"), window, cx,
                                 move |d, window, cx| d.set_all_projects_enabled(false, window, cx));
                         })));

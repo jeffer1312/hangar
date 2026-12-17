@@ -284,7 +284,7 @@ impl Hangar {
         let Some(pending) = &self.settings_ui.memory_page.settings.pending else { return };
         let outcome = match &pending.on {
             Waiting::Panel => panel.map(|p| p.read(cx)).and_then(|p| (!p.busy()).then(|| p.failure().is_none() && p.storage_error.is_none())),
-            Waiting::Dream(key) => dream.map(|d| d.read(cx)).and_then(|d| (!d.busy.contains(key)).then(|| d.field_error.is_none())),
+            Waiting::Dream(key) => dream.map(|d| d.read(cx)).and_then(|d| (!d.busy.contains(key)).then(|| d.field_error.is_none() && !d.failed.contains(key))),
         };
         let Some(ok) = outcome else {
             if panel.is_none() && dream.is_none() { self.settings_ui.memory_page.settings.pending = None; }

@@ -134,6 +134,15 @@ fn round_running() -> Option<Response> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).is_some().then(|| failure("dream_running: uma rodada está em andamento"))
 }
 
+/// Serializa leitura, alteração e gravação de `state.json` entre si e contra `round::begin()`.
+fn with_state_write<R>(f: impl FnOnce() -> Result<R, Response>) -> Result<R, Response> {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if running.is_some() {
+        return Err(failure("dream_running: uma rodada está em andamento"));
+    }
+    f()
+}
+
 async fn body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response> {
     let bytes = match tokio::time::timeout(Duration::from_secs(15), axum::body::to_bytes(req.into_body(), BODY_LIMIT)).await {
         Ok(Ok(bytes)) => bytes,
@@ -490,42 +499,38 @@ struct ProjectPatch {
 }
 
 async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let Some(id) = query.get("id").cloned() else { return error(422, "erro_corpo_invalido", "falta o id") };
     let patch: ProjectPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
     let path = Paths::of(st).state();
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
-    let private = private::project_id(&id).is_some();
-    if private != hangar_memory::settings::enabled(&st.hangar_dir) || (private && patch.alias_of.is_some()) {
-        return error(409,"dream_memory_changed","projeto fora do acervo ativo");
-    }
-    let entry = state.projects.entry(id.clone()).or_insert_with(|| hangar_dream::state::ProjectState {
-        enabled: !private, ..Default::default()
-    });
-    if let Some(v) = patch.enabled {
-        entry.enabled = v;
-    }
-    if let Some(v) = patch.mode {
-        entry.mode = v;
-    }
-    if let Some(target) = patch.alias_of {
-        if target.is_empty() || target == id {
-            state.aliases.remove(&id);
-        } else {
-            state.aliases.insert(id, target);
+    match with_state_write(|| {
+        let mut state = load_state(st).map_err(|e| failure(&e))?;
+        let private = private::project_id(&id).is_some();
+        if private != hangar_memory::settings::enabled(&st.hangar_dir) || (private && patch.alias_of.is_some()) {
+            return Err(error(409, "dream_memory_changed", "projeto fora do acervo ativo"));
         }
-    }
-    match state.save(&path) {
+        let entry = state.projects.entry(id.clone()).or_insert_with(|| hangar_dream::state::ProjectState {
+            enabled: !private, ..Default::default()
+        });
+        if let Some(v) = patch.enabled {
+            entry.enabled = v;
+        }
+        if let Some(v) = patch.mode {
+            entry.mode = v;
+        }
+        if let Some(target) = patch.alias_of {
+            if target.is_empty() || target == id {
+                state.aliases.remove(&id);
+            } else {
+                state.aliases.insert(id, target);
+            }
+        }
+        state.save(&path).map_err(|e| failure(&format!("dream_io: {e}")))
+    }) {
         Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
+        Err(resp) => resp,
     }
 }
 
@@ -536,66 +541,71 @@ struct ProjectsBatchPatch {
 
 /// Liga ou desliga de uma vez todos os projetos conhecidos no acervo ativo.
 async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let patch: ProjectsBatchPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let path = Paths::of(st).state();
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
-    let updated = if memory.enabled {
+    let private_ids = if memory.enabled {
         let dir = st.hangar_dir.clone();
-        let ids = match tokio::task::spawn_blocking(move || private::project_ids(&dir, memory.generation)).await {
-            Ok(Ok(ids)) => ids,
+        match tokio::task::spawn_blocking(move || private::project_ids(&dir, memory.generation)).await {
+            Ok(Ok(ids)) => Some(ids),
             Ok(Err(e)) => return failure(&e),
             Err(_) => return failure("dream_io"),
-        };
-        let mut count = 0usize;
-        for id in ids {
-            let entry = state.projects.entry(id).or_insert_with(|| hangar_dream::state::ProjectState {
-                enabled: patch.enabled,
-                ..Default::default()
-            });
-            entry.enabled = patch.enabled;
-            count += 1;
         }
-        if !patch.enabled {
-            for (id, entry) in &mut state.projects {
-                if private::project_id(id).is_some() {
-                    entry.enabled = false;
+    } else {
+        None
+    };
+    let path = Paths::of(st).state();
+    match with_state_write(|| {
+        let Ok(current) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+        if current.enabled != memory.enabled || (memory.enabled && current.generation != memory.generation) {
+            return Err(error(409, "dream_memory_changed", "o acervo mudou durante a atualização"));
+        }
+        let mut state = load_state(st).map_err(|e| failure(&e))?;
+        let updated = if let Some(ids) = private_ids {
+            let mut count = 0usize;
+            for id in ids {
+                let entry = state.projects.entry(id).or_insert_with(|| hangar_dream::state::ProjectState {
+                    enabled: patch.enabled,
+                    ..Default::default()
+                });
+                entry.enabled = patch.enabled;
+                count += 1;
+            }
+            if !patch.enabled {
+                for (id, entry) in &mut state.projects {
+                    if private::project_id(id).is_some() {
+                        entry.enabled = false;
+                    }
                 }
             }
-        }
-        count
-    } else {
-        let mut ids: std::collections::BTreeSet<String> = state
-            .projects
-            .keys()
-            .filter(|id| !state.aliases.contains_key(*id) && private::project_id(id).is_none())
-            .cloned()
-            .collect();
-        for (key, entry) in &state.roots {
-            let machine = key.split('/').next().unwrap_or_default();
-            let pid = round::project_key(&state, &entry.project, machine);
-            if !state.aliases.contains_key(&pid) && private::project_id(&pid).is_none() {
-                ids.insert(pid);
+            count
+        } else {
+            let mut ids: std::collections::BTreeSet<String> = state
+                .projects
+                .keys()
+                .filter(|id| !state.aliases.contains_key(*id) && private::project_id(id).is_none())
+                .cloned()
+                .collect();
+            for (key, entry) in &state.roots {
+                let machine = key.split('/').next().unwrap_or_default();
+                let pid = round::project_key(&state, &entry.project, machine);
+                if !state.aliases.contains_key(&pid) && private::project_id(&pid).is_none() {
+                    ids.insert(pid);
+                }
             }
-        }
-        let count = ids.len();
-        for id in ids {
-            state.projects.entry(id).or_default().enabled = patch.enabled;
-        }
-        count
-    };
-    match state.save(&path) {
-        Ok(()) => ok(json!({"ok": true, "updated": updated})),
-        Err(e) => failure(&format!("dream_io: {e}")),
+            let count = ids.len();
+            for id in ids {
+                state.projects.entry(id).or_default().enabled = patch.enabled;
+            }
+            count
+        };
+        state.save(&path).map_err(|e| failure(&format!("dream_io: {e}")))?;
+        Ok(updated)
+    }) {
+        Ok(updated) => ok(json!({"ok": true, "updated": updated})),
+        Err(resp) => resp,
     }
 }
 
@@ -605,23 +615,19 @@ struct Dismiss {
 }
 
 async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let d: Dismiss = match body(req).await {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
-    if d.index < state.suggestions.len() {
-        state.suggestions.remove(d.index);
-    }
-    match state.save(&Paths::of(st).state()) {
+    match with_state_write(|| {
+        let mut state = load_state(st).map_err(|e| failure(&e))?;
+        if d.index < state.suggestions.len() {
+            state.suggestions.remove(d.index);
+        }
+        state.save(&Paths::of(st).state()).map_err(|e| failure(&format!("dream_io: {e}")))
+    }) {
         Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
+        Err(resp) => resp,
     }
 }
 

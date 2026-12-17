@@ -822,17 +822,20 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let st = ctx.st;
     let base = st.accounts.env.claude_base.clone();
     let scan = base.clone();
-    // Projeto desligado na tela não manda nota para o arquivo global.
+    // Projeto desligado na tela não manda nota para o arquivo global, salvo quando `all_projects` está ligado.
     let read: &State = state;
-    let disabled: HashSet<String> = read
-        .roots
-        .iter()
-        .filter_map(|(key, entry)| {
-            let machine = key.split_once('/')?.0;
-            let off = machine == ctx.me && read.projects.get(&project_key(read, &entry.project, machine)).is_some_and(|p| !p.enabled);
-            off.then(|| sanitize(&entry.root))
-        })
-        .collect();
+    let disabled: HashSet<String> = if ctx.config.all_projects {
+        HashSet::new()
+    } else {
+        read.roots
+            .iter()
+            .filter_map(|(key, entry)| {
+                let machine = key.split_once('/')?.0;
+                let off = machine == ctx.me && read.projects.get(&project_key(read, &entry.project, machine)).is_some_and(|p| !p.enabled);
+                off.then(|| sanitize(&entry.root))
+            })
+            .collect()
+    };
     let notes = tokio::task::spawn_blocking(move || user_notes(&scan.join("projects"), &disabled)).await.map_err(|e| e.to_string())?;
     if notes.is_empty() {
         return Ok(());
@@ -843,7 +846,12 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let limits = Limits { project_cap_usd: ctx.config.project_cap_usd, month_cap_usd: ctx.config.month_cap_usd };
     let month = state.month_at(ctx.now).clone();
     // Quem pôs todos os projetos na conta não quer a chave gasta na passada do usuário.
-    let enabled: Vec<&ProjectState> = state.projects.iter().filter(|(id,p)| p.enabled && private::project_id(id).is_none()).map(|(_, p)| p).collect();
+    let enabled: Vec<&ProjectState> = state
+        .projects
+        .iter()
+        .filter(|(id, p)| (ctx.config.all_projects || p.enabled) && private::project_id(id).is_none())
+        .map(|(_, p)| p)
+        .collect();
     let mode = if !enabled.is_empty() && enabled.iter().all(|p| p.mode == Mode::Account) { Mode::Account } else { Mode::Key };
     let (auth, cap) = match budget::decide(mode, key_usable(ctx, state), &month, &limits, ctx.accounts) {
         Plan::Key { cap_usd } => (Auth::Key, cap_usd),

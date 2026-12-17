@@ -223,6 +223,8 @@ pub(super) struct DreamPage {
     load_seq: u64,
     pub(in crate::app::settings) error: Option<String>,
     pub(in crate::app::settings) busy: HashSet<String>,
+    /// Operações cuja última gravação falhou: evita confirmar sucesso no toast ao concluir.
+    pub(in crate::app::settings) failed: HashSet<String>,
     pub(in crate::app::settings) field_error: Option<(Field, String)>,
     pub(in crate::app::settings) unconfirmed: Vec<String>,
     inputs: Vec<(Field, Entity<InputState>)>,
@@ -355,6 +357,7 @@ impl DreamPage {
             load_seq: 0,
             error: None,
             busy: HashSet::new(),
+            failed: HashSet::new(),
             field_error: None,
             unconfirmed: Vec::new(),
             inputs,
@@ -544,6 +547,15 @@ impl DreamPage {
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(title.clone()).w(px(820.)).max_w_full().child(calls.clone()));
     }
 
+    /// A máquina escolhida para sonhar já foi localizada (ou é a própria máquina ativa).
+    pub(in crate::app::settings) fn dreamer_resolved(&self) -> bool {
+        let Some(config) = &self.config else { return false };
+        if config.machine.is_empty() || config.machine == config.this_machine {
+            return true;
+        }
+        self.targets.iter().any(|t| t.api.is_some() && t.config.as_ref().is_some_and(|c| c.this_machine == config.machine))
+    }
+
     /// A máquina que sonha guarda o estado: projetos, rodadas, Sonhar agora e Desfazer vão para ela.
     /// Enquanto as outras máquinas não responderam, vale a ativa.
     fn dreamer_api(&self) -> Api {
@@ -650,6 +662,7 @@ impl DreamPage {
         if !self.busy.insert("config".into()) {
             return;
         }
+        self.failed.remove("config");
         if field.is_some() {
             self.field_error = None;
         }
@@ -675,6 +688,7 @@ impl DreamPage {
                         this.show_config(window, cx);
                     }
                     Err(error) => {
+                        this.failed.insert("config".into());
                         let text = match field {
                             Some(Field::Hour) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_hour"),
                             Some(_) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_cap"),
@@ -739,6 +753,7 @@ impl DreamPage {
         if !self.busy.insert(busy.clone()) {
             return;
         }
+        self.failed.remove(&busy);
         let api = self.dreamer_api();
         run(
             &self.runtime,
@@ -756,7 +771,10 @@ impl DreamPage {
                         done(this, value, window, cx);
                         this.load(window, cx);
                     }
-                    Err(error) => window.push_notification(Notification::error(failure_text(&error)), cx),
+                    Err(error) => {
+                        this.failed.insert(busy);
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
                 }
             },
         );
