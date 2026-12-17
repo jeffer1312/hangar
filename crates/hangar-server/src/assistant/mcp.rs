@@ -367,15 +367,18 @@ impl Handler {
                 // Antes de abrir: até a recusa fala de um arquivo que um terceiro mandou.
                 round.mark_third_party_read();
                 let dir = super::media::media_dir(&st.accounts.env.home);
+                let audio = hangar_assistant::media::media_kind(a.path.trim()) == Some(hangar_assistant::media::MediaKind::Audio);
                 let reply = super::media::reply(dir, a.path, |bytes, name| async move {
                     crate::transcription::routes::transcribe_here(st, bytes, Some(name), crate::transcription::model::Profile::File).await
-                });
-                reply.await.map_err(|error| {
-                    // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
-                    st.assistant.read_failed(&round.id, "whatsapp", &error.owner_reason());
+                })
+                .await;
+                // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
+                super::media::note_read(&st.assistant, &round.id, audio, reply.as_ref().map(|_| ()));
+                reply.map_err(|error| {
                     match &error {
-                        MediaError::Refused { code, .. } => {
-                            tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, "o Assistente pediu mídia que não abre");
+                        MediaError::Refused { code, io, .. } => {
+                            tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, kind = io.map(tracing::field::debug),
+                                "o Assistente pediu mídia que não abre");
                         }
                         MediaError::NotTranscribed { code, .. } => {
                             tracing::warn!(code = "assistant_media_transcription_failed", round = %round.id, reason = %code, "o áudio do WhatsApp não foi transcrito");

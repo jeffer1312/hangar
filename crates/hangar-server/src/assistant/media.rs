@@ -21,15 +21,21 @@ pub(crate) const MEDIA_MAX: u64 = 25 * 1024 * 1024;
 /// Por que a mídia não chegou ao modelo: o código vai para a telemetria e, com a frase, para o modelo.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MediaError {
-    /// O arquivo não abre por aqui: fora da pasta, de outro tipo, grande demais ou ilegível.
-    Refused { code: &'static str, message: String },
-    /// O áudio abriu, mas a transcrição falhou; o código e o detalhe são os dela (`transcription_not_configured`, ...).
+    /// O arquivo não abre por aqui: fora da pasta, de outro tipo, grande demais ou ilegível. `io` é o erro do disco,
+    /// quando foi ele que recusou.
+    Refused { code: &'static str, message: String, io: Option<std::io::ErrorKind> },
+    /// O áudio abriu, mas a transcrição falhou; o código e o detalhe são os dela (`transcription_not_configured`, ...),
+    /// ou `assistant_media_empty_transcript` quando ela veio sem texto.
     NotTranscribed { code: String, detail: String, message: String },
 }
 
 impl MediaError {
     fn refused(code: &'static str, message: impl Into<String>) -> Self {
-        Self::Refused { code, message: message.into() }
+        Self::Refused { code, message: message.into(), io: None }
+    }
+
+    fn refused_io(code: &'static str, message: impl Into<String>, error: &std::io::Error) -> Self {
+        Self::Refused { code, message: message.into(), io: Some(error.kind()) }
     }
 
     pub(crate) fn code(&self) -> &str {
@@ -54,6 +60,16 @@ impl MediaError {
     }
 }
 
+/// O que o fim da rodada guarda da mídia: só a falha do provedor deixa o WhatsApp sem ler (a recusa é pedido errado do
+/// modelo, que a resposta já corrige); o áudio ouvido depois apaga essa falha.
+pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, audio: bool, outcome: Result<(), &MediaError>) {
+    match outcome {
+        Err(error @ MediaError::NotTranscribed { .. }) => assistant.read_failed(round_id, "whatsapp", &error.owner_reason()),
+        Ok(()) if audio => assistant.read_recovered(round_id, "whatsapp"),
+        _ => {}
+    }
+}
+
 /// A pasta `media` do pacote WhatsApp (`hangar_whatsapp::install::Paths::data`).
 pub(crate) fn media_dir(home: &Path) -> PathBuf {
     hangar_whatsapp::install::Paths::new(home).data.join("media")
@@ -75,19 +91,19 @@ pub(crate) fn open(dir: &Path, path: &str) -> Result<Media, MediaError> {
     if media_kind(path).is_none() {
         return Err(kinds());
     }
-    let root = dir.canonicalize().map_err(|_| MediaError::refused("assistant_media_missing", "Esta máquina não tem a pasta de mídia do WhatsApp."))?;
+    let root = dir.canonicalize().map_err(|e| MediaError::refused_io("assistant_media_missing", "Esta máquina não tem a pasta de mídia do WhatsApp.", &e))?;
     let asked = Path::new(path);
     let real = if asked.is_absolute() { asked.to_path_buf() } else { root.join(asked) }
         .canonicalize()
-        .map_err(|_| MediaError::refused("assistant_media_missing", "O arquivo não existe na pasta de mídia do WhatsApp."))?;
+        .map_err(|e| MediaError::refused_io("assistant_media_missing", "O arquivo não existe na pasta de mídia do WhatsApp.", &e))?;
     if !real.starts_with(&root) {
         return Err(MediaError::refused("assistant_media_outside", "Só abre arquivo da pasta de mídia do WhatsApp desta máquina."));
     }
     // O symlink de dentro pode apontar para outro tipo: vale a extensão do arquivo de verdade.
     let kind = real.to_str().and_then(media_kind).ok_or_else(kinds)?;
-    let unreadable = |e: std::io::Error| MediaError::refused("assistant_media_unreadable", format!("O arquivo não abre: {}.", e.kind()));
-    let file = File::open(&real).map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
+    let unreadable = |e: std::io::Error| MediaError::refused_io("assistant_media_unreadable", format!("O arquivo não abre: {}.", e.kind()), &e);
+    // Antes de abrir: abrir um FIFO ou dispositivo prende a thread.
+    let meta = std::fs::metadata(&real).map_err(unreadable)?;
     if !meta.is_file() {
         return Err(MediaError::refused("assistant_media_missing", "O caminho não é um arquivo."));
     }
@@ -98,6 +114,7 @@ pub(crate) fn open(dir: &Path, path: &str) -> Result<Media, MediaError> {
     if meta.len() > cap {
         return Err(too_large(meta.len(), cap));
     }
+    let file = File::open(&real).map_err(unreadable)?;
     match kind {
         MediaKind::Image => Ok(Media::Image { file, mime: image_mime(&real).ok_or_else(kinds)? }),
         MediaKind::Audio => Ok(Media::Audio { file, name: transcription_name(&real) }),
@@ -110,6 +127,14 @@ fn transcription_name(path: &Path) -> String {
     match name.rsplit_once('.') {
         Some((stem, extension)) if ["opus", "oga"].contains(&extension.to_ascii_lowercase().as_str()) => format!("{stem}.ogg"),
         _ => name,
+    }
+}
+
+fn not_transcribed(code: String, detail: String) -> MediaError {
+    MediaError::NotTranscribed {
+        message: format!("O áudio não foi transcrito ({detail}). Diga ao dono que não deu para ouvir este áudio."),
+        code,
+        detail,
     }
 }
 
@@ -130,7 +155,7 @@ fn load(media: Media) -> Result<Loaded, MediaError> {
         Media::Image { file, mime } => {
             let (data, mime) = image_bytes(file, mime, true).map_err(|skip| match skip {
                 ImageSkip::TooLarge(size) => too_large(size, IMAGE_CAP),
-                ImageSkip::Unreadable(e) => MediaError::refused("assistant_media_unreadable", format!("A foto não abre: {}.", e.kind())),
+                ImageSkip::Unreadable(e) => MediaError::refused_io("assistant_media_unreadable", format!("A foto não abre: {}.", e.kind()), &e),
             })?;
             Ok(Loaded::Image { data, mime })
         }
@@ -138,7 +163,7 @@ fn load(media: Media) -> Result<Loaded, MediaError> {
             let mut data = Vec::new();
             // O arquivo pode ter crescido depois da conferência do tamanho.
             file.by_ref().take(MEDIA_MAX + 1).read_to_end(&mut data)
-                .map_err(|e| MediaError::refused("assistant_media_unreadable", format!("O áudio não abre: {}.", e.kind())))?;
+                .map_err(|e| MediaError::refused_io("assistant_media_unreadable", format!("O áudio não abre: {}.", e.kind()), &e))?;
             if data.len() as u64 > MEDIA_MAX {
                 return Err(too_large(data.len() as u64, MEDIA_MAX));
             }
@@ -163,11 +188,11 @@ where
             Ok(CallToolResult::success(vec![ContentBlock::image(data, mime)]))
         }
         Loaded::Audio { data, name } => {
-            let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| MediaError::NotTranscribed {
-                message: format!("O áudio não foi transcrito ({}). Diga ao dono que não deu para ouvir este áudio.", e.detail),
-                code: e.code,
-                detail: e.detail,
-            })?;
+            let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| not_transcribed(e.code, e.detail))?;
+            // Texto vazio não é o que a pessoa disse: o modelo concluiria "o áudio não pede nada".
+            if heard.text.trim().is_empty() {
+                return Err(not_transcribed("assistant_media_empty_transcript".into(), "a transcrição veio vazia".into()));
+            }
             Ok(dict(json!({"transcript": heard.text, "provider": heard.provider})))
         }
     }
@@ -296,6 +321,56 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result.structured_content, Some(json!({"transcript": "oi", "provider": "Whisper"})));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_opening_it() {
+        let (_home, dir) = folder();
+        let fifo = std::ffi::CString::new(dir.join("voz.ogg").to_str().unwrap()).unwrap();
+        // SAFETY: caminho terminado em zero, vivo durante a chamada.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        // Abrir o FIFO para leitura esperaria quem escreve: a recusa vem antes.
+        assert_eq!(refused(&dir, "voz.ogg"), "assistant_media_missing");
+    }
+
+    #[test]
+    fn a_disk_refusal_carries_its_error_kind() {
+        let (_home, dir) = folder();
+        let MediaError::Refused { code, io, .. } = open(&dir, "nao-existe.ogg").unwrap_err() else { panic!("esperava recusa") };
+        assert_eq!((code, io), ("assistant_media_missing", Some(std::io::ErrorKind::NotFound)));
+        let MediaError::Refused { io, .. } = open(&dir, "doc.pdf").unwrap_err() else { panic!("esperava recusa") };
+        assert_eq!(io, None, "recusa pela regra não é erro do disco");
+    }
+
+    #[tokio::test]
+    async fn an_empty_transcription_is_not_heard() {
+        let (_home, dir) = folder();
+        std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
+        let error = reply(dir, "voz.ogg".into(), |_, _| async {
+            Ok(Transcription { text: " \n ".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "assistant_media_empty_transcript");
+        assert_eq!(error.owner_reason(), "o áudio não foi transcrito (a transcrição veio vazia)");
+    }
+
+    #[test]
+    fn only_a_provider_failure_leaves_whatsapp_unread_and_a_heard_audio_clears_it() {
+        let assistant = crate::assistant::Assistant::default();
+        assistant.begin_round("r", hangar_api::assistant::RoundTrigger::Schedule);
+        let failures = || assistant.writes("r").unwrap().read_failures;
+        let wrong_path = MediaError::refused("assistant_media_kind", "x");
+        note_read(&assistant, "r", false, Err(&wrong_path));
+        assert!(failures().is_empty(), "pedido errado do modelo não é fonte sem ler");
+        let unheard = not_transcribed("transcription_not_configured".into(), "sem serviço".into());
+        note_read(&assistant, "r", true, Err(&unheard));
+        assert_eq!(failures(), [("whatsapp".to_owned(), "o áudio não foi transcrito (sem serviço)".to_owned())]);
+        note_read(&assistant, "r", false, Ok(()));
+        assert_eq!(failures().len(), 1, "foto vista não ouve o áudio");
+        note_read(&assistant, "r", true, Ok(()));
+        assert!(failures().is_empty());
     }
 
     #[tokio::test]

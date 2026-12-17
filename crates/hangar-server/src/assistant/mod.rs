@@ -264,6 +264,14 @@ impl Assistant {
         }
     }
 
+    /// A leitura que tinha falhado deu certo depois (o áudio ouvido na nova tentativa): sai do fim da rodada.
+    pub(crate) fn read_recovered(&self, round_id: &str, integration: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.read_failures.retain(|(id, _)| id != integration);
+        }
+    }
+
     fn slot(&self, round_id: &str) -> Option<Arc<Mutex<Option<RoundWrites>>>> {
         self.rounds().get(round_id).map(|grant| grant.writes.clone())
     }
