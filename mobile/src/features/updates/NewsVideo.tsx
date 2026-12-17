@@ -12,10 +12,10 @@ import { LightboxModal } from '../attachments/LightboxModal';
 import { useMemoryVideoSeen } from '../privateMemory/memoryVideoSeen';
 import { useVoiceAudioState } from '../voice/audioSession';
 
-const PLAY = 'M8 5.5v13l11-6.5z';
+export const PLAY = 'M8 5.5v13l11-6.5z';
 // Sobre o vídeo o texto e o play ficam brancos em qualquer tema, como no mock.
-const ON_PHOTO = '#ffffff';
-const SHADE = '#000000';
+export const ON_PHOTO = '#ffffff';
+export const SHADE = '#000000';
 
 export interface PlayableVideo { url: string; title: string; duration: string }
 

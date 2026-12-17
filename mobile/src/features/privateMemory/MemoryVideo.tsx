@@ -6,13 +6,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { MEMORY_VIDEO_LENGTH, MEMORY_VIDEO_POSTER, MEMORY_VIDEO_URL } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Tap, usePalette } from '../assistant/AssistantPageParts';
-import { useVideoOpener } from '../updates/NewsVideo';
+import { ON_PHOTO, PLAY, SHADE, useVideoOpener } from '../updates/NewsVideo';
 import { useMemoryVideoSeen } from './memoryVideoSeen';
 
-const PLAY = 'M8 5.5v13l11-6.5z';
-// Sobre a foto do vídeo o texto e o play ficam brancos em qualquer tema, como no mock.
-const ON_PHOTO = '#ffffff';
-const SHADE = '#000000';
 const length = MEMORY_VIDEO_LENGTH;
 
 /** O vídeo do "Como funciona": cartão grande até a primeira abertura neste aparelho, depois o botão compacto. Os dois

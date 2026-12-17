@@ -365,9 +365,8 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
     let animation = animation.filter(|_| video.is_none());
     let Some(stage) = stage else {
         return base.flex().items_center().gap(px(12.)).p(px(10.))
-            .when_some(video, |el, video| el.child(div().flex_shrink_0().w(px(160.)).child(video)))
-            .when_some(animation, |el, draw| el.child(div().flex_shrink_0().w(px(160.))
-                .child(stage_slot(&item.id, px(160.), draw, started, window, cx))))
+            .when_some(video.or_else(|| animation.map(|draw| stage_slot(&item.id, px(160.), draw, started, window, cx).into_any_element())),
+                |el, media| el.child(div().flex_shrink_0().w(px(160.)).child(media)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(heading).children(text));
     };
     // Sem "Experimente" no arquivo, o cartão com vídeo diz onde clicar.
@@ -450,6 +449,8 @@ fn open_whats_new(items: Vec<News>, show: Option<ShowInApp>, window: &mut Window
             // Largura do primeiro quadro da animação (modal menos borda e respiros dele e do cartão); depois vale a medida.
             let stage = width - px(64.);
             crate::app::popup::dialog(dialog).w(width).p(px(18.)).rounded(px(14.)).close_button(false).margin_top(top)
+                // Enter aperta o que está em foco (o vídeo, "Mostrar no app"); sem isto ele confirma o aviso, que fecha.
+                .on_ok(crate::app::enter_to_focused)
                 .child(div().id("whats-new-body").max_h(max).overflow_y_scroll().track_scroll(&scroll)
                     .child(canvas(|_, _, _| {}, move |_, _, window, _| watch_presence(&presence, window)).absolute().size_0())
                     .child(sections(tr_shared("update_whats_new_title", &[]), &items.borrow(), Some(stage), &fixes_open, show.as_ref(),
@@ -626,10 +627,10 @@ pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
         let more = ["codex-atividade", "etiquetas-maquina-conta", "sugestao-de-nome", "cofre-de-senhas", "relatorio-automatico", "ocultar-da-lista", "tour-nativo"]
             .map(|name| news(name, name, "new", "Texto de amostra da novidade, com duas linhas para o cartão ter a altura de um real.",
                 Some("abra e teste"), Some(name)));
-        let site = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1";
+        use crate::app::tutorials::{MEMORY_POSTER, MEMORY_VIDEO};
         let video = News { anchor: Some(crate::tour::anchors::PRIVATE_MEMORY.into()),
-            video: Some(crate::news::NewsVideo { url: format!("{site}.mp4"), preview: format!("{site}-preview.mp4"),
-                poster: format!("{site}.jpg"), duration: "1:23".into() }),
+            video: Some(crate::news::NewsVideo { url: MEMORY_VIDEO.into(), preview: MEMORY_VIDEO.replace(".mp4", "-preview.mp4"),
+                poster: MEMORY_POSTER.into(), duration: "1:23".into() }),
             ..news("memoria-video", "Vídeo de como a Memória funciona", "improvement", "Um vídeo de 1 minuto e meio mostra a Memória em ação. \
                 Ele toca aqui mesmo no Hangar, com som, e fica em Configurações › Memória para rever quando quiser.", None, None) };
         return open_whats_new(std::iter::once(video).chain(items).chain(more).collect(), Some(close_only), window, cx);
@@ -684,6 +685,33 @@ mod tests {
             "video": {"url": "https://hangar.dev.br/v.mp4", "preview": "https://hangar.dev.br/p.mp4", "poster": "https://hangar.dev.br/c.jpg",
                 "duration": "1:23"}})).unwrap();
         assert_eq!(with.video.map(|v| (v.url, v.duration)), Some(("https://hangar.dev.br/v.mp4".to_owned(), "1:23".to_owned())));
+    }
+
+    #[::gpui::test]
+    fn enter_in_whats_new_presses_the_focused_control_instead_of_closing(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() }
+        }
+        let draw = |cx: &mut gpui::VisualTestContext| { cx.run_until_parked(); cx.update(|window, cx| { let _ = window.draw(cx); }); };
+        cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
+        let (_, cx) = cx.add_window_view(|window, cx| { let view = cx.new(|_| Host); gpui_kit::component::Root::new(view, window, cx) });
+        cx.simulate_resize(size(px(900.), px(900.)));
+        let shown = Rc::new(Cell::new(0));
+        let count = shown.clone();
+        let show: ShowInApp = Rc::new(move |_, _, _| count.set(count.get() + 1));
+        let item = News { id: "a".into(), title: "t".into(), kind: "new".into(), text: "corpo".into(), platforms: "desktop".into(),
+            try_it: None, animation: None, anchor: Some(crate::tour::anchors::PRIVATE_MEMORY.into()), video: None };
+        cx.update(|window, cx| open_whats_new(vec![item], Some(show), window, cx));
+        draw(cx);
+        draw(cx);
+        // O clique de teclado do botão sai na tecla solta; o "confirmar" do aviso, na apertada.
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false, physical_digit: None });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        draw(cx);
+        let open = cx.update(|window, cx| WHATS_NEW.with_borrow(|o| o.as_ref().map(|o| o.dialog)).is_some_and(|d| window.is_dialog_open(d, cx)));
+        assert!(open && shown.get() == 1, "aberto {open}, Mostrar no app apertado {} vez(es)", shown.get());
     }
 
     #[test]

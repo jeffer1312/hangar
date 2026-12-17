@@ -7,7 +7,6 @@ use gpui_kit::base::Button as Press;
 
 use crate::app::tutorials::{MEMORY_COVER, MEMORY_LENGTH as VIDEO_LENGTH};
 
-const ICON_PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>"#;
 
 const ICON_CHAT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>"#;
 const ICON_PEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
@@ -161,7 +160,7 @@ impl Hangar {
             .child(div().absolute().inset_0().flex().items_center().justify_center()
                 .child(div().relative().size(px(play)).rounded_full().flex().items_center().justify_center().bg(shade.opacity(0.55))
                     .child(div().absolute().inset_0().rounded_full().bg(accent).opacity(lit))
-                    .child(div().ml(px(2.)).child(svg_icon(ICON_PLAY, 20., gpui::white())))))
+                    .child(div().ml(px(2.)).child(svg_icon(crate::news::ICON_PLAY, 20., gpui::white())))))
             .child(div().absolute().left_0().right_0().bottom_0().flex().justify_between().gap(px(8.)).pt(px(18.)).px(px(10.)).pb(px(8.))
                 .text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM).text_color(gpui::white())
                 .bg(linear_gradient(180., linear_color_stop(shade.opacity(0.), 0.), linear_color_stop(shade.opacity(0.72), 1.)))
@@ -187,7 +186,7 @@ impl Hangar {
                 .border_1().border_color(theme::border_strong())
                 .group_hover(group, |s| s.bg(s3())))
             .child(div().size(px(22.)).rounded_full().flex().items_center().justify_center().bg(theme::accent())
-                .child(div().ml(px(1.)).child(svg_icon(ICON_PLAY, 11., theme::on_accent()))))
+                .child(div().ml(px(1.)).child(svg_icon(crate::news::ICON_PLAY, 11., theme::on_accent()))))
             .child(div().child(tr("memory_page_video_pill")))
             .child(div().text_color(theme::faint()).child(VIDEO_LENGTH))
     }

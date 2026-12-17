@@ -32,8 +32,8 @@ static CONNECT: Tutorial = Tutorial {
 const VIDEOS: [&Tutorial; 3] = [&INSTALL, &CHAT, &CONNECT];
 
 /// O vídeo "Como funciona" da Memória: a página dela e a novidade que o anuncia abrem este.
-const MEMORY_VIDEO: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.mp4";
-const MEMORY_POSTER: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.jpg";
+pub(crate) const MEMORY_VIDEO: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.mp4";
+pub(crate) const MEMORY_POSTER: &str = "https://hangar.dev.br/assets/media/tutorials/memoria-como-funciona-v1.jpg";
 const MEMORY_YOUTUBE: &str = "https://youtu.be/tScNxM7tiRE";
 pub(crate) const MEMORY_LENGTH: &str = "1:23";
 /// A capa vem com o app: o cartão da Memória aparece igual sem rede.
@@ -184,9 +184,7 @@ pub(crate) fn poster(url: &str, runtime: &tokio::runtime::Handle, cx: &mut App) 
     if let Some(found) = POSTERS.with_borrow(|posters| posters.get(url).cloned()) { return found; }
     if !crate::news::hosted_media(url) { return None; }
     POSTERS.with_borrow_mut(|posters| posters.insert(url.to_owned(), None));
-    let format = match url.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => ImageFormat::Png, Some("webp") => ImageFormat::Webp, _ => ImageFormat::Jpeg,
-    };
+    let format = crate::composer::image_format(url).unwrap_or(ImageFormat::Jpeg);
     let address = url.to_owned();
     let task = runtime.spawn(async move {
         let client = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15))
