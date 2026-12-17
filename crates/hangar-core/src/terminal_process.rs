@@ -44,7 +44,8 @@ pub fn detach_launch(command: &mut Command) {
 /// direto; a árvore inteira sai pelo `finish`. No Windows quem leva o filho junto é o Job do `CommandTree`.
 pub fn die_with_parent(command: &mut Command) { die_with_parent_std(command.as_std_mut()) }
 
-/// O mesmo `die_with_parent`, para quem abre o filho pelo `std::process::Command`.
+/// O mesmo `die_with_parent`, para quem abre o filho pelo `std::process::Command`. O sinal segue a thread que
+/// abriu o filho: aberto numa thread que termina antes (`spawn_blocking`), ele morre junto.
 #[cfg(target_os = "linux")]
 pub fn die_with_parent_std(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
