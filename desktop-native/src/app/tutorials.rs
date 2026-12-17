@@ -1,6 +1,6 @@
 //! O catálogo e as capas vêm com o app. Só o vídeo escolhido usa a rede. Aqui também mora o player dos vídeos das
 //! novidades e do "Como funciona" da Memória: o mesmo diálogo dos tutoriais.
-use std::{cell::{Cell, RefCell}, sync::LazyLock};
+use std::{cell::RefCell, sync::LazyLock};
 
 use super::*;
 use super::machines::enter_to_focused;
@@ -41,8 +41,9 @@ pub(crate) static MEMORY_COVER: LazyLock<Arc<Image>> = LazyLock::new(||
     Arc::new(Image::from_bytes(ImageFormat::Jpeg, include_bytes!("../../../site/media/tutorials/memoria-como-funciona-v1.jpg").to_vec())));
 
 thread_local! {
-    /// Há um player aberto por aqui: a prévia da novidade embaixo dele para de tocar.
-    static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// O player aberto por aqui: a prévia da novidade embaixo dele para de tocar. Fraco porque o diálogo pode sumir sem
+    /// passar pelo `on_close` (`close_all_dialogs`); o player vai junto com ele.
+    static PLAYING: RefCell<Option<WeakEntity<VideoPlayer>>> = const { RefCell::new(None) };
     /// Capas baixadas, por endereço; `None` enquanto baixa ou depois de falhar (fica o fundo preto).
     static POSTERS: RefCell<HashMap<String, Option<Arc<Image>>>> = RefCell::default();
 }
@@ -124,7 +125,7 @@ impl Tutorial {
 fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(String, String)>, window: &mut Window, cx: &mut App) {
     let player = cx.new(|cx| VideoPlayer::tutorial(url, cx));
     let focus = player.read(cx).focus();
-    PLAYING.set(true);
+    PLAYING.set(Some(player.downgrade()));
     window.open_dialog(cx, move |dialog, window, _| {
         let viewport = window.viewport_size();
         let available = (f32::from(viewport.height) - 206.).max(100.);
@@ -135,7 +136,7 @@ fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(
             .title(title.clone()).on_ok(enter_to_focused)
             .child(div().w_full().h(px(height)).child(player.clone()))
             .on_close(move |_, window, cx| {
-                PLAYING.set(false);
+                PLAYING.set(None);
                 closed.update(cx, |player, cx| player.release(window, cx));
             });
         match link.clone() {
@@ -148,7 +149,7 @@ fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(
 }
 
 /// Há um player de vídeo aberto por cima da janela.
-pub(crate) fn playing() -> bool { PLAYING.get() }
+pub(crate) fn playing() -> bool { PLAYING.with_borrow(|player| player.as_ref().is_some_and(|player| player.upgrade().is_some())) }
 
 /// O "Como funciona" da Memória no player, com o link para o YouTube no rodapé. A primeira abertura neste aparelho faz o
 /// cartão grande da página virar o botão "Ver vídeo", depois que o aperto termina, como no desenho.
