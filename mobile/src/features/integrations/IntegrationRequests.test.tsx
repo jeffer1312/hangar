@@ -565,7 +565,7 @@ it('editar integração com preset preserva url_editable=false, modos de auth pe
 
   await act(async () => { root.render(<IntegrationsScreen />); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Gmail Pessoal"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Gmail Pessoal, "]')!.click();
   });
   await act(async () => {
     container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_edit()}"]`)!.click();
@@ -1204,7 +1204,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
 
   await act(async () => { root.render(<IntegrationsScreen />); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Só em A"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
   });
   expect(container.querySelector('section[aria-label="Só em A"]')).not.toBeNull();
 
@@ -1233,7 +1233,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
   mocks.listCatalog.mockResolvedValueOnce([]);
   await act(async () => { refreshBtn().click(); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Só em A"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
   });
   mocks.listIntegrationTools.mockClear();
   mocks.listIntegrations.mockResolvedValueOnce([]);

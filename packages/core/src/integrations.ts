@@ -1010,7 +1010,7 @@ export function youtubeVideoId(url: string | null | undefined): string | null {
   const host = parsed.hostname.replace(/^(www|m)\./, '');
   let id: string | null = null;
   if (host === 'youtu.be') id = parsed.pathname.split('/')[1] ?? null;
-  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+  else if (/^youtube(-nocookie)?\.com$/.test(host)) {
     id = parsed.pathname === '/watch'
       ? parsed.searchParams.get('v')
       : /^\/(?:embed|shorts|live)\/([^/]+)/.exec(parsed.pathname)?.[1] ?? null;

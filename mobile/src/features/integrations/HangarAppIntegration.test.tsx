@@ -182,7 +182,7 @@ it('conectada mostra a conta, token vencido pede login na faixa e no detalhe, e 
   expect(container.textContent).toContain(m.integrations_hero_attention({ n: 1 }));
   expect(container.textContent).toContain(m.integrations_attention_banner({ name: 'Slack' }));
 
-  await act(async () => { container.querySelectorAll<HTMLButtonElement>('button[aria-label="Slack"]')[1]!.click(); });
+  await act(async () => { container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Slack,"]')[1]!.click(); });
   const sheet = container.querySelector('section[aria-label="Slack"]')!;
   expect(sheet.textContent).toContain(m.integrations_error_title());
   expect(sheet.querySelector(`button[aria-label="${m.integrations_login_again()}"]`)).not.toBeNull();
