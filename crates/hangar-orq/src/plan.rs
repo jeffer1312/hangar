@@ -12,6 +12,17 @@ pub const PLAN_DIRS: [&str; 2] = ["docs/planos", "docs/superpowers/plans"];
 pub fn plan_dirs(repo: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     PLAN_DIRS.iter().map(move |d| d.split('/').fold(repo.to_path_buf(), |p, c| p.join(c)))
 }
+
+/// Plano direto numa pasta de `PLAN_DIRS` cujo nome já existe numa pasta anterior: vale o de lá.
+fn shadowed(repo: &Path, rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let Some((i, name)) = PLAN_DIRS.iter().enumerate().find_map(|(i, d)| {
+        rel.strip_prefix(&format!("{d}/")).filter(|n| !n.contains('/')).map(|n| (i, n.to_owned()))
+    }) else {
+        return false;
+    };
+    plan_dirs(repo).take(i).any(|d| d.join(&name).is_file())
+}
 pub fn section(text: &str, name: &str) -> Vec<String> {
     let mut inside = false;
     let mut result = Vec::new();
@@ -87,6 +98,21 @@ mod windows_readers_tests {
             let found = find(repo);
             assert!(Path::new(found["path"].as_str().unwrap()).ends_with(format!("{dir}/p.md")), "{dir}: {found}");
         }
+    }
+
+    #[test]
+    fn a_repeated_plan_name_resolves_to_the_first_plan_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        assert!(std::process::Command::new("git").args(["init", "-q"])
+            .arg(repo).status().unwrap().success());
+        let task = "### Task 1: x\n- [ ] **Step 1: y**\n";
+        for (dir, body) in [(PLAN_DIRS[0], task.to_owned()), (PLAN_DIRS[1], format!("Preparado: ontem · sha 000000000000\n{task}"))] {
+            fs::create_dir_all(repo.join(dir)).unwrap();
+            fs::write(repo.join(dir).join("p.md"), body).unwrap();
+        }
+        let found = find(repo);
+        assert!(Path::new(found["path"].as_str().unwrap()).ends_with(format!("{}/p.md", PLAN_DIRS[0])), "{found}");
     }
 }
 fn without_fences(text: &str) -> String {
@@ -179,7 +205,7 @@ pub fn find(repo: &Path) -> Value {
     let mut found = Vec::new();
     let mut finished = Vec::new();
     for rel in paths {
-        if !seen.insert(rel.clone()) {
+        if !seen.insert(rel.clone()) || shadowed(repo, &rel) {
             continue;
         }
         let path = repo.join(&rel);

@@ -225,10 +225,10 @@ async fn pin(st: &AppState, dirs: PlanDirs, stem: Option<String>) -> Response {
             return refused(StatusCode::NOT_FOUND, "erro_plano_nao_encontrado", &format!("plano não encontrado: {stem}"), params);
         }
     }
-    let (written, at) = (stem.clone(), dirs.first().to_path_buf());
-    match blocking(move || files::write_pin(&at, written.as_deref())).await {
+    let (written, repo) = (stem.clone(), dirs.repo.clone());
+    match blocking(move || files::write_pin(&dirs, written.as_deref())).await {
         Ok(Ok(())) => {
-            st.list.forget_plans(dirs.repo);
+            st.list.forget_plans(repo);
             json_response(StatusCode::OK, json!({"pinned": stem}))
         }
         Ok(Err(WriteError(e))) => refused(StatusCode::INTERNAL_SERVER_ERROR, "erro_gravar_pin", &format!("não deu pra gravar o pin: {e}"), json!({"erro": e})),

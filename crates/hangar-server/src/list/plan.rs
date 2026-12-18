@@ -353,10 +353,15 @@ pub fn safe_stem(v: &str) -> bool {
 
 /// Stem fixado, ou None. Pin ilegível, inseguro ou de `.md` que sumiu é sem pin.
 pub fn read_pin(dirs: &PlanDirs) -> Option<String> {
-    let raw = match fs::read(pin_path(dirs.first())) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => {
+    // Em worktree o pin mora na pasta de planos: o gravado antes de nascer `docs/planos` continua valendo.
+    let found = dirs.dirs.iter().map(|d| pin_path(d)).find_map(|p| match fs::read(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        read => Some(read),
+    });
+    let raw = match found {
+        None => return None,
+        Some(Ok(raw)) => raw,
+        Some(Err(e)) => {
             // Calado, o plano fixado sumiria e a eleição automática trocaria o da linha.
             super::facts::note("rust.list_plan_unreadable", &row_key(&dirs.repo), format!("list_plan_pin_unreadable:{:?}", e.kind()),
                 "pin do plano ilegível; vale a eleição automática");

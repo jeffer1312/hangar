@@ -21,15 +21,19 @@ impl From<std::io::Error> for WriteError {
 /// e o segundo regravava por cima do primeiro. A seção crítica é ler um `.md` e trocar um byte.
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// Fixa o plano da pasta, ou solta com `None`.
-pub fn write_pin(root: &Path, stem: Option<&str>) -> Result<(), WriteError> {
-    let path = pin_path(root);
+/// Fixa o plano do repositório, ou solta com `None` de todo lugar onde `read_pin` o acharia.
+pub fn write_pin(dirs: &PlanDirs, stem: Option<&str>) -> Result<(), WriteError> {
     match stem {
-        None => match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        },
-        Some(stem) => Ok(fs::write(&path, format!("{stem}\n"))?),
+        None => {
+            for path in dirs.dirs.iter().map(|d| pin_path(d)) {
+                match fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        Some(stem) => Ok(fs::write(pin_path(dirs.first()), format!("{stem}\n"))?),
     }
 }
 
@@ -96,7 +100,7 @@ pub fn archive(dirs: &PlanDirs, stem: &str) -> Result<Vec<String>, WriteError> {
         }
         moved.push(name);
     }
-    if was_pinned && let Err(e) = write_pin(dirs.first(), None) {
+    if was_pinned && let Err(e) = write_pin(dirs, None) {
         // O pin morto é inofensivo (a leitura o descarta); não desfaz o arquivamento feito.
         tracing::warn!(code = "plan_pin_release_failed", error = %e.0, "plano arquivado, pin não solto");
     }
@@ -163,20 +167,28 @@ mod tests {
     #[test]
     fn pin_lives_in_git_or_beside_the_plans_and_none_removes_it() {
         let (d, plans) = repo();
+        let dirs = plans_dirs(d.path()).unwrap();
         plan(&plans, "2026-07-01-p", PLAN);
-        write_pin(&plans, Some("2026-07-01-p")).unwrap();
+        write_pin(&dirs, Some("2026-07-01-p")).unwrap();
         assert_eq!(fs::read_to_string(d.path().join(".git/cp-plan-pin")).unwrap(), "2026-07-01-p\n");
-        assert_eq!(read_pin(&plans_dirs(d.path()).unwrap()).as_deref(), Some("2026-07-01-p"));
-        write_pin(&plans, None).unwrap();
+        assert_eq!(read_pin(&dirs).as_deref(), Some("2026-07-01-p"));
+        write_pin(&dirs, None).unwrap();
         assert!(!d.path().join(".git/cp-plan-pin").exists());
-        write_pin(&plans, None).unwrap();
+        write_pin(&dirs, None).unwrap();
         let wt = tempfile::tempdir().unwrap();
         let wt_plans = wt.path().join("docs/superpowers/plans");
         fs::create_dir_all(&wt_plans).unwrap();
         fs::write(wt.path().join(".git"), "gitdir: x").unwrap();
-        write_pin(&wt_plans, Some("!none")).unwrap();
+        write_pin(&plans_dirs(wt.path()).unwrap(), Some("!none")).unwrap();
         assert_eq!(fs::read_to_string(wt_plans.join(".cp-plan-pin")).unwrap(), "!none\n");
         assert_eq!(pin_path(&wt_plans), wt_plans.join(".cp-plan-pin"));
+        // O pin de antes de `docs/planos` existir continua lido, e soltar apaga dos dois lugares.
+        fs::create_dir_all(wt.path().join("docs/planos")).unwrap();
+        let both = plans_dirs(wt.path()).unwrap();
+        assert_eq!(read_pin(&both).as_deref(), Some("!none"));
+        write_pin(&both, None).unwrap();
+        assert!(!wt_plans.join(".cp-plan-pin").exists());
+        assert_eq!(read_pin(&both), None);
     }
 
     #[test]
@@ -207,8 +219,8 @@ mod tests {
         let (d, plans) = repo();
         plan(&plans, "2026-07-01-p", PLAN);
         fs::write(plans.join("2026-07-01-p.html"), "<p>").unwrap();
-        write_pin(&plans, Some("2026-07-01-p")).unwrap();
         let dirs = plans_dirs(d.path()).unwrap();
+        write_pin(&dirs, Some("2026-07-01-p")).unwrap();
         assert_eq!(archive(&dirs, "2026-07-01-p").unwrap(), ["2026-07-01-p.md", "2026-07-01-p.html"]);
         assert!(plans.join("feitos/2026-07-01-p.md").is_file() && plans.join("feitos/2026-07-01-p.html").is_file());
         assert!(!plans.join("2026-07-01-p.md").exists());
