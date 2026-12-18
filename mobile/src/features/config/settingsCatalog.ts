@@ -3,7 +3,13 @@ import settings from '@hangar/core/src/settings-pages.json';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { SettingsPageId } from './settingsPages';
 
-export type PageScope = 'device' | 'server';
+export type PageScope =
+  | 'device'
+  | 'server'
+  | 'own_machines'
+  | 'assistant_server'
+  | 'connect_account'
+  | 'saved_machines';
 
 export type SettingsPageEntry = {
   route: string;
@@ -49,7 +55,7 @@ export const GROUP_SEAL_PAGE: Record<Group, SettingsPageId> = {
 export const QUICK_ACCESS_PAGES: readonly SettingsPageId[] = ['appearance', 'accounts', 'memory', 'servers'];
 
 export function isGroupId(id: string | undefined): id is Group {
-  return !!id && id in headings;
+  return !!id && Object.prototype.hasOwnProperty.call(headings, id);
 }
 
 export function groupOfPage(page: SettingsPageId): Group {
@@ -60,19 +66,29 @@ export function groupSubtitle(pages: readonly SettingsPageEntry[]): string {
   return pages.map((p) => p.title()).join(', ');
 }
 
+export function pageScopeSubtitle(scope: PageScope, serverLabel?: string | null): string {
+  switch (scope) {
+    case 'device': return m.native_settings_scope_device();
+    case 'own_machines': return m.native_settings_scope_own_machines();
+    case 'assistant_server': return m.native_settings_scope_assistant_server();
+    case 'connect_account': return m.native_settings_scope_connect_account();
+    case 'saved_machines': return m.native_settings_scope_saved_machines();
+    case 'server': return serverLabel ? m.config_modal_em({ nome: serverLabel }) : m.native_settings_group_server();
+  }
+}
+
 export const DEVICE_PAGES: SettingsPageEntry[] = [
   { route: '/config/geral', page: 'general', scope: 'device', title: m.native_settings_page_general,
     rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title] },
   { route: '/config/aparencia', page: 'appearance', scope: 'device', title: m.native_settings_page_appearance,
     rows: [m.config_tema_curto, m.native_settings_accent, m.config_fundo_curto, m.config_fundo_escolher,
       m.config_fundo_transparencia, m.config_fundo_solidez, m.config_aparencia_pensamento_tools] },
-  // Vale para todas as máquinas próprias de uma vez: por isso fica no escopo do aparelho.
-  { route: '/config/sessions', page: 'sessions', scope: 'device', title: m.settings_sessions_title,
+  { route: '/config/sessions', page: 'sessions', scope: 'own_machines', title: m.settings_sessions_title,
     rows: [m.session_auto_hide_label] },
-  { route: '/config/assistant', page: 'assistant', scope: 'device', title: m.assistant_title,
+  { route: '/config/assistant', page: 'assistant', scope: 'assistant_server', title: m.assistant_title,
     rows: [m.assistant_page_how_title, m.assistant_page_where_title, m.assistant_page_apps_title,
       m.assistant_page_when_title, m.assistant_page_model_title, m.assistant_page_activity_title] },
-  { route: '/connect', page: 'connect', scope: 'device', title: m.connect_title,
+  { route: '/connect', page: 'connect', scope: 'connect_account', title: m.connect_title,
     rows: [m.connect_password_title, m.connect_end_sessions] },
   // Leem o servidor ativo, mas são do aparelho: o filtro é o do celular.
   { route: UPDATES_ROUTE, page: 'updates', scope: 'device', title: m.updates_history_title, rows: [] },
@@ -87,7 +103,7 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/memoria', page: 'memory', scope: 'server', anchor: 'settings-private-memory', title: m.dream_title,
     rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
   { route: '/config/usage-log', page: 'diary', scope: 'server', title: m.native_settings_page_diary, rows: [] },
-  { route: '/config/maquinas', page: 'servers', scope: 'server', title: m.native_settings_page_servers,
+  { route: '/config/maquinas', page: 'servers', scope: 'saved_machines', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
   { route: STATUS_ROUTE, page: 'status', scope: 'server', title: m.status_title,
     rows: [m.status_days_title, m.status_machines_title, m.status_sessions_title, m.status_slow_title, m.status_host_title, m.status_outside_title] },

@@ -7,7 +7,7 @@ import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { Glass } from '../../ui/Glass';
 import { Icon } from '../../ui/Icon';
-import { useSettingsColors, withAlpha } from './colors';
+import { useSettingsColors } from './colors';
 
 const PRESS_EASE = Easing.bezier(0.23, 1, 0.32, 1);
 const PRESS_RETENTION = { top: 10, bottom: 10, left: 10, right: 10 } as const;
@@ -18,7 +18,8 @@ export type SettingsServerInfo = {
   color: string;
   offline: boolean;
   connectionLabel: string;
-  statusText: string;
+  /** Resumo neutro exibido só quando conectado sem erro; falhas transitórias ficam fora da linha de metadados. */
+  sessionsSummary: string | null;
   canSwitch: boolean;
 };
 
@@ -41,18 +42,16 @@ export function useActiveSettingsServer(): SettingsServerInfo | null {
   const connectionLabel = bucket?.error
     ? offline ? m.lista_servidor_offline({ label: active.label }) : `${active.label}, ${bucket.error}`
     : bucket?.loaded ? `${active.label}, ${m.native_connected()}` : active.label;
-  const statusText = bucket?.error
-    ? offline ? m.status_dot_down() : bucket.error
-    : bucket?.loaded
-      ? `${m.native_connected()} · ${m.native_settings_server_sessions({ n: String(bucket.sessions.length) })}`
-      : m.lista_carregando();
+  const sessionsSummary = !bucket?.error && bucket?.loaded
+    ? `${m.native_connected()} · ${m.native_settings_server_sessions({ n: String(bucket.sessions.length) })}`
+    : null;
   return {
     id: active.id,
     label: active.label,
     color,
     offline,
     connectionLabel,
-    statusText,
+    sessionsSummary,
     canSwitch: servers.length > 1,
   };
 }
@@ -69,7 +68,6 @@ export function SettingsTopBar({ server, topOffset, onHeightChange, onOpenSearch
   onOpenServer: () => void;
 }) {
   const c = useSettingsColors();
-  const { theme } = useUnistyles();
   const reduced = useReducedMotion();
 
   const searchScale = useSharedValue(1);
@@ -97,8 +95,6 @@ export function SettingsTopBar({ server, topOffset, onHeightChange, onOpenSearch
     sv.value = withTiming(to, { duration: 120, easing: PRESS_EASE });
   };
 
-  const offlineBorder = server?.offline ? withAlpha(theme.tokens.status.error, 0.45) : undefined;
-
   return (
     <View
       style={[styles.bar, { top: topOffset }]}
@@ -109,7 +105,7 @@ export function SettingsTopBar({ server, topOffset, onHeightChange, onOpenSearch
       }}
     >
       <Animated.View style={[styles.searchFlex, searchAnim]}>
-        {/* Glass envolve o Pressable: garante que o primeiro View colorido dentro do botão de servidor seja a bolinha de status. */}
+        {/* Glass fica por fora para manter a bolinha como primeiro View colorido dentro do botão. */}
         <Glass variant="chrome" style={styles.pillGlass}>
           <Pressable
             onPress={onOpenSearch}
@@ -129,7 +125,7 @@ export function SettingsTopBar({ server, topOffset, onHeightChange, onOpenSearch
 
       {server ? (
         <Animated.View style={[styles.serverWrap, serverAnim]}>
-          <Glass variant="chrome" style={[styles.pillGlass, offlineBorder ? { borderColor: offlineBorder } : undefined]}>
+          <Glass variant="chrome" style={styles.pillGlass}>
             {server.canSwitch ? (
               <Pressable
                 onPress={onOpenServer}

@@ -31,10 +31,15 @@ describe('useSettingsRecents', () => {
     expect(useSettingsRecents.getState().recents).toEqual(['memory', 'servers', 'accounts', 'appearance']);
   });
 
-  it('tolera JSON corrompido no MMKV sem lançar erro', async () => {
+  it('tolera JSON corrompido no MMKV e rejeita propriedades herdadas como toString', async () => {
     backing.set('settings.recentPages', '{json-quebrado');
     vi.resetModules();
-    const fresh = await import('./settingsRecents');
+    let fresh = await import('./settingsRecents');
     expect(fresh.useSettingsRecents.getState().recents).toEqual([]);
+
+    backing.set('settings.recentPages', JSON.stringify(['toString', 'constructor', 'memory', 'accounts']));
+    vi.resetModules();
+    fresh = await import('./settingsRecents');
+    expect(fresh.useSettingsRecents.getState().recents).toEqual(['memory', 'accounts']);
   });
 });

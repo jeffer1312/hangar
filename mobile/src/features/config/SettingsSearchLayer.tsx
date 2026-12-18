@@ -24,7 +24,7 @@ import { SettingsGlyph } from './SettingsSeal';
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_ICON = Easing.bezier(0.2, 0, 0, 1);
 
-/** Camada de busca ancorada no topo: acompanha a barra superior, mostra Acesso rápido + Recentes e filtra em 0ms. */
+/** Camada de busca ancorada no topo: acompanha a barra superior, mostra Acesso rápido + Recentes e filtra na digitação. */
 export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
   open: boolean;
   available: ReadonlyMap<SettingsPageId, SettingsPageEntry>;

@@ -9,6 +9,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../../src/ui/Screen';
 import { haptic } from '../../../src/ui/haptics';
 import { useServers } from '../../../src/stores/servers';
+import { useSessions } from '../../../src/stores/sessions';
 import { useDocsEntry } from '../../../src/features/updates/docs';
 import { useWhatsAppSeen } from '../../../src/features/config/whatsappSeen';
 import { TourAnchor, TourHidden } from '../../../src/features/tour/TourAnchor';
@@ -21,6 +22,7 @@ import {
   groupPages,
   headings,
   isGroupId,
+  pageScopeSubtitle,
   type SettingsPageEntry,
 } from '../../../src/features/config/settingsCatalog';
 import { useSettingsRecents } from '../../../src/features/config/settingsRecents';
@@ -31,6 +33,7 @@ import { SettingsServerSheet } from '../../../src/features/config/SettingsServer
 import { SettingsSearchLayer } from '../../../src/features/config/SettingsSearchLayer';
 
 export default function ConfigGroupScreen() {
+  useEffect(() => useSessions.getState().retain(), []);
   const { id } = useLocalSearchParams<{ id?: string }>();
   const router = useRouter();
   const navigation = useNavigation();
@@ -128,11 +131,7 @@ export default function ConfigGroupScreen() {
           <SettingsViewingHeader title={title} meta={headerMeta} dotColor={server?.color} scrollY={scrollY} />
           <SettingsCard>
             {pages.map((entry, index) => {
-              const subtitle = entry.scope === 'device'
-                ? m.native_settings_scope_device()
-                : server
-                  ? m.config_modal_em({ nome: server.label })
-                  : m.native_settings_group_server();
+              const subtitle = pageScopeSubtitle(entry.scope, server?.label);
               const row = (
                 <SettingsPageRow
                   key={entry.route}

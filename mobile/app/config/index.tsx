@@ -84,7 +84,9 @@ export default function ConfigIndex() {
   const statusDot = server?.offline ? { color: theme.tokens.status.error, label: m.status_dot_down() } : undefined;
 
   const totalText = m.native_settings_count_adjustments({ n: String(available.size) });
-  const headerMeta = server ? `${server.label} · ${server.statusText} · ${totalText}` : totalText;
+  const headerMeta = server
+    ? (server.sessionsSummary ? `${server.label} · ${server.sessionsSummary} · ${totalText}` : `${server.label} · ${totalText}`)
+    : totalText;
 
   const appVersion = Constants.expoConfig?.version ?? null;
   const aboutSubtitle = appVersion ? `v${appVersion} · ${m.native_tours_menu_title()}` : m.native_tours_menu_title();

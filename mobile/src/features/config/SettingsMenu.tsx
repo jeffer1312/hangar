@@ -112,7 +112,7 @@ function RowChevron({ pressed }: { pressed: boolean }) {
   );
 }
 
-/** Linha de categoria na tela raiz: selo oficial 36×36, título primário, subtítulo de itens e chevron. */
+/** Linha de categoria na tela raiz: selo oficial, título, resumo dos itens e seta. */
 export function SettingsCategoryRow({ sealPage, title, subtitle, badge, dot, isFirst, onPress }: {
   sealPage: SettingsPageId;
   title: string;
@@ -152,7 +152,7 @@ export function SettingsCategoryRow({ sealPage, title, subtitle, badge, dot, isF
   );
 }
 
-/** Linha de página nas sub-telas e na busca: símbolo oficial 20pt na cor da área, título primário e escopo/grupo. */
+/** Linha de página nas sub-telas e na busca: símbolo oficial na cor da área, título e escopo. */
 export function SettingsPageRow({ page, title, subtitle, highlight, badge, dot, isFirst, index = 0, stagger, onPress }: {
   page: SettingsPageId;
   title: string;

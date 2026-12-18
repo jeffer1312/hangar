@@ -6,7 +6,7 @@ const KEY = 'settings.recentPages';
 const MAX_RECENTS = 4;
 
 function isPageId(value: unknown): value is SettingsPageId {
-  return typeof value === 'string' && value in SETTINGS_PAGES;
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SETTINGS_PAGES, value);
 }
 
 function readStored(): SettingsPageId[] {

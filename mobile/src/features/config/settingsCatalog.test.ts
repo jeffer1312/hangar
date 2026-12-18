@@ -9,6 +9,7 @@ import {
   groupSubtitle,
   headings,
   isGroupId,
+  pageScopeSubtitle,
   searchSettings,
 } from './settingsCatalog';
 
@@ -24,7 +25,19 @@ describe('settingsCatalog', () => {
       expect(groupSubtitle(pages)).toContain(pages[0].title());
     }
     expect(isGroupId('inexistente')).toBe(false);
+    expect(isGroupId('toString')).toBe(false);
+    expect(isGroupId('constructor')).toBe(false);
     expect(isGroupId(undefined)).toBe(false);
+  });
+
+  it('reflete o escopo real de sessões, assistente, Connect e servidores', () => {
+    const available = availablePages(true);
+    expect(pageScopeSubtitle(available.get('sessions')!.scope, 'srv')).toBe(m.native_settings_scope_own_machines());
+    expect(pageScopeSubtitle(available.get('assistant')!.scope, 'srv')).toBe(m.native_settings_scope_assistant_server());
+    expect(pageScopeSubtitle(available.get('connect')!.scope, 'srv')).toBe(m.native_settings_scope_connect_account());
+    expect(pageScopeSubtitle(available.get('servers')!.scope, 'srv')).toBe(m.native_settings_scope_saved_machines());
+    expect(pageScopeSubtitle(available.get('general')!.scope, 'srv')).toBe(m.native_settings_scope_device());
+    expect(pageScopeSubtitle(available.get('accounts')!.scope, 'srv')).toBe(m.config_modal_em({ nome: 'srv' }));
   });
 
   it('oculta Atualizações e Manual quando docsVisible é falso', () => {

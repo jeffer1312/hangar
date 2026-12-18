@@ -1,19 +1,22 @@
-import { useMemo, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
-import { Sheet } from '../../ui/Sheet';
+import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { useSettingsColors } from './colors';
 
 /** Folha nativa de escolha do servidor configurado: monta a lista só da abertura até o fechamento. */
 export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  // O TrueSheet dispara present() no efeito do filho antes do pai: precisa montar os filhos no mesmo render em que open vira true.
+  const sheetRef = useRef<SheetRef>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  // Monta os filhos no mesmo render em que open vira true, antes do present() do TrueSheet.
   const [shown, setShown] = useState(open);
   if (open && !shown) setShown(true);
 
@@ -35,14 +38,21 @@ export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose:
     onClose();
   }
 
+  function handleDidPresent() {
+    // Se open virou false durante um present() pendente, fecha assim que concluir.
+    if (!openRef.current) {
+      sheetRef.current?.dismiss().catch(() => {});
+    }
+  }
+
   return (
-    <Sheet open={open} onDismiss={handleDismiss} onPresentError={handleDismiss} sizes={['auto']}>
+    <Sheet ref={sheetRef} open={open} onDidPresent={handleDidPresent} onDismiss={handleDismiss} onPresentError={handleDismiss} sizes={['medium', 'large']} scrollable>
       {shown ? (
         <View style={styles.body}>
           <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">
             {m.native_settings_server_sheet_title()}
           </Text>
-          <View style={styles.list}>
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
             {servers.map((server) => {
               const selected = server.id === activeId;
               const bucket = byServer.find((b) => b.server.id === server.id);
@@ -51,8 +61,9 @@ export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose:
                 : bucket?.loaded
                   ? theme.tokens.status.success
                   : theme.tokens.text.muted;
+              // Falha transitória de acompanhamento (ex.: queda de SSE) não vira aviso na linha.
               const statusText = bucket?.error
-                ? bucket.error === 'offline' ? m.status_dot_down() : bucket.error
+                ? null
                 : bucket?.loaded
                   ? `${m.native_connected()} · ${m.native_settings_server_sessions({ n: String(bucket.sessions.length) })}`
                   : m.lista_carregando();
@@ -62,7 +73,7 @@ export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose:
                   onPress={() => select(server.id)}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  accessibilityLabel={`${server.label}, ${statusText}`}
+                  accessibilityLabel={statusText ? `${server.label}, ${statusText}` : server.label}
                   style={({ pressed }) => [
                     styles.option,
                     selected && { backgroundColor: c.accentDim },
@@ -72,13 +83,15 @@ export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose:
                   <View style={[styles.dot, { backgroundColor: dotColor }]} />
                   <View style={styles.optionText}>
                     <Text style={[styles.optionTitle, { color: c.text }]} numberOfLines={1}>{server.label}</Text>
-                    <Text style={[styles.optionSub, { color: c.muted }]} numberOfLines={1}>{statusText}</Text>
+                    {statusText ? (
+                      <Text style={[styles.optionSub, { color: c.muted }]} numberOfLines={1}>{statusText}</Text>
+                    ) : null}
                   </View>
                   {selected ? <Icon name="Check" size={18} color={c.accentText} /> : null}
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
         </View>
       ) : null}
     </Sheet>
@@ -87,8 +100,8 @@ export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose:
 
 const styles = StyleSheet.create((theme) => ({
   body: {
+    flex: 1,
     paddingHorizontal: theme.base.space[4],
-    paddingBottom: theme.base.space[5],
   },
   title: {
     fontSize: theme.base.text.sm,
@@ -96,7 +109,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[1],
     marginBottom: theme.base.space[3],
   },
-  list: { gap: theme.base.space[1] },
+  scroll: { flex: 1 },
+  list: { gap: theme.base.space[1], paddingBottom: theme.base.space[5] },
   option: {
     minHeight: 56,
     flexDirection: 'row',

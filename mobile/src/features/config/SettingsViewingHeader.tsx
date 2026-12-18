@@ -5,7 +5,7 @@ import { useSettingsColors } from './colors';
 
 export const VIEWING_COLLAPSE_DISTANCE = 56;
 
-/** Topo One UI: empurra a lista para a zona do polegar na abertura e colapsa 1:1 na thread de UI ao rolar. */
+/** Cabeçalho expansível que acompanha a rolagem na thread de UI. */
 export function SettingsViewingHeader({ title, meta, dotColor, scrollY }: {
   title: string;
   meta: string;
