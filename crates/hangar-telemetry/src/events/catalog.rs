@@ -331,6 +331,8 @@ pub const WARN_CODES: &[&str] = &[
     "loop_turns_lagged", "machine_move_back_forced", "mermaid_cache_unreadable", "mermaid_cache_unwritten", "mermaid_drawing",
     "memory_capture_origin_missing", "memory_depot_unavailable", "memory_embedding_unavailable",
     "memory_pending_cleanup", "memory_pending_unavailable", "memory_sync_unavailable",
+    "memory_forget_approval_kept", "memory_forget_failed", "memory_forget_links_unreadable",
+    "memory_forget_unavailable", "dream_forget_failed",
     "mermaid_requests_blocked", "migration_skipped", "mission_notice_refused", "model_catalog_kept_for_token", "model_catalog_unreadable", "model_catalog_write_failed", "mods_floor_wait",
     "mods_focus_band_only", "mods_focus_return_failed", "mods_focus_returned", "mods_keyboard_return",
     "mux_readonly_client", "mux_refused", "mux_stranded_gone", "native_inbox_unbound",

@@ -529,7 +529,8 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name.starts_with('.') {
+        // A pasta com o nome do id é a legada: `remove` a confere à parte e a abertura não a procura aqui.
+        if name.starts_with('.') || name == project_id {
             continue;
         }
         match read_dir_project_meta(&entry.path()) {
@@ -552,7 +553,7 @@ fn bundle_by_meta(
     if let Some(err) = unreadable {
         return Err(err);
     }
-    let mut found = found.into_iter().filter(|(name, _)| name != project_id);
+    let mut found = found.into_iter();
     Ok(match (found.next(), found.next()) {
         (Some((name, label)), None) => Some((name, label.filter(|l| !is_hex64(l)))),
         _ => None,
@@ -685,7 +686,10 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
         if !crate::portable::valid_folder_name(&record.dir) {
             return Err(Error::Invalid);
         }
-        candidates.push(record.dir.clone());
+        // Pasta que o registro também dá a outro projeto é dele, mesmo sem `project.json`.
+        if !registry.iter().any(|(id, other)| id != project_id && other.dir == record.dir) {
+            candidates.push(record.dir.clone());
+        }
     }
     // Registro torto ou cópia restaurada pode pôr a pasta de outro projeto no caminho: essa fica.
     // Link simbólico segue para o laço, que o recusa sem apagar o alvo.

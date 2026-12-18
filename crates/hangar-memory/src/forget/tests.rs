@@ -204,3 +204,23 @@ fn a_symlink_named_after_a_listed_id_is_a_leftover() {
     add(root, &[A.to_owned()]).unwrap();
     assert_eq!(super::leftovers(root).unwrap(), vec![A.to_owned()]);
 }
+
+#[test]
+fn a_folder_the_registry_also_gives_to_another_project_stays() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    note(&private.join("meu-app"));
+    registry(&private, &[(A, "meu-app"), (B, "meu-app")]);
+    forget_local(root, A).unwrap();
+    assert!(private.join("meu-app/decisions/regra.md").is_file());
+}
+
+#[test]
+fn an_unreadable_legacy_folder_does_not_block_opening_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    fs::create_dir_all(private.join(A).join(".hangar/project.json")).unwrap();
+    assert!(crate::project::open_store_with_label(root, A, Some("meu-app")).is_ok());
+}

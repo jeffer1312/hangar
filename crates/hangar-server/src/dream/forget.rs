@@ -58,4 +58,28 @@ mod tests {
         assert!(after.projects.contains_key(&format!("memory:{b}")));
         assert_eq!(after.cursors.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra"), "notebook/sessao.jsonl".to_owned()]);
     }
+
+    #[tokio::test]
+    async fn undoing_a_round_does_not_bring_a_forgotten_project_back() {
+        let _t = TESTS.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let st = state(home.path());
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        hangar_memory::forget::add(&st.hangar_dir.join("memory"), std::slice::from_ref(&a)).unwrap();
+        State::default().save(&Paths::of(&st).state()).unwrap();
+        let record = |id: &str| crate::dream::round::RunRecord {
+            run_id: "20261218-010000-abcd".into(),
+            project: format!("memory:{id}"),
+            at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+            cost_usd: 0.0,
+            places: Vec::new(),
+            cursors_before: [(format!("memory:{id}/decisions/regra"), Some(3))].into(),
+            last_dream_before: None,
+            deferred_before: Default::default(),
+        };
+        crate::dream::routes::reread_restored(&st, &[record(&a), record(&b)], true).unwrap();
+        let after = State::load(&Paths::of(&st).state()).unwrap();
+        assert_eq!(after.projects.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}")]);
+        assert_eq!(after.cursors.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/regra")]);
+    }
 }
