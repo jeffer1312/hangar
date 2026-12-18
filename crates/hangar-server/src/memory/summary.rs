@@ -1599,6 +1599,9 @@ fn read_events(
             reading = scan(batch, &request, 0, since, resumed)?;
         }
         let mut resume = resume();
+        if resume.len() >= RESUME_LIMIT {
+            resume.retain(|path, _| path.exists());
+        }
         match reading.found_at {
             Some(at) if resume.len() < RESUME_LIMIT || resume.contains_key(&request.jsonl) => {
                 resume.insert(request.jsonl.clone(), at);

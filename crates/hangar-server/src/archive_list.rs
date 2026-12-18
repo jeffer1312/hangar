@@ -555,6 +555,9 @@ fn worktree_cwd(path: &Path) -> Option<String> {
     drop(headers);
     let cwd = read_worktree_cwd(path)?;
     headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if headers.len() >= HEADER_CWD_LIMIT {
+        headers.retain(|path, _| path.exists());
+    }
     if let Some(stamp) = stamp && (headers.len() < HEADER_CWD_LIMIT || headers.contains_key(path)) {
         headers.insert(path.to_owned(), (stamp, cwd.clone()));
     }
