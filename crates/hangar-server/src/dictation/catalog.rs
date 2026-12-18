@@ -166,13 +166,14 @@ fn claude_cli_signature(service: &AccountService) -> Option<Vec<u8>> {
 }
 
 pub fn codex_overrides(command: &mut tokio::process::Command) {
-    let config: BTreeMap<String, Value> = serde_json::from_str(include_str!(
-        "../../../../resources/dictation-codex-config.json"
-    ))
-    .expect("configuração mínima válida");
-    for (key, value) in config {
+    for (key, value) in codex_minimal_config() {
         command.arg("-c").arg(format!("{key}={value}"));
     }
+}
+
+/// O `codex exec` sem nada da conta além do login: sem shell, pesquisa, MCP, skills, plugins nem instruções.
+pub fn codex_minimal_config() -> BTreeMap<String, Value> {
+    serde_json::from_str(include_str!("../../../../resources/dictation-codex-config.json")).expect("configuração mínima válida")
 }
 
 pub fn codex_configuration(home: &Path) -> Result<toml::Value, &'static str> {

@@ -30,6 +30,11 @@ pub async fn facts(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
 /// Os agentes que a máquina pode ter, pelo nome do provider e do programa que o prova instalado.
 pub const AGENTS: [(&str, &str); 6] = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy"), ("pi", "pi"), ("omp", "omp"), ("kimi", "kimi")];
 
+/// Os nomes de `AGENTS` cujo programa esta máquina tem. Lê o disco.
+pub(crate) fn installed_agents(env: &crate::accounts::environment::AccountEnvironment) -> Vec<&'static str> {
+    AGENTS.into_iter().filter(|(_, cli)| crate::cli_probe::resolve_program(cli, env).is_some()).map(|(name, _)| name).collect()
+}
+
 /// Teto de `git config` simultâneos: usa o pool de blocking do Tokio sem instanciar o pool global do Rayon.
 const ORIGIN_CONCURRENCY: usize = 8;
 

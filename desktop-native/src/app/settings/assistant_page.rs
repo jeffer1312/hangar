@@ -8,8 +8,9 @@ use super::super::settings::{SettingsPage, full_column_width, settings_alert_ban
 use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
-use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
-    PENDING_AFTER_HOURS, RoundStatus, RoundTrigger, SlackChannel, WATCHED_API, WATCHED_MAX, WatchedChannel};
+use hangar_api::assistant::{Activity, ENGINES_API, ENGINES_MAX, EngineProvider, EngineSlot, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo,
+    IntegrationState, MAX_INSTRUCTIONS, Overview, PENDING_AFTER_HOURS, RoundStatus, RoundTrigger, SlackChannel, WATCHED_API, WATCHED_MAX, WatchedChannel};
+use super::super::create::choices::{ModelOption, catalog_models};
 use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
@@ -61,7 +62,7 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Quota, Watch, Ignore, Channels }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Engines, Quota, Watch, Ignore, Channels }
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
@@ -125,6 +126,7 @@ pub(super) struct PageUi {
     quota_shown: String,
     /// O campo do "Ignorar".
     ignore_input: Option<Entity<InputState>>,
+    engines: EngineUi,
     /// Os canais do Slack da máquina do Assistente; `None` dentro do `Ok` = sem Slack ligado a ele.
     channels: Remote<Channels>,
     channels_for: Option<String>,
@@ -145,7 +147,8 @@ impl PageUi {
 }
 
 /// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
-const SERVER_FIELDS: [&str; 5] = ["beta", "notes", "enabled", "enabled_at", "configured"];
+// `engines` cita contas desta máquina: na outra elas não existem.
+const SERVER_FIELDS: [&str; 6] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines"];
 
 /// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
 /// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.
@@ -435,6 +438,8 @@ impl Hangar {
         // A lista de canais relê ao abrir: o Slack pode ter sido conectado na tela de integrações.
         page.channels_for = None;
         page.overview_for = None;
+        // As contas também: o login de uma conta nova acontece na tela de Contas.
+        page.engines.lists_for = None;
         self.discover_assistant(cx);
     }
 
@@ -1107,9 +1112,27 @@ impl Hangar {
         // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
         let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
             else { column().child(first).child(second) };
+        let engines_card = self.page_machine().and_then(|m| m.api_level).map(|level| level >= ENGINES_API);
+        // A máquina dona anterior ao cartão não o mostra: a novidade dele sai em vez de ficar pendente.
+        if engines_card == Some(false) { self.settings_ui.engines_news = None; }
+        if engines_card == Some(true) && let Some(note) = self.settings_ui.engines_news.take() {
+            let owner = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if popup::anchor_peek(&note.anchor).is_some() {
+                        app.tour.show_news(note);
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let right = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_when(status, cx))
-            .child(self.render_page_model(status, cx))
+            .child(if engines_card == Some(true) {
+                self.render_page_engines(key, status, window, cx)
+            } else {
+                self.render_page_model(status, cx)
+            })
             .child(self.render_page_activity(status, window, cx));
         let columns = if wide {
             div().flex().items_start().gap(px(24.))
@@ -1579,7 +1602,18 @@ impl Hangar {
 
     fn render_page_model(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let model = status.settings.model.as_str();
-        let seg = div().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
+        let model_hint = match model { "opus" => tr("assistant_page_model_opus"), "haiku" => tr("assistant_page_model_haiku"), _ => tr("assistant_page_model_sonnet") };
+        card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
+            .child(self.claude_model_seg(model, cx))
+            .child(hint(model_hint))
+            .children(self.page_quota())
+            .child(hint(tr("assistant_page_account_note"))))
+    }
+
+    /// Sonnet, Opus ou Haiku: o modelo do Claude na ordem automática (e o único da máquina antiga).
+    fn claude_model_seg(&self, model: &str, cx: &mut Context<Self>) -> Div {
+        let model = model.to_owned();
+        div().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
             .children(MODELS.into_iter().map(|(id, name)| {
                 let on = model == id;
                 press(SharedString::from(format!("assistant-page-model-{id}")), Look::Ghost).flex_1().px(px(10.)).py(px(5.)).rounded(px(6.)).border_0()
@@ -1589,23 +1623,22 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, _, cx| if this.page_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.model != id) {
                         this.patch_page(Field::Model, json!({ "model": id }), After::Toast(tr("assistant_page_saved")), cx);
                     }))
-            }));
-        let model_hint = match model { "opus" => tr("assistant_page_model_opus"), "haiku" => tr("assistant_page_model_haiku"), _ => tr("assistant_page_model_sonnet") };
-        // A máquina antiga ignora o teto de uso: gravar daria "Salvo" sem efeito.
+            }))
+    }
+
+    /// O teto de uso da conta, só na máquina que o conhece: a antiga gravaria "Salvo" sem efeito.
+    fn page_quota(&self) -> Option<Div> {
         let quota_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API);
-        let quota = self.assistant.page.quota.clone().filter(|_| quota_known).map(|input| div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
+        let input = self.assistant.page.quota.clone().filter(|_| quota_known)?;
+        let field = div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
             .bg(theme::inset()).overflow_hidden()
             .child(div().w(px(48.)).child(Input::new(&input).small().appearance(false).aria_label(tr("assistant_page_quota_label"))))
-            .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_l_1().border_color(theme::border()).child("%")));
-        card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
-            .child(seg)
-            .child(hint(model_hint))
-            .children(quota.map(|quota| div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
-                .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_quota")))
-                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("assistant_page_quota_sub"))))
-                .child(quota)))
-            .child(hint(tr("assistant_page_account_note"))))
+            .child(div().px(px(8.)).py(px(5.)).text_size(px(12.5)).text_color(theme::faint()).border_l_1().border_color(theme::border()).child("%"));
+        Some(div().mt(px(6.)).py(px(14.)).flex().items_center().gap(px(12.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_quota")))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("assistant_page_quota_sub"))))
+            .child(field))
     }
 
     fn render_page_activity(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1711,6 +1744,294 @@ fn capitalize(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
+
+/// O que o cartão "Onde ele pensa" lê da máquina do Assistente: as contas de cada motor e os modelos de cada conta.
+#[derive(Default)]
+pub(super) struct EngineUi {
+    lists_for: Option<String>,
+    claude: Remote<Value>,
+    codex: Remote<Value>,
+    agy: Remote<Value>,
+    models: HashMap<String, Remote<Vec<ModelOption>>>,
+    /// Cada abertura da página: a resposta de modelos de uma abertura anterior não entra.
+    opened: u64,
+    /// A vez da animação de cada linha que entrou ou trocou de lugar: a chave nova recomeça o movimento.
+    moved: HashMap<String, u64>,
+    moves: u64,
+}
+
+/// Uma conta que a lista pode levar, como as rotas de contas do servidor a mostram.
+#[derive(Clone, Debug, PartialEq)]
+struct EngineChoice { provider: EngineProvider, account: Option<String>, label: String, signed_in: Option<bool> }
+
+fn engine_title(provider: EngineProvider) -> &'static str {
+    match provider { EngineProvider::Claude => "Claude", EngineProvider::Codex => "Codex", EngineProvider::Antigravity => "Antigravity" }
+}
+
+fn engine_key(provider: EngineProvider, account: Option<&str>) -> String { format!("{}\u{1f}{}", provider.as_str(), account.unwrap_or_default()) }
+
+/// As contas das três rotas (`claude-configs`, `codex-contas`, `antigravity-contas`) no formato do `EngineSlot`: a padrão de
+/// cada motor é `None`.
+fn engine_choices(claude: Option<&Value>, codex: Option<&Value>, agy: Option<&Value>) -> Vec<EngineChoice> {
+    let default = || tr("assistant_engines_default");
+    let mut out = Vec::new();
+    for dir in claude.and_then(Value::as_array).into_iter().flatten() {
+        let Some(path) = dir["path"].as_str() else { continue };
+        let active = dir["active"].as_bool() == Some(true);
+        out.push(EngineChoice { provider: EngineProvider::Claude, account: (!active).then(|| path.to_owned()),
+            label: if active { default() } else { dir["label"].as_str().unwrap_or(path).to_owned() }, signed_in: None });
+    }
+    for account in codex.and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = account["id"].as_str() else { continue };
+        let main = account["is_default"].as_bool() == Some(true);
+        let signed_in = match account["auth"]["status"].as_str() { Some("connected") => Some(true), Some("disconnected") => Some(false), _ => None };
+        out.push(EngineChoice { provider: EngineProvider::Codex, account: (!main).then(|| id.to_owned()),
+            label: if main { default() } else { account["name"].as_str().unwrap_or(id).to_owned() }, signed_in });
+    }
+    for account in agy.map(|v| &v["contas"]).and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = account["id"].as_str() else { continue };
+        let main = account["padrao"].as_bool() == Some(true);
+        out.push(EngineChoice { provider: EngineProvider::Antigravity, account: (!main).then(|| id.to_owned()),
+            label: if main { default() } else { id.to_owned() }, signed_in: account["logado"].as_bool() });
+    }
+    out
+}
+
+/// O selo de estado da linha: a cor diz o tom, o texto diz o porquê.
+pub(crate) fn engine_chip(text: String, color: Hsla) -> Div {
+    div().flex_shrink_0().text_size(px(11.5)).px(px(8.)).py(px(2.)).rounded_full().border_1().border_color(color.opacity(0.35))
+        .bg(color.opacity(0.12)).text_color(color).whitespace_nowrap().child(text)
+}
+
+impl Hangar {
+    fn load_engine_lists(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        let engines = &mut self.assistant.page.engines;
+        engines.lists_for = Some(key.clone());
+        engines.models.clear();
+        engines.opened += 1;
+        // Sem isto, até a resposta chegar, o menu ofereceria as contas da máquina anterior.
+        engines.claude.reset();
+        engines.codex.reset();
+        engines.agy.reset();
+        let reads = [("claude-configs", engines.claude.start()), ("codex-contas", engines.codex.start()), ("antigravity-contas", engines.agy.start())];
+        for (path, seq) in reads {
+            let (api, key) = (api.clone(), key.clone());
+            run_no_window(&self.runtime, async move { api.server_read(&[path], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, cx| {
+                let engines = &mut this.assistant.page.engines;
+                if engines.lists_for.as_deref() != Some(key.as_str()) { return; }
+                let remote = match path { "claude-configs" => &mut engines.claude, "codex-contas" => &mut engines.codex, _ => &mut engines.agy };
+                remote.finish(seq, result.map_err(|error| Self::fetch_failure(&error)));
+                cx.notify();
+            });
+        }
+    }
+
+    /// Os modelos da conta, lidos uma vez por página: o servidor lê o catálogo de cada conta.
+    fn load_engine_models(&mut self, provider: EngineProvider, account: Option<String>, cx: &mut Context<Self>) {
+        let Some(key) = self.assistant.page.engines.lists_for.clone() else { return };
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        let entry = engine_key(provider, account.as_deref());
+        let opened = self.assistant.page.engines.opened;
+        let remote = self.assistant.page.engines.models.entry(entry.clone()).or_default();
+        if remote.value.is_some() || remote.loading { return; }
+        let seq = remote.start();
+        let mut query = vec![("provider", provider.as_str().to_owned())];
+        match (provider, account) {
+            (EngineProvider::Claude, Some(dir)) => query.push(("config_dir", dir)),
+            (EngineProvider::Codex, Some(id)) => query.push(("codex_account", id)),
+            (EngineProvider::Antigravity, id) => query.push(("conta", id.unwrap_or_else(|| "default".to_owned()))),
+            _ => {}
+        }
+        run_no_window(&self.runtime, async move {
+            let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            api.server_read(&["model-options"], &query, TIMEOUT * 2).await
+        }, cx, move |this: &mut Self, result, cx| {
+            let engines = &mut this.assistant.page.engines;
+            if engines.lists_for.as_deref() != Some(key.as_str()) || engines.opened != opened { return; }
+            let parsed = result.map_err(|error| Self::fetch_failure(&error)).and_then(|value| catalog_models(&value));
+            engines.models.entry(entry).or_default().finish(seq, parsed);
+            cx.notify();
+        });
+    }
+
+    fn set_engines(&mut self, engines: Vec<EngineSlot>, cx: &mut Context<Self>) {
+        self.patch_page(Field::Engines, json!({ "engines": engines }), After::Toast(tr("assistant_page_saved")), cx);
+    }
+
+    /// Marca as linhas para entrarem de novo, com o movimento de troca de lugar.
+    fn mark_engines_moved(&mut self, keys: &[String]) {
+        let engines = &mut self.assistant.page.engines;
+        engines.moves += 1;
+        for key in keys { engines.moved.insert(key.clone(), engines.moves); }
+    }
+
+    fn swap_engines(&mut self, mut slots: Vec<EngineSlot>, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= slots.len() || to >= slots.len() { return; }
+        slots.swap(from, to);
+        let keys = [&slots[from], &slots[to]].map(|s| engine_key(s.provider, s.account.as_deref()));
+        self.mark_engines_moved(&keys);
+        self.set_engines(slots, cx);
+    }
+
+    fn render_page_engines(&mut self, key: &str, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.assistant.page.engines.lists_for.as_deref() != Some(key) { self.load_engine_lists(key.to_owned(), cx); }
+        let settings = &status.settings;
+        let slots = settings.engines.clone();
+        let auto = slots.is_empty();
+        for slot in &slots { self.load_engine_models(slot.provider, slot.account.clone(), cx); }
+        let engines = &self.assistant.page.engines;
+        let choices = engine_choices(engines.claude.ok(), engines.codex.ok(), engines.agy.ok());
+        let lists_loading = engines.claude.loading || engines.codex.loading || engines.agy.loading;
+        let lists_error = [&engines.claude, &engines.codex, &engines.agy].into_iter()
+            .find_map(|remote| remote.value.as_ref().and_then(|v| v.as_ref().err()).cloned());
+        let first = settings.model.clone();
+        let seg = div().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
+            .children([(true, "assistant_engines_auto_tab"), (false, "assistant_engines_list_tab")].into_iter().map(|(is_auto, label)| {
+                let on = auto == is_auto;
+                let first = first.clone();
+                press(SharedString::from(format!("assistant-engines-mode-{is_auto}")), Look::Ghost).flex_1().px(px(10.)).py(px(5.)).rounded(px(6.)).border_0()
+                    .text_size(px(12.5)).font_weight(FontWeight::NORMAL).selected(on)
+                    .when(on, |el| el.bg(s3()).text_color(theme::text()).border_1().border_color(theme::border_strong()))
+                    .child(tr(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if on { return; }
+                        // A lista nasce com o que a ordem automática já fazia primeiro: a Claude padrão, no modelo escolhido.
+                        let next = if is_auto { Vec::new() } else { vec![EngineSlot { provider: EngineProvider::Claude, account: None, model: first.clone() }] };
+                        if !is_auto { this.mark_engines_moved(&[engine_key(EngineProvider::Claude, None)]); }
+                        this.set_engines(next, cx);
+                    }))
+            }));
+        let body = if auto {
+            div().flex().flex_col()
+                .child(div().mt(px(12.)).p(px(12.)).rounded(px(10.)).border_1().border_dashed().border_color(theme::border_strong())
+                    .text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("assistant_engines_auto")))
+                .child(div().mt(px(12.)).text_size(px(12.)).text_color(theme::faint()).child(tr("assistant_engines_claude_model")))
+                .child(div().mt(px(6.)).child(self.claude_model_seg(&settings.model, cx)))
+        } else {
+            let count = slots.len();
+            let rows = (0..count).map(|i| self.render_engine_row(i, &slots, &choices, window, cx)).collect::<Vec<_>>();
+            let present: Vec<String> = slots.iter().map(|s| engine_key(s.provider, s.account.as_deref())).collect();
+            let available: Vec<EngineChoice> = choices.iter().filter(|c| !present.contains(&engine_key(c.provider, c.account.as_deref()))).cloned().collect();
+            let weak = cx.entity().downgrade();
+            let base = slots.clone();
+            let full = count >= ENGINES_MAX;
+            let add = Button::new("assistant-engines-add").outline().small().rounded(px(8.)).disabled(full)
+                .child(div().flex().items_center().gap(px(6.)).child(chrome::small_icon(IconName::Plus, 13., theme::muted())).child(tr("assistant_engines_add")))
+                .dropdown_menu(move |menu, _, _| {
+                    if available.is_empty() {
+                        let text = if lists_loading { tr("loading") } else { lists_error.clone().unwrap_or_else(|| tr("assistant_engines_add_none")) };
+                        return menu.item(PopupMenuItem::new(text).disabled(true));
+                    }
+                    available.iter().fold(menu, |menu, choice| {
+                        let (weak, base, choice) = (weak.clone(), base.clone(), choice.clone());
+                        let label = format!("{} · {}", engine_title(choice.provider), choice.label);
+                        menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                            let mut next = base.clone();
+                            next.push(EngineSlot { provider: choice.provider, account: choice.account.clone(), model: String::new() });
+                            let key = engine_key(choice.provider, choice.account.as_deref());
+                            let _ = weak.update(cx, |this, cx| { this.mark_engines_moved(&[key]); this.set_engines(next, cx); });
+                        }))
+                    })
+                });
+            div().flex().flex_col()
+                .child(div().mt(px(12.)).flex().flex_col().gap(px(6.)).children(rows))
+                .child(div().mt(px(10.)).flex().items_center().gap(px(10.)).child(add)
+                    .child(div().text_size(px(12.)).text_color(theme::faint()).child(tr("assistant_engines_count").replace("{n}", &count.to_string()).replace("{max}", &ENGINES_MAX.to_string()))))
+        };
+        let card = card(ICON_STAR, tr("assistant_engines_title"), Some(tr("assistant_engines_sub")), None, div().flex().flex_col()
+            .child(seg)
+            .child(body)
+            .children(self.page_quota())
+            .child(hint(tr("assistant_engines_note"))));
+        popup::anchor(card, crate::tour::anchors::ASSISTANT_ENGINES)
+    }
+
+    fn render_engine_row(&self, i: usize, slots: &[EngineSlot], choices: &[EngineChoice], window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (slot, count) = (&slots[i], slots.len());
+        let engines = &self.assistant.page.engines;
+        let key = engine_key(slot.provider, slot.account.as_deref());
+        let choice = choices.iter().find(|c| c.provider == slot.provider && c.account == slot.account);
+        let account = choice.map(|c| c.label.clone())
+            .unwrap_or_else(|| slot.account.clone().unwrap_or_else(|| tr("assistant_engines_default")));
+        let models = engines.models.get(&key);
+        let mut items: Vec<(String, String)> = vec![(String::new(), tr("assistant_engines_model_default"))];
+        items.extend(models.and_then(Remote::ok).into_iter().flatten().map(|m| (m.value(), m.label())));
+        let loading = models.is_none_or(|m| m.loading);
+        let failed = models.and_then(|m| m.value.as_ref()).and_then(|v| v.as_ref().err()).cloned();
+        let current = items.iter().find(|(value, _)| *value == slot.model).map_or_else(|| slot.model.clone(), |(_, label)| label.clone());
+        let weak = cx.entity().downgrade();
+        let base = slots.to_vec();
+        let model = Button::new(SharedString::from(format!("assistant-engines-model-{i}"))).outline().small().rounded(px(8.))
+            .child(div().flex().items_center().gap(px(6.)).max_w(px(190.)).child(div().truncate().child(current))
+                .child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
+            .dropdown_menu(move |menu, _, _| {
+                let chosen = base[i].model.clone();
+                let menu = items.iter().fold(menu, |menu, (value, label)| {
+                    let (weak, base, value) = (weak.clone(), base.clone(), value.clone());
+                    menu.item(PopupMenuItem::new(label.clone()).checked(value == chosen).on_click(move |_, _, cx| {
+                        let mut next = base.clone();
+                        next[i].model = value.clone();
+                        let _ = weak.update(cx, |this, cx| this.set_engines(next, cx));
+                    }))
+                });
+                match (&failed, loading) {
+                    (Some(error), _) => menu.item(PopupMenuItem::new(error.clone()).disabled(true)),
+                    (None, true) => menu.item(PopupMenuItem::new(tr("loading")).disabled(true)),
+                    _ => menu,
+                }
+            });
+        let chip = match (choice.and_then(|c| c.signed_in), slot.provider) {
+            (Some(false), _) => Some(engine_chip(tr("assistant_engines_signed_out"), theme::warning())),
+            (_, EngineProvider::Antigravity) => Some(engine_chip(tr("assistant_engines_cards"), theme::info())),
+            _ => None,
+        };
+        let step = |id: &str, icon: IconName, label: &str, off: bool| press(SharedString::from(format!("assistant-engines-{id}-{i}")), Look::Ghost)
+            .size(px(26.)).p_0().rounded(px(6.)).border_0().disabled(off).accessibility_label(tr(label))
+            .child(chrome::small_icon(icon, 13., if off { theme::faint().opacity(0.4) } else { theme::muted() }));
+        let (up, down, remove) = (slots.to_vec(), slots.to_vec(), slots.to_vec());
+        let turn = engines.moved.get(&key).copied().unwrap_or_default();
+        let t = motion::enter(SharedString::from(format!("assistant-engines-row-{key}-{turn}")), motion::REORDER, window, cx);
+        // A linha que entrou ou trocou de lugar sobe e acende na cor da marca, e apaga devagar.
+        let glow = if turn == 0 { 0. } else { 1. - t };
+        let controls = [
+            step("up", IconName::ChevronUp, "assistant_engines_up", i == 0)
+                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(up.clone(), i, i.saturating_sub(1), cx))).into_any_element(),
+            step("down", IconName::ChevronDown, "assistant_engines_down", i + 1 == count)
+                .on_click(cx.listener(move |this, _, _, cx| this.swap_engines(down.clone(), i, i + 1, cx))).into_any_element(),
+            step("remove", IconName::Close, "assistant_engines_remove", false)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut next = remove.clone();
+                    next.remove(i);
+                    this.set_engines(next, cx);
+                })).into_any_element(),
+        ];
+        engine_row(i, slot.provider, account, model.into_any_element(), chip, Vec::from(controls), glow)
+            .relative().top(px(6. * (1. - t))).opacity(0.4 + 0.6 * t)
+    }
+}
+
+/// A linha de uma conta em "Onde ele pensa": posição, logo, motor e conta, modelo, selo e o que vem no fim. `glow` (0..1)
+/// acende a borda e o fundo na cor da marca. A animação da novidade desenha a mesma linha.
+pub(crate) fn engine_row(index: usize, provider: EngineProvider, account: String, model: AnyElement, chip: Option<Div>, tail: Vec<AnyElement>,
+    glow: f32) -> Div {
+    let name = provider.as_str();
+    let (brand, _) = theme::provider(name);
+    // O modelo e o selo vão sob o nome: a coluna da direita da página é estreita.
+    div().flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(6.)).py(px(8.)).rounded(px(10.)).bg(s2()).border_1()
+        .border_color(if glow > 0. { brand.opacity(0.25 + 0.4 * glow) } else { theme::border() })
+        .when(glow > 0., |el| el.bg(brand.opacity(0.08 * glow)))
+        .child(div().w(px(14.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child((index + 1).to_string()))
+        .child(chrome::provider_glyph(name, 28.))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(engine_title(provider)))
+                .children(chip))
+            .child(div().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(account))
+            .child(div().flex().child(model)))
+        .children(tail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
@@ -1724,6 +2045,18 @@ mod tests {
     fn activity() -> Activity {
         Activity { round: "r".into(), at: "2026-12-16T11:00:00Z".into(), trigger: RoundTrigger::Schedule, status: RoundStatus::Done, posted: false,
             summary: false, cards: 0, actions: Vec::new(), integrations_read: Vec::new(), sessions_read: 0 }
+    }
+
+    #[test]
+    fn engine_choices_name_each_default_account_none() {
+        let claude = json!([{"path": "/home/d/.claude", "label": "Pessoal", "active": true}, {"path": "/home/d/.claude-b", "label": "Trabalho", "active": false}]);
+        let codex = json!([{"id": "codex", "name": "Codex", "is_default": true, "auth": {"status": "connected"}},
+            {"id": "work", "name": "Work", "is_default": false, "auth": {"status": "disconnected"}}]);
+        let agy = json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "logado": true}, {"id": "extra", "padrao": false, "logado": false}]});
+        let choices = super::engine_choices(Some(&claude), Some(&codex), Some(&agy));
+        let short: Vec<(&str, Option<&str>, Option<bool>)> = choices.iter().map(|c| (c.provider.as_str(), c.account.as_deref(), c.signed_in)).collect();
+        assert_eq!(short, [("claude", None, None), ("claude", Some("/home/d/.claude-b"), None), ("codex", None, Some(true)), ("codex", Some("work"), Some(false)),
+            ("antigravity", None, Some(true)), ("antigravity", Some("extra"), Some(false))]);
     }
 
     #[test]

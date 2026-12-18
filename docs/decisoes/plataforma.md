@@ -950,15 +950,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
-- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
-  e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
-  --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
-  `TMUX*` no ambiente. Roda na conta Claude da máquina (`claude_p::order`) só se o uso dela (a janela geral mais
-  cheia, 5 h ou semana) estiver abaixo de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); sem nenhuma abaixo, a
-  rodada fica `limited` com aviso e não tenta. O dono não configura teto em dólar; a rodada leva só o freio de segurança de US$ 5 (`ROUND_SAFETY_USD`) e o prazo.
-  [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026). Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
-  rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
-  `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
+  as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
+  padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
+  Antigravity. A rodada pula o motor sem o programa, a conta Codex ou Antigravity que a cota lê sem login (a Claude não:
+  no macOS a credencial fica no Keychain e a leitura erra) e a conta com uso (a janela geral mais cheia, 5 h ou semana)
+  acima de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); limite ou "sem login" na execução passam ao próximo,
+  enquanto nada foi gravado pelo MCP. Sem nenhum, a rodada fica `limited` (teto ou limite) ou `failed` com o motivo de
+  cada pulo; o motivo de uma falha é o texto do motor, nunca `null`. Cada motor sai sem o perfil do usuário e com só o
+  MCP do Assistente:
+  - Claude: `claude -p` com `--setting-sources "" --strict-mcp-config --tools ""` (sem `--safe-mode`, que tira todo
+    MCP), sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e `TMUX*` no ambiente; o token vai num `--mcp-config` 0600
+    apagado ao fim.
+  - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
+    imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+  - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
+    a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
+    escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
+    início e toda ação vira cartão.
+  O dono não configura teto em dólar: o freio de US$ 5 (`ROUND_SAFETY_USD`) só existe no Claude, o único que informa
+  gasto, e o prazo vale para todos. [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026),
+  [medição dos motores](harnesses.md#antigravity-como-motor-da-rodada-do-assistente-17122026). Fala com o servidor só pelo
+  `/mcp/assistant/`, com um token que vale durante a rodada e em cabeçalho `Authorization` fixo; nunca `headersHelper`,
+  que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
