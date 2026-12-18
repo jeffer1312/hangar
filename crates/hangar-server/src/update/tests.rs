@@ -343,16 +343,17 @@ async fn update_package_cut_mid_body_is_downloaded_again() {
     server.await.unwrap();
 }
 
-/// Servidor fora do ar (5xx) no pacote é falha passageira; pacote ausente (404) é a publicação quebrada.
+/// Servidor fora do ar (5xx) ou limite de taxa (429) no pacote é falha passageira; pacote ausente (404) é a publicação quebrada.
 #[tokio::test]
 async fn update_download_server_error_is_unreachable_but_missing_asset_is_not() {
     let reply = |status: &str| (format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new());
-    let (base, server) = scripted(vec![reply("503 Service Unavailable"), reply("404 Not Found")]).await;
+    let (base, server) = scripted(vec![reply("503 Service Unavailable"), reply("429 Too Many Requests"), reply("404 Not Found")]).await;
     let client = crate::http_client().no_proxy().build().unwrap();
     let dest = tempfile::tempdir().unwrap();
     let file = dest.path().join("pacote");
     let get = || super::download(&client, &base, &file, Duration::from_secs(30));
 
+    assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
     assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
     assert_eq!(get().await.unwrap_err().code(), "update_download_failed");
     server.await.unwrap();

@@ -264,7 +264,7 @@ async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration
     serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof() && !whole, e.to_string()))
 }
 
-/// Queda de rede no meio do pacote tenta de novo dentro do mesmo prazo; recusa do servidor (4xx) não muda tentando.
+/// Queda de rede no meio do pacote tenta de novo dentro do mesmo prazo; recusa definitiva do servidor não muda tentando.
 async fn download_retrying(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration) -> Result<String, UpdateError> {
     let end = tokio::time::Instant::now() + deadline;
     let mut waits = [Duration::from_secs(2), Duration::from_secs(5)].into_iter();
@@ -288,10 +288,12 @@ async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Du
     let fail = |e: &dyn std::fmt::Display| UpdateError::Download(e.to_string());
     let unreachable = |e: reqwest::Error| UpdateError::DownloadUnreachable(e.to_string());
     let mut response = client.get(url).timeout(deadline).send().await
-        .map_err(|e| if e.is_redirect() { fail(&e) } else { unreachable(e) })?;
-    if !response.status().is_success() {
-        let detail = format!("{} em {url}", response.status());
-        return Err(if response.status().is_client_error() { UpdateError::Download(detail) } else { UpdateError::DownloadUnreachable(detail) });
+        .map_err(|e| if e.is_redirect() || e.is_builder() { fail(&e) } else { unreachable(e) })?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = format!("{status} em {url}");
+        let passing = status.is_server_error() || [reqwest::StatusCode::REQUEST_TIMEOUT, reqwest::StatusCode::TOO_MANY_REQUESTS].contains(&status);
+        return Err(if passing { UpdateError::DownloadUnreachable(detail) } else { UpdateError::Download(detail) });
     }
     let mut out = std::fs::File::create(dest).map_err(|e| fail(&e))?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);

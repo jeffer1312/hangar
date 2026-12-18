@@ -447,9 +447,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   do formato segue `update_index_unavailable`, que segura e sai como relatório: é a publicação quebrada.
   Origem: relatório `hnzvgu7k` (10/12/2026), um 504 do GitHub nas três tentativas segurou a
   atualização automática da máquina por 24 h.
-- **Pacote que a rede não entregou (`update_download_unreachable`: 5xx, prazo, conexão caída no meio do
-  corpo) tenta de novo duas vezes dentro do mesmo prazo e, se ainda falhar, também não segura nem sai
-  como relatório** (`update::is_harmless`). Nada foi extraído nem trocado. Pacote ausente (4xx) segue
+- **Pacote que a rede não entregou (`update_download_unreachable`: 5xx, 408, 429, prazo, conexão caída
+  no meio do corpo) tenta de novo duas vezes dentro do mesmo prazo e, se ainda falhar, também não segura nem sai
+  como relatório** (`update::is_harmless`). Nada foi extraído nem trocado. Pacote ausente (outro 4xx) segue
   `update_download_failed`, que segura e relata. Origem: relatório `jxfj4bvf` (17/12/2026), `error
   decoding response body` no meio do download segurou a atualização automática de uma máquina Windows por 24 h.
 - **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
