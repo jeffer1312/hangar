@@ -1056,12 +1056,12 @@ impl Hangar {
     }
 
     /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
-    fn server_scope_context(&self, cx: &mut Context<Self>) -> ServerScopeContext {
+    fn server_scope_context(&self, cx: &App) -> ServerScopeContext {
         // Deriva o servidor ativo da API conectada para não divergir do campo de conexão editado/cancelado ou desconectado.
         let raw_current = self.api.as_ref().map(|api| api.identity()).unwrap_or_default();
         let current = canonical_server_key(&raw_current);
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
-        let active = (!current.is_empty()).then(|| self.servers.iter().find(|s| canonical_server_key(&s.address) == current)).flatten();
+        let active = (!current.is_empty()).then(|| self.servers.iter().find(|s| entry_matches_current(s, &current))).flatten();
         let label = if current.is_empty() {
             String::new()
         } else {
@@ -1074,108 +1074,78 @@ impl Hangar {
         ServerScopeContext { current, eligible, label, dot }
     }
 
-    /// Menu suspenso de troca de servidor, usado quando há muitas máquinas ou quando o destino atual é um convite.
-    fn render_server_picker(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> AnyElement {
-        let display_label = if scope.label.is_empty() { tr("settings_switch_server") } else { scope.label.clone() };
-        let text = div().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(display_label);
-        if !scope.has_switch_target() {
-            return div().max_w(px(220.)).flex().items_center().gap(px(6.))
-                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
-                .child(text).into_any_element();
-        }
-        let weak = cx.entity().downgrade();
-        let eligible = scope.eligible.clone();
-        let current = scope.current.clone();
-        Button::new("settings-server-picker").ghost().xsmall().h(px(28.)).px(px(10.)).max_w(px(240.)).rounded(px(8.))
-            .border_1().border_color(theme::border()).bg(theme::inset())
-            .accessibility_label(tr("settings_switch_server")).tooltip(tr("settings_switch_server"))
-            .child(div().min_w_0().flex().items_center().gap(px(6.))
-                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
-                .child(text)
-                .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())))
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                let mut menu = sidebar::menu_style(menu).min_w(px(220.)).label(tr("settings_group_server"));
-                for entry in eligible.clone() {
-                    let (weak, on, id, name) = (weak.clone(), !current.is_empty() && canonical_server_key(&entry.address) == current, entry.id.clone(), server_entry_label(&entry));
-                    menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(8.))
-                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
-                            .child(div().flex_1().min_w_0().truncate().child(name.clone())))
-                        .checked(on)
-                        .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.activate_server(entry.clone(), window, cx)); }));
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    /// Selo de escopo ao lado do título da página: mostra onde o ajuste vale sem adicionar controles extras.
+    /// Selo de escopo no canto direito do cabeçalho (para páginas do app, da frota ou de servidor único).
     fn render_page_scope_badge(&self, page: Page, scope: &ServerScopeContext) -> Option<AnyElement> {
-        let pill = || div().flex().items_center().gap(px(5.)).px(px(8.)).py(px(3.)).rounded_full()
-            .border_1().border_color(theme::border()).bg(theme::inset())
-            .text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::muted());
         match page.scope() {
-            PageScope::App => Some(pill()
-                .child(chrome::small_icon(IconName::Monitor, 12., theme::muted()))
-                .child(tr("settings_desktop_scope_app"))
-                .into_any_element()),
-            PageScope::Fleet => Some(pill()
-                .child(chrome::small_icon(IconName::Globe, 12., theme::muted()))
-                .child(tr("settings_desktop_scope_fleet"))
-                .into_any_element()),
+            PageScope::App => Some(scope_chip_app().into_any_element()),
+            PageScope::Fleet => Some(scope_chip_fleet().into_any_element()),
             PageScope::Server => {
-                // Com mais de um servidor, a faixa de troca abaixo do título já identifica a máquina ativa.
+                // Com mais de um servidor, a faixa de abas abaixo do título já identifica e alterna a máquina ativa.
                 if scope.has_switch_target() || scope.label.is_empty() {
                     return None;
                 }
-                Some(pill()
-                    .when_some(scope.dot, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)))
-                    .child(format!("{} {}", tr("settings_desktop_scope_in"), scope.label))
-                    .into_any_element())
+                Some(scope_chip_server(&scope.label, scope.dot).into_any_element())
             }
         }
     }
 
-    /// Faixa de troca de servidor no topo das páginas de servidor: abas rápidas quando cabem, menu suspenso quando há muitas máquinas.
-    fn render_page_server_bar(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Faixa arredondada de troca de servidor (`.srv-switcher` do mock) com abas lado a lado para todas as máquinas elegíveis.
+    fn render_page_server_bar(&self, scope: &ServerScopeContext, weak: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
         if !scope.has_switch_target() {
             return None;
         }
-        let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint())
+        let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
             .child(tr("settings_desktop_scope_in"));
-        let current_in_eligible = !scope.current.is_empty() && scope.eligible.iter().any(|s| canonical_server_key(&s.address) == scope.current);
-        if scope.eligible.len() <= 4 && current_in_eligible {
-            let tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
-                .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(9.))
-                .border_1().border_color(theme::border()).bg(theme::inset())
-                .children(scope.eligible.iter().cloned().map(|entry| {
-                    let on = canonical_server_key(&entry.address) == scope.current;
-                    let id = entry.id.clone();
-                    let label = server_entry_label(&entry);
-                    let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
-                    Button::new(SharedString::from(format!("settings-server-tab-{id}")))
-                        .role(Role::Tab).aria_selected(on)
-                        .custom(ButtonCustomVariant::new(cx)
-                            .color(if on { active_bg } else { transparent_black() })
-                            .foreground(if on { theme::text() } else { theme::muted() })
-                            .hover(theme::hover()).active(theme::hover()))
-                        .h(px(26.)).px(px(10.)).rounded(px(6.))
-                        .border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
-                        .when(on, |el| el.bg(active_bg))
-                        .child(div().flex().items_center().gap(px(6.))
-                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
-                            .child(div().max_w(px(180.)).truncate().text_size(px(12.5))
-                                .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                .child(label)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !on {
-                                this.activate_server(entry.clone(), window, cx);
-                            }
-                        }))
-                }));
-            Some(div().flex().flex_wrap().items_center().gap(px(8.)).child(prefix).child(tray).into_any_element())
-        } else {
-            Some(div().flex().flex_wrap().items_center().gap(px(8.)).child(prefix).child(self.render_server_picker(scope, cx)).into_any_element())
+        let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
+        let current_in_eligible = scope.eligible.iter().any(|s| entry_matches_current(s, &scope.current));
+        let mut tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
+            .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.))
+            .border_1().border_color(theme::border()).bg(theme::inset());
+        // Se estiver conectado a um convite fora da lista própria, mostra o destino atual antes das abas elegíveis.
+        if !current_in_eligible && !scope.label.is_empty() {
+            tray = tray.child(div().h(px(27.)).px(px(11.)).rounded(px(6.))
+                .border_1().border_color(theme::border_strong()).bg(active_bg)
+                .flex().items_center().gap(px(6.))
+                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
+                .child(div().max_w(px(180.)).truncate().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(scope.label.clone())));
         }
+        tray = tray.children(scope.eligible.iter().cloned().map(|entry| {
+            let on = entry_matches_current(&entry, &scope.current);
+            let id = entry.id.clone();
+            let label = server_entry_label(&entry);
+            let weak = weak.clone();
+            Button::new(SharedString::from(format!("settings-server-tab-{id}")))
+                .role(Role::Tab).aria_selected(on)
+                .custom(ButtonCustomVariant::new(cx)
+                    .color(if on { active_bg } else { transparent_black() })
+                    .foreground(if on { theme::text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(27.)).px(px(11.)).rounded(px(6.))
+                .border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
+                .when(on, |el| el.bg(active_bg))
+                .child(div().flex().items_center().gap(px(6.))
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
+                    .child(div().max_w(px(180.)).truncate().text_size(px(12.2))
+                        .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .child(label)))
+                .on_click(move |_, window, cx| {
+                    if !on {
+                        let _ = weak.update(cx, |this, cx| this.activate_server(entry.clone(), window, cx));
+                    }
+                })
+        }));
+        let strip = div().w_full().flex().flex_wrap().items_center().gap(px(10.))
+            .pl(px(12.)).pr(px(10.)).py(px(6.)).rounded(px(11.))
+            .border_1().border_color(theme::border()).bg(theme::settings_section_head_bg())
+            .child(prefix).child(tray);
+        Some(strip.into_any_element())
+    }
+
+    /// Faixa ou pílula de servidor usada abaixo do topo de páginas sem `PageHeader` (`Integrações`).
+    pub(super) fn render_bare_server_scope(&self, weak: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        let scope = self.server_scope_context(cx);
+        self.render_page_server_bar(&scope, weak, cx)
+            .or_else(|| self.render_page_scope_badge(Page::Integrations, &scope).map(|badge| div().flex().child(badge).into_any_element()))
     }
 
     pub(super) fn render_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1199,7 +1169,7 @@ impl Hangar {
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(8.)).rounded(px(7.))
+                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(9.)).rounded(px(7.))
                 .when(on, |el| el.bg(selected))
                 .child(navigation::page_label(page_item, on)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
@@ -1231,7 +1201,7 @@ impl Hangar {
                 .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
             for block in &blocks {
                 if block.key == "settings_group_machines" {
-                    list = list.child(div().h(px(1.)).mx(px(6.)).my(px(5.)).flex_shrink_0().bg(theme::border()));
+                    list = list.child(div().h(px(1.)).mx(px(6.)).my(px(7.)).flex_shrink_0().bg(theme::border()));
                 }
                 let dot = match block.key {
                     "settings_group_system" if !block.open => status_dot.as_ref().map(|(color, _)| *color)
@@ -1327,33 +1297,19 @@ impl Hangar {
         let open_top = matches!(width, PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar } = view;
         let scope_badge = self.render_page_scope_badge(page, &server_scope);
-        let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx)).flatten();
+        let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
-        let (header, bare_scope) = match header {
-            Some(header) => {
-                let header = header.seal(page.seal(HEADER_SEAL))
-                    .when_some(scope_badge, |header, badge| header.badge(badge))
-                    .when_some(server_bar, |header, bar| header.scope_bar(bar));
-                let el = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-                    .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
-                (Some(el), None)
-            }
-            // Páginas de servidor com cabeçalho próprio (Integrações) ganham a faixa fixa só quando há troca de máquina;
-            // nos demais casos sem `PageHeader`, o selo de escopo vai no topo do próprio corpo rolável.
-            None if page.scope() == PageScope::Server && server_bar.is_some() => {
-                let el = server_bar.map(|bar| {
-                    div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-                        .child(motion::fade_quick(column().py(px(10.)), body_in).child(bar))
-                });
-                (el, None)
-            }
-            None => (None, scope_badge.map(|badge| div().flex().mb(px(14.)).child(badge))),
-        };
+        // Páginas sem `PageHeader` (`Assistente`, `Memória`, `Integrações`) posicionam o selo/faixa dentro do próprio topo.
+        let header = header.map(|header| {
+            let header = header.seal(page.seal(HEADER_SEAL))
+                .when_some(scope_badge, |header, badge| header.scope_badge(badge))
+                .when_some(server_bar, |header, bar| header.scope_bar(bar));
+            div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header))
+        });
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(if bare_scope.is_some() { 18. } else { 28. })).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in)
-                .children(bare_scope)
-                .child(body));
+            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
@@ -1500,8 +1456,41 @@ struct ServerScopeContext {
 
 impl ServerScopeContext {
     fn has_switch_target(&self) -> bool {
-        self.eligible.iter().any(|s| canonical_server_key(&s.address) != self.current)
+        self.eligible.iter().any(|s| !entry_matches_current(s, &self.current))
     }
+}
+
+fn entry_matches_current(entry: &ServerEntry, current: &str) -> bool {
+    if current.is_empty() { return false; }
+    canonical_server_key(&entry.address) == current
+        || entry.lan.as_ref().is_some_and(|lan| canonical_server_key(&lan.url) == current)
+        || entry.connect.as_ref().is_some_and(|conn| canonical_server_key(&conn.url) == current)
+}
+
+/// Pílulas de escopo suaves usadas no cabeçalho das páginas (app, frota e servidor único).
+fn scope_chip_app() -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(theme::border()).bg(theme::inset())
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .child(chrome::small_icon(IconName::Monitor, 13., theme::muted()))
+        .child(tr("settings_desktop_scope_app"))
+}
+
+pub(in crate::app) fn scope_chip_fleet() -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(theme::accent().alpha(0.30)).bg(theme::accent_dim())
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text())
+        .child(chrome::small_icon(IconName::Globe, 13., theme::accent_text()))
+        .child(tr("settings_desktop_scope_fleet"))
+}
+
+fn scope_chip_server(label: &str, dot: Option<Hsla>) -> Div {
+    let accent = dot.unwrap_or_else(theme::success);
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(accent.alpha(0.28)).bg(accent.alpha(0.12))
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(accent))
+        .child(format!("{} {label}", tr("settings_desktop_scope_in")))
 }
 
 /// Canonicaliza URLs como `Api::identity()` (remove `:443`/`:80` e barra final) para comparar com endereços salvos.
@@ -1576,10 +1565,10 @@ pub(crate) fn page_column(el: Div) -> Div {
 
 /// Largura da navegação das Configurações.
 const NAV_WIDTH: f32 = 284.;
-/// O símbolo da página na lista: sem caixa em volta, ele próprio carrega a cor e precisa de mais corpo que um ícone cinza.
-const LIST_GLYPH: f32 = 18.;
+/// Ícone dos subitens dentro das gavetas: menor e mais calmo que o selo dos grupos.
+const LIST_GLYPH: f32 = 15.;
 /// O selo ao lado do título do cabeçalho fixo.
-const HEADER_SEAL: f32 = 40.;
+const HEADER_SEAL: f32 = 44.;
 /// O selo do topo grande (Memória e Integrações), no lugar da antiga marca.
 pub(super) const HERO_SEAL: f32 = 60.;
 /// Na caixa solta: a margem das pontas e o vão entre os dois painéis.
@@ -1677,6 +1666,7 @@ pub(crate) struct PageHeader {
     title: AnyElement,
     badges: Vec<AnyElement>,
     lead: Option<AnyElement>,
+    scope_badge: Option<AnyElement>,
     actions: Vec<AnyElement>,
     scope_bar: Option<AnyElement>,
     toolbar: Option<AnyElement>,
@@ -1685,7 +1675,7 @@ pub(crate) struct PageHeader {
 
 impl PageHeader {
     pub(crate) fn new(title: impl IntoElement) -> Self {
-        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), scope_bar: None, toolbar: None, notes: Vec::new() }
+        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, scope_badge: None, actions: Vec::new(), scope_bar: None, toolbar: None, notes: Vec::new() }
     }
 
     /// O selo da página, à esquerda do título; quem põe é o `render_settings`, que sabe a página aberta.
@@ -1699,6 +1689,9 @@ impl PageHeader {
 
     /// Selo ao lado do título (tipo da novidade, estado ao vivo, contagem).
     pub(crate) fn badge(mut self, badge: impl IntoElement) -> Self { self.badges.push(badge.into_any_element()); self }
+
+    /// Pílula de escopo alinhada à direita do cabeçalho (`Neste computador`, `Em todas as máquinas`, `Em <servidor>`).
+    fn scope_badge(mut self, badge: impl IntoElement) -> Self { self.scope_badge = Some(badge.into_any_element()); self }
 
     /// Ação da página, à direita do título; várias ficam lado a lado, na ordem em que chegam.
     pub(crate) fn action(mut self, action: impl IntoElement) -> Self { self.actions.push(action.into_any_element()); self }
@@ -1715,18 +1708,23 @@ impl PageHeader {
 
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { back, seal, title, badges, lead, actions, scope_bar, toolbar, notes } = self;
+        let Self { back, seal, title, badges, lead, scope_badge, actions, scope_bar, toolbar, notes } = self;
+        // Quando há ações à direita, a pílula de escopo fica na linha do título para não empurrar os botões para baixo.
+        let (inline_scope, right_scope) = if actions.is_empty() { (None, scope_badge) } else { (scope_badge, None) };
         let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
-            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
+            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(badges)
+            .children(inline_scope);
         let words = div().flex_1().min_w_0().flex().flex_col().child(heading)
             .children(lead.map(|lead| div().mt(px(4.)).max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(lead)));
         // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
         let text = div().flex_1().min_w(px(240.)).flex().items_center().gap(px(14.)).children(seal).child(words);
+        let has_right = right_scope.is_some() || !actions.is_empty();
         div().flex().flex_col()
             .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
-            .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
-                .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
-            .children(scope_bar.map(|bar| div().mt(px(12.)).child(bar)))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(16.)).child(text)
+                .when(has_right, |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(right_scope).children(actions))))
+            .children(scope_bar.map(|bar| div().mt(px(14.)).child(bar)))
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
             // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
             .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
@@ -2018,9 +2016,20 @@ mod tests {
 
     #[test]
     fn canonical_server_key_matches_default_ports_and_trailing_slashes() {
-        use super::canonical_server_key;
+        use super::{ServerEntry, canonical_server_key, entry_matches_current};
         assert_eq!(canonical_server_key("https://notebook.ts.net:443/"), canonical_server_key("https://notebook.ts.net"));
         assert_eq!(canonical_server_key("http://127.0.0.1:80"), canonical_server_key("http://127.0.0.1/"));
         assert_eq!(canonical_server_key("  "), "");
+        let entry = ServerEntry {
+            id: "nb".into(),
+            label: "Notebook".into(),
+            address: "https://notebook.ts.net:8443".into(),
+            lan: Some(crate::api::route::Lan { url: "http://192.168.1.10:8765".into(), id: "lan1".into() }),
+            connect: Some(crate::api::route::ConnectRoute { url: "https://nb.socket.hangar.dev.br".into(), id: "c1".into(), device_id: "d1".into(), token: "t".into() }),
+            ..Default::default()
+        };
+        assert!(entry_matches_current(&entry, &canonical_server_key("https://notebook.ts.net:8443/")));
+        assert!(entry_matches_current(&entry, &canonical_server_key("http://192.168.1.10:8765/")));
+        assert!(entry_matches_current(&entry, &canonical_server_key("https://nb.socket.hangar.dev.br:443")));
     }
 }

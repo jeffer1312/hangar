@@ -254,6 +254,11 @@ pub(in crate::app) fn head_meta(parts: Vec<AnyElement>) -> Div {
 /// O topo da página: o brilho do destaque no canto, a marca, o título com as linhas embaixo e as ações à direita (embaixo
 /// do texto, quando falta largura).
 pub(in crate::app) fn page_head(mark: Div, title: String, lines: Vec<AnyElement>, actions: Vec<AnyElement>) -> Div {
+    page_head_with_badge(mark, title, None, lines, actions)
+}
+
+/// Mesmo topo de `page_head`, com uma pílula de escopo integrada na linha do título.
+pub(in crate::app) fn page_head_with_badge(mark: Div, title: String, badge: Option<AnyElement>, lines: Vec<AnyElement>, actions: Vec<AnyElement>) -> Div {
     let accent = theme::accent();
     let glow = div().absolute().right(px(-40.)).bottom(px(-60.)).size(px(1.)).rounded_full()
         .shadow(vec![BoxShadow { color: accent.opacity(0.10), offset: point(px(0.), px(0.)), blur_radius: px(140.), spread_radius: px(90.), inset: false }]);
@@ -264,7 +269,9 @@ pub(in crate::app) fn page_head(mark: Div, title: String, lines: Vec<AnyElement>
         .child(glow)
         .child(mark)
         .child(div().relative().flex_1().min_w(px(240.)).flex().flex_col()
-            .child(div().text_size(px(28.)).line_height(relative(1.15)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+            .child(div().flex().flex_wrap().items_center().gap_x(px(12.)).gap_y(px(6.))
+                .child(div().text_size(px(28.)).line_height(relative(1.15)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+                .children(badge))
             .children(lines))
         .child(div().relative().ml_auto().flex().items_center().gap(px(8.)).children(actions))
 }

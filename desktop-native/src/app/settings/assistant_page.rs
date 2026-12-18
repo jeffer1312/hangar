@@ -4,8 +4,8 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, full_column_width, settings_alert_banner};
-use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head, press, s2,
+use super::super::settings::{SettingsPage, full_column_width, scope_chip_fleet, settings_alert_banner};
+use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head_with_badge, press, s2,
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, ENGINES_API, ENGINES_MAX, EngineProvider, EngineSlot, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo,
@@ -1074,8 +1074,12 @@ impl Hangar {
                     else if failed.is_empty() { Some(tr("assistant_page_absent")) }
                     else { Some(tr("assistant_err_unreachable").replace("{maquinas}", &failed.join(", "))) };
                 match text {
-                    None => div().py(px(28.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")).into_any_element(),
-                    Some(text) => div().pt(px(28.)).flex().flex_col().gap(px(10.)).child(settings_alert_banner(theme::Alert::Warning, text))
+                    None => div().py(px(28.)).flex().flex_col().items_start().gap(px(12.))
+                        .child(scope_chip_fleet())
+                        .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))).into_any_element(),
+                    Some(text) => div().pt(px(28.)).flex().flex_col().items_start().gap(px(10.))
+                        .child(scope_chip_fleet())
+                        .child(div().w_full().child(settings_alert_banner(theme::Alert::Warning, text)))
                         .child(div().flex().child(press("assistant-page-retry", Look::Plain).child(tr("retry")).on_click(retry))).into_any_element(),
                 }
             }
@@ -1192,7 +1196,8 @@ impl Hangar {
                 })
             });
         });
-        page_head(mark, tr("assistant_title"), vec![meta.into_any_element()], vec![run_button.into_any_element(), open.into_any_element(), master])
+        page_head_with_badge(mark, tr("assistant_title"), Some(scope_chip_fleet().into_any_element()),
+            vec![meta.into_any_element()], vec![run_button.into_any_element(), open.into_any_element(), master])
     }
 
     fn render_page_stats(&self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {

@@ -40,11 +40,14 @@ impl Render for IntegrationsPage {
             _ => None,
         };
         let attention: Vec<&IntegrationItem> = items.unwrap_or_default().iter().filter(|item| item.asks_for_login()).collect();
+        let scope_strip = self.hangar.upgrade()
+            .and_then(|hangar| hangar.read(cx).render_bare_server_scope(self.hangar.clone(), cx));
         let mut page = div()
             .id("integrations-page")
             .flex()
             .flex_col()
-            .child(self.render_head(items.unwrap_or_default(), attention.len(), cx));
+            .child(self.render_head(items.unwrap_or_default(), attention.len(), cx))
+            .when_some(scope_strip, |el, strip| el.child(div().mt(px(14.)).child(strip)));
         if !appearance::get().integrations_how_hidden {
             page = page.child(div().mt(px(20.)).child(self.render_how(wide, cx)));
         }
