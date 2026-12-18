@@ -169,8 +169,8 @@ pub(super) struct GroupBlock {
 
 /// Rótulo suave de escopo dentro de um grupo misto ("Neste computador", "Em todas as máquinas" ou "Em <servidor>").
 pub(super) fn scope_subheading(scope: PageScope, server_dot: Option<Hsla>, server_label: &str, spaced: bool) -> Div {
-    let mut row = div().flex().items_center().gap(px(6.)).pl(px(10.)).pr(px(8.)).pt(px(if spaced { 8. } else { 5. })).pb(px(3.))
-        .text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint());
+    let mut row = div().flex().items_center().gap(px(5.)).pl(px(10.)).pr(px(8.)).pt(px(if spaced { 10. } else { 5. })).pb(px(3.))
+        .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(theme::faint());
     match scope {
         PageScope::App => row = row.child(chrome::small_icon(IconName::Monitor, 11., theme::faint())).child(tr("settings_desktop_scope_app")),
         PageScope::Fleet => row = row.child(chrome::small_icon(IconName::Globe, 11., theme::faint())).child(tr("settings_desktop_scope_fleet")),
@@ -220,9 +220,9 @@ pub(super) fn group_container(
         .when(key == "settings_group_preferences", |el| popup::anchor(el, crate::tour::anchors::SETTINGS_GROUPS))
         .child(trigger);
 
-    let mut box_el = div().flex_shrink_0().flex().flex_col().rounded(px(10.))
+    let mut box_el = div().flex_shrink_0().flex().flex_col().rounded(px(11.))
         .border_1().border_color(if open { theme::settings_card_border() } else { transparent_black() })
-        .when(open, |el| el.bg(theme::settings_section_head_bg()).p(px(4.)).my(px(2.)))
+        .when(open, |el| el.bg(theme::settings_section_head_bg()).p(px(4.)).mt(px(3.)).mb(px(5.)))
         .when(!open && active, |el| el.bg(theme::hover()))
         .child(anchored);
 
@@ -259,7 +259,7 @@ fn group_label(key: &str, seal_page: Page, open: bool, active: bool, dot: Option
 /// Rótulo de uma página na barra lateral: ícone calmo quando inativo e na cor oficial da área quando ativo.
 pub(super) fn page_label(page: Page, active: bool) -> Div {
     let color = if active { page.area().list_color() } else { theme::faint() };
-    div().w_full().flex().items_center().gap(px(9.))
+    div().w_full().flex().items_center().gap(px(10.))
         .child(page.icon().render(LIST_GLYPH, color))
         .child(div().flex_1().min_w_0().whitespace_normal().text_size(px(13.)).child(page.title()))
 }
