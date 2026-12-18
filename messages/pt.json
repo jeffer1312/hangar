@@ -16555,5 +16555,18 @@
   "native_tool_memory_search_empty": "Nenhuma nota encontrada.",
   "native_tool_memory_found_1": "1 nota",
   "native_tool_memory_found": "{n} notas",
-  "native_tool_memory_version": "v{n}"
+  "native_tool_memory_version": "v{n}",
+  "native_settings_section_primary": "Preferências e agentes",
+  "native_settings_section_infra": "Rede e sistema",
+  "native_settings_scope_device": "Neste aparelho",
+  "native_settings_count_adjustments": "{n} ajustes",
+  "native_settings_count_pages": "{n} páginas",
+  "native_settings_search_title": "Buscar em Configurações",
+  "native_settings_search_quick": "Acesso rápido",
+  "native_settings_search_recent": "Recentes",
+  "native_settings_search_results": "{n} resultado(s)",
+  "native_settings_search_clear": "Limpar busca",
+  "native_settings_server_sheet_title": "Servidor configurado",
+  "native_settings_server_sessions": "{n} sessões",
+  "mobile_tour_tip_settings_groups_body": "Toque num grupo para abrir os ajustes dele ou use a busca no rodapé."
 }

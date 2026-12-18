@@ -1,0 +1,190 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { ownServers, useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
+import { Glass } from '../../ui/Glass';
+import { Icon } from '../../ui/Icon';
+import { useSettingsColors, withAlpha } from './colors';
+
+const PRESS_EASE = Easing.bezier(0.23, 1, 0.32, 1);
+const PRESS_RETENTION = { top: 10, bottom: 10, left: 10, right: 10 } as const;
+
+export type DockServerInfo = {
+  id: string;
+  label: string;
+  color: string;
+  offline: boolean;
+  connectionLabel: string;
+  statusText: string;
+  canSwitch: boolean;
+};
+
+/** Estado do servidor ativo para o cabeçalho e a pílula do dock; devolve `null` sem servidor próprio. */
+export function useActiveSettingsServer(): DockServerInfo | null {
+  const { theme } = useUnistyles();
+  const byServer = useSessions((s) => s.byServer);
+  const allServers = useServers((s) => s.servers);
+  const servers = useMemo(() => ownServers(allServers), [allServers]);
+  const activeId = useServers((s) => s.activeId);
+  const active = servers.find((s) => s.id === activeId) ?? null;
+  if (!active) return null;
+  const bucket = byServer.find((b) => b.server.id === activeId);
+  const offline = bucket?.error === 'offline';
+  const color = bucket?.error
+    ? theme.tokens.status.error
+    : bucket?.loaded
+      ? theme.tokens.status.success
+      : theme.tokens.text.muted;
+  const connectionLabel = bucket?.error
+    ? offline ? m.lista_servidor_offline({ label: active.label }) : `${active.label}, ${bucket.error}`
+    : bucket?.loaded ? `${active.label}, ${m.native_connected()}` : active.label;
+  const statusText = bucket?.error
+    ? offline ? m.status_dot_down() : bucket.error
+    : bucket?.loaded
+      ? `${m.native_connected()} · ${m.native_settings_server_sessions({ n: String(bucket.sessions.length) })}`
+      : m.lista_carregando();
+  return {
+    id: active.id,
+    label: active.label,
+    color,
+    offline,
+    connectionLabel,
+    statusText,
+    canSwitch: servers.length > 1,
+  };
+}
+
+/** Altura reservada na base do ScrollView para o último item parar com 24pt livres acima do dock. */
+export const SETTINGS_DOCK_HEIGHT = 88;
+
+/** Dock flutuante na zona do polegar: pílula de Busca + pílula do Servidor ativo. */
+export function SettingsThumbDock({ server, onOpenSearch, onOpenServer }: {
+  server: DockServerInfo | null;
+  onOpenSearch: () => void;
+  onOpenServer: () => void;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
+
+  const searchScale = useSharedValue(1);
+  const serverScale = useSharedValue(1);
+  const swapOpacity = useSharedValue(1);
+  const prevServerId = useRef(server?.id ?? null);
+
+  useEffect(() => {
+    const nextId = server?.id ?? null;
+    if (prevServerId.current && nextId && prevServerId.current !== nextId && !reduced) {
+      swapOpacity.value = withSequence(
+        withTiming(0.35, { duration: 85, easing: PRESS_EASE }),
+        withTiming(1, { duration: 140, easing: PRESS_EASE }),
+      );
+    }
+    prevServerId.current = nextId;
+  }, [reduced, server?.id, swapOpacity]);
+
+  const searchAnim = useAnimatedStyle(() => ({ transform: [{ scale: searchScale.value }] }));
+  const serverAnim = useAnimatedStyle(() => ({ transform: [{ scale: serverScale.value }] }));
+  const swapAnim = useAnimatedStyle(() => ({ opacity: swapOpacity.value }));
+
+  const pressTo = (sv: { value: number }, to: number) => {
+    if (reduced) return;
+    sv.value = withTiming(to, { duration: 120, easing: PRESS_EASE });
+  };
+
+  const offlineBorder = server?.offline ? withAlpha(theme.tokens.status.error, 0.45) : undefined;
+
+  return (
+    <View style={[styles.dock, { paddingBottom: Math.max(theme.base.space[4], insets.bottom) }]} pointerEvents="box-none">
+      <Animated.View style={[styles.searchFlex, searchAnim]}>
+        {/* Glass envolve o Pressable: garante que o primeiro View colorido dentro do botão de servidor seja a bolinha de status. */}
+        <Glass variant="chrome" style={styles.pillGlass}>
+          <Pressable
+            onPress={onOpenSearch}
+            onPressIn={() => pressTo(searchScale, 0.96)}
+            onPressOut={() => pressTo(searchScale, 1)}
+            pressRetentionOffset={PRESS_RETENTION}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={m.native_settings_search()}
+            style={styles.searchPress}
+          >
+            <Icon name="Search" size={16} color={c.muted} />
+            <Text style={[styles.searchLabel, { color: c.muted }]} numberOfLines={1}>{m.native_settings_search()}</Text>
+          </Pressable>
+        </Glass>
+      </Animated.View>
+
+      {server ? (
+        <Animated.View style={[styles.serverWrap, serverAnim]}>
+          <Glass variant="chrome" style={[styles.pillGlass, offlineBorder ? { borderColor: offlineBorder } : undefined]}>
+            {server.canSwitch ? (
+              <Pressable
+                onPress={onOpenServer}
+                onPressIn={() => pressTo(serverScale, 0.96)}
+                onPressOut={() => pressTo(serverScale, 1)}
+                pressRetentionOffset={PRESS_RETENTION}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={server.connectionLabel}
+                accessibilityHint={m.native_settings_switch_server()}
+                style={styles.serverPress}
+              >
+                <Animated.View style={[styles.serverInner, swapAnim]}>
+                  <View style={[styles.dot, { backgroundColor: server.color }]} />
+                  <Text style={[styles.serverLabel, { color: c.text }]} numberOfLines={1}>{server.label}</Text>
+                  <Icon name="ChevronDown" size={12} color={c.muted} />
+                </Animated.View>
+              </Pressable>
+            ) : (
+              <View style={styles.serverPress} accessible accessibilityLabel={server.connectionLabel}>
+                <View style={styles.serverInner}>
+                  <View style={[styles.dot, { backgroundColor: server.color }]} />
+                  <Text style={[styles.serverLabel, { color: c.text }]} numberOfLines={1}>{server.label}</Text>
+                </View>
+              </View>
+            )}
+          </Glass>
+        </Animated.View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  dock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: theme.base.space[4],
+    paddingTop: theme.base.space[2],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.base.space[2],
+  },
+  searchFlex: { flex: 1, minWidth: 0 },
+  serverWrap: { maxWidth: '48%', flexShrink: 1 },
+  pillGlass: { borderRadius: theme.base.radius.full },
+  searchPress: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.base.space[2],
+    paddingHorizontal: theme.base.space[4],
+  },
+  searchLabel: { flex: 1, fontSize: theme.base.text.sm },
+  serverPress: {
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingHorizontal: theme.base.space[3],
+  },
+  serverInner: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  dot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
+  serverLabel: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+}));

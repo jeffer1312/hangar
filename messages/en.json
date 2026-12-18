@@ -16555,5 +16555,18 @@
   "native_tool_memory_search_empty": "No notes found.",
   "native_tool_memory_found_1": "1 note",
   "native_tool_memory_found": "{n} notes",
-  "native_tool_memory_version": "v{n}"
+  "native_tool_memory_version": "v{n}",
+  "native_settings_section_primary": "Preferences & agents",
+  "native_settings_section_infra": "Network & system",
+  "native_settings_scope_device": "On this device",
+  "native_settings_count_adjustments": "{n} settings",
+  "native_settings_count_pages": "{n} pages",
+  "native_settings_search_title": "Search Settings",
+  "native_settings_search_quick": "Quick access",
+  "native_settings_search_recent": "Recent",
+  "native_settings_search_results": "{n} result(s)",
+  "native_settings_search_clear": "Clear search",
+  "native_settings_server_sheet_title": "Active server",
+  "native_settings_server_sessions": "{n} sessions",
+  "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the bottom."
 }
