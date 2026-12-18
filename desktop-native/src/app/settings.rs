@@ -1057,13 +1057,19 @@ impl Hangar {
 
     /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
     fn server_scope_context(&self, cx: &mut Context<Self>) -> ServerScopeContext {
-        let current = servers::norm(&self.address.read(cx).value());
+        // Deriva o servidor ativo da API que executa as ações, evitando divergência se o campo de conexão for editado e cancelado.
+        let raw_current = self.api.as_ref().map(|api| api.identity())
+            .unwrap_or_else(|| self.address.read(cx).value().to_string());
+        let current = servers::norm(&raw_current);
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
         let active = self.servers.iter().find(|s| servers::norm(&s.address) == current);
         let label = if current.is_empty() {
             String::new()
         } else {
-            active.map(server_entry_label).unwrap_or_else(|| self.server_label(cx))
+            active.map(server_entry_label).unwrap_or_else(|| {
+                let host = servers::default_label(&raw_current);
+                if host.is_empty() { self.server_label(cx) } else { host }
+            })
         };
         let dot = active.map(|s| theme::server_color(&s.id));
         ServerScopeContext { current, eligible, label, dot }
@@ -1185,8 +1191,11 @@ impl Hangar {
         let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
         let guides = self.guide_visible(Page::Updates);
         let server_scope = self.server_scope_context(cx);
+        let nav_scroll = self.settings_ui.navigation.scroll.clone();
+        let nav_reveal = self.settings_ui.navigation.reveal.clone();
         let nav_item = |page_item: Page, current: Page, cx: &mut Context<Self>| {
             let on = page_item == current;
+            let reveal_here_item = page_item != Page::About && nav_reveal.get() == Some(page_item);
             Button::new(SharedString::from(format!("settings-nav-{}", page_item.key())))
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
@@ -1205,19 +1214,20 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
+                .map(|button| div().relative().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
                     .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
-                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
+                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS))
+                    .child(button)
+                    .when(reveal_here_item, |el| el.child(navigation::reveal_nav_item(nav_scroll.clone(), nav_reveal.clone(), page_item))))
         };
         let menu = if searching {
             self.render_found(&server_scope, cx).into_any_element()
         } else {
             let viewport_height = f32::from(window.viewport_size().height);
             let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
-            let nav_scroll = self.settings_ui.navigation.scroll.clone();
             let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
                 .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
             for block in &blocks {
@@ -1320,24 +1330,31 @@ impl Hangar {
         let scope_badge = self.render_page_scope_badge(page, &server_scope);
         let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
-        let header = match header {
+        let (header, bare_scope) = match header {
             Some(header) => {
                 let header = header.seal(page.seal(HEADER_SEAL))
                     .when_some(scope_badge, |header, badge| header.badge(badge))
                     .when_some(server_bar, |header, bar| header.scope_bar(bar));
-                Some(div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-                    .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)))
+                let el = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                    .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
+                (Some(el), None)
             }
-            // Páginas de servidor com cabeçalho próprio (Integrações) ganham a faixa de troca só quando há mais de uma máquina.
-            None if page.scope() == PageScope::Server => server_bar.map(|bar| {
-                div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-                    .child(motion::fade_quick(column().py(px(10.)), body_in).child(bar))
-            }),
-            None => None,
+            // Páginas de servidor com cabeçalho próprio (Integrações) ganham a faixa fixa só quando há troca de máquina;
+            // nos demais casos sem `PageHeader`, o selo de escopo vai no topo do próprio corpo rolável.
+            None if page.scope() == PageScope::Server && server_bar.is_some() => {
+                let el = server_bar.map(|bar| {
+                    div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                        .child(motion::fade_quick(column().py(px(10.)), body_in).child(bar))
+                });
+                (el, None)
+            }
+            None => (None, scope_badge.map(|badge| div().flex().mb(px(14.)).child(badge))),
         };
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
+            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(if bare_scope.is_some() { 18. } else { 28. })).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in)
+                .children(bare_scope)
+                .child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()

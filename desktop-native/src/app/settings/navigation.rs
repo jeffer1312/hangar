@@ -39,7 +39,8 @@ pub(super) struct Navigation {
     /// Grupos abertos em ordem de abertura: o mais antigo fica na frente e fecha primeiro se faltar altura.
     expanded: Vec<&'static str>,
     pub(super) scroll: ScrollHandle,
-    reveal: Option<Page>,
+    /// Página que deve ficar visível dentro da lista rolável após abrir ou selecionar; limpa depois de ajustar a rolagem.
+    pub(super) reveal: Rc<Cell<Option<Page>>>,
 }
 
 impl Hangar {
@@ -47,7 +48,7 @@ impl Hangar {
         self.open_settings(Page::Appearance, window, cx);
         // O balão aponta o título Preferências, acima da página selecionada.
         let nav = &mut self.settings_ui.navigation;
-        nav.reveal = None;
+        nav.reveal.set(None);
         nav.scroll.scroll_to_top_of_item(0);
     }
 }
@@ -56,8 +57,10 @@ impl Navigation {
     pub(super) fn select(&mut self, page: Page) {
         if let Some(&(key, _)) = GROUPS.iter().find(|(_, pages)| pages.contains(&page)) {
             self.mark_open(key);
+            self.reveal.set(Some(page));
+        } else {
+            self.reveal.set(None);
         }
-        self.reveal = Some(page);
     }
 
     fn mark_open(&mut self, key: &'static str) {
@@ -69,7 +72,7 @@ impl Navigation {
         if open {
             self.mark_open(key);
             // Se o grupo estiver no fim da janela, deixa o conteúdo aberto à vista.
-            self.reveal = GROUPS.iter().find(|(id, _)| *id == key).and_then(|(_, pages)| pages.first()).copied();
+            self.reveal.set(GROUPS.iter().find(|(id, _)| *id == key).and_then(|(_, pages)| pages.first()).copied());
         } else {
             self.expanded.retain(|&existing| existing != key);
         }
@@ -100,27 +103,58 @@ impl Navigation {
     pub(super) fn blocks(&mut self, page: Page, guides: bool, viewport_height: f32) -> Vec<GroupBlock> {
         self.trim_to_height(viewport_height, guides);
         let mut out = Vec::with_capacity(GROUPS.len());
-        let mut reveal_item = None;
-        let mut child_index = 0usize;
-        let reveal_target = self.reveal.take();
+        let reveal_target = self.reveal.get();
+        let mut reveal_visible = false;
         for &(key, pages) in GROUPS {
-            if key == "settings_group_machines" {
-                child_index += 1;
-            }
             let visible: Vec<Page> = pages.iter().copied().filter(|p| guides || !matches!(p, Page::Updates | Page::Manual)).collect();
             let open = self.expanded.contains(&key);
             let active = visible.contains(&page);
             if open && reveal_target.is_some_and(|target| visible.contains(&target)) {
-                reveal_item = Some(child_index);
+                reveal_visible = true;
             }
             out.push(GroupBlock { key, open, active, pages: visible });
-            child_index += 1;
         }
-        if let Some(index) = reveal_item {
-            self.scroll.scroll_to_item(index);
+        if reveal_target.is_some() && !reveal_visible {
+            self.reveal.set(None);
         }
         out
     }
+}
+
+/// Calcula o deslocamento mínimo para manter a linha selecionada visível dentro da barra lateral.
+pub(super) fn reveal_offset_y(offset_y: f32, max_y: f32, area_top: f32, area_bottom: f32, item_top: f32, item_bottom: f32, margin: f32) -> f32 {
+    let top_limit = area_top + margin;
+    let bottom_limit = area_bottom - margin;
+    let next = if item_top < top_limit {
+        offset_y + (top_limit - item_top)
+    } else if item_bottom > bottom_limit {
+        offset_y - (item_bottom - bottom_limit)
+    } else {
+        offset_y
+    };
+    next.clamp(-max_y.max(0.), 0.)
+}
+
+/// Ajusta a rolagem da barra lateral até a página selecionada dentro da gaveta, sem voltar ao topo do grupo.
+pub(super) fn reveal_nav_item(scroll: ScrollHandle, target: Rc<Cell<Option<Page>>>, page: Page) -> impl IntoElement {
+    canvas(move |bounds, window, _| {
+        if target.get() != Some(page) { return; }
+        let area = scroll.bounds();
+        // O contêiner ainda não foi medido neste quadro: tenta de novo no próximo.
+        if area.size.height <= px(0.) { window.refresh(); return; }
+        let (offset, max) = (scroll.offset(), scroll.max_offset());
+        let y = px(reveal_offset_y(
+            f32::from(offset.y), f32::from(max.y),
+            f32::from(area.top()), f32::from(area.bottom()),
+            f32::from(bounds.top()), f32::from(bounds.bottom()),
+            8.,
+        ));
+        if y != offset.y {
+            scroll.set_offset(point(offset.x, y));
+            window.refresh();
+        }
+        target.set(None);
+    }, |_, _, _, _| {}).absolute().inset_0()
 }
 
 pub(super) struct GroupBlock {
@@ -301,5 +335,16 @@ mod tests {
                 assert!(non_server.iter().all(|&s| s == first), "{key} mistura App e Fleet no mesmo grupo");
             }
         }
+    }
+
+    #[test]
+    fn reveal_offset_keeps_selected_page_in_view_without_jumping_when_already_visible() {
+        use super::reveal_offset_y;
+        // Já visível dentro da área: não mexe na rolagem.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 220., 252., 8.), -120.);
+        // Abaixo da dobra numa janela baixa: desce o mínimo para mostrar o fim da linha selecionada.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 410., 442., 8.), -170.);
+        // Acima da dobra: sobe o mínimo para mostrar o topo da linha selecionada.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 70., 102., 8.), -82.);
     }
 }
