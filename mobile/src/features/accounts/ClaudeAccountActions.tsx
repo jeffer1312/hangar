@@ -3,7 +3,7 @@ import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { sairConta, apagarConta, accountHolders, accountDeletedNotice, credentialAuth, type AccountHolders, type Credencial, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
-import { ClaudeAccountLogin } from './ClaudeAccountLogin';
+import { ClaudeAccountLogin, useClaudeLoginRunning } from './ClaudeAccountLogin';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ClaudeAccountActionsProps = {
@@ -30,6 +30,8 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
   const [busy, setBusy] = useState(false);
   const [login, setLogin] = useState(false);
   const [error, setError] = useState('');
+  // Login deixado em curso ao sair da tela: a folha volta aberta, relendo o passo.
+  const running = useClaudeLoginRunning(server, credential.nome_natural);
   useEffect(() => {
     ++generation.current; locked.current = false;
     setBusy(false); setLogin(false); setError('');
@@ -95,7 +97,7 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
       {removable ? <Pill label={m.comum_apagar()} disabled={busy} onPress={() => confirm(true)} /> : null}
     </View>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-    {login ? <ClaudeAccountLogin server={server} label={credential.nome_natural} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
+    {login || running ? <ClaudeAccountLogin server={server} label={credential.nome_natural} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
   </View>;
 }
 const styles = StyleSheet.create(theme => ({

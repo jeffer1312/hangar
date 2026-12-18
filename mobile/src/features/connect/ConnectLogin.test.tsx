@@ -97,6 +97,22 @@ describe('entrar pela tela do Connect', () => {
   });
 });
 
+describe('sair e voltar', () => {
+  it('nome e e-mail digitados voltam com a tela; a senha não', async () => {
+    await act(async () => root.render(<ConnectLogin initialMode="create" />));
+    await type(m.connect_account_name(), 'acme');
+    await type(m.connect_email(), 'ana@example.com');
+    await type(m.login_senha(), 'long-password');
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin initialMode="create" />));
+    const value = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
+    expect(value(m.connect_account_name())).toBe('acme');
+    expect(value(m.connect_email())).toBe('ana@example.com');
+    expect(value(m.login_senha())).toBe('');
+  });
+});
+
 describe('criar conta pela tela do Connect', () => {
   beforeEach(() => {
     configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized: vi.fn(), origin: null, createEventSource: () => { throw new Error('sem SSE'); } });

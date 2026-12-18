@@ -34,6 +34,7 @@ export default function Plugin() {
   const plugin = usePlugins((s) => s.state?.plugins.find((p) => p.id === id));
   const hasState = usePlugins((s) => !!s.state);
   const busy = usePlugins((s) => s.busy);
+  const actionError = usePlugins((s) => s.actionError);
   const [details, setDetails] = useState<PluginDetails | null>(null);
   const [detailsError, setDetailsError] = useState('');
   // Remoção que deu certo tira o plugin do estado antes de a tela sair: sem isso, pisca "não encontrado".
@@ -96,6 +97,7 @@ export default function Plugin() {
         </> : null}
       </MachineGroup>
       <Notice text={detailsError} error />
+      <Notice text={actionError} error />
       {p.notes.map((note) => <InfoNotice key={note} text={note} />)}
       {!p.update_known ? <InfoNotice text={m.plugins_external_note()} /> : null}
       <MachineGroup>

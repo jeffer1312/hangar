@@ -42,6 +42,7 @@ vi.mock('../../ui/Sheet', () => ({
   Sheet: ({ children, open }: { children: ReactNode; open?: boolean }) => open === false ? null : createElement('div', null, children),
 }));
 vi.mock('./CodexContaLogin', () => ({
+  forgetCodexLogin: vi.fn(),
   CodexContaLogin: (props: { server: unknown; accountId?: string; onComplete: () => void }) => {
     calls.login = { server: props.server, accountId: props.accountId };
     return createElement('div', { 'data-testid': 'codex-login' }, props.accountId ?? 'new');
@@ -165,6 +166,26 @@ describe('contas Codex', () => {
     await act(async () => novo!.click());
     expect(calls.login).toEqual({ server, accountId: undefined });
     root.unmount();
+  });
+
+  it('sair e voltar: o login do Codex aberto volta aberto na mesma conta', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    const work = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Entrar');
+    await act(async () => work!.click());
+    expect(container.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
+    await act(async () => root.unmount());
+
+    calls.login = null;
+    const back = document.createElement('div');
+    const again = createRoot(back);
+    await act(async () => again.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    expect(back.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
+    expect(calls.login).toEqual({ server, accountId: 'work' });
+    await act(async () => again.unmount());
   });
 
   it('diz por que o login não foi conferido no lugar do indisponível genérico', async () => {

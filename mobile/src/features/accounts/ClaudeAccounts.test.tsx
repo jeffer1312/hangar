@@ -408,6 +408,22 @@ describe('ClaudeAccountCreate', () => {
   });
 });
 
+describe('ClaudeAccountActions: sair e voltar', () => {
+  it('login deixado em curso volta aberto na linha da conta, relendo o passo', async () => {
+    const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    await click(first.container, m.contas_entrar());
+    expect(first.container.textContent).toContain(waiting.url);
+    await unmount(first.root);
+
+    const back = mount();
+    await act(async () => back.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    expect(back.container.textContent).toContain(waiting.url);
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
+  });
+});
+
 describe('ClaudeAccountLogin', () => {
   it('abre automaticamente, mantém link e código e confirma somente o código enviado sem espaços', async () => {
     const { root, container } = mount(); const complete = vi.fn();
@@ -566,9 +582,8 @@ describe('ClaudeAccountLogin', () => {
     expect(complete).not.toHaveBeenCalled(); expect(container.textContent).toContain(m.contas_login_servidor({ nome: 'C' }));
   });
 
-  it('mesma máquina com novo endereço e token espera cleanup original antes de abrir de novo', async () => {
-    const pending = deferred<{ ok: boolean }>(), cleanup = deferred<{ ok: boolean }>();
-    calls.start.mockReturnValueOnce(pending.promise); calls.cancel.mockReturnValueOnce(cleanup.promise);
+  it('sair com o início em curso noutra máquina com o mesmo id espera a fila antes de abrir a nova, sem cancelar', async () => {
+    const pending = deferred<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
     const moved = { ...server, baseUrl: 'https://b-new.local', token: 'new-token' };
     const first = mount();
     await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'moved', onComplete: vi.fn(), onClose: vi.fn() })));
@@ -578,38 +593,40 @@ describe('ClaudeAccountLogin', () => {
       await act(async () => next.root.render(createElement(ClaudeAccountLogin, { server: moved, label: 'moved', onComplete: vi.fn(), onClose: vi.fn() })));
       expect(calls.start).toHaveBeenCalledTimes(1);
       await act(async () => pending.resolve({ ok: true }));
-      expect(calls.cancel).toHaveBeenCalledWith(server, 'moved'); expect(calls.start).toHaveBeenCalledTimes(1);
-      await act(async () => cleanup.resolve({ ok: true }));
       expect(calls.start).toHaveBeenCalledTimes(2); expect(calls.start).toHaveBeenLastCalledWith(moved, 'moved');
-      expect(calls.cancel).not.toHaveBeenCalledWith(moved, 'moved');
-    } finally { await act(async () => { pending.resolve({ ok: true }); cleanup.resolve({ ok: true }); }); }
+      expect(calls.cancel).not.toHaveBeenCalled();
+    } finally { await act(async () => { pending.resolve({ ok: true }); }); }
   });
 
-  it('remontagem da mesma conta espera limpeza da abertura antiga', async () => {
-    const pending = deferred<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
+  it('sair e voltar retoma a tentativa: relê o passo, sem cancelar nem abrir outra, e o código digitado some', async () => {
     const first = mount();
     await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    await input(first.container, 'typed-code');
     await unmount(first.root);
-    const cleanup = deferred<{ ok: boolean }>(); calls.cancel.mockReturnValueOnce(cleanup.promise);
+    expect(calls.cancel).not.toHaveBeenCalled();
+    const reads = calls.read.mock.calls.length;
     const next = mount();
     await act(async () => next.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
-    await act(async () => pending.resolve({ ok: true }));
-    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).toHaveBeenCalledTimes(1);
-    await act(async () => cleanup.resolve({ ok: true })); expect(calls.start).toHaveBeenCalledTimes(2);
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
+    expect(calls.read.mock.calls.length).toBeGreaterThan(reads);
+    expect(next.container.textContent).toContain(waiting.url);
+    expect(next.container.querySelector('textarea')!.value).toBe('');
   });
 
-  it.each([true, false])('código pendente no servidor antigo (%s) nunca cancela o novo login', async confirmed => {
+  it.each([true, false])('código enviado antes de sair (confirmado=%s): a volta relê o passo, sem cancelar nem abrir outro login', async confirmed => {
     const code = deferred<{ ok: boolean }>(); calls.code.mockReturnValueOnce(code.promise);
-    const first = mount(); const complete = vi.fn();
-    await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await input(first.container, 'code'); await click(first.container, m.contas_confirmar_codigo());
     await unmount(first.root);
-    const next = mount();
-    await act(async () => next.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
-    expect(calls.start).toHaveBeenCalledTimes(1);
+    const next = mount(); const complete = vi.fn();
+    await act(async () => next.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
+    if (confirmed) calls.read.mockResolvedValue(completed);
     await act(async () => code.resolve({ ok: confirmed }));
-    expect(calls.start).toHaveBeenCalledTimes(2); expect(calls.cancel).toHaveBeenCalledTimes(confirmed ? 0 : 1);
-    expect(complete).not.toHaveBeenCalled();
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
+    if (confirmed) {
+      expect(complete).toHaveBeenCalledTimes(1); expect(next.container.textContent).toContain('a@example.com');
+    } else expect(next.container.textContent).toContain(waiting.url);
   });
 
   it.each([true, false])('troca de máquina com código pendente confirmado=%s limpa só a origem', async confirmed => {
@@ -636,11 +653,14 @@ describe('ClaudeAccountLogin', () => {
     await unmount(root); expect(calls.cancel).not.toHaveBeenCalled();
   });
 
-  it('falha de cleanup no unmount fica visível em alerta com a máquina original', async () => {
+  it('sair da tela não cancela a tentativa; falha ao limpar na troca de máquina fica visível em alerta com a original', async () => {
     const { root } = mount(); calls.cancel.mockRejectedValue(new Error('cleanup unavailable'));
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
-    await unmount(root);
+    await act(async () => root.render(createElement(ClaudeAccountLogin, { server: other, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    expect(calls.cancel).toHaveBeenCalledExactlyOnceWith(server, 'work');
     expect(calls.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('cleanup unavailable'));
     expect(calls.alert.mock.calls[0][1]).toContain('B');
+    await unmount(root);
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
   });
 });

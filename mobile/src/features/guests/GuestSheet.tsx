@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Alert, View } from 'react-native';
 import { dropGuestAccesses, removeGuest, saveGuest, type GuestAccount, type GuestMachine, type Server } from '@hangar/core';
 import { CheckRow } from '../config/CheckRow';
 import { SectionCard } from '../config/SectionCard';
+import { keptGet, keptSet, useKept } from '../config/keptState';
 import { MachineField, MachineGroup, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { toast } from '../../ui/Toast';
@@ -10,23 +11,24 @@ import { haptic } from '../../ui/haptics';
 import { failureText, leftText, thrownText } from './guestTools';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Adicionar ou editar um convidado; a conta fica em `store`, e cada máquina marcada recebe o acesso dele. */
-export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
-  store: Server; machines: GuestMachine[]; guest: GuestAccount | null; onClose: () => void; onChanged: () => void;
+/** Adicionar ou editar um convidado; a conta fica em `store`, e cada máquina marcada recebe o acesso dele.
+ *  `keep`: prefixo do keptState desta folha. Gravar e remover terminam com a tela fechada, e a falha de cada
+ *  máquina continua à vista ao voltar; a senha não fica. */
+export function GuestSheet({ store, machines, guest, keep, onClose, onChanged }: {
+  store: Server; machines: GuestMachine[]; guest: GuestAccount | null; keep: string; onClose: () => void; onChanged: () => void;
 }) {
   const editing = !!guest;
-  const [user, setUser] = useState(guest?.user ?? '');
+  const [user, setUser] = useKept(`${keep}:user`, guest?.user ?? '');
   const [password, setPassword] = useState('');
-  const [seesOwner, setSeesOwner] = useState(guest?.seesOwner ?? false);
-  const [ownerSees, setOwnerSees] = useState(guest?.ownerSees ?? true);
+  const [seesOwner, setSeesOwner] = useKept(`${keep}:seesOwner`, guest?.seesOwner ?? false);
+  const [ownerSees, setOwnerSees] = useKept(`${keep}:ownerSees`, guest?.ownerSees ?? true);
   // Servidor marcado = tem pasta; a ordem é a de marcar.
-  const [roots, setRoots] = useState<Record<string, string>>(() => Object.fromEntries((guest?.servers ?? []).map((s) => [s.serverId, s.root])));
-  const [errors, setErrors] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  // O estado `busy` só chega no próximo render: dois toques seguidos passariam os dois.
-  const inFlight = useRef(false);
+  const [roots, setRoots] = useKept<Record<string, string>>(`${keep}:roots`, Object.fromEntries((guest?.servers ?? []).map((s) => [s.serverId, s.root])));
+  const [errors, setErrors] = useKept<string[]>(`${keep}:errors`, []);
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
   // O que as máquinas já têm: depois de uma gravação que falhou no meio, salvar de novo parte daqui e não cria o acesso duas vezes.
-  const prev = useRef<GuestAccount | null>(guest);
+  const prevKey = `${keep}:prev`;
+  const prev = () => keptGet<GuestAccount | null>(prevKey, guest);
   const known = new Set(machines.map((machine) => machine.server.id));
   // Máquina que saiu da lista deste aparelho continua na conta, sem poder ser trocada daqui.
   const gone = (guest?.servers ?? []).filter((s) => !known.has(s.serverId));
@@ -41,7 +43,8 @@ export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
   });
 
   const save = async () => {
-    if (inFlight.current) return;
+    // O `busy` do render chega atrasado: dois toques seguidos passariam os dois.
+    if (keptGet(`${keep}:busy`, false)) return;
     const marked = Object.entries(roots);
     const problems = [
       !user.trim() ? m.convidados_usuario_obrigatorio() : '',
@@ -51,17 +54,16 @@ export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
     ].filter(Boolean);
     setErrors(problems);
     if (problems.length) { haptic.error(); return; }
-    inFlight.current = true;
     setBusy(true);
-    const created = !prev.current;
+    const created = !prev();
     try {
       const draft = { user, ...(password ? { password } : {}), seesOwner, ownerSees,
         servers: marked.map(([serverId, root]) => ({ serverId, root: root.trim() })) };
-      const result = await saveGuest(store, machines, draft, prev.current);
+      const result = await saveGuest(store, machines, draft, prev());
       const nameTaken = result.storeFailed && result.errors.some((e) => e.code === 'guest_store_failed' && e.status === 409);
       // Nome recusado: tira os acessos que acabaram de nascer, para outro nome começar limpo; o que ficou aparece por máquina.
       const left = nameTaken && created ? await dropGuestAccesses(machines, result.saved) : [];
-      if (!(nameTaken && created)) prev.current = result.saved;
+      if (!(nameTaken && created)) keptSet(prevKey, result.saved);
       if (result.errors.length) {
         setErrors([...result.errors.map((failure) => failureText(failure, labelOf)),
           ...left.map((failure) => leftText(failure, result.saved.user, labelOf))]);
@@ -69,6 +71,7 @@ export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
         if (!result.storeFailed) onChanged();
         return;
       }
+      setBusy(false);
       toast.ok(m.convidados_salvo());
       onChanged();
       onClose();
@@ -76,7 +79,6 @@ export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
       setErrors([thrownText(error)]);
       haptic.error();
     } finally {
-      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -88,13 +90,14 @@ export function GuestSheet({ store, machines, guest, onClose, onChanged }: {
       { text: m.convidados_remover(), style: 'destructive', onPress: () => {
         setBusy(true);
         setErrors([]);
-        void removeGuest(store, machines, prev.current ?? guest).then((failures) => {
+        void removeGuest(store, machines, prev() ?? guest).then((failures) => {
           if (failures.length) {
             setErrors(failures.map((failure) => failureText(failure, labelOf)));
             haptic.error();
             onChanged();
             return;
           }
+          setBusy(false);
           toast.ok(m.guests_removed());
           onChanged();
           onClose();

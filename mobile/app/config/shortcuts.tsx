@@ -13,6 +13,7 @@ import { SectionCard } from '../../src/features/config/SectionCard';
 import { Segmented } from '../../src/features/config/Segmented';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { keptGet, keptSince, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { Icon, type IconName } from '../../src/ui/Icon';
 import { useServers } from '../../src/stores/servers';
 import { ShortcutIcon, GLYPHS, NATIVE_LABEL, NATIVE_ICON } from '../../src/features/shortcuts/ShortcutIcon';
@@ -92,61 +93,48 @@ function formToItem(f: Form): Item {
 export default function ShortcutsScreen() {
   const server = useServers((s) => s.active());
   const c = useSettingsColors();
-  const [items, setItems] = useState<Item[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState('');
-  const [saved, setSaved] = useState(false);
-  const [form, setForm] = useState<Form | null>(null);
-  const [exportDraft, setExportDraft] = useState<ExportDraft | null>(null);
-  const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
-  const [importLoading, setImportLoading] = useState(false);
-  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
-  const [warnings, setWarnings] = useState<string[]>([]);
-  const loadGen = useRef(0);
-  const saveSeq = useRef(0);
-  const transferSeq = useRef(0);
+  // Formulário, exportar e importar seguem com a tela fechada e voltam como estavam; os segredos pedidos pelo
+  // pacote importado ficam só nesta tela (`secretValues`).
+  const k = useKeptPage('shortcuts', server ? serverScope(server) : '');
+  const [items, setItems] = useKept<Item[]>(k('items'), []);
+  const [loaded, setLoaded] = useKept(k('loaded'), false);
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [loadError, setLoadError] = useKept(k('loadError'), '');
+  const [saving, setSaving] = useKept(k('saving'), false);
+  const [saveError, setSaveError] = useKept(k('saveError'), '');
+  const [saved, setSaved] = useKept(k('saved'), false);
+  const [form, setForm] = useKept<Form | null>(k('form'), null);
+  const [exportDraft, setExportDraft] = useKept<ExportDraft | null>(k('export'), null);
+  const [importDraft, setImportDraft] = useKept<ImportDraft | null>(k('import'), null);
+  const [secretValues, setSecretValues] = useState<Record<number, string>>({});
+  const [importLoading, setImportLoading] = useKept(k('importLoading'), false);
+  const [note, setNote] = useKept<{ text: string; error: boolean } | null>(k('note'), null);
+  const [warnings, setWarnings] = useKept<string[]>(k('warnings'), []);
   const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const busy = saving || importLoading || !!importDraft?.applying || !!exportDraft?.loading || !!exportDraft?.saving;
 
   const load = useCallback((target: typeof server) => {
-    const gen = ++loadGen.current;
+    const current = keptTurn(k('load'));
     setLoadError('');
     if (!target) return;
     setLoading(true);
     getConfigForServer(target)
       .then((config) => {
-        if (gen !== loadGen.current) return;
+        if (!current()) return;
         if (!config || typeof config.campos !== 'object' || config.campos === null) throw new Error(m.native_invalid_response());
         const raw = config.campos.shortcuts?.valor;
         setItems(resolveShortcuts(typeof raw === 'string' ? raw : '') as Item[]);
         setLoaded(true);
       })
-      .catch((e: unknown) => { if (gen === loadGen.current) setLoadError(message(e)); })
-      .finally(() => { if (gen === loadGen.current) setLoading(false); });
-  }, []);
+      .catch((e: unknown) => { if (current()) setLoadError(message(e)); })
+      .finally(() => { if (current()) setLoading(false); });
+  }, [k]);
 
+  // Relê por baixo do que está na tela; com uma gravação em voo, a resposta dela é que vale.
   useEffect(() => {
-    setItems([]);
-    setLoaded(false);
-    setForm(null);
-    setExportDraft(null);
-    setImportDraft(null);
-    setImportLoading(false);
-    setNote(null);
-    setWarnings([]);
-    setSaveError('');
-    saveSeq.current++;
-    transferSeq.current++;
-    setSaving(false);
-    load(server);
-    return () => { loadGen.current++; };
+    if (!keptGet(k('saving'), false)) load(server);
   }, [load, server?.id, server?.baseUrl, server?.token]);
-
-  useEffect(() => () => clearTimeout(savedTimer.current), []);
 
   // O atalho aberto no formulário saiu da lista (removido, padrão restaurado, lista relida): não há o que gravar.
   useEffect(() => {
@@ -156,13 +144,15 @@ export default function ShortcutsScreen() {
   /** Toda mudança grava a lista inteira na hora; `null` restaura o padrão. */
   const save = (list: Item[] | null, fromForm = false) => {
     if (!server || busy) return;
-    const seq = ++saveSeq.current;
+    const current = keptTurn(k('save'));
+    // A leitura em voo traria a lista de antes da gravação.
+    keptTurn(k('load'));
     setSaving(true);
     setSaveError('');
     setSaved(false);
     patchConfigForServer(server, { shortcuts: list ? serializeShortcuts(list) : null })
       .then(() => {
-        if (seq !== saveSeq.current) return;
+        if (!current()) return;
         setItems(list ?? (defaultShortcuts() as Item[]));
         if (fromForm) setForm(null);
         setSaved(true);
@@ -170,12 +160,12 @@ export default function ShortcutsScreen() {
         savedTimer.current = setTimeout(() => setSaved(false), 2500);
       })
       .catch((e: unknown) => {
-        if (seq !== saveSeq.current) return;
+        if (!current()) return;
         // Uma falha de rede pode ter gravado mesmo assim: relê para a tela mostrar o que ficou.
         setSaveError(message(e));
         load(server);
       })
-      .finally(() => { if (seq === saveSeq.current) setSaving(false); });
+      .finally(() => { if (current()) setSaving(false); });
   };
 
   const edit = (change: (list: Item[]) => Item[]) => save(change([...items]));
@@ -218,13 +208,13 @@ export default function ShortcutsScreen() {
   // --- Exportar ---
   const startExport = () => {
     if (!server || busy || importDraft || exportDraft) return;
-    const seq = ++transferSeq.current;
+    const current = keptTurn(k('transfer'));
     setNote(null);
     setWarnings([]);
     setExportDraft({ loading: true, saving: false, items: [], selected: new Set() });
     exportShortcuts(server, { includeScripts: false })
       .then((value) => {
-        if (seq !== transferSeq.current) return;
+        if (!current()) return;
         if (value?.version !== 2) {
           setExportDraft(null);
           setNote({ text: m.shortcut_transfer_update_required(), error: true });
@@ -234,7 +224,7 @@ export default function ShortcutsScreen() {
         setWarnings(value.warnings ?? []);
       })
       .catch((e: unknown) => {
-        if (seq !== transferSeq.current) return;
+        if (!current()) return;
         setExportDraft(null);
         setNote({ text: message(e), error: true });
       });
@@ -242,7 +232,7 @@ export default function ShortcutsScreen() {
 
   const saveExport = async () => {
     if (!server || !exportDraft || exportDraft.selected.size === 0 || saving || importLoading) return;
-    const seq = transferSeq.current;
+    const current = keptSince(k('transfer'));
     const ids = exportDraft.items.map((i) => i.id).filter((id) => exportDraft.selected.has(id));
     setExportDraft({ ...exportDraft, saving: true });
     // Escolhe a pasta antes de pedir o pacote, como no desktop: o arquivo fica onde a pessoa enxerga.
@@ -250,14 +240,14 @@ export default function ShortcutsScreen() {
     try {
       folder = await Directory.pickDirectoryAsync();
     } catch (e) {
-      if (seq !== transferSeq.current) return;
+      if (!current()) return;
       setExportDraft((d) => (d ? { ...d, saving: false } : d));
       if (!/CANCEL/i.test(String((e as { code?: string }).code ?? ''))) setNote({ text: m.native_save_dialog_failed(), error: true });
       return;
     }
     try {
       const value = await exportShortcuts(server, { ids, includeScripts: true });
-      if (seq !== transferSeq.current) return;
+      if (!current()) return;
       if (value?.version !== 2 || !Array.isArray(value.scripts)) throw new Error(m.shortcut_transfer_update_required());
       const { removed, ...body } = value;
       const json = `${JSON.stringify(body, null, 2)}\n`;
@@ -277,7 +267,7 @@ export default function ShortcutsScreen() {
         error: false,
       });
     } catch (e) {
-      if (seq !== transferSeq.current) return;
+      if (!current()) return;
       setExportDraft((d) => (d ? { ...d, saving: false } : d));
       setNote({ text: message(e), error: true });
     }
@@ -286,7 +276,7 @@ export default function ShortcutsScreen() {
   // --- Importar ---
   const startImport = async () => {
     if (!server || busy || importDraft || exportDraft) return;
-    const seq = ++transferSeq.current;
+    const current = keptTurn(k('transfer'));
     setNote(null);
     setWarnings([]);
     let uri: string;
@@ -298,14 +288,14 @@ export default function ShortcutsScreen() {
       setNote({ text: m.native_picker_failed(), error: true });
       return;
     }
-    if (seq !== transferSeq.current) return;
+    if (!current()) return;
     setImportLoading(true);
     try {
       const file = new File(uri);
       if ((file.size ?? 0) > IMPORT_MAX_BYTES) throw new Error(m.shortcut_import_too_large());
       const data: unknown = JSON.parse(await file.text());
       const preview = await importShortcuts({ data }, server);
-      if (seq !== transferSeq.current) return;
+      if (!current()) return;
       const version = (data as { version?: unknown } | null)?.version;
       if (version === 2 && !Array.isArray(preview.files)) {
         setNote({ text: m.shortcut_transfer_update_required(), error: true });
@@ -314,38 +304,40 @@ export default function ShortcutsScreen() {
       const fields = (preview.placeholders ?? []).flatMap((p) =>
         p.names.map((name) => ({ id: p.id, label: p.label, name, value: '' })));
       setWarnings(preview.warnings ?? []);
+      setSecretValues({});
       setImportDraft({ data, preview, fields, expanded: new Set(), applying: false });
     } catch (e) {
-      if (seq === transferSeq.current) setNote({ text: m.native_shortcuts_import_invalid({ error: message(e) }), error: true });
+      if (current()) setNote({ text: m.native_shortcuts_import_invalid({ error: message(e) }), error: true });
     } finally {
-      if (seq === transferSeq.current) setImportLoading(false);
+      if (current()) setImportLoading(false);
     }
   };
 
-  const scriptSecretMissing = !!importDraft?.fields.some((f) => isScript(f.id) && !f.value);
+  const secretOf = (i: number) => secretValues[i] ?? '';
+  const scriptSecretMissing = !!importDraft?.fields.some((f, i) => isScript(f.id) && !secretOf(i));
 
   const applyImport = () => {
     if (!server || !importDraft || saving || importDraft.applying || scriptSecretMissing) return;
-    const seq = transferSeq.current;
+    const current = keptSince(k('transfer'));
     const secrets: Record<string, Record<string, string>> = {};
-    for (const f of importDraft.fields) (secrets[f.id] ??= {})[f.name] = f.value;
+    importDraft.fields.forEach((f, i) => { (secrets[f.id] ??= {})[f.name] = secretOf(i); });
     setImportDraft({ ...importDraft, applying: true });
     importShortcuts({ data: importDraft.data, apply: true, secrets }, server)
       .then(() => {
-        if (seq !== transferSeq.current) return;
+        if (!current()) return;
         setImportDraft(null);
         setNote({ text: m.native_shortcuts_imported(), error: false });
         load(server);
       })
       .catch((e: unknown) => {
-        if (seq !== transferSeq.current) return;
+        if (!current()) return;
         setImportDraft((d) => (d ? { ...d, applying: false } : d));
         setNote({ text: m.native_shortcuts_import_invalid({ error: message(e) }), error: true });
       });
   };
 
   const cancelTransfer = () => {
-    transferSeq.current++;
+    keptTurn(k('transfer'));
     setExportDraft(null);
     setImportDraft(null);
   };
@@ -570,13 +562,13 @@ export default function ShortcutsScreen() {
             {importDraft.fields.map((f, i) => (
               <Field key={`${f.id}:${f.name}`} label={`${f.label}: ${f.name}`}>
                 <TextInput
-                  value={f.value}
+                  value={secretOf(i)}
                   secureTextEntry
                   autoCapitalize="none"
                   autoCorrect={false}
                   editable={!importDraft.applying}
                   accessibilityLabel={`${f.label}: ${f.name}`}
-                  onChangeText={(value) => setImportDraft((d) => d && { ...d, fields: d.fields.map((x, k) => (k === i ? { ...x, value } : x)) })}
+                  onChangeText={(value) => setSecretValues((s) => ({ ...s, [i]: value }))}
                   style={[styles.input, { borderColor: c.borderStrong, backgroundColor: c.inset, color: c.text }]}
                 />
               </Field>

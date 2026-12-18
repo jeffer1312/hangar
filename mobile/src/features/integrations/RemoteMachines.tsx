@@ -52,7 +52,8 @@ export function RemoteSection({ machines, error, busyKey, onRetry, onUse, onCopy
   onCopyHere: (machine: RemoteMachine, item: RemoteIntegration) => void;
   tour?: boolean;
 }) {
-  if (machines && machines.length === 0) return null;
+  // Releitura que falhou continua à vista mesmo depois de uma leitura sem máquinas.
+  if (machines && machines.length === 0 && !error) return null;
   return (
     <>
       <SectionHead title={m.integrations_remote_heading()} hint={m.integrations_remote_hint()} />

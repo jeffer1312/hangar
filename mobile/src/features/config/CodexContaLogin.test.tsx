@@ -152,6 +152,32 @@ describe('CodexContaLogin', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it('sair no meio de criar e entrar: os passos seguem e a volta mostra a tentativa e volta a lê-la', async () => {
+    let created: (v: { id: string; name: string }) => void = () => {};
+    calls.create.mockReturnValue(new Promise((resolve) => { created = resolve; }));
+    calls.start.mockResolvedValue({ ...attempt, account_id: 'new' });
+    const first = render();
+    await act(async () => first.root.render(createElement(CodexContaLogin, { server, onComplete: vi.fn() })));
+    await act(async () => {
+      const input = first.container.querySelector('textarea')!;
+      input.value = 'work';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(first.container, 'Entrar');
+    await act(async () => first.root.unmount());
+
+    await act(async () => created({ id: 'new', name: 'work' }));
+    expect(calls.prepare).toHaveBeenCalledWith(server, 'new');
+    expect(calls.start).toHaveBeenCalledWith(server, 'new');
+    calls.read.mockResolvedValue({ ...attempt, account_id: 'new' });
+    const back = render();
+    try {
+      await act(async () => back.root.render(createElement(CodexContaLogin, { server, onComplete: vi.fn() })));
+      expect(back.container.textContent).toContain('CODE');
+      expect(calls.read).toHaveBeenLastCalledWith(server, 'new', expect.any(AbortSignal));
+    } finally { await act(async () => back.root.unmount()); }
+  });
+
   it('cadastra a conta antes de preparar e iniciar o login', async () => {
     const { container, root } = render();
     calls.create.mockResolvedValue({ id: 'new', name: 'work' });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Alert, View } from 'react-native';
 import { acceptUpdateWarningsEm, afterAccept, getAtualizacaoEm, iniciarAtualizacaoEm, refuseUnseenWarnings, reiniciarServidorEm, matchesRestartResult, updateReportLine, type AtualizacaoEstado, type Server } from '@hangar/core';
 import { MachineGroup, MachineRow } from './MachineRows';
@@ -71,12 +72,15 @@ export function MachineOperations({ server }: { server: Server }) {
   return <OperationControls key={`${server.id}:${server.baseUrl}:${server.token}`} server={server} />;
 }
 function OperationControls({ server }: { server: Server }) {
-  const action = useMachineAction();
+  // Reiniciar e atualizar seguem acompanhados com a tela fechada: ao voltar, o andamento ou o fim estão ali.
+  // Uma página por máquina: abrir outra não apaga o reinício desta.
+  const k = useKeptPage(`machine-ops:${server.id}`, serverScope(server));
+  const action = useMachineAction(k('action'));
   const router = useRouter();
   const alive = useRef(true);
   const confirmation = useRef<{ started: boolean } | null>(null);
   const [asking, setAsking] = useState(false);
-  const [result, setResult] = useState<AtualizacaoEstado | null>(null);
+  const [result, setResult] = useKept<AtualizacaoEstado | null>(k('result'), null);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; confirmation.current = null; };

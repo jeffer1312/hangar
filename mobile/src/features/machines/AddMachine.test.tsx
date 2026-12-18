@@ -48,6 +48,20 @@ afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.u
 const render = (target = owner, onClose = () => {}) => act(async () => root.render(<AddMachineSheet owner={target} onClose={onClose} onQr={() => {}} />));
 
 describe('adicionar máquina', () => {
+  it('sair e voltar: nome e endereço voltam com a folha, o token não', async () => {
+    await render();
+    await type(m.mobile_machines_label(), 'Lab');
+    await type(m.mobile_machines_endpoint(), 'https://lab.test');
+    await type(m.mobile_machines_token(), 'lab-secret');
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await render();
+    const value = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
+    expect(value(m.mobile_machines_label())).toBe('Lab');
+    expect(value(m.mobile_machines_endpoint())).toBe('https://lab.test');
+    expect(value(m.mobile_machines_token())).toBe('');
+  });
+
   it('fechar folha com registro opcional pendente não impede a descoberta do cadastro já salvo', async () => {
     let postPending = false;
     mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {

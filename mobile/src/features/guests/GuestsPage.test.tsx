@@ -49,6 +49,7 @@ let rows: Row[];
 let listStatus = 200;
 let listGate: Promise<void> | null = null;
 let failOn: string | null = null;
+let createGate: Promise<void> | null = null;
 let storeStatus = 200;
 let syncSetup: Record<string, unknown> = { enabled: false, registered: false, user: null };
 let legacyGuests: { user: string; admin: unknown }[] = [];
@@ -77,6 +78,7 @@ beforeEach(async () => {
   listStatus = 200;
   listGate = null;
   failOn = null;
+  createGate = null;
   storeStatus = 200;
   syncSetup = { enabled: false, registered: false, user: null };
   legacyGuests = [];
@@ -86,6 +88,7 @@ beforeEach(async () => {
     const method = init?.method ?? 'GET';
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
     calls.push({ origin: url.origin, method, path: url.pathname, body });
+    if (url.pathname === '/api/guests') await createGate;
     if (`${url.origin}${url.pathname}` === failOn) return json({ detail: 'fixture-broken' }, 500);
     if (url.pathname === '/api/sync/setup') return json(url.origin === casa.baseUrl ? syncSetup : { enabled: false, registered: false, user: null });
     if (url.pathname === '/api/sync/prelogin') return json({ salt: 'AAAAAAAAAAAAAAAAAAAAAA==', iterations: 600_000 });
@@ -206,6 +209,29 @@ describe('Configurações › Convidados', () => {
     await click(m.convidados_salvar());
     await vi.waitFor(() => expect(el.textContent).toContain(`fixture-pc2: `));
     expect(posted(casa.baseUrl, '/api/guest-accounts')[0].body).toMatchObject({ servers: [{ server_id: 'casa' }] });
+  });
+
+  it('a gravação segue com a tela fechada: a falha da máquina e a pasta voltam com ela, a senha não', async () => {
+    await render();
+    await vi.waitFor(() => expect(button('ana.silva')).toBeTruthy());
+    await click('ana.silva');
+    let open!: () => void;
+    createGate = new Promise((resolve) => { open = resolve; });
+    failOn = `${pc2.baseUrl}/api/guests`;
+    await click('fixture-pc2');
+    await type(m.convidados_pasta({ servidor: 'fixture-pc2' }), '/srv/ana');
+    await type(m.guests_password_keep(), 'fixture-new-pw');
+    await click(m.convidados_salvar());
+    await act(async () => root.unmount());
+    root = createRoot(el);
+
+    await act(async () => open());
+    await vi.waitFor(() => expect(posted(casa.baseUrl, '/api/guest-accounts')).toHaveLength(1));
+    await render();
+    await vi.waitFor(() => expect(el.textContent).toContain('fixture-pc2: '));
+    const field = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
+    expect(field(m.convidados_pasta({ servidor: 'fixture-pc2' }))).toBe('/srv/ana');
+    expect(field(m.guests_password_keep())).toBe('');
   });
 
   it('nome em uso ao criar tira os acessos novos, e o que não saiu aparece com o nome da máquina', async () => {

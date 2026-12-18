@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useSettingsColors } from '../config/colors';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
+import { keptClear, useKept, useKeptPage } from '../config/keptState';
 import { useConnect } from './connectStore';
 import { validCode } from './EmailCodeStep';
 import { haptic } from '../../ui/haptics';
@@ -12,7 +13,11 @@ import * as m from '@hangar/core/src/paraglide/messages';
 /** "Esqueci a senha": pede o código pelo nome ou e-mail e troca a senha com ele; a conta abre como num login. */
 export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: string; onBack: () => void; onDone: () => void }) {
   const c = useSettingsColors();
-  const [login, setLogin] = useState(initialLogin);
+  // O login digitado volta com a tela; código e senha nova não.
+  const k = useKeptPage('connect-reset', '');
+  const [login, setLogin] = useKept(k('login'), initialLogin);
+  // Voltar ou concluir de propósito: a próxima abertura parte do nome digitado no login.
+  const leave = (next: () => void) => () => { keptClear(k('')); next(); };
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
@@ -33,7 +38,7 @@ export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: 
       try { await useConnect.getState().confirmReset(login, code, password); }
       catch (error) { haptic.error(); throw error; }
       haptic.success();
-    }, () => { setPassword(''); onDone(); });
+    }, () => { setPassword(''); leave(onDone)(); });
   };
   return <>
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.connect_reset_title()}</Text>
@@ -54,7 +59,7 @@ export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: 
       {sent
         ? <MachineRow title={action.busy ? m.mobile_machines_busy() : m.comum_confirmar()} action disabled={!ready} onPress={confirm} />
         : <MachineRow title={action.busy ? m.mobile_machines_busy() : m.connect_reset_send()} action disabled={action.busy || !login.trim()} onPress={send} />}
-      <MachineRow title={m.comum_voltar()} disabled={action.busy} onPress={onBack} />
+      <MachineRow title={m.comum_voltar()} disabled={action.busy} onPress={leave(onBack)} />
     </MachineGroup>
   </>;
 }

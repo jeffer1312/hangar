@@ -16,6 +16,7 @@ import { SectionCard } from '../../src/features/config/SectionCard';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { useInputStyle } from '../../src/features/config/ServerConfigParts';
 import { Segmented } from '../../src/features/config/Segmented';
 import { useServers } from '../../src/stores/servers';
@@ -68,18 +69,13 @@ function ReportSection({ server }: { server: Server }) {
   const input = useInputStyle();
   const all = useServers((s) => s.servers);
   const machines = useMemo(() => diagReportMachines(all, server), [all, server]);
-  const [scope, setScope] = useState<DiagReportScope>('all');
-  const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [text, setText] = useState('');
-  const [report, setReport] = useState<Report | null>(null);
+  // O envio, o código recebido e o texto ficam com o servidor: sair e voltar mostra o código.
+  const k = useKeptPage('diary-report', serverScope(server));
+  const [scope, setScope] = useKept<DiagReportScope>(k('scope'), 'all');
+  const [picked, setPicked] = useKept<Record<string, boolean>>(k('picked'), {});
+  const [text, setText] = useKept(k('text'), '');
+  const [report, setReport] = useKept<Report | null>(k('report'), null);
   const [copied, setCopied] = useState(false);
-  const generation = useRef(0);
-
-  useEffect(() => {
-    setReport(null);
-    setCopied(false);
-    return () => { generation.current++; };
-  }, [server.id, server.baseUrl, server.token]);
 
   const many = machines.length > 1;
   const targets = diagReportTargets(machines, server, scope, picked);
@@ -90,11 +86,11 @@ function ReportSection({ server }: { server: Server }) {
   const send = async () => {
     if (sending || next === 'none') return;
     const prev = next === 'resend' ? done : null;
-    const now = ++generation.current;
+    const current = keptTurn(k('send'));
     setReport({ state: 'sending' });
     setCopied(false);
     const result = prev ? await resendDiagReportMissed(prev, { text, client: CLIENT }) : await sendDiagReportAll(targets, { text, client: CLIENT });
-    if (now !== generation.current) return;
+    if (!current()) return;
     const firstMiss = result.results.find(({ result: r }) => !r.ok)?.result;
     if (result.code) {
       haptic.success();

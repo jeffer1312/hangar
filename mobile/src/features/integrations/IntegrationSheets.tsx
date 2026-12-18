@@ -24,6 +24,7 @@ import {
   type Server,
 } from '@hangar/core';
 import { MachineSheet, Notice } from '../machines/parts';
+import { keptGet, keptSet, useKept } from '../config/keptState';
 import { InfoNotice } from '../config/InfoNotice';
 import { Segmented } from '../config/Segmented';
 import { Disclosure, Toggle, usePalette } from '../assistant/AssistantPageParts';
@@ -66,6 +67,7 @@ function googleHint(view: IntegrationView, presetGroup: string | null | undefine
 /** Folha de detalhes em cartões: estado e login (no aparelho ou repassado ao computador), política, ferramentas, onde vale,
  * fixar, outras máquinas, teste, edição e remoção. */
 export function IntegrationDetailSheet({
+  keep,
   server,
   integration,
   presetGroup,
@@ -78,6 +80,8 @@ export function IntegrationDetailSheet({
   onRetryMachines,
   onCopyTo,
 }: {
+  /** Prefixo do keptState desta abertura: teste, login e erro continuam com a tela fechada e aparecem ao voltar. */
+  keep: string;
   server: Server;
   integration: IntegrationView;
   /** Família do preset no catálogo (`google`): escolhe o aviso do login. */
@@ -96,19 +100,17 @@ export function IntegrationDetailSheet({
   const [tools, setTools] = useState<IntegrationToolSummary[]>([]);
   const [toolsLoading, setToolsLoading] = useState(true);
   const [toolsError, setToolsError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [oauthOpening, setOauthOpening] = useState(false);
-  const [oauthStarted, setOauthStarted] = useState(false);
-  const [handoff, setHandoff] = useState<OAuthStartResult | null>(null);
-  const [desktopOpened, setDesktopOpened] = useState(false);
-  const [testSummary, setTestSummary] = useState('');
-  const [error, setError] = useState('');
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
+  const [testing, setTesting] = useKept(`${keep}:testing`, false);
+  const [oauthOpening, setOauthOpening] = useKept(`${keep}:oauthOpening`, false);
+  const [oauthStarted, setOauthStarted] = useKept(`${keep}:oauthStarted`, false);
+  const [handoff, setHandoff] = useKept<OAuthStartResult | null>(`${keep}:handoff`, null);
+  const [desktopOpened, setDesktopOpened] = useKept(`${keep}:desktopOpened`, false);
+  const [testSummary, setTestSummary] = useKept(`${keep}:testSummary`, '');
+  const [error, setError] = useKept(`${keep}:error`, '');
   const [allTools, setAllTools] = useState(false);
   const [someProjects, setSomeProjects] = useState(integration.projects.length > 0);
   const [projectsText, setProjectsText] = useState(integration.projects.join('\n'));
-  const alive = useRef(true);
-  const autoStartedFor = useRef<string | null>(null);
   const toolsVersionRef = useRef(0);
   const view = localIntegration.id === integration.id ? localIntegration : integration;
   const p = usePalette();
@@ -137,13 +139,8 @@ export function IntegrationDetailSheet({
 
   const isSameTarget = (snap: { serverId: string; baseUrl: string; id: string }) => {
     const cur = currentTargetRef.current;
-    return alive.current && cur.serverId === snap.serverId && cur.baseUrl === snap.baseUrl && cur.id === snap.id;
+    return cur.serverId === snap.serverId && cur.baseUrl === snap.baseUrl && cur.id === snap.id;
   };
-
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
 
   const refreshTools = useCallback(async () => {
     const version = ++toolsVersionRef.current;
@@ -177,16 +174,12 @@ export function IntegrationDetailSheet({
     }
   }, [server, integration.id]);
 
+  // Teste, login e erro desta abertura ficam: voltar à tela não os apaga.
   useEffect(() => {
     toolsVersionRef.current += 1;
     setTools([]);
     setToolsLoading(true);
     setToolsError('');
-    setError('');
-    setTestSummary('');
-    setOauthStarted(false);
-    setHandoff(null);
-    setDesktopOpened(false);
     void refreshTools();
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
@@ -244,8 +237,9 @@ export function IntegrationDetailSheet({
 
   useEffect(() => {
     if (!autoStartOAuth || !supportsOAuth) return;
-    if (autoStartedFor.current === view.id) return;
-    autoStartedFor.current = view.id;
+    // Guardado: voltar à tela não abre o navegador de novo.
+    if (keptGet(`${keep}:autoStarted`, null) === view.id) return;
+    keptSet(`${keep}:autoStarted`, view.id);
     void startOAuth();
   }, [autoStartOAuth, supportsOAuth, view.id, startOAuth]);
 

@@ -149,7 +149,28 @@ describe('AntigravityContaLogin', () => {
       expect(view.container.textContent).toContain('código errado');
       expect(view.container.textContent).toContain(link);
     } finally { await act(async () => view.root.unmount()); }
-    expect(calls.cancel).toHaveBeenCalledWith(server, 'default', 'a1');
+    // Sair da tela não cancela: o servidor encerra a tentativa abandonada sozinho.
+    expect(calls.cancel).not.toHaveBeenCalled();
+  });
+
+  it('sair e voltar: o login continua, a volta relê o passo sem abrir outro e o código digitado some', async () => {
+    const first = mount({ accountId: 'default' });
+    await first.render();
+    await flush();
+    await type(first.container, m.contas_login_codigo(), '4/0AVG');
+    await act(async () => first.root.unmount());
+    expect(calls.cancel).not.toHaveBeenCalled();
+    const reads = calls.read.mock.calls.length;
+
+    const back = mount({ accountId: 'default' });
+    try {
+      await back.render();
+      await flush();
+      expect(calls.start).toHaveBeenCalledTimes(1);
+      expect(calls.read.mock.calls.length).toBeGreaterThan(reads);
+      expect(back.container.textContent).toContain(link);
+      expect(back.container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.contas_login_codigo()}"]`)?.value).toBe('');
+    } finally { await act(async () => back.root.unmount()); }
   });
 
   it('Cancelar encerra a tentativa no servidor antes de fechar; falha ao cancelar não fecha', async () => {

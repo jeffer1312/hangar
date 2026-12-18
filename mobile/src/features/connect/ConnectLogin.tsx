@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { normalizeGuestUser, type Server } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
+import { useKept, useKeptPage } from '../config/keptState';
 import { looksLikeEmail, useConnect, type ConnectAccount } from './connectStore';
 import { ConnectHero } from './ConnectHero';
 import { EmailCodeStep } from './EmailCodeStep';
@@ -18,8 +19,10 @@ type Created = { account: ConnectAccount; email: string; password: string };
 export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | null }) {
   // `null` é a abertura; escolhido, o formulário de criar conta, de entrar ou de recuperar a senha.
   const [mode, setMode] = useState<'create' | 'login' | 'reset' | null>(initialMode);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  // Nome e e-mail digitados voltam com a tela; a senha não.
+  const k = useKeptPage('connect-login', '');
+  const [name, setName] = useKept(k('name'), '');
+  const [email, setEmail] = useKept(k('email'), '');
   const [password, setPassword] = useState('');
   const [created, setCreated] = useState<Created | null>(null);
   const [guest, setGuest] = useState<{ user: string; servers: Server[] } | null>(null);

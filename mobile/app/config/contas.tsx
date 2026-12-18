@@ -10,7 +10,8 @@ import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill, type PageAction } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
-import { CodexContaLogin } from '../../src/features/config/CodexContaLogin';
+import { CodexContaLogin, forgetCodexLogin } from '../../src/features/config/CodexContaLogin';
+import { keptGet, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { AntigravityContaLogin } from '../../src/features/config/AntigravityContaLogin';
 import { AntigravityTermos } from '../../src/features/config/AntigravityTermos';
 import { antigravityAccountLabel, antigravityLoginText } from '../../src/features/accounts/antigravity';
@@ -51,26 +52,33 @@ export default function Contas() {
   return <ServerAccounts key={JSON.stringify([server?.id, server?.baseUrl, server?.token])} server={server} />;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 function ServerAccounts({ server }: { server: Server | null }) {
+  // O login aberto (Codex, Antigravity), as remoções em curso e o erro delas ficam com o servidor: sair e voltar
+  // mostra a folha e o resultado.
+  const k = useKeptPage('accounts', server ? serverScope(server) : '');
   const [accounts, setAccounts] = useState<CodexAccount[]>([]);
   const [credentials, setCredentials] = useState<Credencial[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [loginAccount, setLoginAccount] = useState<string | null>(null);
-  const [newLogin, setNewLogin] = useState(false);
+  // Falha de apagar ou sair de uma conta: fica até a próxima ação, mesmo chegando com a tela fechada.
+  const [actionError, setActionError] = useKept(k('actionError'), '');
+  const [loginAccount, setLoginAccount] = useKept<string | null>(k('loginAccount'), null);
+  const [newLogin, setNewLogin] = useKept(k('newLogin'), false);
   const [newClaude, setNewClaude] = useState(false);
   const [cliproxyWizard, setCliproxyWizard] = useState(false);
   // Contas Google do Antigravity: lista própria, mais lenta (o servidor roda o `agy models` de cada uma).
   const [agy, setAgy] = useState<AntigravityAccounts | null>(null);
   const [agyError, setAgyError] = useState('');
-  const [agyLogin, setAgyLogin] = useState<{ accountId?: string } | null>(null);
+  const [agyLogin, setAgyLogin] = useKept<{ accountId?: string } | null>(k('agyLogin'), null);
   // Conta padrão com o painel dos Termos aberto; o login concluído dela pede os Termos na próxima lista.
   const [agyTerms, setAgyTerms] = useState<AntigravityAccount | null>(null);
   const termsAfterLogin = useRef(false);
   const agyGeneration = useRef(0);
-  const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
-  // Trava síncrona: dois alertas abertos antes do primeiro sim ainda veem o `deleting` antigo.
-  const deletingNow = useRef(new Set<string>());
+  const [deleting, setDeleting] = useKept<ReadonlySet<string>>(k('deleting'), NONE);
+  // Leitura síncrona: dois alertas abertos antes do primeiro sim ainda veem o `deleting` do render.
+  const deletingNow = (id: string) => keptGet(k('deleting'), NONE).has(id);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const alive = useRef(true);
@@ -163,10 +171,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
   const refreshClaude = useCallback(() => load(server, true, true), [load, server]);
   useEffect(() => {
     alive.current = true;
-    setLoginAccount(null);
-    setNewLogin(false);
     setNewClaude(false);
-    setAgyLogin(null);
     setAgyTerms(null);
     termsAfterLogin.current = false;
     void load(server);
@@ -221,19 +226,19 @@ function ServerAccounts({ server }: { server: Server | null }) {
     if (deleting.has(account.id)) return;
     const remove = (keepTranscripts: boolean) => {
       // Segundo toque enquanto a pasta é apagada mandaria outro DELETE da mesma conta.
-      if (!alive.current || deletingNow.current.has(account.id)) return;
-      deletingNow.current.add(account.id);
+      if (!alive.current || deletingNow(account.id)) return;
+      setActionError('');
       setDeleting((prev) => new Set(prev).add(account.id));
+      // O resultado chega mesmo com a tela fechada: o aviso aparece e o erro fica para a volta.
       deleteCodexAccountForServer(s, account.id, keepTranscripts)
         .then((result) => {
-          if (!alive.current) return;
-          Alert.alert(accountDeletedNotice(account.name, keepTranscripts, result));
-          load(s);
+          // Trocou de máquina no meio: o aviso é da anterior e não aparece.
+          const now = useServers.getState().active();
+          if (now && serverScope(now) === serverScope(s)) Alert.alert(accountDeletedNotice(account.name, keepTranscripts, result));
+          if (alive.current) load(s);
         })
-        .catch((cause: unknown) => { if (alive.current) setError(cause instanceof Error ? cause.message : m.codex_account_delete_failed()); })
+        .catch((cause: unknown) => { setActionError(cause instanceof Error ? cause.message : m.codex_account_delete_failed()); })
         .finally(() => {
-          deletingNow.current.delete(account.id);
-          if (!alive.current) return;
           setDeleting((prev) => {
             const next = new Set(prev);
             next.delete(account.id);
@@ -262,16 +267,14 @@ function ServerAccounts({ server }: { server: Server | null }) {
   const agyCanSignIn = (account: AntigravityAccount | undefined) => !!account && !!agy?.instalado && account.logado !== true;
   const agyBusyKey = (account: AntigravityAccount) => `agy:${account.id}`;
   const agyAction = (account: AntigravityAccount, run: () => Promise<unknown>, failure: string) => {
-    if (!server || deletingNow.current.has(agyBusyKey(account))) return;
+    if (!server || deletingNow(agyBusyKey(account))) return;
     const s = server, key = agyBusyKey(account);
-    deletingNow.current.add(key);
+    setActionError('');
     setDeleting((prev) => new Set(prev).add(key));
     run()
       .then(() => { if (alive.current) void load(s); })
-      .catch((cause: unknown) => { if (alive.current) setError(`${failure}${cause instanceof Error ? `: ${cause.message}` : ''}`); })
+      .catch((cause: unknown) => { setActionError(`${failure}${cause instanceof Error ? `: ${cause.message}` : ''}`); })
       .finally(() => {
-        deletingNow.current.delete(key);
-        if (!alive.current) return;
         setDeleting((prev) => {
           const next = new Set(prev);
           next.delete(key);
@@ -439,6 +442,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {server ? <ProxyCard state={proxy} onConnect={() => setCliproxyWizard(true)} /> : null}
       {loading ? <Text style={styles.muted}>{m.comum_carregando()}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      {actionError ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
       {agyError ? <Text accessibilityRole="alert" style={styles.error}>{m.mobile_antigravity_accounts_error()} {agyError}</Text> : null}
       {server ? <EngineStatus state={engines} /> : null}
       {server ? <ResetFeedback server={server} credentialIds={credentials.map(c => c.id)} onDefinitive={refreshQuota} /> : null}
@@ -483,7 +487,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       ) : null}
       {server && engines.editing !== null && engines.data ? (
         <Suspense fallback={<Text style={styles.muted}>{m.comum_carregando()}</Text>}>
-          <EngineEditor key={engines.editing} server={server} name={engines.editing || undefined}
+          <EngineEditor key={engines.editing} keep={engines.editorKey} server={server} name={engines.editing || undefined}
             engine={engines.editing ? engines.data.motores[engines.editing] : undefined} names={Object.keys(engines.data.motores)}
             onSaved={engines.saved} onClose={() => engines.setEditing(null)}
             onCliproxy={() => { engines.setEditing(null); setCliproxyWizard(true); }} />
@@ -503,7 +507,11 @@ function ServerAccounts({ server }: { server: Server | null }) {
         <SectionCard
           icon="LogIn"
           title={selected?.name ?? m.novacred_codex_nome()}
-          extra={<Pill label={m.login_fechar()} onPress={() => { setLoginAccount(null); setNewLogin(false); }} />}
+          extra={<Pill label={m.login_fechar()} onPress={() => {
+            if (server) forgetCodexLogin(server, selected?.id);
+            setLoginAccount(null);
+            setNewLogin(false);
+          }} />}
         >
           {server ? (
             <View style={styles.login}>

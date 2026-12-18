@@ -282,7 +282,7 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-1"
         server={srv}
         integration={oauthView()}
         onClose={vi.fn()}
@@ -314,7 +314,7 @@ it('Adicionar token só aparece para bearer de tipo conhecido', async () => {
   ] as const) {
     mocks.listIntegrationTools.mockResolvedValueOnce([]);
     await act(async () => {
-      root.render(<IntegrationDetailSheet server={srv} integration={view} onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} />);
+      root.render(<IntegrationDetailSheet keep="detail-test-2" server={srv} integration={view} onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} />);
     });
     expect(addToken() !== null).toBe(offered);
   }
@@ -334,7 +334,7 @@ it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOn
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-3"
         server={srv}
         integration={oauthView({ id: 'gmail-pessoal', name: 'Gmail Pessoal', preset: 'google-gmail' })}
         onClose={vi.fn()}
@@ -372,7 +372,7 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   const onChanged = vi.fn();
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-4"
         server={srv}
         integration={oauthView({ status: 'ready' })}
         onClose={vi.fn()}
@@ -417,7 +417,7 @@ it('editor de preset Google exibe guia curto, endereço de retorno com Copiar e 
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-5"
         server={bucket('a').server}
         preset={googlePreset}
         existingIds={['google-gmail']}
@@ -452,7 +452,7 @@ it('Drive reaproveita só a origem escolhida sem impedir o preenchimento manual'
   const clientId = () => container.querySelector(`textarea[aria-label="${m.integrations_field_client_id()}"]`);
 
   const renderEditor = (items: typeof sources) => act(async () => {
-    root.render(<IntegrationEditorSheet server={srv} preset={drive} existingIds={sources.map((source) => source.id)}
+    root.render(<IntegrationEditorSheet keep="editor-test-6" server={srv} preset={drive} existingIds={sources.map((source) => source.id)}
       existingIntegrations={items} onClose={vi.fn()} onSaved={onSaved} />);
   });
   await renderEditor(sources);
@@ -594,7 +594,7 @@ async function setField(label: string, value: string) {
 it('editor rejeita cabeçalhos e variáveis de ambiente malformados ou cabeçalhos reservados MCP', async () => {
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-7"
         server={bucket('a').server}
         existingIds={[]}
         onClose={vi.fn()}
@@ -665,7 +665,7 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-8"
         server={srv}
         editing={remoteItem}
         existingIds={['custom-http']}
@@ -713,7 +713,7 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-9"
         key="stdio"
         server={srv}
         editing={stdioItem}
@@ -791,7 +791,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   const srv = bucket('a').server;
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-10"
         server={srv}
         existingIds={[]}
         onClose={vi.fn()}
@@ -831,7 +831,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   // Local stdio: aspas sem fechamento bloqueiam envio.
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-11"
         key="unclosed-cmd"
         server={srv}
         existingIds={[]}
@@ -865,7 +865,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   mocks.updateIntegration.mockResolvedValue({ ...stdioSpaces, name: 'Renomeada' });
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-12"
         key="edit-spaces-name"
         server={srv}
         editing={stdioSpaces}
@@ -886,7 +886,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   // Muda só cwd e env com espaço final: reutiliza command original e preserva espaço final.
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-13"
         key="edit-spaces-cwd"
         server={srv}
         editing={stdioSpaces}
@@ -921,7 +921,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   mocks.updateIntegration.mockResolvedValueOnce(remoteItem);
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-14"
         key="edit-remote-secret"
         server={srv}
         editing={remoteItem}
@@ -951,7 +951,7 @@ it('listagem de ferramentas antiga não sobrescreve ferramentas retornadas por t
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-15"
         server={srv}
         integration={oauthView({ status: 'ready' })}
         onClose={vi.fn()}
@@ -1041,7 +1041,7 @@ it('editor omite policy/projects inalterados, preserva escopos com vírgula, lim
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-16"
         server={srv}
         editing={existing}
         existingIds={['oauth-comma']}
@@ -1090,7 +1090,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-17"
         server={srv}
         integration={oauthView({ status: 'ready', enabled: true })}
         onClose={vi.fn()}
@@ -1165,7 +1165,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   });
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-18"
         key="oauth-ready-clear"
         server={srv}
         integration={oauthView({ status: 'auth_required' })}
@@ -1181,7 +1181,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   expect(container.textContent).toContain('exige loopback');
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-19"
         key="oauth-ready-clear"
         server={srv}
         integration={oauthView({ status: 'ready' })}

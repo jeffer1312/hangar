@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { keptKey, useKept } from '../config/keptState';
 import { Pressable, Text, View } from 'react-native';
 import { getConfigForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -13,15 +14,17 @@ import { discoverSavedMachines } from './importMachines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Added = { warnings: string[]; directions?: Directions; registered: boolean };
+/** Chaves do keptState desta folha: nome, endereço, a busca e o resultado voltam com ela; o token não. */
+export const addMachineKey = (field: string) => keptKey('machine-add', '', field);
 export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null; onClose: () => void; onQr: () => void }) {
   const c = useSettingsColors();
-  const [label, setLabel] = useState('');
-  const [address, setAddress] = useState('');
+  const [label, setLabel] = useKept(addMachineKey('label'), '');
+  const [address, setAddress] = useKept(addMachineKey('address'), '');
   const [token, setToken] = useState('');
-  const [both, setBoth] = useState(false);
-  const [discovered, setDiscovered] = useState<Discovered[] | null>(null);
-  const [added, setAdded] = useState<Added | null>(null);
-  const action = useMachineAction();
+  const [both, setBoth] = useKept(addMachineKey('both'), false);
+  const [discovered, setDiscovered] = useKept<Discovered[] | null>(addMachineKey('discovered'), null);
+  const [added, setAdded] = useKept<Added | null>(addMachineKey('added'), null);
+  const action = useMachineAction(addMachineKey('action'));
   const off = action.busy || !!added;
   const searchGap = discovered?.[0]?.connect_error;
   const save = () => action.run(async (signal) => {

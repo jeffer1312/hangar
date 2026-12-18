@@ -3,13 +3,22 @@ import { Alert, Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { deleteEngineForServer, getEnginesForServer, type EnginesResponse, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { keptClear, serverScope, useKept, useKeptPage } from '../config/keptState';
 
 export function useEngines(server: Server | null, onChanged: () => void) {
+  // O editor aberto e o "salvo" ficam com o servidor: gravar com a tela fechada termina e aparece ao voltar.
+  const k = useKeptPage('engines', server ? serverScope(server) : '');
   const [data, setData] = useState<EnginesResponse | null>(null);
   const [loading, setLoading] = useState(!!server);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [editing, setEditing] = useState<string | null>(null);
+  const [notice, setNotice] = useKept(k('notice'), '');
+  const [editing, setEditingNow] = useKept<string | null>(k('editing'), null);
+  // Fechar o editor esquece o rascunho dele.
+  const setEditing = useCallback((next: string | null) => {
+    if (next === null) keptClear(k('editor:'));
+    else setNotice('');
+    setEditingNow(next);
+  }, [k, setEditingNow, setNotice]);
   const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
   const deletingNow = useRef(new Set<string>());
   const seq = useRef(0);
@@ -58,11 +67,11 @@ export function useEngines(server: Server | null, onChanged: () => void) {
     ]);
   }
   function saved() {
-    if (!alive.current) return;
     setEditing(null); setNotice(m.mobile_accounts_engine_saved());
+    if (!alive.current) return;
     void reload(); changed.current();
   }
-  return { data, loading, error, notice, ready, editing, setEditing, deleting, reload, remove, saved };
+  return { data, loading, error, notice, ready, editing, setEditing, deleting, reload, remove, saved, editorKey: k(`editor:${editing ?? ''}`) };
 }
 
 export function EngineStatus({ state }: { state: ReturnType<typeof useEngines> }) {

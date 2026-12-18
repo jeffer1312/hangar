@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -10,6 +10,7 @@ import { PageHeader, Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { keptGet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { Icon } from '../../src/ui/Icon';
 import { Chip } from '../../src/ui/Chip';
 import { ProviderGlyph } from '../../src/ui/ProviderGlyph';
@@ -53,64 +54,66 @@ export default function OrchestrationPage() {
   const server = useServers((s) => s.active());
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const [data, setData] = useState<OrqPolitica | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [filter, setFilter] = useState('');
-  const [custom, setCustom] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
+  // A conta aberta, o filtro, o modelo digitado e o resultado da gravação voltam com a tela.
+  const k = useKeptPage('orchestration', server ? serverScope(server) : '');
+  const [data, setData] = useKept<OrqPolitica | null>(k('data'), null);
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [loadError, setLoadError] = useKept(k('loadError'), '');
+  const [draft, setDraft] = useKept<Draft | null>(k('draft'), null);
+  const [filter, setFilter] = useKept(k('filter'), '');
+  const [custom, setCustom] = useKept(k('custom'), '');
+  const [saving, setSaving] = useKept(k('saving'), false);
+  const [error, setError] = useKept(k('error'), '');
+  const [saved, setSaved] = useKept(k('saved'), false);
   // 409 (arquivo mudou) ou resposta incerta: salvar de novo poderia sobrescrever o que não se viu.
-  const [reloadRequired, setReloadRequired] = useState(false);
-  const generation = useRef(0);
+  const [reloadRequired, setReloadRequired] = useKept(k('reloadRequired'), false);
 
-  const load = useCallback(() => {
-    const now = ++generation.current;
+  // `clear`: recarregar pedido pela pessoa apaga o resultado da última gravação; voltar à tela não.
+  const load = useCallback((clear = true) => {
+    const now = keptTurn(k('gen'));
     if (!server) return;
     setLoading(true);
     setLoadError('');
-    setError('');
-    setSaved(false);
+    if (clear) {
+      setError('');
+      setSaved(false);
+    }
     setReloadRequired(false);
     getOrqPoliticaForServer(server)
       .then((next) => {
-        if (now !== generation.current) return;
+        if (!now()) return;
         setData(next);
+        // Voltando à tela, o que a pessoa já mexeu na conta aberta fica; recarregar pedido volta ao do servidor.
         setDraft((d) => (d && next.inventario.some((a) => a.provider === d.provider && a.conta === d.conta)
-          ? draftFor(next, d.provider, d.conta) : null));
+          ? clear ? draftFor(next, d.provider, d.conta) : d : null));
       })
-      .catch((cause: unknown) => { if (now === generation.current) setLoadError(errorText(cause)); })
-      .finally(() => { if (now === generation.current) setLoading(false); });
-  }, [server]);
+      .catch((cause: unknown) => { if (now()) setLoadError(errorText(cause)); })
+      .finally(() => { if (now()) setLoading(false); });
+  }, [server, k]);
 
+  // Com uma gravação em voo, a resposta dela é que vale: a releitura poderia chegar depois com o arquivo de antes.
   useEffect(() => {
-    setData(null);
-    setDraft(null);
-    load();
-    return () => { generation.current++; };
+    if (!keptGet(k('saving'), false)) load(false);
   }, [load, server?.id, server?.baseUrl, server?.token]);
 
   const toggleActive = (active: boolean) => {
     if (!server || !data || saving || loading) return;
-    const gen = generation.current;
+    const now = keptTurn(k('gen'));
     setSaving(true);
     setError('');
     setSaved(false);
     putOrchestrationActiveForServer(server, active)
       .then((res) => {
-        if (gen !== generation.current) return;
+        if (!now()) return;
         if (!res?.ok || typeof res.active !== 'boolean') {
           setError(m.native_invalid_response());
           return;
         }
-        generation.current++;
         setData((prev) => (prev ? { ...prev, active: res.active } : prev));
         setSaved(true);
       })
       .catch((cause: unknown) => {
-        if (gen !== generation.current) return;
+        if (!now()) return;
         setError(errorText(cause));
       })
       .finally(() => setSaving(false));
@@ -134,7 +137,7 @@ export default function OrchestrationPage() {
           setReloadRequired(true);
           return;
         }
-        generation.current++;
+        keptTurn(k('gen'));
         const politica = data.politica.filter((p) => !sameAccount(p, target));
         if (ligada) politica.push({ provider: account.provider, conta: target.conta, apelido: account.apelido, modelos, trocar: target.trocar });
         const next = { ...data, politica, mtime: res.mtime };
@@ -201,7 +204,7 @@ export default function OrchestrationPage() {
     <PageHeader
       title={m.native_settings_page_orchestration()}
       subtitle={m.native_orchestration_intro()}
-      actions={server ? [{ icon: 'RefreshCw', label: m.native_orchestration_reload(), onPress: load }] : undefined}
+      actions={server ? [{ icon: 'RefreshCw', label: m.native_orchestration_reload(), onPress: () => load() }] : undefined}
     />
   );
   if (!server) return <Pagina>{header}<InfoNotice text={m.native_settings_offline()} /></Pagina>;
@@ -214,7 +217,7 @@ export default function OrchestrationPage() {
         {loadError ? (
           <>
             <Text accessibilityRole="alert" style={styles.error}>{loadError}</Text>
-            <View style={styles.row}><Pill icon="RefreshCw" label={m.native_server_retry()} onPress={load} /></View>
+            <View style={styles.row}><Pill icon="RefreshCw" label={m.native_server_retry()} onPress={() => load()} /></View>
           </>
         ) : <Text style={muted}>{m.native_loading()}</Text>}
       </Pagina>
@@ -310,7 +313,7 @@ export default function OrchestrationPage() {
       {data.politica.length === 0 ? <InfoNotice text={m.native_orchestration_unrestricted()} /> : null}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {saved && !error ? <Text accessibilityRole="text" style={[styles.text, { color: theme.tokens.status.success }]}>{m.native_orchestration_saved()}</Text> : null}
-      {reloadRequired ? <View style={styles.row}><Pill icon="RefreshCw" label={m.native_orchestration_reload()} onPress={load} /></View> : null}
+      {reloadRequired ? <View style={styles.row}><Pill icon="RefreshCw" label={m.native_orchestration_reload()} onPress={() => load()} /></View> : null}
       {loading ? <Text style={muted}>{m.native_loading()}</Text> : null}
       {data.inventario.length === 0 ? <Text style={muted}>{m.native_orchestration_empty()}</Text> : null}
       {PROVIDERS.map((provider) => {

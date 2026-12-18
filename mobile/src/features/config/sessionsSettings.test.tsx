@@ -162,3 +162,47 @@ describe('página Sessões', () => {
     expect(calls.dismissTo).toHaveBeenCalledWith('/?hidden=1');
   });
 });
+
+describe('página Sessões: sair e voltar', () => {
+  it('a gravação em voo segue com a tela fechada e o resultado de cada máquina aparece ao voltar', async () => {
+    calls.read.mockResolvedValue([ok('a', false), ok('b', false)]);
+    let finish: (r: AutoHideResult[]) => void = () => {};
+    calls.save.mockReturnValue(new Promise<AutoHideResult[]>((resolve) => { finish = resolve; }));
+    const first = await mount();
+    await act(async () => first.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    for (const root of roots) await act(async () => root.unmount());
+    roots.clear();
+
+    // Voltou com a gravação em curso: mostra "salvando" e não relê por cima dela.
+    const during = await mount();
+    expect(during.textContent).toContain(m.native_server_saving());
+    expect(calls.read).toHaveBeenCalledTimes(1);
+    for (const root of roots) await act(async () => root.unmount());
+    roots.clear();
+
+    await act(async () => finish([ok('a', true), { serverId: 'b', ok: false, error: 'sem rota' }]));
+    const back = await mount();
+    expect(back.textContent).toContain(m.session_auto_hide_saved_on({ server: 'Casa' }));
+    expect(back.textContent).toContain(m.session_auto_hide_not_saved_on({ server: 'VPS', error: 'sem rota' }));
+    expect(back.textContent).not.toContain(m.native_server_saving());
+  });
+
+  it('o prazo digitado volta com a tela; outra lista de máquinas começa do zero', async () => {
+    calls.read.mockResolvedValue([ok('a', false), ok('b', false)]);
+    const first = await mount();
+    const input = first.querySelector<HTMLInputElement>('[data-hours]')!;
+    await act(async () => {
+      input.value = '12';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    for (const root of roots) await act(async () => root.unmount());
+    roots.clear();
+    expect((await mount()).querySelector<HTMLInputElement>('[data-hours]')?.value).toBe('12');
+    for (const root of roots) await act(async () => root.unmount());
+    roots.clear();
+
+    calls.servers = [a];
+    calls.read.mockResolvedValue([ok('a', false)]);
+    expect((await mount()).querySelector<HTMLInputElement>('[data-hours]')?.value).toBe('3');
+  });
+});

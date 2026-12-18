@@ -4,6 +4,7 @@ import { getSyncSetupForServer, listGuests, type GuestAccount, type Server } fro
 import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
 import { SectionCard } from '../config/SectionCard';
+import { keptClear, keptGet, keptTurn, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { useConnect } from '../connect/connectStore';
@@ -23,36 +24,43 @@ export function GuestsPage() {
   const store = active && !active.invite ? active : null;
   const machines = useMemo(() => guestMachines(servers, accountMachines), [servers, accountMachines]);
   const mine = useMemo(() => ownServers(servers).filter((s) => !s.disabled), [servers]);
-  const [guests, setGuests] = useState<GuestAccount[] | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [editing, setEditing] = useState<GuestAccount | 'new' | null>(null);
+  // A folha aberta fica com o servidor: gravar ou remover termina com a tela fechada e a falha de cada máquina
+  // aparece ao voltar.
+  const k = useKeptPage('guests', store ? serverScope(store) : '');
+  const [guests, setGuests] = useKept<GuestAccount[] | null>(k('guests'), null);
+  const [error, setError] = useKept(k('error'), '');
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [editing, setEditing] = useKept<GuestAccount | 'new' | null>(k('editing'), null);
   const [legacy, setLegacy] = useState<Legacy[]>([]);
   const [opened, setOpened] = useState<Legacy | null>(null);
-  const generation = useRef(0);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const sheetKey = k(`sheet:${editing === 'new' ? '' : editing?.user ?? ''}`);
+  // Fechar com a gravação em curso guarda o fim dela para quando a folha abrir de novo; sem nada em curso, a próxima
+  // abertura começa limpa.
+  const closeSheet = () => {
+    if (!keptGet(`${sheetKey}:busy`, false)) keptClear(sheetKey);
+    setEditing(null);
+  };
 
   const load = useCallback(() => {
     const current = storeRef.current;
-    const now = ++generation.current;
+    const now = keptTurn(k('load'));
     if (!current) return;
     setLoading(true);
     setError('');
     listGuests(current).then((rows) => {
-      if (now === generation.current) setGuests(rows);
+      if (now()) setGuests(rows);
     }, (e: unknown) => {
-      if (now !== generation.current) return;
+      if (!now()) return;
       const status = (e as { status?: number } | null)?.status;
       setError(status === 404 ? m.guests_update_server() : m.convidados_erro({ erro: e instanceof Error ? e.message : String(e) }));
-    }).finally(() => { if (now === generation.current) setLoading(false); });
-  }, []);
+    }).finally(() => { if (now()) setLoading(false); });
+  }, [k]);
 
+  // Relê por baixo do que está na tela.
   useEffect(() => {
-    setGuests(null);
-    setEditing(null);
     load();
-    return () => { generation.current++; };
   }, [load, store?.id, store?.baseUrl, store?.token]);
 
   // O host do Connect de cada máquina vem da conta; sem conta, o cofre do convidado leva o endereço que este aparelho usa.
@@ -96,7 +104,7 @@ export function GuestsPage() {
         </SectionCard> : null}
       </> : null}
     {store && editing ? <GuestSheet store={store} machines={machines} guest={editing === 'new' ? null : editing}
-      onClose={() => setEditing(null)} onChanged={load} /> : null}
+      keep={sheetKey} onClose={closeSheet} onChanged={load} /> : null}
     {store && opened ? <LegacySheet hub={opened.server} syncUser={opened.user} store={store} machines={machines} mine={mine}
       onClose={() => setOpened(null)} onChanged={load} /> : null}
   </Pagina>;

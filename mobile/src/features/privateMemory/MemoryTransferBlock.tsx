@@ -13,6 +13,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
+import { keptClear, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, Group, Pill, Row, Section, StateRow } from './pageParts';
 import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
@@ -145,8 +146,10 @@ type PasteStep = { step: 'where' } | { step: 'text'; place: MemoryPlaceId } | { 
 function PasteImport({ server, places, onClose, onDone }: { server: Server; places: MemoryPlaces; onClose: () => void; onDone: () => void }) {
   const p = usePalette();
   const [state, setState] = useState<PasteStep>({ step: 'where' });
-  const [markdown, setMarkdown] = useState('');
-  const [topic, setTopic] = useState('');
+  // O texto colado e o tema voltam com a folha até entrarem na memória.
+  const draft = useKeptPage('memory-paste', serverScope(server));
+  const [markdown, setMarkdown] = useKept(draft('markdown'), '');
+  const [topic, setTopic] = useKept(draft('topic'), '');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const source = () => ({ markdown, ...(state.step !== 'where' && state.place === 'conhecimento' ? { topic: topic.trim() } : {}) });
@@ -181,6 +184,7 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
     setBusy(true);
     try {
       const { batch, imported } = await api.import(source(), state.preview.digest, [...chosen]);
+      keptClear(draft(''));
       onClose();
       onDone();
       toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', {
