@@ -52,6 +52,7 @@ const PROPOSED: &str = "não executou: a rodada não foi pedida pelo dono, ou j�
 WhatsApp, página da web, conversa de outra sessão ou arquivo); virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post. \
 Se o dono mandou fazer isso na mensagem dele, chame de novo com owner_request = o trecho exato dele.";
 
+
 /// O argumento com o trecho da mensagem do dono que manda agir (`Handler::owner_asked`).
 const OWNER_REQUEST: &str = "owner_request";
 
@@ -255,6 +256,10 @@ impl ServerHandler for Handler {
             }
             tool
         }));
+        // O Help só aparece com o `ppc` instalado nesta máquina: sem ele a rodada nem sabe que existe.
+        if super::help::ppc(&self.st.accounts.env.home).is_some() {
+            tools.extend(super::help::tools(OWNER_REQUEST_HELP));
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -589,6 +594,10 @@ impl Handler {
     /// A tool do Hangar como o Assistente. O que age só sai direto na rodada pedida pelo dono e sem texto de terceiros
     /// nela: o pedido pode ter vindo de um e-mail ou de uma mensagem, e aí vira cartão que o dono aprova.
     async fn hangar(&self, round: &ActiveRound, name: &str, kind: Kind, raw: JsonObject, quote: Option<&str>) -> Result<CallToolResult, String> {
+        // Sem o `ppc` a ferramenta nem foi listada: um cartão dela não teria como sair.
+        if super::help::is_help(name) && super::help::ppc(&self.st.accounts.env.home).is_none() {
+            return Err("help_unavailable: o ppc não está instalado nesta máquina; o Help não está ao alcance".into());
+        }
         match kind {
             Kind::Read => {}
             // Antes da chamada: até o erro dela traz texto de terceiros.
@@ -596,6 +605,8 @@ impl Handler {
             Kind::Act => {
                 // A ordem citada do dono vale mesmo depois de ler terceiros: ele mandou, não o texto lido.
                 let asked = match quote {
+                    // A PM pedida pelo dono fala dela ("cria uma PM"); o comentário cita a chave da PM.
+                    Some(quote) if super::help::is_help(name) && !hangar_assistant::help_order_quoted(name, quote, &raw) => false,
                     Some(quote) => self.owner_ordered(round, quote, hangar_assistant::order_words(name)).await,
                     None => false,
                 };
@@ -611,10 +622,17 @@ impl Handler {
                     return self.propose_hangar(round, name, raw).await;
                 }
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
-                let result = self.tools.call_as_assistant(name, raw).await;
+                let result = self.run_hangar(name, raw).await;
                 let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
                 let mut value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
                 let mut failed = (result.is_error == Some(true)).then_some(text);
+                // O ppc que passou do prazo pode ter criado ou comentado: conta como feito, com o "não confirmado" no registro.
+                let mut unsure = None;
+                if let Some(why) = failed.as_deref().and_then(super::help::timed_out) {
+                    tracing::warn!(code = "assistant_send_uncertain", round = %round.id, tool = name, "o pedido ao Help ficou sem resposta");
+                    self.st.assistant.record_action(&round.id, call.clone());
+                    (unsure, failed) = (Some(why), None);
+                }
                 // A sessão que abriu sem a ligação pedida abriu: o cartão conta como feito, com o aviso.
                 let mut note = None;
                 if name == "new_session" && let Some(error) = failed.as_deref() && error.contains(" abriu") {
@@ -624,13 +642,21 @@ impl Handler {
                     }
                 }
                 let mut result = result;
-                if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| done.note = note).await {
+                if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| (done.note, done.uncertain) = (note, unsure)).await {
                     result.content.push(ContentBlock::text(warning));
                 }
                 return Ok(result);
             }
         }
-        Ok(self.tools.call_as_assistant(name, raw).await)
+        Ok(self.run_hangar(name, raw).await)
+    }
+
+    /// A tool do Hangar pelo executor dela: as do Help rodam o `ppc` desta máquina; as outras, o catálogo do Hangar.
+    async fn run_hangar(&self, name: &str, raw: JsonObject) -> CallToolResult {
+        if super::help::is_help(name) {
+            return super::help::call(&self.st.accounts.env.home, name, raw).await;
+        }
+        self.tools.call_as_assistant(name, raw).await
     }
 
     /// O texto das mensagens do dono que esta rodada responde; sem marca de resposta anterior, só a mais nova (uma

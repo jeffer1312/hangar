@@ -15,6 +15,7 @@ fn icon(kind: DoneKind) -> IconName {
         DoneKind::RenameSession | DoneKind::DescribeSession => IconName::Pencil,
         DoneKind::TaskCreate | DoneKind::TaskDelete | DoneKind::TaskChange | DoneKind::TaskRun | DoneKind::TaskEnable | DoneKind::TaskDisable => IconName::CalendarClock,
         DoneKind::Memory => IconName::BookMarked,
+        DoneKind::HelpCreate | DoneKind::HelpComment => IconName::Ticket,
         DoneKind::Message => IconName::MessageSquare,
         DoneKind::Integration | DoneKind::Other => IconName::Plug,
     }
@@ -37,12 +38,15 @@ pub(super) fn title(done: &DoneAction) -> (String, Option<std::ops::Range<usize>
         DoneKind::TaskEnable => "assistant_done_task_enable".to_owned(),
         DoneKind::TaskDisable => "assistant_done_task_disable".to_owned(),
         DoneKind::Memory => "assistant_done_memory".to_owned(),
+        DoneKind::HelpCreate => "assistant_done_help_create".to_owned(),
+        DoneKind::HelpComment => "assistant_done_help_comment".to_owned(),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => {
             let family = if done.kind == DoneKind::Message { "assistant_done_message" } else { "assistant_done_integration" };
             format!("{family}{}{}", if done.app.is_some() { "" } else { "_noapp" }, if done.target.is_some() { "" } else { "_plain" })
         }
     };
-    let unsure = done.uncertain.is_some() && done.app.is_some() && matches!(done.kind, DoneKind::Message | DoneKind::Integration | DoneKind::Other);
+    let help = matches!(done.kind, DoneKind::HelpCreate | DoneKind::HelpComment);
+    let unsure = done.uncertain.is_some() && (help || (done.app.is_some() && matches!(done.kind, DoneKind::Message | DoneKind::Integration | DoneKind::Other)));
     let key = if failed { format!("{key}_failed") } else if unsure { format!("{key}_uncertain") } else { key };
     let app = done.app.clone().unwrap_or_default();
     let text = tr_shared(&key, &[("target", TARGET), ("app", &app)]);
@@ -79,7 +83,7 @@ impl Hangar {
         let detail = self.done_detail(done, cx).map(|line| div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(line));
         let reason = done.failed.clone().map(|why| div().text_size(px(12.)).text_color(warn).whitespace_normal().child(why));
         let unsure_line = done.uncertain.clone().filter(|_| unsure).map(|why| div().flex().flex_col()
-            .child(div().text_size(px(12.)).text_color(warn).whitespace_normal().child(tr_shared("assistant_done_uncertain_hint", &[])))
+            .child(div().text_size(px(12.)).text_color(warn).whitespace_normal().child(tr_shared(if matches!(done.kind, DoneKind::HelpCreate | DoneKind::HelpComment) { "assistant_done_help_uncertain_hint" } else { "assistant_done_uncertain_hint" }, &[])))
             .child(div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(why)));
         // Falhou: o que ia junto continua à vista, para saber o que não saiu.
         // Feita, a citação fica em duas linhas; falhou ou ficou sem resposta, inteira: é o que não saiu (ou talvez saiu).
@@ -96,6 +100,12 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_suggestion_session(None, &session, window, cx))).into_any_element()),
             (None, DoneKind::Memory) if !failed => Some(link(format!("assistant-done-{}-memory", m.id), tr_shared("assistant_done_view_memory", &[]))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Memory, window, cx))).into_any_element()),
+            // Só endereço https: a url vem do `ppc`, e o atalho não abre outro esquema.
+            (None, DoneKind::HelpCreate | DoneKind::HelpComment) if !failed && done.url.as_deref().is_some_and(|url| url.starts_with("https://")) => {
+                let url = done.url.clone().unwrap_or_default();
+                Some(link(format!("assistant-done-{}-help", m.id), tr_shared("assistant_done_open_help", &[]))
+                    .on_click(move |_, _, cx| cx.open_url(&url)).into_any_element())
+            }
             _ => None,
         };
         div().id(SharedString::from(format!("assistant-done-{}", m.id))).w_full().flex().gap(px(12.)).p(px(12.)).rounded(px(12.)).border_1()

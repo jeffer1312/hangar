@@ -1,5 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hangar_core::ids::sha256_hex;
 use hangar_memory::{
@@ -8,8 +9,6 @@ use hangar_memory::{
     seal::{Envelope, Identity},
     settings,
 };
-
-use std::collections::HashSet;
 
 use hangar_memory::seal::Card;
 
@@ -20,8 +19,45 @@ use super::{
     protocol::{self, ticket},
 };
 
+/// Intervalo mínimo para repetir o aviso de um mesmo peer ou depósito que continua fora do ar.
+const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Default)]
+struct UnavailableGate {
+    reported: HashMap<(String, &'static str), Duration>,
+}
+
+impl UnavailableGate {
+    /// Avisa na primeira queda e só repete após `UNAVAILABLE_REPEAT`, evitando um `warn` por minuto
+    /// enquanto uma máquina da frota permanece desligada.
+    fn should_report(&mut self, peer: &str, code: &'static str, now: Duration) -> bool {
+        let key = (peer.to_owned(), code);
+        if self
+            .reported
+            .get(&key)
+            .is_some_and(|last| now.saturating_sub(*last) < UNAVAILABLE_REPEAT)
+        {
+            return false;
+        }
+        self.reported.insert(key, now);
+        true
+    }
+
+    /// Limpa entradas de peers que voltaram a responder na rodada sem voltar a falhar no mesmo código.
+    fn clear_recovered(&mut self, ok_peers: &HashSet<String>, failed: &HashSet<(String, &'static str)>) {
+        self.reported
+            .retain(|(peer, code), _| !ok_peers.contains(peer) || failed.contains(&(peer.clone(), *code)));
+    }
+
+    fn clear(&mut self) {
+        self.reported.clear();
+    }
+}
+
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let born = Instant::now();
+        let mut unavailable = UnavailableGate::default();
         let mut wait = Duration::ZERO;
         loop {
             tokio::select! {
@@ -37,6 +73,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             };
             if !state.enabled {
+                unavailable.clear();
                 continue;
             }
             let generation = state.generation;
@@ -58,6 +95,8 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let mut key = None;
             // Sem depósito, cada vínculo com uma máquina fora do ar esperaria o prazo inteiro.
             let mut offline = HashSet::new();
+            let mut ok_peers = HashSet::new();
+            let mut failed_codes: HashSet<(String, &'static str)> = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
                 if link.relay.is_none() && offline.contains(link.local.peer()) {
                     continue;
@@ -69,6 +108,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
                             Ok(more) => {
+                                ok_peers.insert(link.local.peer().to_owned());
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
@@ -89,7 +129,16 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         } else {
                             "memory_depot_unavailable"
                         };
-                        crate::problem_gate::report_hidden(&st.diag, "", code, Some(reason), None);
+                        failed_codes.insert((link.local.peer().to_owned(), code));
+                        if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
+                            crate::problem_gate::report_hidden(
+                                &st.diag,
+                                "",
+                                code,
+                                Some(reason),
+                                None,
+                            );
+                        }
                         None
                     }
                     other => other,
@@ -107,6 +156,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     );
                 }
             }
+            unavailable.clear_recovered(&ok_peers, &failed_codes);
         }
     })
 }

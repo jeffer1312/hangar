@@ -415,25 +415,34 @@ impl Hangar {
     }
 
     /// Editar: o rascunho vira campo de texto com o argumento que o servidor troca (a prévia é só para ler).
-    fn start_reply_edit(&mut self, card: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_reply_edit(&mut self, card: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(CardBody::Action { arguments, .. }) = self.assistant_card(&card).map(|c| &c.body) else { return };
         let Some(text) = editable_field(arguments).and_then(|key| arguments[key].as_str()).map(str::to_owned) else { return };
+        let title = arguments.get("titulo").and_then(Value::as_str).map(str::to_owned);
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10));
         input.update(cx, |input, cx| { input.set_value(text, window, cx); input.focus(window, cx); });
+        self.assistant.reply_title = title.map(|title| {
+            let field = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+            field.update(cx, |field, cx| field.set_value(title, window, cx));
+            field
+        });
         self.assistant.reply_edit = Some((card, input));
         cx.notify();
     }
 
     /// Salvar: o servidor troca o texto do cartão e refaz a prévia; a resposta é o cartão novo.
-    fn save_reply_edit(&mut self, card: String, cx: &mut Context<Self>) {
+    pub(super) fn save_reply_edit(&mut self, card: String, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.reply_edit.as_ref().filter(|(id, _)| *id == card).map(|(_, input)| input.clone()) else { return };
         let text = input.read(cx).value().trim().to_owned();
+        let title = self.assistant.reply_title.as_ref().map(|field| field.read(cx).value().trim().to_owned());
         let Some(api) = self.assistant_api() else { return };
-        if text.is_empty() || !self.assistant.busy.insert(card.clone()) { return; }
+        if text.is_empty() || title.as_ref().is_some_and(String::is_empty) || !self.assistant.busy.insert(card.clone()) { return; }
+        // Só o cartão com título manda o campo: a máquina antiga recusa o que não conhece.
+        let body = match title { Some(title) => json!({ "text": text, "title": title }), None => json!({ "text": text }) };
         self.assistant.card_errors.remove(&card);
         let id = card.clone();
         run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "edit"], Some(json!({ "text": text })), TIMEOUT).await
+            api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "edit"], Some(body), TIMEOUT).await
         }, cx, move |this: &mut Self, result, cx| {
             this.assistant.busy.remove(&card);
             let done = |this: &mut Self| if this.assistant.reply_edit.as_ref().is_some_and(|(id, _)| *id == card) { this.assistant.reply_edit = None; };
