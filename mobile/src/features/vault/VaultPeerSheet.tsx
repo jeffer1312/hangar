@@ -37,7 +37,8 @@ export function VaultPeerSheet({ server, keep, title, help, current, noneLabel, 
     if (busy) return;
     setBusy(true);
     setError('');
-    try { await onPick(id); onClose(); }
+    // Livre antes de fechar: a página só limpa a folha que não tem nada em curso.
+    try { await onPick(id); setBusy(false); onClose(); }
     catch (e) { setError(vaultErrorText(e)); haptic.error(); }
     finally { setBusy(false); }
   };

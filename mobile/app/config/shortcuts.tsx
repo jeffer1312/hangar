@@ -145,8 +145,9 @@ export default function ShortcutsScreen() {
   const save = (list: Item[] | null, fromForm = false) => {
     if (!server || busy) return;
     const current = keptTurn(k('save'));
-    // A leitura em voo traria a lista de antes da gravação.
+    // A leitura em voo traria a lista de antes da gravação; descartada, ela não desliga o "carregando".
     keptTurn(k('load'));
+    setLoading(false);
     setSaving(true);
     setSaveError('');
     setSaved(false);

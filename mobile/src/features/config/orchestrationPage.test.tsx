@@ -28,7 +28,8 @@ vi.mock('./Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => 
 vi.mock('./SectionCard', () => ({ SectionCard: ({ children }: { children: ReactNode }) => createElement('article', null, children) }));
 vi.mock('./PageHeader', () => ({
   Pill: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
-  PageHeader: () => null,
+  PageHeader: ({ actions }: { actions?: { label: string; onPress: () => void }[] }) =>
+    createElement('header', null, actions?.map((a) => createElement('button', { key: a.label, onClick: a.onPress }, a.label))),
 }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/ProviderGlyph', () => ({ ProviderGlyph: () => null }));
@@ -39,6 +40,15 @@ const politica: OrqPolitica = {
   active: true, politica: [], mtime: 1, arquivo: '/x/orq.md',
   inventario: [{ provider: 'claude', conta: 'pessoal', apelido: 'Pessoal', modelos: [{ id: 'opus', name: 'Opus' }], reduced: false }],
 } as unknown as OrqPolitica;
+const restricted = {
+  ...politica, politica: [{ provider: 'claude', conta: 'pessoal', apelido: 'Pessoal', modelos: ['*'], trocar: true }],
+} as unknown as OrqPolitica;
+const byText = (c: HTMLElement, text: string) => [...c.querySelectorAll('button')].filter((b) => b.textContent === text);
+async function editAndSave(c: HTMLElement) {
+  await act(async () => c.querySelector<HTMLButtonElement>('[aria-label="Pessoal"]')!.click());
+  await act(async () => c.querySelector<HTMLButtonElement>(`[aria-label="${m.native_orchestration_can_switch()}"]`)!.click());
+  await act(async () => byText(c, m.native_orchestration_save())[0]!.click());
+}
 const roots = new Set<Root>();
 async function mount() {
   const container = document.createElement('div');
@@ -87,5 +97,38 @@ describe('Orquestração: sair e voltar', () => {
     const back = await mount();
     expect(back.querySelector<HTMLTextAreaElement>(`[aria-label="${m.native_orchestration_model_id()}"]`)?.value).toBe('sonnet-novo');
     expect(back.querySelector(`[aria-label="${m.native_orchestration_can_switch()}"]`)?.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('depois de um 409, sair e voltar com a conta aberta mantém a gravação travada até recarregar', async () => {
+    calls.get.mockResolvedValue(restricted);
+    calls.conta.mockRejectedValue(Object.assign(new Error('mudou'), { status: 409 }));
+    const first = await mount();
+    await editAndSave(first);
+    expect(calls.conta).toHaveBeenCalledTimes(1);
+    expect(first.textContent).toContain(m.native_orchestration_file_changed());
+    await unmountAll();
+
+    // O arquivo relido tem outro mtime; o rascunho aberto ainda é do de antes.
+    calls.get.mockResolvedValue({ ...restricted, mtime: 2 });
+    const back = await mount();
+    await act(async () => byText(back, m.native_orchestration_save())[0]!.click());
+    expect(calls.conta).toHaveBeenCalledTimes(1);
+    expect(byText(back, m.native_orchestration_reload()).length).toBeGreaterThan(1);
+  });
+
+  it('gravar a conta com uma releitura em voo não deixa o "carregando" preso', async () => {
+    calls.get.mockResolvedValue(restricted);
+    let finish: (v: { ok: boolean; mtime: number }) => void = () => {};
+    calls.conta.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const page = await mount();
+    await editAndSave(page);
+    let answer: (v: OrqPolitica) => void = () => {};
+    calls.get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await act(async () => byText(page, m.native_orchestration_reload())[0]!.click());
+    expect(page.textContent).toContain(m.native_loading());
+
+    await act(async () => finish({ ok: true, mtime: 2 }));
+    await act(async () => answer(restricted));
+    expect(page.textContent).not.toContain(m.native_loading());
   });
 });

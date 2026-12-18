@@ -205,4 +205,17 @@ describe('página Sessões: sair e voltar', () => {
     calls.read.mockResolvedValue([ok('a', false)]);
     expect((await mount()).querySelector<HTMLInputElement>('[data-hours]')?.value).toBe('3');
   });
+
+  it('token trocado com a tela aberta relê as máquinas em vez de ficar carregando', async () => {
+    calls.read.mockResolvedValue([ok('a', false), ok('b', false)]);
+    const page = await mount();
+    expect(page.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+
+    calls.servers = [{ ...a, token: 'ta-novo' }, b];
+    calls.read.mockResolvedValue([ok('a', true), ok('b', true)]);
+    for (const root of roots) await act(async () => root.render(createElement(SessionsSettings)));
+    expect(calls.read).toHaveBeenCalledTimes(2);
+    expect((calls.read.mock.calls.at(-1)![0] as Server[]).map((s) => s.token)).toContain('ta-novo');
+    expect(page.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  });
 });

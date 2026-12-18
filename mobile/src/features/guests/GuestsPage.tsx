@@ -35,12 +35,14 @@ export function GuestsPage() {
   const [opened, setOpened] = useState<Legacy | null>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
-  const sheetKey = k(`sheet:${editing === 'new' ? '' : editing?.user ?? ''}`);
+  const sheetKeyOf = (sheet: GuestAccount | 'new' | null) => k(`sheet:${sheet === 'new' ? '' : sheet?.user ?? ''}`);
+  const sheetKey = sheetKeyOf(editing);
   // Fechar com a gravação em curso guarda o fim dela para quando a folha abrir de novo; sem nada em curso, a próxima
-  // abertura começa limpa.
-  const closeSheet = () => {
-    if (!keptGet(`${sheetKey}:busy`, false)) keptClear(sheetKey);
-    setEditing(null);
+  // abertura começa limpa. Gravação que termina com outra folha aberta não fecha a outra.
+  const closeSheet = (key: string) => {
+    // Com o ":", a folha nova ("sheet:") não leva junto as dos convidados ("sheet:ana").
+    if (!keptGet(`${key}:busy`, false)) keptClear(`${key}:`);
+    if (sheetKeyOf(keptGet(k('editing'), null)) === key) setEditing(null);
   };
 
   const load = useCallback(() => {
@@ -104,7 +106,7 @@ export function GuestsPage() {
         </SectionCard> : null}
       </> : null}
     {store && editing ? <GuestSheet store={store} machines={machines} guest={editing === 'new' ? null : editing}
-      keep={sheetKey} onClose={closeSheet} onChanged={load} /> : null}
+      keep={sheetKey} onClose={() => closeSheet(sheetKey)} onChanged={load} /> : null}
     {store && opened ? <LegacySheet hub={opened.server} syncUser={opened.user} store={store} machines={machines} mine={mine}
       onClose={() => setOpened(null)} onChanged={load} /> : null}
   </Pagina>;

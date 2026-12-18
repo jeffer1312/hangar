@@ -106,4 +106,36 @@ describe('Cofre: sair e voltar', () => {
     const back = await mount();
     expect(back.querySelector('[data-sheet]')).toBeNull();
   });
+
+  it('fechar a folha sem nada em curso faz a próxima abrir sem o erro de antes', async () => {
+    calls.restore.mockRejectedValue(new Error('cópia corrompida'));
+    const page = await mount();
+    await act(async () => buttons(page, m.vault_app_restore())[0]!.click());
+    await act(async () => buttons(page, 'vps')[0]!.click());
+    await type(page, m.vault_app_recovery_password(), 'senha-de-recuperacao');
+    await act(async () => buttons(page, m.vault_app_restore()).at(-1)!.click());
+    expect(page.querySelector('[data-sheet]')?.textContent).toContain('cópia corrompida');
+    await act(async () => buttons(page, m.sessao_fechar())[0]!.click());
+    expect(page.querySelector('[data-sheet]')).toBeNull();
+
+    await act(async () => buttons(page, m.vault_app_restore())[0]!.click());
+    expect(page.querySelector('[data-sheet]')?.textContent).not.toContain('cópia corrompida');
+  });
+
+  it('a senha de recuperação gravada com outra folha aberta não fecha a outra', async () => {
+    let finish: () => void = () => {};
+    calls.recovery.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    const page = await mount();
+    await act(async () => buttons(page, m.vault_app_recovery_title())[0]!.click());
+    await type(page, m.vault_app_recovery_password(), 'uma-senha-bem-longa');
+    await type(page, m.vault_app_recovery_confirm(), 'uma-senha-bem-longa');
+    await act(async () => buttons(page, m.vault_app_save())[0]!.click());
+    await act(async () => buttons(page, m.sessao_fechar())[0]!.click());
+    await act(async () => buttons(page, m.vault_app_backup_peer())[0]!.click());
+    expect(page.querySelector('[data-sheet]')?.textContent).toContain(m.vault_app_backup_peer_help());
+
+    await act(async () => finish());
+    expect(calls.toastOk).toHaveBeenCalledWith(m.vault_app_recovery_saved());
+    expect(page.querySelector('[data-sheet]')?.textContent).toContain(m.vault_app_backup_peer_help());
+  });
 });

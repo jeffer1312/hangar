@@ -34,6 +34,7 @@ import { Alert } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { useConnect } from '../connect/connectStore';
 import { GuestsPage } from './GuestsPage';
+import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const casa: Server = { id: 'casa', label: 'fixture-casa', baseUrl: 'https://casa.test', token: 'owner-casa' };
@@ -232,6 +233,26 @@ describe('Configurações › Convidados', () => {
     const field = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
     expect(field(m.convidados_pasta({ servidor: 'fixture-pc2' }))).toBe('/srv/ana');
     expect(field(m.guests_password_keep())).toBe('');
+  });
+
+  it('gravação que termina com outra folha aberta não fecha a outra', async () => {
+    vi.mocked(toast.ok).mockClear();
+    await render();
+    await vi.waitFor(() => expect(button('ana.silva')).toBeTruthy());
+    await click('ana.silva');
+    let open!: () => void;
+    createGate = new Promise((resolve) => { open = resolve; });
+    await click('fixture-pc2');
+    await type(m.convidados_pasta({ servidor: 'fixture-pc2' }), '/srv/ana');
+    await click(m.convidados_salvar());
+    await click(m.sessao_fechar());
+    await click(m.convidados_adicionar());
+    await type(m.login_usuario(), 'bia.souza');
+
+    await act(async () => open());
+    await vi.waitFor(() => expect(toast.ok).toHaveBeenCalledWith(m.convidados_salvo()));
+    await act(async () => {});
+    expect((el.querySelector(`input[aria-label="${m.login_usuario()}"]`) as HTMLInputElement | null)?.value).toBe('bia.souza');
   });
 
   it('nome em uso ao criar tira os acessos novos, e o que não saiu aparece com o nome da máquina', async () => {

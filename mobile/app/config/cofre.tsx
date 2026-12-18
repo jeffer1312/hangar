@@ -4,7 +4,7 @@ import { Stack } from 'expo-router';
 import { findOwnerServer, getVaultStatus, listVaultEntries, listVaultPeers, putVaultConfig, type Server, type VaultEntry, type VaultPeer, type VaultState, type VaultStatus } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
-import { keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
+import { keptClear, keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
 import { VaultEntrySheet } from '../../src/features/vault/VaultEntrySheet';
@@ -25,6 +25,8 @@ const STATE: Record<VaultState, () => string> = {
   unavailable: m.vault_err_chaveiro_indisponivel,
 };
 
+type Sheet = 'owner' | 'backup' | 'recovery' | 'restore';
+
 const host = (url?: string) => {
   if (!url) return '';
   try { return new URL(url).host || url; } catch { return url; }
@@ -41,7 +43,14 @@ export default function Cofre() {
   const [error, setError] = useKept(k('error'), '');
   const [busy, setBusy] = useKept(k('busy'), false);
   const [editing, setEditing] = useState<VaultEntry | 'new' | null>(null);
-  const [sheet, setSheet] = useKept<'owner' | 'backup' | 'recovery' | 'restore' | null>(k('sheet'), null);
+  const [sheet, setSheet] = useKept<Sheet | null>(k('sheet'), null);
+  const sheetKey: Record<Sheet, string> = { owner: k('ownerSheet'), backup: k('backupSheet'), recovery: k('recovery'), restore: k('restore') };
+  // Fechar sem nada em curso faz a folha abrir limpa da próxima vez; o pedido que termina com outra folha aberta não
+  // fecha a outra.
+  const closeSheet = (kind: Sheet) => {
+    if (!keptGet(`${sheetKey[kind]}:busy`, false)) keptClear(`${sheetKey[kind]}:`);
+    if (keptGet(k('sheet'), null) === kind) setSheet(null);
+  };
   // Quem recebe gravar, revelar e apagar: a própria máquina na dona, o servidor salvo da dona na remota.
   const [writer, setWriter] = useKept<Server | null>(k('writer'), null);
   const [ownerLookupError, setOwnerLookupError] = useKept(k('ownerLookupError'), '');
@@ -190,17 +199,17 @@ export default function Cofre() {
         </> : null}
       {writer && editing ? <VaultEntrySheet server={writer} entry={editing === 'new' ? null : editing}
         onClose={() => setEditing(null)} onChanged={load} /> : null}
-      {server && sheet === 'owner' ? <VaultPeerSheet server={server} keep={k('ownerSheet')} title={m.vault_app_owner_choose()}
+      {server && sheet === 'owner' ? <VaultPeerSheet server={server} keep={sheetKey.owner} title={m.vault_app_owner_choose()}
         help={m.vault_app_owner_choose_help({ server: server.label })} current={status?.owner}
         noneLabel={status?.role === 'remote' ? m.vault_app_owner_none() : undefined}
         onPick={async (id) => { await putVaultConfig(server, { owner: id }); toast.ok(m.vault_app_owner_saved()); load(); }}
-        onClose={() => setSheet(null)} /> : null}
-      {server && sheet === 'backup' ? <VaultPeerSheet server={server} keep={k('backupSheet')} title={m.vault_app_backup_peer()}
+        onClose={() => closeSheet('owner')} /> : null}
+      {server && sheet === 'backup' ? <VaultPeerSheet server={server} keep={sheetKey.backup} title={m.vault_app_backup_peer()}
         help={m.vault_app_backup_peer_help()} current={backup?.peer ?? null} noneLabel={m.vault_app_backup_none()}
         onPick={async (id) => { await putVaultConfig(server, { backup_peer: id }); toast.ok(m.vault_app_backup_saved()); load(); }}
-        onClose={() => setSheet(null)} /> : null}
-      {server && sheet === 'recovery' ? <VaultRecoverySheet server={server} keep={k('recovery')} onClose={() => setSheet(null)} onChanged={load} /> : null}
-      {server && sheet === 'restore' ? <VaultRestoreSheet server={server} keep={k('restore')} onClose={() => setSheet(null)} onChanged={load} /> : null}
+        onClose={() => closeSheet('backup')} /> : null}
+      {server && sheet === 'recovery' ? <VaultRecoverySheet server={server} keep={sheetKey.recovery} onClose={() => closeSheet('recovery')} onChanged={load} /> : null}
+      {server && sheet === 'restore' ? <VaultRestoreSheet server={server} keep={sheetKey.restore} onClose={() => closeSheet('restore')} onChanged={load} /> : null}
     </Pagina>
   );
 }

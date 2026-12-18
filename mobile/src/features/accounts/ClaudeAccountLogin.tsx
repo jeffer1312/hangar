@@ -9,7 +9,8 @@ import {
   type ClaudeLoginStep, type Server,
 } from '@hangar/core';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
-import { keptGet, keptKey, keptSet, useKept } from '../config/keptState';
+import { keptGet, keptKey, keptSet, serverScope, useKept } from '../config/keptState';
+import { useServers } from '../../stores/servers';
 import { Pill } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
 import { SettingsRow } from '../config/SettingsRow';
@@ -56,7 +57,8 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     read: () => void; submit: (value: string) => void; cancel: (restart?: boolean, dismissed?: boolean) => void;
     external: (copy: boolean, url: string) => void;
   } | null>(null);
-  // Desmontar (sair da tela) não cancela; trocar de máquina ou de conta com a folha aberta, sim.
+  // Sair da tela não cancela; trocar de máquina ou de conta com a folha aberta, sim, mesmo quando a troca desmonta
+  // a folha (Contas monta uma página por servidor).
   const leaving = useRef(false);
   useEffect(() => {
     leaving.current = false;
@@ -105,6 +107,8 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
         if (next.etapa === 'concluido') { finish(next); return; }
         setStep(next);
         if (next.etapa === 'idle') {
+          // O servidor já não tem a tentativa (prazo, reinício): a linha da conta não a reabre mais.
+          setNeeded(false);
           halted = true; setTerminal(true); setError(m.erro_login_sem_tentativa());
         } else timer = setTimeout(() => void read(), 2000);
       } catch (e) { if (active() && generation === version) report(e); }
@@ -119,7 +123,8 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
           if (!active()) return;
           setNeeded(true);
           const result = await startClaudeAccountLoginForServer(target, label);
-          if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
+          // Recusa respondida: nada abriu no servidor.
+          if (result.ok !== true) { setNeeded(false); throw new Error(m.contas_login_nao_confirmado()); }
           started = true;
         });
       } catch (e) { report(e); }
@@ -162,7 +167,7 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
           if (restart) {
             setBusy('start'); setNeeded(true);
             const result = await startClaudeAccountLoginForServer(target, label);
-            if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
+            if (result.ok !== true) { setNeeded(false); throw new Error(m.contas_login_nao_confirmado()); }
             restarted = true;
           }
         });
@@ -201,7 +206,8 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     const listener = AppState.addEventListener('change', state => { if (state === 'active') void read(true); });
     return () => {
       disposed = true; stopReading(); listener.remove();
-      if (leaving.current) return;
+      const now = useServers.getState().active();
+      if (leaving.current && now && serverScope(now) === serverScope(target)) return;
       void enqueue(writeKey, async () => {
         if (!needed() || confirmed) return;
         const result = await cancelClaudeAccountLoginForServer(target, label);

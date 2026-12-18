@@ -78,7 +78,8 @@ export default function OrchestrationPage() {
       setError('');
       setSaved(false);
     }
-    setReloadRequired(false);
+    // Voltando com a trava ligada e a conta aberta, o rascunho é do arquivo de antes: só o recarregar pedido a solta.
+    if (clear || !keptGet(k('draft'), null)) setReloadRequired(false);
     getOrqPoliticaForServer(server)
       .then((next) => {
         if (!now()) return;
@@ -137,7 +138,9 @@ export default function OrchestrationPage() {
           setReloadRequired(true);
           return;
         }
+        // A releitura em voo traria o arquivo de antes; descartada, ela não desliga o "carregando".
         keptTurn(k('gen'));
+        setLoading(false);
         const politica = data.politica.filter((p) => !sameAccount(p, target));
         if (ligada) politica.push({ provider: account.provider, conta: target.conta, apelido: account.apelido, modelos, trocar: target.trocar });
         const next = { ...data, politica, mtime: res.mtime };

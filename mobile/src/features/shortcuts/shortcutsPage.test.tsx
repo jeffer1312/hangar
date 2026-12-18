@@ -83,4 +83,19 @@ describe('Atalhos: sair e voltar', () => {
     const back = await mount();
     expect(back.querySelector('[role="alert"]')?.textContent).toBe('disco cheio');
   });
+
+  it('gravar antes de a releitura da volta chegar não deixa o "carregando" preso', async () => {
+    await mount();
+    await unmountAll();
+    let answer: (v: unknown) => void = () => {};
+    calls.get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    calls.patch.mockReturnValue(new Promise(() => {}));
+    const back = await mount();
+    expect(back.textContent).toContain(m.native_shortcuts_loading());
+
+    await act(async () => back.querySelector<HTMLButtonElement>(`[aria-label="${m.native_shortcuts_down()}"]`)!.click());
+    expect(calls.patch).toHaveBeenCalledTimes(1);
+    await act(async () => answer({ campos: { shortcuts: { valor: '' } } }));
+    expect(back.textContent).not.toContain(m.native_shortcuts_loading());
+  });
 });

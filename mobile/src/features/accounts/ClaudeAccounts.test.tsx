@@ -7,6 +7,7 @@ import { ClaudeAccountActions } from './ClaudeAccountActions';
 import { ClaudeAccountCreate } from './ClaudeAccountCreate';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ClaudeAccountLogin } from './ClaudeAccountLogin';
+import { useServers } from '../../stores/servers';
 
 const calls = vi.hoisted(() => ({
   start: vi.fn(), read: vi.fn(), code: vi.fn(), cancel: vi.fn(), create: vi.fn(), logout: vi.fn(), delete: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@hangar/core', async original => ({
 }));
 vi.mock('expo-linking', () => ({ openURL: calls.open }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: calls.copy }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 vi.mock('../../ui/Sheet', () => ({
   Sheet: forwardRef(function Sheet({ children, dismissible, onDismiss }: { children: ReactNode; dismissible?: boolean; onDismiss?: () => void }, ref) {
     const [visible, setVisible] = useState(true);
@@ -91,6 +93,7 @@ beforeEach(() => {
   calls.start.mockResolvedValue({ ok: true }); calls.read.mockResolvedValue(waiting);
   calls.code.mockResolvedValue({ ok: true, email: 'a@example.com', plano: 'Max' });
   calls.cancel.mockResolvedValue({ ok: true }); calls.open.mockResolvedValue(true); calls.copy.mockResolvedValue(true);
+  useServers.setState({ servers: [server, other], activeId: server.id });
 });
 afterEach(async () => {
   for (const root of [...roots]) await unmount(root);
@@ -422,6 +425,42 @@ describe('ClaudeAccountActions: sair e voltar', () => {
     expect(back.container.textContent).toContain(waiting.url);
     expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
   });
+
+  it('tentativa que o servidor já não tem aparece uma vez na volta e não reabre a folha depois', async () => {
+    const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    await click(first.container, m.contas_entrar());
+    await unmount(first.root);
+
+    calls.read.mockResolvedValue({ ...waiting, etapa: 'idle', url: null });
+    const back = mount();
+    await act(async () => back.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    expect(back.container.textContent).toContain(m.erro_login_sem_tentativa());
+    await unmount(back.root);
+
+    const reads = calls.read.mock.calls.length;
+    const again = mount();
+    await act(async () => again.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    expect(again.container.textContent).not.toContain(m.erro_login_sem_tentativa());
+    expect(again.container.querySelector('section')).toBeNull();
+    expect(calls.read).toHaveBeenCalledTimes(reads); expect(calls.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('início recusado pelo servidor não deixa a folha voltando', async () => {
+    calls.start.mockResolvedValueOnce({ ok: false });
+    const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    await click(first.container, m.contas_entrar());
+    expect(first.container.textContent).toContain(m.contas_login_nao_confirmado());
+    await unmount(first.root);
+
+    const back = mount();
+    await act(async () => back.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    expect(back.container.querySelector('section')).toBeNull();
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.read).not.toHaveBeenCalled();
+  });
 });
 
 describe('ClaudeAccountLogin', () => {
@@ -653,9 +692,25 @@ describe('ClaudeAccountLogin', () => {
     await unmount(root); expect(calls.cancel).not.toHaveBeenCalled();
   });
 
+  it('trocar de máquina desmontando a folha (Contas é uma por servidor) cancela a tentativa na anterior', async () => {
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    expect(calls.start).toHaveBeenCalledWith(server, 'work');
+    useServers.setState({ activeId: other.id });
+    await unmount(first.root);
+    expect(calls.cancel).toHaveBeenCalledExactlyOnceWith(server, 'work');
+
+    // Voltando à máquina de antes, a tentativa cancelada não é retomada: abre outra.
+    useServers.setState({ activeId: server.id });
+    const back = mount();
+    await act(async () => back.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    expect(calls.start).toHaveBeenCalledTimes(2);
+  });
+
   it('sair da tela não cancela a tentativa; falha ao limpar na troca de máquina fica visível em alerta com a original', async () => {
     const { root } = mount(); calls.cancel.mockRejectedValue(new Error('cleanup unavailable'));
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    useServers.setState({ activeId: other.id });
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server: other, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     expect(calls.cancel).toHaveBeenCalledExactlyOnceWith(server, 'work');
     expect(calls.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('cleanup unavailable'));

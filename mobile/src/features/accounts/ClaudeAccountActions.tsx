@@ -37,6 +37,8 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
     setBusy(false); setLogin(false); setError('');
     return () => { ++generation.current; };
   }, [key]);
+  // Reaberta pela tentativa em curso, a folha fica até a pessoa fechar: o fim (conta conectada, tentativa vencida) aparece.
+  useEffect(() => { if (running) setLogin(true); }, [running, key]);
 
   const folder = credential.id.startsWith('claude:') ? credential.id.slice(7).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) : undefined;
   const expired = credential.cota?.estado === 'expirada'

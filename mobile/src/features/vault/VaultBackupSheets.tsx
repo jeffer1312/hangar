@@ -20,7 +20,8 @@ function useSubmit(keep: string, onDone: () => void, onChanged: () => void) {
     if (busy) return;
     setBusy(true);
     setError('');
-    try { await work(); toast.ok(done); onDone(); }
+    // Livre antes de fechar: a página só limpa a folha que não tem nada em curso.
+    try { await work(); setBusy(false); toast.ok(done); onDone(); }
     catch (e) {
       // As senhas voltaram e só a senha de recuperação faltou: a página relê o cofre restaurado.
       if ((e as { code?: unknown } | null)?.code === 'erro_cofre_recuperacao_nao_gravada') onChanged();

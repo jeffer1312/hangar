@@ -26,11 +26,12 @@ export default function SessionsSettings() {
   const servers = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
   const own = useMemo(() => ownUpdatableServers(servers), [servers]);
-  const ownKey = own.map((s) => `${s.id}@${s.baseUrl}`).join('|');
   const hiddenCount = useSessions((s) => s.rows.filter((r) => r.hidden_from_list && r.state !== 'dead').length);
   useEffect(() => useSessions.getState().retain(), []);
 
-  const k = useKeptPage('sessions', serversScope(own));
+  // Token trocado também é outra lista: a página zera e precisa reler.
+  const scope = serversScope(own);
+  const k = useKeptPage('sessions', scope);
   const [read, setRead] = useKept<AutoHideResult[] | null>(k('read'), null);
   const [saved, setSaved] = useKept<AutoHideResult[] | null>(k('saved'), null);
   const [cfg, setCfg] = useKept<AutoHideConfig>(k('cfg'), DEFAULT);
@@ -61,7 +62,7 @@ export default function SessionsSettings() {
     // dela é o que vale; a leitura poderia chegar depois com o disco de antes.
     if (keptGet(k('saving'), false)) return;
     load(keptGet(k('read'), null) === null);
-  }, [ownKey]);
+  }, [scope]);
 
   const save = (next: AutoHideConfig) => {
     const current = keptTurn(k('turn'));
