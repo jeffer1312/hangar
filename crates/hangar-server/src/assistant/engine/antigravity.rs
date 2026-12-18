@@ -20,7 +20,7 @@ const END: &str = "hangar_acp_end";
 static LIMITED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)quota|rate limit|resource.?exhausted|usage limit").unwrap());
 static LOGGED_OUT: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?i)not logged in|unauthenticated|sign in|log ?in required|authenticat").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"(?i)not logged in|not authenticated|unauthenticated|log ?in required|please (log|sign) in|authentication required").unwrap());
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -102,7 +102,7 @@ impl Driver {
     /// A linha de fim que a classificação lê; `None` enquanto o turno não acabou.
     pub fn summary(&self) -> Option<String> {
         let end = self.end.as_ref()?;
-        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "prepare": end["prepare"], "refused": self.refused, "progressed": self.progressed, "cancelled": self.cancelled}).to_string())
+        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "prepare": end["prepare"], "logged_out": end["logged_out"], "refused": self.refused, "progressed": self.progressed, "cancelled": self.cancelled}).to_string())
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<String> {
@@ -161,7 +161,8 @@ impl Driver {
         if let Some(error) = error.filter(|e| !e.is_null()) {
             // Antes do pedido o turno nem começou: outro motor pode rodar no lugar.
             let prepare = !matches!(step, Step::Prompt);
-            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado")), "prepare": prepare}));
+            let logged_out = matches!(step, Step::Authenticate);
+            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado")), "prepare": prepare, "logged_out": logged_out}));
             return Vec::new();
         }
         let result = result.unwrap_or(&Value::Null);
@@ -266,6 +267,12 @@ pub async fn run(
     }
 }
 
+/// A linha mostra o turno andando: pedido de permissão, ferramenta ou texto do modelo.
+pub fn turn_started(line: &str) -> bool {
+    line.contains("\"session/request_permission\"")
+        || (line.contains("\"session/update\"") && (line.contains("\"tool_call\"") || line.contains("\"agent_message_chunk\"")))
+}
+
 fn assistant_update(line: &str) -> Option<Value> {
     if !line.contains("\"session/update\"") {
         return None;
@@ -311,7 +318,7 @@ pub(super) fn classify(out: &Output) -> Classified {
         if LIMITED.is_match(&text) {
             return Classified::Limited;
         }
-        if LOGGED_OUT.is_match(&text) {
+        if end["logged_out"] == true || LOGGED_OUT.is_match(&text) {
             return Classified::NotLoggedIn;
         }
         if end["prepare"] == true {
@@ -406,6 +413,13 @@ mod tests {
         assert!(driver.finished(), "sem modelo o turno nem começa");
         let out = Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() };
         assert_eq!(classify(&out), Classified::Unavailable("session/set_model: unknown model".into()));
+        let mut refused = self::driver();
+        refused.start();
+        refused.feed(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        refused.feed(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"denied"}}"#);
+        let out = Output { code: 0, stdout: refused.summary().unwrap(), stderr: "Authenticated as dono@x\n".into() };
+        assert_eq!(classify(&out), Classified::NotLoggedIn, "a falha do authenticate é falta de login");
+        assert!(!turn_started(r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"s1"}}"#), "abrir a sessão não é o turno");
     }
 
     #[test]

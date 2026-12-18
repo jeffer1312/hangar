@@ -147,7 +147,8 @@ impl PageUi {
 }
 
 /// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
-const SERVER_FIELDS: [&str; 5] = ["beta", "notes", "enabled", "enabled_at", "configured"];
+// `engines` cita contas desta máquina: na outra elas não existem.
+const SERVER_FIELDS: [&str; 6] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines"];
 
 /// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
 /// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.

@@ -156,7 +156,11 @@ impl Cli {
         // Uma pasta por tentativa: a conta seguinte grava as mesmas imagens sem esbarrar nas da anterior.
         let images_dir = tempfile::Builder::new().prefix("imagens-").tempdir_in(attempt.mcp.dir).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
         let images = image_files(images_dir.path(), attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
-        command.args(engine::codex::args(attempt.engine.model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
+        // O `--ignore-user-config` deixa de fora o modelo da conta: sem escolha na lista, vale o dela.
+        let model = attempt.engine.model.clone().or_else(|| {
+            crate::dictation::catalog::codex_configuration(&context.home).ok()?.get("model")?.as_str().map(str::to_owned)
+        });
+        command.args(engine::codex::args(model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
         let mut environment = context.env.clone();
         crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
         command.arg("-");
@@ -178,21 +182,17 @@ impl Cli {
         if let Some(dir) = &account.gemini_home {
             command.arg("--gemini-dir").arg(dir);
         }
-        // Nada da autoridade do servidor nem a identidade de um pane para o `hangar-mcp-stdio` do perfil da conta.
-        for key in crate::terminal_process::PRIVATE_ENV_KEYS {
-            command.env_remove(key);
-        }
-        for (key, _) in std::env::vars_os() {
-            if ["CP_", "HANGAR_", "TMUX"].iter().any(|p| key.to_string_lossy().starts_with(p)) {
-                command.env_remove(&key);
-            }
-        }
-        // Sem tela e com `BROWSER` mudo: sem login o `agy` abriria o login do Google na máquina, numa rodada agendada.
+        // O ambiente da conta, não o do servidor: nada da autoridade dele nem a identidade de um pane para o
+        // `hangar-mcp-stdio` do perfil da conta. Sem tela e com `BROWSER` mudo: sem login o `agy` abriria o login do
+        // Google na máquina, numa rodada agendada.
         let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned()).without_browser();
-        for key in &process.unset {
-            command.env_remove(key);
+        let mut vars = env.base.clone();
+        vars.retain(|key, _| !["CP_", "HANGAR_", "TMUX"].iter().any(|p| key.starts_with(p)));
+        for key in crate::terminal_process::PRIVATE_ENV_KEYS.iter().copied().map(str::to_owned).chain(process.unset.iter().cloned()) {
+            vars.remove(&key);
         }
-        command.envs(process.set.iter().map(|(k, v)| (k, v)));
+        vars.extend(process.set.iter().map(|(k, v)| (k.clone(), v.clone())));
+        command.env_clear().envs(vars);
         command.current_dir(attempt.mcp.dir);
         let driver = engine::antigravity::Driver::new(
             attempt.mcp.dir,
@@ -377,6 +377,8 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
+    // O erro do motor pode trazer o cabeçalho com o token da rodada.
+    let note = note.map(|(kind, text)| (kind, text.replace(&token, "[token]")));
     let calls: Vec<RoundCall> = calls.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter()
         .map(|(_, mut call)| {
             if call.tool == "assistant_media" {
@@ -568,9 +570,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         *account = Some(current.label());
         let provider = current.provider;
         let on_line = |line: &str| {
-            // O `agy` abriu: a pesquisa na web dele roda sem pedir permissão e traz texto de terceiros sem o servidor
-            // saber, então toda ação dele vira cartão, até a que cita a ordem do dono.
-            if provider == EngineProvider::Antigravity {
+            // O turno do `agy` começou (ferramenta, texto ou pedido de permissão, que vem antes de qualquer chamada ao
+            // MCP): a pesquisa na web dele roda sem pedir permissão e traz texto de terceiros sem o servidor saber, então
+            // toda ação dele vira cartão, até a que cita a ordem do dono.
+            if provider == EngineProvider::Antigravity && engine::antigravity::turn_started(line) {
                 st.assistant.mark_third_party_read(&round.id);
                 st.assistant.set_cards_only(&round.id, true);
             }

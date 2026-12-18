@@ -71,6 +71,8 @@ fn owner_sent_link(url: &str, owner_texts: &[String]) -> bool {
         .any(|link| (link.starts_with("http://") || link.starts_with("https://")) && link == url)
 }
 
+const CARDS_ONLY_WRITE: &str = "assistant_cards_only: nesta rodada nada grava direto (o motor lê a web sem o Hangar ver); \
+diga na conversa o que gravaria e o dono pede de novo";
 const MEMORY_OWNER_ONLY: &str = "assistant_memory_save_owner_only: a Memória só grava quando o dono pede; passe em owner_request o \
 trecho da mensagem dele que manda salvar";
 
@@ -553,6 +555,9 @@ impl Handler {
             }
             "assistant_memory_save" => {
                 let a: MemorySaveArgs = parse(raw)?;
+                if round.cards_only() {
+                    return Err(CARDS_ONLY_WRITE.into());
+                }
                 let ordered = match &quote {
                     Some(quote) => self.owner_ordered(round, quote, hangar_assistant::order_words(name)).await,
                     None => false,
@@ -577,6 +582,9 @@ impl Handler {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
                     return Err("assistant_remember_owner_only: nota só se grava quando o dono pede na conversa".into());
+                }
+                if round.cards_only() {
+                    return Err(CARDS_ONLY_WRITE.into());
                 }
                 let note = self
                     .in_round(round, move |store, _, writes| {

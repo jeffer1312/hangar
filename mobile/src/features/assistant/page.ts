@@ -128,7 +128,8 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
 }
 
 // Da máquina, não da configuração: o Beta e as notas ficam onde estão, e ligar é a própria troca.
-const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured']);
+// `engines` cita contas desta máquina: na outra elas não existem.
+const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured', 'engines']);
 /** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
 export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
   // Leva o que a escolhida também conhece: campo que ela não tem seria recusado.
