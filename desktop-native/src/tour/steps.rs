@@ -211,6 +211,7 @@ pub const TIPS: [Tip; 70] = [
     sighted(step("integrations-found", anchors::INTEGRATIONS_FOUND, "tour_tip_integrations_found_title", "tour_tip_integrations_found_body")),
     sighted(step("slack-app", anchors::SLACK_APP, "tour_tip_slack_app_title", "tour_tip_slack_app_body")),
     sighted(step("google-app", anchors::GOOGLE_APP, "tour_tip_google_app_title", "tour_tip_google_app_body")),
+    sighted(step("integrations-remote", anchors::INTEGRATIONS_REMOTE, "tour_tip_integrations_remote_title", "tour_tip_integrations_remote_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
     sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),

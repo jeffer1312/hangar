@@ -1222,6 +1222,11 @@ pub fn hangar_mark(size: f32, color: Hsla) -> Svg {
     svg().path(crate::HANGAR_MARK).size(px(size)).flex_shrink_0().text_color(color)
 }
 
+/// Ícone de uma ferramenta de memória do Hangar (`memory_*`), pelo asset da ação (`memory_card::memory_glyph`).
+pub fn memory_mark(glyph: &'static str, size: f32, color: Hsla) -> Svg {
+    svg().path(glyph).size(px(size)).flex_shrink_0().text_color(color)
+}
+
 /// Sessão sem terminal: o desenho do `SessionSignals` do web (lucide não tem terminal cortado).
 pub fn no_terminal_mark(size: f32, color: Hsla) -> Svg {
     svg().path(crate::NO_TERMINAL).size(px(size)).flex_shrink_0().text_color(color)

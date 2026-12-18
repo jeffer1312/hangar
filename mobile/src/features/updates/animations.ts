@@ -8,6 +8,7 @@ import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
 import { GoogleAppAnimation } from './GoogleAppAnimation';
+import { RemoteIntegrationsAnimation } from './RemoteIntegrationsAnimation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
 import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
@@ -167,6 +168,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'mcps-dos-agentes': AgentMcpsAnimation,
   'slack-um-clique': SlackAppAnimation,
   'google-um-clique': GoogleAppAnimation,
+  'integracoes-entre-maquinas': RemoteIntegrationsAnimation,
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,

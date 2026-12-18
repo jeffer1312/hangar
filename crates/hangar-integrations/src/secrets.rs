@@ -72,6 +72,24 @@ pub struct OAuthTokens {
     pub resource: Option<String>,
     #[serde(default)]
     pub auth_expired: bool,
+    /// Ordem deste token entre as cópias do mesmo login: a cópia só troca o seu por um de geração mais nova.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<TokenGeneration>,
+}
+
+/// Geração do token no grupo de login. `n` sobe a cada renovação ou login; `server_id` (de quem gravou) desempata
+/// duas renovações da mesma geração em máquinas diferentes, para todas as cópias ficarem com o mesmo token.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TokenGeneration {
+    pub n: u64,
+    pub server_id: String,
+}
+
+impl TokenGeneration {
+    /// A geração do token que `server_id` grava agora por cima de `previous`.
+    pub fn after(previous: Option<&Self>, server_id: String) -> Self {
+        Self { n: previous.map_or(0, |last| last.n) + 1, server_id }
+    }
 }
 
 /// Segredos de uma integração. Não implementa `Debug` para impedir vazamento em logs.
@@ -583,4 +601,22 @@ fn cipher(key: &[u8; SECRET_KEY_LEN]) -> Result<aead::LessSafeKey, SecretStoreEr
     let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key)
         .map_err(|_| SecretStoreError::Io("chave AES-256-GCM inválida".into()))?;
     Ok(aead::LessSafeKey::new(unbound))
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::TokenGeneration;
+
+    fn generation(n: u64, server_id: &str) -> TokenGeneration {
+        TokenGeneration { n, server_id: server_id.to_owned() }
+    }
+
+    #[test]
+    fn a_newer_renewal_wins_and_the_machine_breaks_a_tie() {
+        assert!(Some(generation(1, "a")) > None);
+        assert!(generation(2, "a") > generation(1, "z"));
+        assert!(generation(6, "b") > generation(6, "a"));
+        assert_eq!(TokenGeneration::after(Some(&generation(6, "b")), "a".into()), generation(7, "a"));
+        assert_eq!(TokenGeneration::after(None, "a".into()), generation(1, "a"));
+    }
 }

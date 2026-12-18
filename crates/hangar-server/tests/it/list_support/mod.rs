@@ -108,12 +108,29 @@ pub async fn open(addr: SocketAddr) -> Events {
 pub fn names(v: &Value) -> Vec<&str> { v.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect() }
 
 
-pub fn write_marker(root: &Path, i: usize, state: &str) {
+fn marker(root: &Path, i: usize, state: &str) -> (std::path::PathBuf, String) {
     let sid = format!("00000000-0000-0000-0000-{i:012}");
-    let path = root.join(format!("home/.claude/.hangar-state/{sid}.json"));
-    let body = format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0);
+    (root.join(format!("home/.claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0))
+}
+
+pub fn write_marker(root: &Path, i: usize, state: &str) {
+    let (path, body) = marker(root, i, state);
     // Escrita atômica para o watcher não acordar sobre arquivo truncado a meio caminho.
     hangar_core::fs::atomic_write(&path, body.as_bytes()).unwrap();
+}
+
+/// Marcadores `0..n` numa rajada de verdade: grava todos os temporários e só então renomeia. Com o
+/// `fsync` de cada `atomic_write`, disco lento espalhava a rajada por várias janelas do observador.
+pub fn write_markers(root: &Path, n: usize, state: &str) {
+    let staged: Vec<_> = (0..n).map(|i| {
+        let (path, body) = marker(root, i, state);
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, body).unwrap();
+        (temp, path)
+    }).collect();
+    for (temp, path) in staged {
+        std::fs::rename(temp, path).unwrap();
+    }
 }
 
 /// Próximo `sessions` em que a sessão `i` está em `state`, e quanto demorou desde `since`.

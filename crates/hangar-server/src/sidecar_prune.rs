@@ -134,7 +134,9 @@ fn sweep(discovered: Result<Discovered, ListError>, recorded: io::Result<Recorde
         merge(&mut report, hangar_sidecar_prune::prune_conversations(&base, recall::MARKERS, stems, now));
     }
     if let Some(stems) = live.stems.as_ref().filter(|s| !s.is_empty()) {
-        merge(&mut report, hangar_sidecar_prune::prune_conversations(&home.join(".hangar"), hangar_agent_hooks::ROSTER, stems, now));
+        for folder in [hangar_agent_hooks::ROSTER, hangar_agent_hooks::INTEGRATIONS_SENT] {
+            merge(&mut report, hangar_sidecar_prune::prune_conversations(&home.join(".hangar"), folder, stems, now));
+        }
     }
     Ok((report, degraded))
 }
@@ -259,6 +261,22 @@ mod tests {
         let (report, _) = run(false);
         assert_eq!(report.total(), 1);
         assert!(!dead.exists() && live.exists() && status.exists());
+    }
+
+    #[test]
+    fn the_lines_each_conversation_got_leave_with_the_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let base = home.join(".claude");
+        let mut kept = Vec::new();
+        let mut gone = Vec::new();
+        for folder in [hangar_agent_hooks::ROSTER, hangar_agent_hooks::INTEGRATIONS_SENT] {
+            gone.push(old_file(&home.join(".hangar").join(folder), "encerrada.json"));
+            kept.push(old_file(&home.join(".hangar").join(folder), "viva.json"));
+        }
+        let discovered = Ok((Arc::new(vec![row("claude", Some("/p/viva.jsonl"))]), Arc::new(vec![]), false));
+        sweep(discovered, Ok(Recorded::default()), &[base], home, now()).unwrap();
+        assert!(gone.iter().all(|file| !file.exists()) && kept.iter().all(|file| file.exists()), "{gone:?} {kept:?}");
     }
 
     #[test]

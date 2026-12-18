@@ -33,6 +33,7 @@ export * from './loopGuide';
 export * from './messageKeys';
 export * from './toolGroups';
 export * from './htmlPage';
+export * from './toolSheet';
 export * from './pensamento';
 export * from './arquivosCitados';
 export * from './conversationMedia';

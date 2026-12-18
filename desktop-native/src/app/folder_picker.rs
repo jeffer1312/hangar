@@ -58,6 +58,21 @@ fn next_root(current: usize, count: usize, reverse: bool) -> Option<usize> {
 // A pasta pode ser de um servidor Windows: `\` também separa.
 fn basename(path: &str) -> &str { crate::composer::basename(path) }
 
+/// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra do disco ou `\\servidor`) passa a barras de
+/// Unix e a minúsculas, que lá não distinguem; no Unix a `\` é letra do nome e fica.
+pub(super) fn folder_key(path: &str) -> String {
+    let b = path.as_bytes();
+    let windows = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || path.starts_with("\\\\");
+    if windows { path.replace('\\', "/").trim_end_matches('/').to_lowercase() } else { path.trim_end_matches('/').to_owned() }
+}
+
+/// A pasta de `roots` que contém `path` (a mais funda), por `folder_key`.
+pub(super) fn root_of<'a>(path: &str, roots: impl IntoIterator<Item = &'a String>) -> Option<&'a String> {
+    let path = folder_key(path);
+    roots.into_iter().filter(|root| { let root = folder_key(root); path == root || path.starts_with(&format!("{root}/")) })
+        .max_by_key(|root| root.len())
+}
+
 /// Caminho relativo ao pai da raiz: "pessoal/hangar".
 fn rel_path(root: &str, path: &str) -> String {
     let parent = root.rsplit_once('/').map(|(p, _)| p).unwrap_or_default();

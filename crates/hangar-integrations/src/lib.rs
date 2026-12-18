@@ -32,17 +32,17 @@ pub use client::{
 };
 pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, unwrap_external_result, wrap_external_result};
 pub use model::{
-    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
-    ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationShare, IntegrationStatus,
+    PermissionPolicy, ShareMode, ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
     validate_config_and_secrets,
 };
 pub use oauth::{
-    DEFAULT_STATE_TTL, OAUTH_CALLBACK_PATH, OAuthCallbackResult, OAuthError, OAuthManager,
+    DEFAULT_STATE_TTL, LoginSync, OAUTH_CALLBACK_PATH, OAuthCallbackResult, OAuthError, OAuthManager,
     OAuthOrigin, OAuthStartInput, OAuthStartOutcome, compute_status, loopback_redirect_uri,
 };
 pub use registry::{IntegrationRegistry, IntegrationUpdate, RegistryError, config_path};
 pub use secrets::{
     IntegrationSecrets, MemoryKeyStore, OAuthTokens, SECRET_KEY_LEN, SECRETS_FORMAT_VERSION,
-    SecretKey, SecretKeyError, SecretKeyStore, SecretStore, SecretStoreError, secrets_path,
+    SecretKey, SecretKeyError, SecretKeyStore, SecretStore, SecretStoreError, TokenGeneration, secrets_path,
 };
 pub use tools_cache::{DiscoveredTool, ToolsCache, classify_tool_access};

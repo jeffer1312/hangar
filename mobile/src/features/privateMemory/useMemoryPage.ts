@@ -15,10 +15,16 @@ const statusOf = (e: unknown) => (e as { status?: number } | null)?.status;
 // Servidor de antes da página nova não tem as rotas: o texto diz para atualizar, não "falhou".
 const failure = (e: unknown) => (statusOf(e) === 404 || statusOf(e) === 405 ? m.memory_beta_old() : errorText(e));
 
-/** O servidor ativo do app, quando a página pode falar com ele como dono. */
-export function useMemoryServer(): Server | null {
-  const server = useServers((s) => s.active());
-  return server && !server.invite && !server.disabled && !server.removed && !server.ephemeral ? server : null;
+const owned = (server: Server | null) => (server && !server.invite && !server.disabled && !server.removed && !server.ephemeral ? server : null);
+
+/** O servidor ativo do app, quando a página pode falar com ele como dono; com `serverId`, esse servidor, mesmo que o ativo mude. */
+export function useMemoryServer(serverId?: string): Server | null {
+  return owned(useServers((s) => (serverId ? s.servers.find((x) => x.id === serverId) ?? null : s.active())));
+}
+
+/** O mesmo servidor do `useMemoryServer`, lido fora do render: confere o ativo depois de uma espera. */
+export function memoryServerNow(): Server | null {
+  return owned(useServers.getState().active());
 }
 
 /**

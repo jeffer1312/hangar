@@ -957,6 +957,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let api = public_routes(state.clone(), pair);
     let _ = state.mission_notify.state.set(Arc::downgrade(&state));
+    crate::integrations::sync::install(&state);
     // O MCP chama as tools pelas mesmas rotas que o `hangar-send` chama: o roteador público inteiro.
     // Um cliente HTTP só para as tools do Hangar que o Assistente chama, na rodada e no Aprovar.
     let assistant_tools = Arc::new(crate::mcp::tools::Tools::new(state.clone(), api.clone()));

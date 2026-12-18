@@ -218,8 +218,9 @@ export type TagTone = TagToneName;
 export function Tag({ text, tone = 'plain' }: { text: string; tone?: TagTone }) {
   const p = usePalette();
   const { theme } = useUnistyles();
-  const hue = tone === 'accent' ? p.acc2 : tone === 'ok' ? p.ok : tone === 'warn' ? theme.tokens.status.warning : p.sub;
-  const bg = tone === 'accent' ? p.accA(0.18) : tone === 'ok' ? withAlpha(p.ok, 0.16) : tone === 'warn' ? withAlpha(theme.tokens.status.warning, 0.16) : p.s3;
+  const status = tone === 'ok' ? p.ok : tone === 'warn' ? theme.tokens.status.warning : tone === 'error' ? p.danger : null;
+  const hue = tone === 'accent' ? p.acc2 : status ?? p.sub;
+  const bg = tone === 'accent' ? p.accA(0.18) : status ? withAlpha(status, 0.16) : p.s3;
   return <View style={[styles.tag, { backgroundColor: bg }]}><Text style={[styles.tagText, { color: hue }]}>{text}</Text></View>;
 }
 

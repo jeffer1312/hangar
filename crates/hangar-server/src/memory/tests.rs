@@ -576,6 +576,35 @@ async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
 }
 
 #[tokio::test]
+async fn memory_save_and_read_name_the_project_only_in_the_project_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let save = |note: Value| json!({"action":"save","note":note});
+    let owner = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    let scope_id = owner["scope_id"].as_str().unwrap().to_owned();
+
+    let saved = post(&api, save(json!({"title":"Fila","body":"Ordem de chegada."})), Some(SID), StatusCode::OK).await;
+    let listed = places(&api, false, StatusCode::OK).await;
+    let listed = listed["projects"].as_array().unwrap().iter().find(|p| p["id"] == scope_id).expect("projeto na lista");
+    let expected = json!({"id": scope_id, "label": listed["label"]});
+    assert_eq!(saved["project"], expected);
+    assert_eq!(listed["label"], "alpha");
+    let id = saved["note"]["id"].as_str().unwrap();
+    let read = post(&api, json!({"action":"read","id":id}), Some(SID), StatusCode::OK).await;
+    assert_eq!(read["project"], expected);
+    let edited = post(&api, save(json!({"id":id,"expected_revision":1,"title":"Fila","body":"Ordem."})), Some(SID), StatusCode::OK).await;
+    assert_eq!(edited["project"], expected);
+
+    let personal = post(&api, save(json!({"title":"Sem emojis","body":"Nunca.","layer":"pessoal"})), Some(SID), StatusCode::OK).await;
+    assert!(personal.get("project").is_none(), "{personal}");
+    let read = post(&api, json!({"action":"read","id":personal["note"]["id"]}), Some(SID), StatusCode::OK).await;
+    assert!(read.get("project").is_none(), "{read}");
+    let found = post(&api, json!({"action":"search","query":"fila"}), Some(SID), StatusCode::OK).await;
+    assert!(found.get("project").is_none(), "{found}");
+}
+
+#[tokio::test]
 async fn memory_layer_history_marks_the_conversation_as_exposed() {
     let tmp = tempfile::tempdir().unwrap();
     headless(tmp.path(), "alpha");

@@ -3988,3 +3988,87 @@ async fn confirm_poll_drains_confirm_again_when_codex_turns_idle_mid_poll() {
     drop(push_tx);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn claude_long_turn_compacting_confirmed_input_survives_turn_result_without_queue_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut header = String::new();
+        reader.read_line(&mut header).await.unwrap();
+        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
+            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
+        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
+        loop {
+            let mut raw = String::new();
+            tokio::select! {
+                ok = next_line(&mut reader, &mut raw) => {
+                    if !ok { break; }
+                    let envelope: Value = serde_json::from_str(&raw).unwrap();
+                    let ack = json!({"type":"cano_input_ack","operation_id":envelope["operation_id"],"outcome":"written"});
+                    if write.write_all(format!("{ack}\n").as_bytes()).await.is_err() { break; }
+                }
+                Some(extra) = push_rx.recv() => {
+                    let out = json!({"type":"cano_output","frame":extra.to_string()});
+                    if write.write_all(format!("{out}\n").as_bytes()).await.is_err() { break; }
+                }
+            }
+        }
+    });
+
+    std::fs::write(dir.path().join("chat.jsonl"), "").unwrap();
+    let handle = claude_actor_with(dir.path(), address, json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true})).await;
+    let first = handle.command(RuntimeCommand {
+        operation_id: "msg-long".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text":"turno longo","entry_id":"msg-long"}),
+    }).await.unwrap();
+    assert_eq!(first.disposition, Disposition::Accepted);
+
+    // Eco no transcript confirma a entrada enquanto o turno continua em andamento.
+    std::fs::write(
+        dir.path().join("chat.jsonl"),
+        format!("{}\n", json!({"type":"user","uuid":"u1","sessionId":"sid-1","message":{"role":"user","content":"turno longo"}})),
+    ).unwrap();
+    let _ = handle.confirm().await.unwrap();
+    assert!(
+        queue_state(dir.path()).rows.iter().any(|r| r["id"] == "msg-long" && r["confirmed"] == true),
+        "entrada precisa estar confirmada antes da compactação"
+    );
+
+    // Simula um turno longo com > 256 gravações de estado até `compact_inner` podar `msg-long` de `operations`.
+    for i in 0..270 {
+        handle.queue(format!("long-turn-state-{i}"), Action::AdvanceLifecycle {
+            generation: 1,
+            state: json!({"view":{"step":i}}),
+        }).await.unwrap();
+    }
+    assert!(!queue_state(dir.path()).operations.contains_key("msg-long"), "operação precisa estar podada antes do result");
+
+    // Fim do turno não pode derrubar o ator com `queue_io: fila recusou: operação não preparada`.
+    let mut events = handle.subscribe();
+    push_tx.send(json!({"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"result":"ok"})).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while handle.view().await.unwrap()["in_progress"] != false {
+            let _ = events.recv().await;
+        }
+    }).await.expect("turno precisa encerrar sem erro");
+
+    let snap = handle.snapshot().await.unwrap();
+    assert!(snap["error"].is_null(), "ator não pode entrar em erro após fim de turno longo: {snap}");
+    let followup = handle.command(RuntimeCommand {
+        operation_id: "msg-after".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text":"segue vivo","entry_id":"msg-after"}),
+    }).await.unwrap();
+    assert_eq!(followup.disposition, Disposition::Accepted);
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}

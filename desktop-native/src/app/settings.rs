@@ -17,7 +17,7 @@ mod row_layout_box;
 mod beta_page;
 mod private_memory;
 pub(crate) mod memory_dream;
-mod memory_page;
+pub(super) mod memory_page;
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
