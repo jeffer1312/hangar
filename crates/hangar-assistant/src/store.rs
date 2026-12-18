@@ -1208,20 +1208,64 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if settings.ignored.len() > IGNORED_MAX {
         return Err(Error::invalid(format!("Dá para ignorar até {IGNORED_MAX} itens.")));
     }
-    let model_ok = !settings.model.is_empty()
-        && settings.model.len() <= 64
-        && settings
-            .model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'[' | b']'));
-    if !model_ok {
+    if !valid_model(&settings.model) {
         return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
     }
+    validate_engines(&mut settings.engines)?;
     if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
         return Err(Error::invalid(format!(
             "O teto de uso da conta precisa ficar entre {}% e 100%.",
             hangar_api::assistant::QUOTA_CEILING_MIN
         )));
+    }
+    Ok(())
+}
+
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 64
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'[' | b']'))
+}
+
+/// O id do catálogo da conta: o provedor próprio do Codex usa `/` e `:` (`qwen/qwen3-coder`, `llama3:8b`). Vai como um
+/// argumento só, sem shell.
+fn valid_engine_model(model: &str) -> bool {
+    model.chars().count() <= 128 && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// A conta como a lista de contas do motor a identifica: pasta absoluta no Claude, id curto no Codex e no Antigravity.
+fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result<(), Error> {
+    use hangar_api::assistant::{ENGINES_MAX, EngineProvider};
+    if engines.len() > ENGINES_MAX {
+        return Err(Error::invalid(format!("A lista de motores cabe até {ENGINES_MAX} contas.")));
+    }
+    let mut seen = BTreeSet::new();
+    for slot in engines.iter_mut() {
+        slot.model = slot.model.trim().to_owned();
+        // `default` é o id que a rota de contas do Antigravity dá à padrão: a mesma conta da lista, e a mesma linha de cota.
+        if slot.provider == EngineProvider::Antigravity && slot.account.as_deref().map(str::trim) == Some("default") {
+            slot.account = None;
+        }
+        // Vazio é o modelo padrão do motor.
+        if !slot.model.is_empty() && !valid_engine_model(&slot.model) {
+            return Err(Error::invalid(format!("Modelo inválido na lista de motores: '{}'.", slot.model)));
+        }
+        if let Some(account) = &mut slot.account {
+            *account = account.trim().to_owned();
+            let ok = match slot.provider {
+                // A pasta de `/api/claude-configs`: `C:\\Users\\…` no Windows.
+                EngineProvider::Claude => std::path::Path::new(account.as_str()).is_absolute() && short(account, 512),
+                EngineProvider::Codex | EngineProvider::Antigravity => {
+                    short(account, 128) && account.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+                }
+            };
+            if !ok {
+                return Err(Error::invalid(format!("Conta inválida na lista de motores: '{account}'.")));
+            }
+        }
+        if !seen.insert((slot.provider, slot.account.clone())) {
+            return Err(Error::invalid("A mesma conta aparece duas vezes na lista de motores."));
+        }
     }
     Ok(())
 }

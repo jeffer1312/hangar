@@ -71,6 +71,8 @@ fn owner_sent_link(url: &str, owner_texts: &[String]) -> bool {
         .any(|link| (link.starts_with("http://") || link.starts_with("https://")) && link == url)
 }
 
+const CARDS_ONLY_WRITE: &str = "assistant_cards_only: nesta rodada nada grava direto (o motor lê a web sem o Hangar ver); \
+diga na conversa o que gravaria e o dono pede de novo";
 const MEMORY_OWNER_ONLY: &str = "assistant_memory_save_owner_only: a Memória só grava quando o dono pede; passe em owner_request o \
 trecho da mensagem dele que manda salvar";
 
@@ -478,6 +480,7 @@ impl Handler {
                 }
                 check_schema(&tool.input_schema, &arguments).map_err(|e| format!("assistant_invalid_arguments: {e}"))?;
                 if let Some(quote) = &quote
+                    && !round.cards_only()
                     && !whatsapp(&config, &tool)
                     && hangar_assistant::mentions(quote, &integration_words(&config))
                     && self.owner_ordered(round, quote, hangar_assistant::order_words("integration_write")).await
@@ -552,6 +555,9 @@ impl Handler {
             }
             "assistant_memory_save" => {
                 let a: MemorySaveArgs = parse(raw)?;
+                if round.cards_only() {
+                    return Err(CARDS_ONLY_WRITE.into());
+                }
                 let ordered = match &quote {
                     Some(quote) => self.owner_ordered(round, quote, hangar_assistant::order_words(name)).await,
                     None => false,
@@ -576,6 +582,9 @@ impl Handler {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
                     return Err("assistant_remember_owner_only: nota só se grava quando o dono pede na conversa".into());
+                }
+                if round.cards_only() {
+                    return Err(CARDS_ONLY_WRITE.into());
                 }
                 let note = self
                     .in_round(round, move |store, _, writes| {
@@ -610,7 +619,7 @@ impl Handler {
                     Some(quote) => self.owner_ordered(round, quote, hangar_assistant::order_words(name)).await,
                     None => false,
                 };
-                let direct = round.trigger == RoundTrigger::Owner && (asked || !round.read_third_party());
+                let direct = round.trigger == RoundTrigger::Owner && !round.cards_only() && (asked || !round.read_third_party());
                 let raw = match direct.then(|| asks_approval(name, raw.clone())) {
                     Some(Some(raw)) => raw,
                     _ => return self.propose_hangar(round, name, raw).await,
@@ -618,7 +627,7 @@ impl Handler {
                 // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
                 self.st.assistant.mark_acting(&round.id);
                 // Uma leitura de terceiros que chegou em paralelo, depois da conferência acima, também vale.
-                if !asked && round.read_third_party() {
+                if round.cards_only() || (!asked && round.read_third_party()) {
                     return self.propose_hangar(round, name, raw).await;
                 }
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };

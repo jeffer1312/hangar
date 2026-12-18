@@ -132,7 +132,8 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
-pub(crate) use assistant::{card_view as assistant_card_view, topbar_button as assistant_topbar_button};
+pub(crate) use assistant::{card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
+    topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
@@ -12115,6 +12116,12 @@ impl Hangar {
             return;
         }
         if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.show_settings_groups(window, cx); }
+        // O cartão dos motores só existe com a máquina dona na API dele: a página mostra a novidade quando ele aparece.
+        if note.anchor == crate::tour::anchors::ASSISTANT_ENGINES {
+            self.open_settings(settings::Page::Assistant, window, cx);
+            self.settings_ui.engines_news = Some(note);
+            return;
+        }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }

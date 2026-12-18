@@ -14,8 +14,9 @@ import {
   getAssistantSlackChannels, IGNORED_ITEM_MAX, IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings, WATCHED_MAX,
   type AssistantSlackChannel,
   runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
-  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
+  type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server, type AssistantEngineSlot,
 } from '@hangar/core';
+import { EnginesSection } from './EnginesCard';
 import { Pagina } from '../config/Pagina';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -180,6 +181,8 @@ export function AssistantPage() {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [save, setSave] = useState<{ state: SaveState; text: string }>({ state: 'idle', text: '' });
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editSeq = useRef(0);
+  const lastEdit = useRef<Record<string, number>>({});
   const showSave = useCallback((state: SaveState, text = '') => {
     if (savedTimer.current) clearTimeout(savedTimer.current);
     setSave({ state, text });
@@ -195,6 +198,11 @@ export function AssistantPage() {
   const persist = useCallback((patch: AssistantSettingsInput | (() => AssistantSettingsInput), scope: Scope, opts: PersistOpts = {}) => {
     const server = opts.server ?? placeRef.current?.server;
     if (!server) return Promise.resolve(false);
+    // Uma edição do mesmo campo que entrou na fila depois desta já está na tela: a resposta desta não a desfaz.
+    const seq = ++editSeq.current;
+    const keys = typeof patch === 'function' ? [] : Object.keys(patch);
+    for (const k of keys) lastEdit.current[k] = seq;
+    const later = (k: string) => (lastEdit.current[k] ?? seq) > seq;
     setError(scope, '');
     if (opts.indicator) showSave('saving');
     const run = async () => {
@@ -205,12 +213,13 @@ export function AssistantPage() {
         const saved = pick(next, body);
         // A próxima da fila monta o corpo antes do render: a base precisa já trazer esta gravação.
         if (placeRef.current?.server.id === server.id && settingsRef.current) settingsRef.current = { ...settingsRef.current, ...saved };
-        setSettings((s) => (s ? { ...s, ...saved } : s));
+        const shown = Object.fromEntries(Object.entries(saved).filter(([k]) => !later(k)));
+        setSettings((s) => (s ? { ...s, ...shown } : s));
         if (opts.indicator) showSave('saved');
         if (opts.ok) toast.ok(opts.ok);
         return true;
       } catch (e) {
-        opts.revert?.();
+        if (!keys.some(later)) opts.revert?.();
         const text = m.assistant_page_save_failed({ error: errorText(e) });
         haptic.error();
         setError(scope, text);
@@ -342,7 +351,7 @@ export function AssistantPage() {
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
                 setError={setError} refreshStatus={refreshStatus} />
-              <ModelCard owner={at.server.id} settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
+              <ModelCard owner={at.server.id} server={at.server} settings={settings} persist={persist} setSettings={setSettings} error={errors.model ?? ''} setError={setError} />
               <ActivityCard overview={overview} place={at} onAll={openChat} />
             </View>
           </Dim>
@@ -1051,13 +1060,16 @@ function WhenCard({ place, settings, persist, setSettings, error, setError, refr
   );
 }
 
-function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
-  owner: string; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
+function ModelCard({ owner, server, settings, persist, setSettings, error, setError }: {
+  owner: string; server: Server; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string;
+  setError: (scope: Scope, text: string) => void;
 }) {
   const p = usePalette();
   // Servidor antigo não manda o teto: vale o padrão dele.
   const ceiling = settings.quota_ceiling_pct ?? 90;
   const [draft, setDraft] = useState({ owner, text: String(ceiling) });
+  // Por máquina: a resposta pendente de uma não mexe na lista confirmada da outra.
+  const enginesSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEngineSlot[] }>>({});
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
   if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
   const quota = draft.owner === owner ? draft.text : String(ceiling);
@@ -1081,8 +1093,18 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
       setDraft((d) => (d.owner === owner ? { owner, text: String(before) } : d));
     } });
   };
-  return (
-    <PageCard icon="Star" title={m.assistant_page_model_title()}>
+  const saveEngines = (next: AssistantEngineSlot[]) => {
+    // Sem gravação na fila, a lista da tela é a gravada; a falha volta à última que a máquina confirmou.
+    const at = (enginesSaves.current[owner] ??= { inFlight: 0, confirmed: [] });
+    if (at.inFlight === 0) at.confirmed = settings.engines ?? [];
+    at.inFlight += 1;
+    setSettings((s) => (s ? { ...s, engines: next } : s));
+    void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(),
+      revert: () => setSettings((s) => (s ? { ...s, engines: at.confirmed } : s)) })
+      .then((ok) => { if (ok) at.confirmed = next; })
+      .finally(() => { at.inFlight -= 1; });
+  };
+  const seg = (
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>
         {MODELS.map((x) => {
           const on = x.id === settings.model;
@@ -1094,7 +1116,14 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
           </View>;
         })}
       </View>
-      {current ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
+  );
+  // Servidor sem a lista de motores não manda o campo: fica o cartão de modelo de antes.
+  const engines = settings.engines;
+  return (
+    <PageCard icon="Star" title={engines ? m.assistant_engines_title() : m.assistant_page_model_title()}
+      subtitle={engines ? m.assistant_engines_sub() : undefined}>
+      {engines ? <EnginesSection server={server} engines={engines} save={saveEngines} claudeModel={seg} claudeModelId={settings.model} /> : seg}
+      {current && (!engines || engines.length === 0) ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
       {/* Servidor antigo ignora o campo: gravar mostraria "Salvo" sem efeito. */}
       {settings.quota_ceiling_pct === undefined ? null : <View style={styles.row}>
         <View style={styles.appTexts}>
@@ -1107,7 +1136,7 @@ function ModelCard({ owner, settings, persist, setSettings, error, setError }: {
           <Text style={[styles.moneyUnit, { color: p.ter, borderRightWidth: 0, borderLeftWidth: 1, borderLeftColor: p.line }]}>%</Text>
         </View>
       </View>}
-      <Text style={[styles.hint, { color: p.ter }]}>{m.assistant_page_account_note()}</Text>
+      <Text style={[styles.hint, { color: p.ter }]}>{engines ? m.assistant_engines_note() : m.assistant_page_account_note()}</Text>
       <ErrorText text={error} />
     </PageCard>
   );

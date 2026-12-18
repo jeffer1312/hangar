@@ -2036,6 +2036,31 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
 
+## Antigravity como motor da rodada do Assistente (17/12/2026)
+
+Medido com `agy` 1.5.32 na conta padrão, `agy acp` com o ambiente do Hangar sem navegador (`SSH_CONNECTION` falso,
+`AGY_ACP_FORCE_FILE_STORAGE=1`, `BROWSER=true`, sem `DISPLAY`), cliente ACP de teste respondendo as permissões,
+pasta de trabalho temporária e um MCP HTTP de teste. Seis conversas curtas, cerca de 1,1 milhão de tokens somados
+(`usage` do fim de cada turno), a maior parte lida do cache.
+
+- **MCP por HTTP com cabeçalho:** o `initialize` anuncia `mcpCapabilities.http: true`; `session/new` com
+  `mcpServers: [{type: "http", name: "assistant", url, headers: [{name: "Authorization", value: "Bearer …"}]}]` leva o
+  cabeçalho em todo pedido (`server/discover`, `initialize`, `tools/list`, `tools/call`, `DELETE` no fim).
+- **Pede permissão (`session/request_permission`, opções `allow`/`deny`):** toda ferramenta MCP, de qualquer servidor,
+  com `rawInput.ServerName` e `ToolName`; `run_command` (inclusive o `curl` que ele usa para abrir URL); ler ou
+  escrever arquivo na home fora das pastas dele. O `deny` encerra o turno na hora (`end_turn`, resposta vazia).
+- **Não pede:** ler arquivo da pasta de trabalho e das pastas internas do `agy` (`~/.gemini/antigravity-cli/…`),
+  escrever em `/tmp` (fora da pasta de trabalho também), `search_web` (a busca roda e o texto volta ao modelo) e
+  `schedule`, que segurou o turno por 6 min até o cliente encerrar.
+- **MCP `hangar` da conta:** o do `mcp_config.json` aparece na sessão sem ferramenta habilitada
+  (`tool who_am_i is not enabled for server hangar`), e de todo modo passaria pela permissão.
+- **Modo `plan`** (`session/set_mode`): o modelo não chama nem o MCP; só escreve um plano em
+  `~/.gemini/antigravity-cli/brain/`. Não serve para a rodada.
+- **Decisão do dono:** o Antigravity entra no Assistente com isolamento parcial. O Hangar libera só a permissão do
+  servidor `assistant` e recusa o resto; a rodada do `agy` conta como lida de terceiros desde o início (a busca na web
+  entra sem o servidor saber), então toda ação dela vira cartão; `schedule` cancela o turno; a recusa que encerra o
+  turno vira o motivo da rodada.
+
 ## Antigravity conserva o contexto injetado na retomada (13/12/2026)
 
 No Linux, com conta real, o `agy` 1.5.30 reproduziu três códigos de teste enviados por

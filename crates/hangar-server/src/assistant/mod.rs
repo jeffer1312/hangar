@@ -6,6 +6,7 @@ pub mod http;
 pub mod mcp;
 mod media;
 mod memory;
+pub mod engine;
 pub mod round;
 pub mod suggest;
 mod web;
@@ -70,6 +71,8 @@ pub struct ActiveRound {
 #[derive(Debug, Default)]
 struct RoundGuards {
     third_party_read: AtomicBool,
+    /// O motor da tentativa lê terceiros sem o servidor ver: nem a ordem citada do dono age direto.
+    cards_only: AtomicBool,
 }
 
 impl ActiveRound {
@@ -81,6 +84,11 @@ impl ActiveRound {
     /// O que a rodada pedir dali em diante pode ter vindo de terceiros.
     pub(crate) fn read_third_party(&self) -> bool {
         self.guards.third_party_read.load(Ordering::SeqCst)
+    }
+
+    /// Toda ação vira cartão, com ou sem ordem citada.
+    pub(crate) fn cards_only(&self) -> bool {
+        self.guards.cards_only.load(Ordering::SeqCst)
     }
 }
 
@@ -237,6 +245,20 @@ impl Assistant {
         let guards = Arc::default();
         self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, guards, writes });
         token
+    }
+
+    /// A rodada lê texto de terceiros que o MCP não vê (a pesquisa do motor): o que ela pedir dali em diante vira cartão.
+    pub(crate) fn mark_third_party_read(&self, round_id: &str) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            grant.guards.third_party_read.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Liga ou desliga, para a tentativa em curso, a regra de que toda ação vira cartão.
+    pub(crate) fn set_cards_only(&self, round_id: &str, on: bool) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            grant.guards.cards_only.store(on, Ordering::SeqCst);
+        }
     }
 
     /// Fecha o MCP da rodada: o token deixa de valer no pedido seguinte, e a gravação em curso termina antes.
