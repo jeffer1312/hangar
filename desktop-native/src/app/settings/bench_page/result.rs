@@ -104,7 +104,7 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String, category:
             if ratio <= 0.56 { body.push(' '); body.push_str(&fill("bench_verdict_cost_half", &pairs)); }
             else if less >= 1. { body.push(' '); body.push_str(&fill("bench_verdict_cost_less", &pairs)); }
         }
-        if let (Some(ta), Some(tb)) = (v.time_a.filter(|t| *t > 0.), v.time_b.filter(|t| *t > 0.)) && ta != tb {
+        if let (Some(ta), Some(tb)) = (v.time_a.filter(|t| *t > 0.), v.time_b.filter(|t| *t > 0.)) && (ta - tb).abs() / ta.max(tb) >= 0.1 {
             let (fast, quick, slow) = if ta < tb { (&a, ta, tb) } else { (&b, tb, ta) };
             body.push(' ');
             body.push_str(&fill("bench_verdict_time", &[("nome", fast), ("rapido", &minutes(quick)), ("lento", &minutes(slow))]));
@@ -570,6 +570,13 @@ mod tests {
         assert!(text.body.contains("Beta custou metade") && text.body.contains("Alfa terminou antes"), "{}", text.body);
         assert!(text.chips.iter().any(|c| c.warn && c.text.contains("Alfa: 1 caso sem nota")), "{:?}", text.chips);
         assert!(text.repeat.is_some_and(|r| r.contains("2 casos")));
+    }
+
+    #[test]
+    fn nearly_equal_times_do_not_name_who_finished_first() {
+        crate::i18n::english_in_this_thread(false);
+        let text = verdict_text(&Verdict { time_a: Some(18.), time_b: Some(19.), ..verdict(VerdictKind::Tie, 4.) }, &name, Category::All);
+        assert!(!text.body.contains("terminou antes"), "{}", text.body);
     }
 
     #[test]

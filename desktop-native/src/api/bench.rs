@@ -28,6 +28,7 @@ fn tokens<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_f64(),
         Value::Array(items) => Some(items.iter().filter_map(Value::as_f64).sum()),
+        Value::Object(parts) => Some(parts.values().filter_map(Value::as_f64).sum()),
         _ => None,
     })
 }

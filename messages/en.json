@@ -16497,6 +16497,7 @@
   "native_bench_detail_open": "Open the conversation",
   "native_bench_detail_open_turns": "Open the conversation ({n} turns)",
   "native_bench_elapsed_min": "{n} min",
+  "native_bench_elapsed_under_min": "under 1 min",
   "native_bench_elapsed_hours": "{h} h {m} min",
   "native_bench_live_running": "RUNNING",
   "native_bench_live_stopping": "STOPPING",

@@ -305,6 +305,17 @@ fn case_rows(run: &Value, records: &BTreeMap<String, report::Exec>) -> Vec<Value
         .collect()
 }
 
+/// O registro marca a leitura fora da cópia em `leak_suspects`.
+fn leaked(raw: &Value) -> bool {
+    raw["leak_suspects"].as_array().is_some_and(|leaks| !leaks.is_empty())
+}
+
+/// O registro guarda as quatro parcelas (entrada, cache lido, cache gravado, saída); a tela mostra a soma.
+fn token_total(tokens: &Value) -> Option<f64> {
+    let parts: Vec<f64> = tokens.as_object()?.values().filter_map(Value::as_f64).collect();
+    (!parts.is_empty()).then(|| parts.iter().sum())
+}
+
 fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
     let text = std::fs::read_to_string(run_dir(root, run_id).join("exec").join(exec_id).join("record.json")).ok()?;
     serde_json::from_str(&text).ok()
@@ -335,7 +346,8 @@ pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
                 "total": score.and_then(|s| s["new_total"].as_u64()), "regressions": score.and_then(|s| s["regressions"].as_u64()),
                 "cost_usd": record.and_then(|record| report::exec_cost(record, pricing).usd),
                 "agent_s": record.and_then(|record| record.agent_s),
-                "leak": raw.as_ref().is_some_and(|raw| raw["suspect"] == true),
+                "tokens": raw.as_ref().and_then(|raw| token_total(&raw["tokens"])),
+                "leak": raw.as_ref().is_some_and(leaked),
                 "since_ts": running.map(|running| running.since_ts),
             })
         })
@@ -371,7 +383,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
         "diff_truncated": truncated,
         "reply": reply,
         "turns": raw["turns"],
-        "tokens": raw["tokens"],
+        "tokens": token_total(&raw["tokens"]),
         "cost_usd": cost,
         "agent_s": raw["time"]["agent_s"],
         "status": raw["status"],
@@ -379,4 +391,18 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
         "detail": events.get(exec_id).and_then(|events| events.last_error.clone()).or_else(|| raw["grade_note"].as_str().map(str::to_owned)),
         "session": raw["session"],
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{leaked, token_total};
+    use serde_json::json;
+
+    #[test]
+    fn the_row_reads_tokens_and_leaks_from_the_record() {
+        assert_eq!(token_total(&json!({"input": 20, "cache_read": 800, "cache_write": 80, "output": 100})), Some(1000.));
+        assert_eq!(token_total(&json!(null)), None);
+        assert!(leaked(&json!({"leak_suspects": [{"kind": "repo"}]})));
+        assert!(!leaked(&json!({"leak_suspects": []})) && !leaked(&json!({})));
+    }
 }

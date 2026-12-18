@@ -7,7 +7,8 @@ use crate::api::bench::{ExecState, RunDetail, RunState, RunSummary};
 /// "12 min" ou "1 h 05 min".
 pub(super) fn elapsed(seconds: f64) -> String {
     let minutes = (seconds.max(0.) / 60.).floor() as u64;
-    if minutes < 60 { tr("bench_elapsed_min").replace("{n}", &minutes.to_string()) }
+    if minutes == 0 { tr("bench_elapsed_under_min") }
+    else if minutes < 60 { tr("bench_elapsed_min").replace("{n}", &minutes.to_string()) }
     else { tr("bench_elapsed_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
 }
 
@@ -39,7 +40,7 @@ impl Hangar {
         };
         let mut status = tr("bench_live_status").replace("{feitas}", &finished.to_string()).replace("{total}", &run.total.to_string())
             .replace("{tempo}", &elapsed(now - run.created_ts)).replace("{gasto}", &usd(run.cost_usd));
-        if let Some(estimate) = run.estimate_usd { status.push(' '); status.push_str(&tr("bench_live_estimate").replace("{previsto}", &usd(estimate))); }
+        if let Some(estimate) = run.estimate_usd.filter(|estimate| *estimate >= 0.005) { status.push(' '); status.push_str(&tr("bench_live_estimate").replace("{previsto}", &usd(estimate))); }
         let progress = if run.total == 0 { 0. } else { finished as f32 * 100. / run.total as f32 };
         let note = tr(if run.state == RunState::Interrupted { "bench_live_interrupted_note" } else { "bench_live_note" });
         let summary = detail.as_ref().filter(|d| !d.summary.competitors.is_empty()).map_or(run, |d| &d.summary);
@@ -147,6 +148,7 @@ mod tests {
     fn elapsed_time_reads_in_minutes_then_hours() {
         crate::i18n::english_in_this_thread(false);
         assert_eq!(elapsed(125.), "2 min");
+        assert_eq!(elapsed(20.), "menos de 1 min");
         assert_eq!(elapsed(3900.), "1 h 05 min");
     }
 }

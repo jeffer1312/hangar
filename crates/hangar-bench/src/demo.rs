@@ -45,7 +45,9 @@ pub(crate) struct DemoDriver {
 
 impl DemoDriver {
     pub(crate) fn new(transcripts: PathBuf) -> Self {
-        Self::with_pace(transcripts, Duration::from_secs(2))
+        // A prova manual da tela precisa de tempo para sair, fechar o app e voltar com a rodada andando.
+        let pace = std::env::var("HANGAR_BENCH_DEMO_PACE_MS").ok().and_then(|ms| ms.parse().ok()).map_or(Duration::from_secs(2), Duration::from_millis);
+        Self::with_pace(transcripts, pace)
     }
 
     pub(crate) fn with_pace(transcripts: PathBuf, pace: Duration) -> Self {
