@@ -113,7 +113,9 @@ mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
 pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
     found_add_button, found_agents, found_filter_face, found_head, found_name_cell, found_note_view, found_row_view,
-    found_summary, found_table_view, found_value_row, Brand, CatalogPreset, GMAIL_APP_PRESET, SLACK_APP_PRESET, demo_card_view};
+    found_summary, found_table_view, found_value_row, Brand, CatalogPreset, GMAIL_APP_PRESET, SLACK_APP_PRESET, demo_card_view,
+    CopyStatus, IntegrationStatus, RemoteIntegration, RemoteMachine, copy_here_feedback, remote_copy_button, remote_machine_view,
+    remote_row_view, remote_section_view, remote_use_switch};
 mod chime;
 mod pair_access;
 mod new_look;

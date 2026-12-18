@@ -2,6 +2,7 @@
 //! OAuth 2.1, teste de conexão e liberação por ferramenta.
 mod catalog;
 mod google;
+mod machines;
 mod mine;
 mod page;
 
@@ -15,6 +16,11 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use machines::{CopyRecord, Share};
+pub(crate) use machines::{
+    CopyStatus, RemoteIntegration, RemoteMachine, copy_here_feedback, remote_copy_button, remote_machine_view, remote_row_view,
+    remote_section_view, remote_use_switch,
+};
 
 /// Quanto o card da integração recém-criada fica aceso, apagando aos poucos.
 const FRESH_GLOW: Duration = Duration::from_millis(2600);
@@ -176,7 +182,7 @@ pub(super) enum PermissionPolicy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum IntegrationStatus {
+pub(crate) enum IntegrationStatus {
     Ready,
     AuthRequired,
     AuthExpired,
@@ -238,6 +244,15 @@ pub(super) struct IntegrationItem {
     /// Time e usuário da conta conectada pelo app do Hangar; `None` antes do login.
     #[serde(default)]
     pub account_label: Option<String>,
+    /// Repasse às outras máquinas do dono (C3); servidor anterior não manda e vale "todas".
+    #[serde(default)]
+    pub share: Share,
+    /// Último resultado da cópia para cada máquina (C4).
+    #[serde(default)]
+    pub copies: Vec<CopyRecord>,
+    /// Máquinas (`server_id`) com cópia do mesmo login, esta inclusa.
+    #[serde(default)]
+    pub login_members: Vec<String>,
 }
 
 impl IntegrationItem {
@@ -492,7 +507,7 @@ enum FormMode {
 
 /// Retorno da última ação numa integração (Testar, Autenticar, Ativa…), mostrado no card dela.
 #[derive(Clone)]
-enum Feedback {
+pub(crate) enum Feedback {
     Info(String),
     /// Andamento do login (abrindo, conclua no navegador): some sozinho quando a integração deixa de pedir login.
     Pending(String),
@@ -549,6 +564,12 @@ pub(super) struct IntegrationsPage {
     /// Pedidos de rolagem até "Suas integrações" e até "Adicionar serviço".
     reveal_mine: Rc<Cell<bool>>,
     reveal_add: Rc<Cell<bool>>,
+    remote_seq: u64,
+    /// As outras máquinas do dono e o que cada uma repassa a esta (C7).
+    remote: Option<Result<Vec<RemoteMachine>, String>>,
+    /// `<id>@<server_id>` com "Usar daqui" ou "Copiar para esta máquina" em voo, e o retorno de cada uma.
+    remote_busy: HashSet<String>,
+    remote_feedback: HashMap<String, Feedback>,
     _search_changed: Subscription,
 }
 
@@ -673,6 +694,10 @@ impl IntegrationsPage {
             category: None,
             reveal_mine: Rc::new(Cell::new(false)),
             reveal_add: Rc::new(Cell::new(false)),
+            remote_seq: 0,
+            remote: None,
+            remote_busy: HashSet::new(),
+            remote_feedback: HashMap::new(),
             _search_changed,
         };
         page.load(window, cx);
@@ -737,6 +762,8 @@ impl IntegrationsPage {
             },
         );
         self.load_found(true, window, cx);
+        self.remote_feedback.clear();
+        self.load_remote(true, window, cx);
         cx.notify();
     }
 
@@ -2637,6 +2664,9 @@ pub(super) fn integrations_failure(error: &Failure) -> String {
             tr_shared("integrations_err_keyring", &[])
         }
         Some("approval_not_found") => tr_shared("integrations_approval_lost", &[]),
+        Some("integration_owner_offline") => tr_shared("integrations_err_owner_offline", &[]),
+        Some("integration_owner_outdated") => tr_shared("integrations_err_owner_outdated", &[]),
+        Some("integration_machine_unknown") => tr_shared("integrations_err_machine_unknown", &[]),
         Some("approval_conflict") => {
             let lower = error.detail.to_ascii_lowercase();
             if lower.contains("atualizado") || lower.contains("stale") {
@@ -4242,6 +4272,9 @@ mod tests {
             brand: None,
             can_reuse_google_credentials: false,
             account_label: None,
+            share: Share::default(),
+            copies: Vec::new(),
+            login_members: Vec::new(),
         };
         let initial = InitialFormValues::from_mode(FormMode::Edit(item, None), &[]);
         let base_draft = FormDraft {
@@ -4351,6 +4384,9 @@ mod tests {
             brand: None,
             can_reuse_google_credentials: false,
             account_label: None,
+            share: Share::default(),
+            copies: Vec::new(),
+            login_members: Vec::new(),
         };
         assert_eq!(suggest_preset_id("google-gmail", &[]), "google-gmail");
         assert_eq!(suggest_preset_id("google-gmail", &[item("google-gmail")]), "google-gmail-2");
@@ -4414,6 +4450,9 @@ mod tests {
             brand: None,
             can_reuse_google_credentials: false,
             account_label: None,
+            share: Share::default(),
+            copies: Vec::new(),
+            login_members: Vec::new(),
         };
         let remote = Transport::RemoteHttp {
             url: "https://mcp.figma.com/mcp".into(),

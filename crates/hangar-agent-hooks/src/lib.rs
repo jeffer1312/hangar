@@ -6,6 +6,7 @@
 
 pub mod askq;
 mod input;
+mod integrations;
 pub mod log;
 mod marker;
 mod memory;
@@ -16,6 +17,7 @@ mod sessions;
 pub mod state;
 pub mod tree;
 
+pub use integrations::line as integrations_line;
 pub use memory::{brief as memory_brief, context_text, recall, recall_request};
 
 use std::collections::BTreeMap;
@@ -28,6 +30,10 @@ pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-cap
 /// `~/.hangar/<ROSTER>/<session_id>.json`: a lista de sessões que cada conversa Claude já recebeu. Fica fora
 /// da pasta da conta porque a conversa muda de conta no limite e volta.
 pub const ROSTER: &str = "roster";
+/// `~/.hangar/<INTEGRATIONS_INDEX>`: as integrações que os agentes podem chamar (contrato C6), gravado pelo servidor.
+pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
+/// `~/.hangar/<INTEGRATIONS_SENT>/<session_id>.json`: a linha de integrações que cada conversa Claude já recebeu.
+pub const INTEGRATIONS_SENT: &str = "integrations-sent";
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -94,7 +100,8 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let hint = nav::hint_or_log(stdin, context, &panes);
     let roster = sessions::text(stdin, context, &panes);
     let origin = origin_text(stdin, context, &panes);
-    let text = [origin, hint, roster].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let integrations = integrations::text(stdin, context);
+    let text = [origin, hint, roster, integrations].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
 }
 

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 mod runner;
 
-pub use runner::{RunInfo, Runner, slug};
+pub use runner::{RunInfo, Runner, slug, slug_folder, slug_label};
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug)]

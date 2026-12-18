@@ -1,5 +1,5 @@
 //! O topo da página (selo, contagens e ações), a faixa "Como funciona", os avisos de integração parada e a ordem das
-//! seções: Suas integrações, Adicionar serviço e Encontradas nos seus agentes.
+//! seções: Suas integrações, Em outras máquinas, Adicionar serviço e Encontradas nos seus agentes.
 use super::*;
 
 /// A partir desta largura de coluna a faixa "Como funciona" fica numa linha só e o detalhe vai ao lado da lista.
@@ -102,6 +102,7 @@ impl Render for IntegrationsPage {
             );
         }
         page.child(div().mt(px(SECTION_GAP)).child(self.render_mine(items, wide, window, cx)))
+            .children(self.render_remote(cx).map(|remote| div().mt(px(SECTION_GAP)).child(remote)))
             .child(div().mt(px(SECTION_GAP)).child(self.render_add(items, column, cx)))
             .child(div().mt(px(SECTION_GAP)).child(self.render_found(cx)))
     }

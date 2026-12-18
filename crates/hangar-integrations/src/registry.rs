@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use hangar_core::fs::{chmod, lock_file, read_replaced, replace};
 
 use crate::model::{
-    AuthConfig, IntegrationConfig, PermissionPolicy, Transport, ValidationError, valid_tool_name,
+    AuthConfig, IntegrationConfig, IntegrationShare, PermissionPolicy, Transport, ValidationError,
+    valid_tool_name,
 };
 
 const FORMAT_VERSION: u32 = 1;
@@ -41,6 +42,7 @@ pub struct IntegrationUpdate {
     pub pinned: Option<bool>,
     pub projects: Option<Vec<String>>,
     pub allowed_tools: Option<BTreeSet<String>>,
+    pub share: Option<IntegrationShare>,
     pub updated_at: Option<f64>,
 }
 
@@ -166,6 +168,9 @@ impl IntegrationRegistry {
             if let Some(projects) = change.projects {
                 next.projects = projects;
             }
+            if let Some(share) = change.share {
+                next.share = share;
+            }
             if let Some(allowed_tools) = change.allowed_tools {
                 next.allowed_tools = allowed_tools;
             } else if destination_changed {
@@ -279,6 +284,76 @@ impl IntegrationRegistry {
             next.validate()?;
             *entry = next.clone();
             Ok((next, true))
+        })
+    }
+
+    /// Põe a integração no grupo de login `candidate` se ela ainda não tem um; devolve a integração com o grupo dela.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, ou erros de corrupção/E/S.
+    pub fn ensure_login_group(&self, id: &str, candidate: String) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            if entry.login_group.is_some() {
+                return Ok((entry.clone(), false));
+            }
+            let mut next = entry.clone();
+            next.login_group = Some(candidate);
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
+    /// Acrescenta `members` (`server_id`) às máquinas com cópia deste login; vazio é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, [`RegistryError::Validation`] se a lista
+    /// passar do limite, ou erros de corrupção/E/S.
+    pub fn add_login_members(&self, id: &str, members: &[String]) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            let mut next = entry.clone();
+            for member in members.iter().filter(|m| !m.trim().is_empty()) {
+                if !next.login_members.contains(member) {
+                    next.login_members.push(member.clone());
+                }
+            }
+            next.login_members.sort();
+            if next.login_members == entry.login_members {
+                return Ok((entry.clone(), false));
+            }
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
+    /// Tira `members` das máquinas com cópia deste login.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, ou erros de corrupção/E/S.
+    pub fn remove_login_members(&self, id: &str, members: &[String]) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            let before = entry.login_members.len();
+            entry.login_members.retain(|member| !members.contains(member));
+            Ok((entry.clone(), entry.login_members.len() != before))
         })
     }
 

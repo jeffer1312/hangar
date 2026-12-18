@@ -1124,6 +1124,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   não há leitor, handler ou teste Python dessa responsabilidade. Contrato e provas em
   [plataforma.md](#workflows-lidos-no-rust-10112026).
 
+- **Integração mora numa máquina do dono; as outras usam por repasse ou por cópia com o mesmo login.**
+  O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
+  token nunca sai da dona. Quem chama vê `<id>@<apelido>` e só confere a trava de sessão compartilhada;
+  filtro por projeto, política e cartão de escrita são da dona. O Assistente de outra máquina só lê, e a
+  voz dispensa o cartão só com o "sim" falado na máquina que chama. Cópia e token só pelo canal de segredo
+  entre máquinas; token renovado vai às outras cópias e só entra com geração mais nova. Integração de
+  comando local ou `localhost` não se copia. O agente sabe pela linha `[hangar] Integrações` do
+  `nav-hook`, lida do índice que o servidor grava.
+  [Contrato e motivo](integracoes-mcp.md#integrações-entre-máquinas-do-dono-17122026).
+
 ### Crates novos e Python fora do servidor
 
 - **Módulo Rust novo nasce como crate próprio sobre o `hangar-core`.** Vale também
