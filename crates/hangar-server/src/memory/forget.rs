@@ -1,7 +1,6 @@
 //! Esquecer projetos da memória em todas as máquinas do dono. O dono pede numa máquina; a lista vai
 //! às outras pelo laço da sincronização, e cada máquina que a recebe repassa e limpa o que é dela.
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use axum::{
     extract::{Request, State},
@@ -9,7 +8,7 @@ use axum::{
     response::Response,
 };
 use hangar_core::http::json_response;
-use hangar_memory::{Error, forget};
+use hangar_memory::{Error, forget, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -62,18 +61,18 @@ pub(super) async fn learn(st: &Arc<AppState>, ids: Vec<String>) -> Result<(), Er
 /// quando a lista cresceu desde a última limpeza completa ou quando ela falhou.
 pub(super) async fn sweep(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
     let root = st.hangar_dir.join("memory");
-    let ids: Vec<String> = tokio::task::spawn_blocking(move || forget::read(&root))
-        .await
-        .map_err(|_| Error::Unavailable)??
-        .ids
-        .into_iter()
-        .collect();
+    let (ids, private) = tokio::task::spawn_blocking(move || {
+        Ok::<_, Error>((forget::read(&root)?.ids.into_iter().collect::<Vec<String>>(), settings::private_root(&root)?))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    let mark = (ids.len(), private);
     let clean = &st.memory_sync.forgotten_clean;
-    if ids.is_empty() || clean.load(Ordering::Relaxed) == ids.len() {
+    if ids.is_empty() || clean.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&mark) {
         return Ok(());
     }
     let failed = replication::forget(st, generation).await?;
-    let (app, total) = (st.clone(), ids.len());
+    let app = st.clone();
     let dream = tokio::task::spawn_blocking(move || crate::dream::forget::forget_projects(&app, &ids))
         .await
         .map_err(|_| Error::Unavailable)?;
@@ -82,7 +81,7 @@ pub(super) async fn sweep(st: &Arc<AppState>, generation: u64) -> Result<(), Err
     }
     // Rodada do Sonho em andamento (`Ok(false)`) ou falha: a próxima volta tenta de novo.
     if failed == 0 && dream == Ok(true) {
-        clean.store(total, Ordering::Relaxed);
+        *clean.lock().unwrap_or_else(|e| e.into_inner()) = Some(mark);
     }
     Ok(())
 }

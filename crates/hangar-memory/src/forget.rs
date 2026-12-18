@@ -13,8 +13,8 @@ use crate::layer::Layer;
 const FILE: &str = "forgotten.json";
 const LOCK: &str = "forgotten.lock";
 
+// Sem `deny_unknown_fields`: a máquina que volta de versão lê a lista de uma versão nova sem parar a memória.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Forgotten {
     #[serde(default)]
     pub ids: BTreeSet<String>,

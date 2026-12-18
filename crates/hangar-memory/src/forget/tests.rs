@@ -58,6 +58,32 @@ fn forgetting_removes_every_folder_of_the_project_and_keeps_the_others() {
 }
 
 #[test]
+fn a_registry_entry_pointing_at_another_project_keeps_that_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    note(&private.join("meu-app"));
+    meta(&private.join("meu-app"), B);
+    registry(&private, &[(A, "meu-app")]);
+    forget_local(root, A).unwrap();
+    assert!(private.join("meu-app/decisions/regra.md").is_file(), "a pasta é do outro projeto");
+    assert!(!fs::read_to_string(private.join(".hangar-projects.json")).unwrap().contains(A));
+}
+
+#[test]
+fn an_unreadable_registry_does_not_wipe_the_root_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    meta(&private.join(A), A);
+    fs::write(private.join(".hangar-projects.json"), "{quebrado").unwrap();
+    fs::write(private.join("index.md"), "* [outro](outro/index.md)\n").unwrap();
+    forget_local(root, A).unwrap();
+    assert!(!private.join(A).exists());
+    assert!(fs::read_to_string(private.join("index.md")).unwrap().contains("outro/index.md"));
+}
+
+#[test]
 fn a_hex_folder_without_registry_entry_is_removed() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

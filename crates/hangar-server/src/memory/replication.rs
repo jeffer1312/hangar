@@ -39,8 +39,9 @@ pub(crate) struct Service {
     /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
     /// chega de outra máquina não se cruzam.
     pub(super) choices: tokio::sync::Mutex<()>,
-    /// Tamanho da lista de esquecidos já limpa aqui: a volta só varre quando ela cresce ou a última falhou.
-    pub(super) forgotten_clean: std::sync::atomic::AtomicUsize,
+    /// Tamanho da lista de esquecidos já limpa aqui, e em qual pasta da memória: a volta só varre quando a lista
+    /// cresce, a pasta muda ou a última limpeza falhou.
+    pub(super) forgotten_clean: std::sync::Mutex<Option<(usize, std::path::PathBuf)>>,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }
@@ -303,10 +304,14 @@ impl Book {
             .into_iter()
             .partition(|link| link.local.scope() == scope);
         self.links = kept;
+        // Aprovação que não sai fica órfã, mas o id esquecido nunca mais é aceito: não segura a limpeza do depósito.
         for link in gone.iter().filter(|link| link.remote.is_some()) {
-            match std::fs::remove_file(authorization(root, link)?) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
+            let removed = authorization(root, link).and_then(|file| match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            });
+            if removed.is_err() {
+                tracing::warn!(code = "memory_forget_approval_kept", "Aprovação de projeto esquecido ficou no disco");
             }
         }
         self.retired.extend(gone);

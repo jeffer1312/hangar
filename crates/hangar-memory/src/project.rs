@@ -675,7 +675,10 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
         if !crate::portable::valid_folder_name(&record.dir) {
             return Err(Error::Invalid);
         }
-        dirs.push(record.dir.clone());
+        // Registro torto pode apontar o id para a pasta de outro projeto: essa fica.
+        if read_dir_project_meta(&private.join(&record.dir))?.is_none_or(|(id, _)| id == project_id) {
+            dirs.push(record.dir.clone());
+        }
     }
     dirs.extend(dirs_of(private, project_id)?.into_iter().map(|(name, _)| name));
     dirs.sort();
@@ -689,10 +692,9 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             Ok(_) => return Err(Error::Invalid),
         }
     }
+    // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
     if registry.remove(project_id).is_some() {
         write_registry(private, &registry)?;
-    }
-    if private.is_dir() {
         write_root_index(private, &registry)?;
     }
     Ok(())
