@@ -76,25 +76,31 @@ pub fn mark_step(path: &Path, idx: i64, done: bool) -> Result<(), WriteError> {
     Ok(written?)
 }
 
-/// Move `<stem>.md` e o `.html` irmão para `feitos/` da pasta dele; devolve o que moveu. Mover, não
-/// apagar: o plano é o registro do que foi feito. Tudo ou nada: as colisões dos dois são conferidas antes.
+/// Move `<stem>.md` e o `.html` irmão para `feitos/` da pasta onde estão; devolve o que moveu. Mover,
+/// não apagar: o plano é o registro do que foi feito. O nome repetido sai de todas as pastas, senão a
+/// cópia que sobrou voltaria a ser eleita. Tudo ou nada: as colisões são conferidas antes.
 pub fn archive(dirs: &PlanDirs, stem: &str) -> Result<Vec<String>, WriteError> {
-    let md = plan_path(dirs, stem)?;
-    if !md.is_file() {
+    plan_path(dirs, stem)?;
+    let moves: Vec<(PathBuf, PathBuf, String)> = dirs.dirs.iter()
+        .filter(|root| root.join(format!("{stem}.md")).is_file())
+        .flat_map(|root| [".md", ".html"].into_iter().map(move |ext| (root, format!("{stem}{ext}"))))
+        .filter(|(root, name)| root.join(name).is_file())
+        .map(|(root, name)| (root.join(&name), root.join(DONE_DIR).join(&name), name))
+        .collect();
+    if moves.is_empty() {
         return Err(WriteError(format!("plano não encontrado: {stem}")));
     }
     // Antes de mover: depois, o pin já não reconhece o stem e ficaria morto no disco.
     let was_pinned = read_pin(dirs).as_deref() == Some(stem);
-    let root = md.parent().unwrap_or(Path::new("."));
-    let target = root.join(DONE_DIR);
-    fs::create_dir_all(&target)?;
-    let names: Vec<String> = [".md", ".html"].iter().map(|ext| format!("{stem}{ext}")).filter(|n| root.join(n).is_file()).collect();
-    if let Some(taken) = names.iter().find(|n| target.join(n).exists()) {
+    if let Some((_, _, taken)) = moves.iter().find(|(_, to, _)| to.exists()) {
         return Err(WriteError(format!("já existe {taken} em {DONE_DIR}/")));
     }
     let mut moved = Vec::new();
-    for name in names {
-        if let Err(e) = crate::runtime::queue::replace(&root.join(&name), &target.join(&name)) {
+    for (from, to, name) in moves {
+        if let Some(done) = to.parent() {
+            fs::create_dir_all(done)?;
+        }
+        if let Err(e) = crate::runtime::queue::replace(&from, &to) {
             // Diz o que já saiu: sem isso a pessoa tenta de novo e lê "plano não encontrado".
             return Err(WriteError(if moved.is_empty() { e.to_string() } else { format!("moveu {} e falhou em {name}: {e}", moved.join(", ")) }));
         }
@@ -186,6 +192,8 @@ mod tests {
         fs::create_dir_all(wt.path().join("docs/planos")).unwrap();
         let both = plans_dirs(wt.path()).unwrap();
         assert_eq!(read_pin(&both).as_deref(), Some("!none"));
+        fs::write(wt.path().join("docs/planos/.cp-plan-pin"), "2026-07-09-sumiu\n").unwrap();
+        assert_eq!(read_pin(&both).as_deref(), Some("!none"), "pin morto na primeira pasta não esconde o da segunda");
         write_pin(&both, None).unwrap();
         assert!(!wt_plans.join(".cp-plan-pin").exists());
         assert_eq!(read_pin(&both), None);
@@ -212,6 +220,12 @@ mod tests {
         assert_eq!(archive(&dirs, "2026-07-01-p").unwrap(), ["2026-07-01-p.md"]);
         assert!(legacy.join("feitos/2026-07-01-p.md").is_file());
         assert!(!plans.join("feitos").exists());
+        // Com o mesmo nome nas duas pastas, as duas cópias saem: a que sobrasse voltaria a ser eleita.
+        plan(&legacy, "2026-07-02-q", PLAN);
+        plan(&plans, "2026-07-02-q", PLAN);
+        assert_eq!(archive(&dirs, "2026-07-02-q").unwrap(), ["2026-07-02-q.md", "2026-07-02-q.md"]);
+        assert!(plans.join("feitos/2026-07-02-q.md").is_file() && legacy.join("feitos/2026-07-02-q.md").is_file());
+        assert_eq!(dirs.find("2026-07-02-q"), None);
     }
 
     #[test]
