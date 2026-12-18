@@ -1469,6 +1469,93 @@ fn provider_error(code: &str) -> Error {
     }
 }
 
+/// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa
+/// ali em vez de analisar o arquivo inteiro de novo.
+static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+const RESUME_LIMIT: usize = 4096;
+
+#[derive(Default)]
+struct Reading {
+    boundary: bool,
+    internal: bool,
+    found_at: Option<u64>,
+}
+
+impl Reading {
+    fn observe(
+        &mut self,
+        batch: &mut Capture,
+        prefixes: &[String],
+        since: f64,
+        resumed: u64,
+        ts: f64,
+        event: hangar_api::chat::ChatEvent,
+    ) {
+        if !ts.is_finite() || event.queued_ts.is_some() {
+            return;
+        }
+        let (waiting, at) = (batch.waiting(), event.offset);
+        self.see(batch, prefixes, since, resumed, ts, &event);
+        if waiting && !batch.waiting() {
+            self.found_at = at;
+        }
+    }
+
+    fn see(
+        &mut self,
+        batch: &mut Capture,
+        prefixes: &[String],
+        since: f64,
+        resumed: u64,
+        ts: f64,
+        event: &hangar_api::chat::ChatEvent,
+    ) {
+        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
+        // já resumida; o texto dele não vai ao resumidor.
+        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
+            batch.skip_paused(&event.id);
+            return;
+        }
+        let Some(text) = event.text.as_deref() else {
+            return;
+        };
+        let role = match event.kind {
+            ChatKind::Notice if text == "compacted" => {
+                self.boundary = batch.has_events();
+                return;
+            }
+            ChatKind::UserMsg => Role::User,
+            ChatKind::AssistantMsg => Role::Assistant,
+            _ => return,
+        };
+        if role == Role::User
+            && prefixes
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix))
+        {
+            self.internal = true;
+            return;
+        }
+        batch.observe(&event.id, role, text);
+    }
+}
+
+fn scan(
+    batch: &mut Capture,
+    request: &history::HistoryRequest,
+    from: u64,
+    prefixes: &[String],
+    since: f64,
+    resumed: u64,
+) -> Result<Reading, Error> {
+    let mut reading = Reading::default();
+    history::each_dated_event_from(request, from, |ts, event| {
+        reading.observe(batch, prefixes, since, resumed, ts, event);
+    })?;
+    Ok(reading)
+}
+
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
 fn read_events(
     batch: &mut Capture,
@@ -1482,41 +1569,7 @@ fn read_events(
     info.provider = row.provider.clone();
     info.history = serde_json::Value::Null;
     let prefixes = crate::search::internal_prefixes();
-    let mut boundary = false;
-    let mut internal = false;
-    let mut observe = |ts: f64, event: hangar_api::chat::ChatEvent| {
-        if !ts.is_finite() || event.queued_ts.is_some() {
-            return;
-        }
-        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
-        // já resumida; o texto dele não vai ao resumidor.
-        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
-            batch.skip_paused(&event.id);
-            return;
-        }
-        let Some(text) = event.text.as_deref() else {
-            return;
-        };
-        let role = match event.kind {
-            ChatKind::Notice if text == "compacted" => {
-                boundary = batch.has_events();
-                return;
-            }
-            ChatKind::UserMsg => Role::User,
-            ChatKind::AssistantMsg => Role::Assistant,
-            _ => return,
-        };
-        if role == Role::User
-            && prefixes
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
-            internal = true;
-            return;
-        }
-        batch.observe(&event.id, role, text);
-    };
-    if row.transfer_id.is_some() {
+    let reading = if row.transfer_id.is_some() {
         let events = crate::speech::history::transfer_history::published_history(
             home,
             &row.name,
@@ -1524,17 +1577,44 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
+        let mut reading = Reading::default();
         for event in events {
-            observe(event.ts.unwrap_or(since), event);
+            reading.observe(batch, &prefixes, since, resumed, event.ts.unwrap_or(since), event);
         }
+        reading
     } else {
         let request = info.history_request(None).ok_or(Error::UnknownProject)?;
-        history::each_dated_event(&request, observe)?;
-    }
-    if internal {
+        let hint = batch
+            .waiting()
+            .then(|| {
+                RESUME_AT
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&request.jsonl)
+                    .copied()
+            })
+            .flatten();
+        let mut reading = scan(batch, &request, hint.unwrap_or(0), &prefixes, since, resumed)?;
+        // Transcript regravado: a posição já não está depois do ponto lembrado.
+        if hint.is_some_and(|from| from > 0) && batch.waiting() {
+            reading = scan(batch, &request, 0, &prefixes, since, resumed)?;
+        }
+        let mut resume = RESUME_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if resume.len() >= RESUME_LIMIT {
+            resume.clear();
+        }
+        match reading.found_at {
+            Some(at) => resume.insert(request.jsonl.clone(), at),
+            None => resume.remove(&request.jsonl),
+        };
+        reading
+    };
+    if reading.internal {
         return Err(Error::UnknownProject);
     }
-    Ok(boundary)
+    Ok(reading.boundary)
 }
 
 #[cfg(test)]
@@ -1662,6 +1742,45 @@ mod tests {
         assert!(batch.ready(true).unwrap());
         assert!(batch.input().contains("pedido novo"));
         assert!(!batch.input().contains("pedido antigo"));
+    }
+
+    #[test]
+    fn memory_summary_rereads_only_from_the_saved_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("store"));
+        let path = dir.path().join("claude.jsonl");
+        let line = |id: &str, text: &str| {
+            json!({"type":"user","uuid":id,"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let internal = line("z", &crate::search::internal_prefixes()[0]);
+        let padding = "#".repeat(internal.len());
+        let (a, b, c) = (line("a", "pedido a"), line("b", "pedido b"), line("c", "pedido c"));
+        let row: SessionRow =
+            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
+                .unwrap();
+        std::fs::write(&path, format!("{padding}\n{a}\n")).unwrap();
+        let mut first = Capture::begin(&store, "key", "tema").unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        first.skip(dir.path(), 7, "claude", "conversa").unwrap();
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+            batch.resume_skipped(dir.path(), 7).unwrap();
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).map(|_| batch.input())
+        };
+        let input = read(&format!("{padding}\n{a}\n{b}\n")).unwrap();
+        assert!(input.contains("pedido b") && !input.contains("pedido a"));
+        let at = RESUME_AT.lock().unwrap().get(&path).copied();
+        assert_eq!(at, Some(padding.len() as u64 + 1));
+        // O que veio antes da posição salva não é lido de novo.
+        let input = read(&format!("{internal}\n{a}\n{b}\n{c}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c"));
+        // Posição lembrada depois da salva: a leitura recomeça do início do arquivo.
+        let after_c = (padding.len() + a.len() + b.len() + 3) as u64;
+        RESUME_AT.lock().unwrap().insert(path.clone(), after_c);
+        let input = read(&format!("{padding}\n{a}\n{b}\n{c}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c"));
     }
 
     #[test]

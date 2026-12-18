@@ -883,6 +883,7 @@ const DISCOVERY_THREADS: usize = 2;
 const DISCOVERY_FRESH: Duration = Duration::from_secs(10 * 60);
 /// A tela de worktrees pede a lista de novo a cada abertura e no Atualizar.
 pub const DISCOVERY_SCREEN_FRESH: Duration = Duration::from_secs(30);
+const DISCOVERY_PARTIAL_FRESH: Duration = Duration::from_secs(5 * 60);
 const DISCOVERY_LIMIT: usize = 1_000_000;
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(5);
 
@@ -1093,9 +1094,10 @@ fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     (key, locations)
 }
 
-/// Lista incompleta (prazo ou teto estourado) não segura a busca por 10 min.
+/// Lista incompleta (prazo ou teto estourado) não segura a busca por 10 min. Numa pasta pessoal grande
+/// toda busca para no prazo: com a validade da tela, cada pedido dos fatos refazia a varredura.
 fn fresh_for(scan: &Discovery, fresh: Duration) -> Duration {
-    if scan.partial { fresh.min(DISCOVERY_SCREEN_FRESH) } else { fresh }
+    if scan.partial { fresh.min(DISCOVERY_PARTIAL_FRESH) } else { fresh }
 }
 
 /// A lista guardada e se ela ainda vale.
@@ -1827,7 +1829,8 @@ mod tests {
         let complete = Discovery { repos: vec![], partial: false };
         let incomplete = Discovery { repos: vec![], partial: true };
         assert_eq!(fresh_for(&complete, fresh), fresh);
-        assert_eq!(fresh_for(&incomplete, fresh), Duration::from_secs(30));
+        assert_eq!(fresh_for(&incomplete, fresh), Duration::from_secs(5 * 60));
+        assert_eq!(fresh_for(&incomplete, DISCOVERY_SCREEN_FRESH), DISCOVERY_SCREEN_FRESH);
         assert_eq!(fresh_for(&incomplete, Duration::ZERO), Duration::ZERO);
     }
 

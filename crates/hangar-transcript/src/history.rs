@@ -795,8 +795,13 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
 }
 
 /// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
-pub fn each_dated_event(req: &HistoryRequest, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
-    parse_range_with(req, 0, None, false, Some(&mut visit)).map(|_| ())
+pub fn each_dated_event(req: &HistoryRequest, visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
+    each_dated_event_from(req, 0, visit)
+}
+
+/// Como [`each_dated_event`], a partir do início de uma linha.
+pub fn each_dated_event_from(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
+    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|_| ())
 }
 
 fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
