@@ -43,6 +43,9 @@ pub struct AccountService {
     pub preparations: super::preparation::Preparations,
     pub preparation_gates: super::preparation::PreparationGates,
     pub codex_setup: std::sync::Arc<std::sync::Mutex<Option<std::sync::Weak<dyn super::preparation::CodexSetup>>>>,
+    /// Tabela de processos da varredura de uso das contas; `None` é a da máquina.
+    #[doc(hidden)]
+    pub process_view: Option<std::sync::Arc<dyn crate::list::procs::ProcessView>>,
 }
 impl AccountService {
     pub fn new(env: AccountEnvironment) -> Self {
@@ -65,6 +68,7 @@ impl AccountService {
             preparations: Default::default(),
             preparation_gates: Default::default(),
             codex_setup: Default::default(),
+            process_view: None,
             env,
         }
     }
