@@ -803,7 +803,7 @@ enum Job {
     InputConfirmed { epoch:u64,result:Result<bool,RuntimeError> },
     Steered { id:String,result:Result<Vec<String>,RuntimeError> },
     /// Conferência do fim do turno no transcript. `since`: a última saída do cano quando ela começou.
-    TurnCheck { since:f64,result:Result<Option<(u64,Option<f64>)>,RuntimeError> },
+    TurnCheck { since:f64,checked_input:Option<String>,result:Result<Option<(u64,Option<f64>)>,RuntimeError> },
     NativeInput { id:String,dispatched:bool,result:Result<Value,RuntimeError> },
     /// `persisted`: o que o disco tem depois da gravação (None = nem a leitura respondeu).
     Reserved { operation_id:String,reservation:ReservedAsyncAnswer,result:Result<(),RuntimeError>,persisted:Option<bool> },
@@ -2760,7 +2760,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
                         }
                     }
-                    Job::TurnCheck { since,result } => {
+                    Job::TurnCheck { since,checked_input,result } => {
                         turn_checking = false;
                         let sample = clock(start);
                         let now = sample.monotonic_s;
@@ -2781,7 +2781,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         match result {
                             // Sem terminal o Claude grava o fim do turno no transcript antes do `result`: com o cano mudo
                             // depois dele, o `result` não vem mais e o turno termina pelo transcript.
-                            Ok(Some(ended)) if engine.turn_watch() && quiet(ended) => {
+                            // A conferência é de um turno; se outro começou enquanto ela rodava, ela não encerra este.
+                            Ok(Some(ended)) if engine.turn_watch() && engine.active_input() == checked_input && quiet(ended) => {
                                 if !lost && !std::mem::replace(&mut output_lost_reported,true) {
                                     tracing::warn!(key=%target.key,session=%target.name,"o cano não repassa a saída do Claude; o fim dos turnos vem do transcript");
                                     effects.push_back(Effect::Diag { event:DiagEvent::CanoOutputLost,code:"cano_output_lost".into() });
@@ -2917,9 +2918,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 if turn_check_due.is_some_and(|due|sample.monotonic_s >= due) {
                     turn_checking = true;
                     let view = engine.view();
-                    let job = transcript_turn_ended(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),engine.active_input());
+                    let checked_input = engine.active_input();
+                    let job = transcript_turn_ended(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),checked_input.clone());
                     let since = last_output;
-                    jobs.spawn(async move { Job::TurnCheck { since,result:job.await } });
+                    jobs.spawn(async move { Job::TurnCheck { since,checked_input,result:job.await } });
                 }
                 for (id,pending) in &mut roots {
                     if pending.result.is_none() && !pending.timed_out && sample.monotonic_s >= pending.deadline {

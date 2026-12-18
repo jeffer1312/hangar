@@ -1788,7 +1788,8 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 return Ok(serde_json::to_value(op)?);
             }
             if op.status == Status::Confirmed && status == Status::Accepted {
-                if op.result.is_null() && result.get("disposition").is_some() {
+                // Recibo incerto ou recusado de antes da prova não pode ser a resposta repetida de uma operação confirmada.
+                if result.get("disposition").is_some() && op.result["disposition"] != "accepted" {
                     op.result = result;
                 }
                 return Ok(serde_json::to_value(op)?);
@@ -3089,5 +3090,41 @@ mod panel_tests {
             proof: stale_proof,
         }).unwrap();
         assert_eq!(stale_confirm, json!(false));
+    }
+
+    #[test]
+    fn late_accepted_finish_replaces_stale_unknown_result_of_confirmed_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let mut store = store(&dir);
+        let mut receipt = crate::receipt::ReceiptIndex::new("claude", "sid-1");
+        let cursor = receipt.capture(&transcript).unwrap();
+
+        store.exec_batch(1, clock(10.0), vec![
+            ("u:append".into(), Action::Append { text: "entrega incerta".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("e1".into()) }),
+            ("u:prepare".into(), Action::Prepare { id: "e1".into(), payload: json!({"kind":"input"}), entry_id: Some("e1".into()) }),
+            ("u:bind".into(), Action::BindDispatch { id: "e1".into(), cursor: serde_json::to_value(&cursor).unwrap() }),
+            ("u:begin".into(), Action::BeginDispatch { id: "e1".into(), wire_id: "wire:e1:1".into(), staged: false }),
+            ("u:finish".into(), Action::Finish { id: "e1".into(), status: Status::Unknown, result: json!({"operation_id":"e1","disposition":"unknown","payload":{"error":"cano encerrado"}}) }),
+        ]).unwrap();
+
+        std::fs::write(
+            &transcript,
+            format!("{}\n", json!({"type":"user","uuid":"u1","sessionId":"sid-1","message":{"role":"user","content":"entrega incerta"}})),
+        ).unwrap();
+        receipt.scan(&transcript).unwrap();
+        let row_val = store.state().rows[0].clone();
+        let proof = receipt.match_after(&transcript, &cursor, &row_val, &store.state().used_occurrences).unwrap().expect("prova do eco");
+        assert_eq!(store.exec(1, "u:proof", clock(11.0), Action::ConfirmOccurrence { id: "e1".into(), proof }).unwrap(), json!(true));
+
+        store.exec(1, "u:late", clock(12.0), Action::Finish {
+            id: "e1".into(),
+            status: Status::Accepted,
+            result: json!({"operation_id":"e1","disposition":"accepted","payload":{"consumed":true}}),
+        }).unwrap();
+        let op = &store.state().operations["e1"];
+        assert_eq!(op.status, Status::Confirmed);
+        assert_eq!(op.result["disposition"], json!("accepted"), "a resposta repetida precisa sair aceita, não incerta");
     }
 }
