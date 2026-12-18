@@ -690,14 +690,23 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     // Registro torto ou cópia restaurada pode pôr a pasta de outro projeto no caminho: essa fica.
     // Link simbólico segue para o laço, que o recusa sem apagar o alvo.
     let mut dirs = Vec::new();
+    let mut unreadable = None;
     for name in candidates {
         let dir = private.join(&name);
-        let real = fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.is_symlink());
-        if !real || read_dir_project_meta(&dir)?.is_none_or(|(id, _)| id == project_id) {
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.is_symlink()) {
             dirs.push(name);
+            continue;
+        }
+        match read_dir_project_meta(&dir) {
+            Ok(meta) if meta.as_ref().is_none_or(|(id, _)| id == project_id) => dirs.push(name),
+            Ok(_) => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
+            }
         }
     }
-    let (found, unreadable) = dirs_of(private, project_id)?;
+    let (found, scan_error) = dirs_of(private, project_id)?;
+    let unreadable = unreadable.or(scan_error);
     dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();
     dirs.dedup();
@@ -710,13 +719,17 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             Ok(_) => return Err(Error::Invalid),
         }
     }
+    // A pasta ilegível pode ser deste projeto: a entrada fica no registro e a próxima volta tenta de novo.
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
     // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
     // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
     if registry.remove(project_id).is_some() {
         write_root_index(private, &registry)?;
         write_registry(private, &registry)?;
     }
-    unreadable.map_or(Ok(()), Err)
+    Ok(())
 }
 
 fn allocate_project_dir_name(

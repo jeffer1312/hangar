@@ -92,11 +92,10 @@ pub fn leftovers(memory_root: &Path) -> Result<Vec<String>, Error> {
         .collect();
     present.extend(crate::project::registered(&private)?);
     // A listagem pula link simbólico e arquivo com o nome do id: a remoção os recusa e precisa ver a falha.
-    Ok(list
-        .ids
-        .into_iter()
-        .filter(|id| present.contains(id) || std::fs::symlink_metadata(private.join(id)).is_ok())
-        .collect())
+    let refused = |id: &str| {
+        std::fs::symlink_metadata(private.join(id)).is_ok_and(|meta| meta.is_symlink() || !meta.is_dir())
+    };
+    Ok(list.ids.into_iter().filter(|id| present.contains(id) || refused(id)).collect())
 }
 
 /// Apaga nesta máquina as pastas e o registro de um projeto esquecido. Chamar sob a trava de acesso.

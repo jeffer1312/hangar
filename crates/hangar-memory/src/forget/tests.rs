@@ -172,10 +172,11 @@ fn an_unreadable_folder_of_another_project_does_not_hold_back_the_removal() {
     meta(&private.join("meu-app"), A);
     fs::create_dir_all(private.join("quebrado/.hangar/project.json")).unwrap();
     registry(&private, &[(A, "meu-app")]);
+    add(root, &[A.to_owned()]).unwrap();
     assert!(forget_local(root, A).is_err(), "a pasta ilegível continua sendo falha");
     assert!(!private.join("meu-app").exists());
-    assert!(!fs::read_to_string(private.join(".hangar-projects.json")).unwrap().contains(A));
     assert!(private.join("quebrado").is_dir());
+    assert_eq!(super::leftovers(root).unwrap(), vec![A.to_owned()], "a próxima volta tenta de novo");
 }
 
 #[test]
@@ -185,8 +186,10 @@ fn a_folder_named_after_the_id_that_belongs_to_another_project_stays() {
     let private = root.join("private");
     note(&private.join(A));
     meta(&private.join(A), B);
+    add(root, &[A.to_owned()]).unwrap();
     forget_local(root, A).unwrap();
     assert!(private.join(A).join("decisions/regra.md").is_file());
+    assert!(super::leftovers(root).unwrap().is_empty(), "a pasta é do outro projeto");
 }
 
 #[cfg(unix)]
