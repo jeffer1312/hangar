@@ -71,13 +71,19 @@ pub(super) struct PageUi {
     pub(in crate::app::settings) dream_page: Option<(String, Entity<DreamPage>)>,
     /// Voltou à página: o painel relê a configuração no próximo desenho.
     pub(in crate::app::settings) reread: bool,
+    /// A conexão do Markdown colado, da prévia, do lote para desfazer e dos campos do Sonho: outra conexão os descarta.
+    ui_for: Option<u64>,
 }
 
 impl Hangar {
     /// Abrir a página relê os números e o estado das máquinas; o Markdown colado, o resultado da importação e os campos
     /// do Sonho ficam como estavam.
     pub(in crate::app) fn memory_page_opened(&mut self) {
+        let connection = self.connection;
         let page = &mut self.settings_ui.memory_page;
+        if page.ui_for != Some(connection) {
+            (page.settings, page.dream, page.ui_for) = (Default::default(), Default::default(), Some(connection));
+        }
         (page.stats_for, page.runs_for, page.switching, page.how_motion, page.scrolling, page.flash) = (None, None, None, None, None, None);
         page.activity_for = None;
         page.settings.sync_for = None;

@@ -129,6 +129,8 @@ pub(super) struct VaultPage {
     restore_peer: Option<String>,
     restore_busy: bool,
     restore_error: Option<String>,
+    /// Sobe ao sair da página: a senha pedida antes não entra em `revealed` com a página fechada.
+    reveal_seq: u64,
 }
 
 impl VaultPage {
@@ -142,7 +144,7 @@ impl VaultPage {
         };
         let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
             revealed: HashMap::new(), copied: None, busy: HashSet::new(), config_busy: false, error: None, fields, recovery_busy: false,
-            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None };
+            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None, reveal_seq: 0 };
         page.load(window, cx);
         page
     }
@@ -159,6 +161,7 @@ impl VaultPage {
     /// Saída da página: a senha revelada e as digitadas não esperam a volta. Ação em voo segue e o resultado fica.
     pub(super) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.revealed, self.copied) = (HashMap::new(), None);
+        self.reveal_seq += 1;
         for input in [self.fields.recovery.clone(), self.fields.confirm.clone(), self.fields.restore_password.clone()] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -323,11 +326,11 @@ impl VaultPage {
         let Some(api) = self.writer.clone() else { return };
         if !self.busy.insert(id.clone()) { return; }
         (self.error, self.copied) = (None, None);
-        let (seq, path) = (self.seq, id.clone());
+        let (seq, reveal_seq, path) = (self.seq, self.reveal_seq, id.clone());
         run(&self.runtime, async move { api.server_read(&["vault", "entries", &path, "password"], &[], 45).await }, window, cx,
             move |this: &mut Self, result, _, cx| {
                 this.busy.remove(&id);
-                if seq != this.seq { return; }
+                if seq != this.seq || reveal_seq != this.reveal_seq { return; }
                 match result.map(|v| v.get("password").and_then(Value::as_str).map(str::to_owned)) {
                     Ok(Some(password)) if copy => this.copy(id, password, cx),
                     Ok(Some(password)) => { this.revealed.insert(id, password); }

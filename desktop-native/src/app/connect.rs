@@ -1344,7 +1344,9 @@ impl Hangar {
                 if let Some(step) = &mut self.connect.email_step {
                     step.busy = false;
                     match result {
-                        Ok(sent) => {
+                        Ok(mut sent) => {
+                            // Chegou com a página fechada: a senha guardada para o Reenviar não fica (ele pede de novo).
+                            if self.settings != Some(Page::Connect) { sent.1.clear(); }
                             (step.sent, step.error) = (Some(sent), None);
                             step.code.update(cx, |input, cx| input.set_value("", window, cx));
                         }
