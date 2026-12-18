@@ -383,6 +383,29 @@ async fn direct_contact_does_not_erase_later_deposits_and_a_one_way_route_still_
 }
 
 #[tokio::test]
+async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    let link = a.link();
+    let (data, _, _) = link
+        .prepare(&a.st, a.generation(), a.key(), false)
+        .await
+        .unwrap();
+    fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        protocol::receive(&b.st, data, None).await,
+        Err(Error::UnknownProject)
+    ));
+    fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        link.prepare(&a.st, a.generation(), a.key(), false).await,
+        Err(Error::Disabled)
+    ));
+}
+
+#[tokio::test]
 async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

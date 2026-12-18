@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
 use base64::Engine as _;
 use ring::signature::KeyPair;
 use serde::{Deserialize, Serialize};
@@ -9,14 +12,14 @@ use super::{BASE64, Identity, VERSION, decode, json, random, verify};
 use crate::{Error, fingerprint};
 
 /// A autorização do dono fixa este cartão inteiro, inclusive projeto e geração.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
     binding: Binding,
     signature: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
     version: u8,
@@ -75,7 +78,22 @@ impl Card {
         decode(&self.binding.exchange)
     }
 
+    /// A replicação confere os mesmos cartões em cada vínculo a cada volta: o cartão idêntico a um
+    /// já conferido não repete a assinatura.
     fn verify(&self) -> Result<(), Error> {
+        if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).contains(self) {
+            return Ok(());
+        }
+        self.check()?;
+        let mut verified = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+        if verified.len() >= VERIFIED_LIMIT {
+            verified.clear();
+        }
+        verified.insert(self.clone());
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Error> {
         if self.binding.version != VERSION
             || self.machine() == self.peer()
             || !valid_config_name(self.machine())
@@ -97,6 +115,9 @@ impl Card {
         )
     }
 }
+
+static VERIFIED: LazyLock<Mutex<HashSet<Card>>> = LazyLock::new(Default::default);
+const VERIFIED_LIMIT: usize = 4096;
 
 impl Binding {
     fn message(&self) -> Result<Vec<u8>, Error> {
@@ -198,5 +219,16 @@ mod tests {
             first.mailbox(&local, &remote),
             Err(Error::Invalid)
         ));
+    }
+
+    #[test]
+    fn a_card_changed_after_it_was_verified_is_refused() {
+        let identity = Identity::generate().unwrap();
+        let card = identity.card("a", "b", &fingerprint(b"scope")).unwrap();
+        card.verify().unwrap();
+        let mut changed = card.clone();
+        changed.binding.peer = "c".into();
+        assert!(matches!(changed.verify(), Err(Error::Invalid)));
+        card.verify().unwrap();
     }
 }
