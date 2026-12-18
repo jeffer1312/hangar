@@ -86,6 +86,8 @@ pub enum UpdateError {
     IndexUnreachable(String),
     NoPlatform(String),
     Download(String),
+    /// Pacote que a rede ou o servidor não entregou (5xx, prazo, conexão caída no meio): passa sozinho.
+    DownloadUnreachable(String),
     Sha { expected: String, got: String },
     Package(ExtractError),
     Step(String),
@@ -104,6 +106,7 @@ impl UpdateError {
             UpdateError::IndexUnreachable(_) => INDEX_UNREACHABLE,
             UpdateError::NoPlatform(_) => "update_no_platform",
             UpdateError::Download(_) => "update_download_failed",
+            UpdateError::DownloadUnreachable(_) => DOWNLOAD_UNREACHABLE,
             UpdateError::Sha { .. } => "update_sha_mismatch",
             UpdateError::Package(e) => e.code(),
             UpdateError::Step(_) => "update_step_failed",
@@ -121,7 +124,7 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Io(d) => f.write_str(d),
             UpdateError::Index(d) | UpdateError::IndexUnreachable(d) => write!(f, "não consegui ler o índice da release: {d}"),
             UpdateError::NoPlatform(p) => write!(f, "a release não tem pacote para este sistema ({p})"),
-            UpdateError::Download(d) => write!(f, "o download do pacote falhou: {d}"),
+            UpdateError::Download(d) | UpdateError::DownloadUnreachable(d) => write!(f, "o download do pacote falhou: {d}"),
             UpdateError::Sha { expected, got } => write!(f, "o pacote baixado não confere com o publicado (sha256 {got}, esperado {expected})"),
             UpdateError::Package(e) => write!(f, "o pacote não foi extraído: {e}"),
             UpdateError::Step(d) => f.write_str(d),
@@ -261,16 +264,38 @@ async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration
     serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof() && !whole, e.to_string()))
 }
 
-/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo.
+/// Queda de rede no meio do pacote tenta de novo dentro do mesmo prazo; recusa do servidor (4xx) não muda tentando.
+async fn download_retrying(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration) -> Result<String, UpdateError> {
+    let end = tokio::time::Instant::now() + deadline;
+    let mut waits = [Duration::from_secs(2), Duration::from_secs(5)].into_iter();
+    loop {
+        match download(client, url, dest, end.saturating_duration_since(tokio::time::Instant::now())).await {
+            Err(error @ UpdateError::DownloadUnreachable(_)) => match waits.next()
+                .filter(|wait| end.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
+                Some(wait) => {
+                    tracing::warn!(code = "update_download_retry", error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "pacote não baixado; tentando de novo");
+                    tokio::time::sleep(wait).await;
+                }
+                None => return Err(error),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo. `DownloadUnreachable` é a falha da rede.
 async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration) -> Result<String, UpdateError> {
     let fail = |e: &dyn std::fmt::Display| UpdateError::Download(e.to_string());
-    let mut response = client.get(url).timeout(deadline).send().await.map_err(|e| fail(&e))?;
+    let unreachable = |e: reqwest::Error| UpdateError::DownloadUnreachable(e.to_string());
+    let mut response = client.get(url).timeout(deadline).send().await
+        .map_err(|e| if e.is_redirect() { fail(&e) } else { unreachable(e) })?;
     if !response.status().is_success() {
-        return Err(UpdateError::Download(format!("{} em {url}", response.status())));
+        let detail = format!("{} em {url}", response.status());
+        return Err(if response.status().is_client_error() { UpdateError::Download(detail) } else { UpdateError::DownloadUnreachable(detail) });
     }
     let mut out = std::fs::File::create(dest).map_err(|e| fail(&e))?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
-    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&e))? {
+    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
         sha.update(&chunk);
         out.write_all(&chunk).map_err(|e| fail(&e))?;
     }
@@ -292,7 +317,7 @@ pub async fn prepare(client: &reqwest::Client, release: &Release, entry: &Platfo
     std::fs::create_dir_all(layout.versions()).map_err(io)?;
     let archive = layout.downloads().join(&entry.asset);
     let result = async {
-        let got = download(client, &release.asset_url(&entry.asset), &archive, deadline).await?;
+        let got = download_retrying(client, &release.asset_url(&entry.asset), &archive, deadline).await?;
         if !got.eq_ignore_ascii_case(&entry.sha256) {
             return Err(UpdateError::Sha { expected: entry.sha256.clone(), got });
         }
@@ -703,6 +728,8 @@ pub const ABANDONED: &str = "update_abandoned";
 pub const INTERRUPTED: &str = "update_interrupted";
 /// `codigo` do índice da release que a rede ou o servidor não entregou: nada foi baixado nem trocado.
 pub const INDEX_UNREACHABLE: &str = "update_index_unreachable";
+/// `codigo` do pacote que a rede ou o servidor não entregou nas tentativas da rodada: nada foi trocado.
+pub const DOWNLOAD_UNREACHABLE: &str = "update_download_unreachable";
 
 /// `codigo` do reinício que o WMI do Windows não deixou começar, com a versão anterior de volta no ar.
 pub const RESTART_WMI_UNAVAILABLE: &str = "update_restart_wmi_unavailable";
@@ -718,7 +745,7 @@ const WMI_REFUSALS_FREE: u64 = 2;
 /// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote,
 /// `RESTART_FAILED`, `RESTART_WMI_UNAVAILABLE`, `ABANDONED` e `INTERRUPTED`. A telemetria só conta estes.
 pub const FAILURE_CODES: &[&str] = &[
-    "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed",
+    "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed", DOWNLOAD_UNREACHABLE,
     "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, RESTART_WMI_UNAVAILABLE, ABANDONED, INTERRUPTED,
     "package_manifest_invalid", "package_sha_mismatch", "package_unsafe_path", "package_existing_differs",
     "package_rename_failed", "package_io",
@@ -726,7 +753,7 @@ pub const FAILURE_CODES: &[&str] = &[
 
 /// Falha passageira que deixou a versão anterior no ar: não segura a atualização automática por 24 h
 /// nem sai como relatório automático. O tique seguinte lê o índice de novo antes de lançar.
-pub fn is_harmless(code: &str) -> bool { [INTERRUPTED, INDEX_UNREACHABLE, RESTART_WMI_UNAVAILABLE].contains(&code) }
+pub fn is_harmless(code: &str) -> bool { [INTERRUPTED, INDEX_UNREACHABLE, DOWNLOAD_UNREACHABLE, RESTART_WMI_UNAVAILABLE].contains(&code) }
 
 /// Quanto cada etapa levou: o desfecho grava em `duracoes` (ms por etapa) para o servidor de pé contar,
 /// porque o executor é outro processo.

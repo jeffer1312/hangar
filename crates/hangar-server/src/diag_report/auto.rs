@@ -609,7 +609,7 @@ mod tests {
         use crate::update::UpdateError;
         use hangar_package::ExtractError;
         let errors = [UpdateError::Locked, UpdateError::Io(String::new()), UpdateError::Index(String::new()), UpdateError::IndexUnreachable(String::new()), UpdateError::NoPlatform(String::new()),
-            UpdateError::Download(String::new()), UpdateError::Sha { expected: String::new(), got: String::new() }, UpdateError::Step(String::new()),
+            UpdateError::Download(String::new()), UpdateError::DownloadUnreachable(String::new()), UpdateError::Sha { expected: String::new(), got: String::new() }, UpdateError::Step(String::new()),
             UpdateError::StepFailed { id: String::new(), exit: "code_1", detail: String::new() }, UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
             UpdateError::Package(ExtractError::ShaMismatch(String::new())), UpdateError::Package(ExtractError::UnsafePath(String::new())),
             UpdateError::Package(ExtractError::ExistingDiffers(String::new())), UpdateError::Package(ExtractError::RenameFailed(io::Error::other("x"))),
@@ -638,6 +638,8 @@ mod tests {
         assert_eq!(failure_key(&round(crate::update::INTERRUPTED), at()), None);
         assert_eq!(failure_key(&round("update_index_unreachable"), at()), None, "504 do GitHub no índice");
         assert!(failure_key(&round("update_index_unavailable"), at()).is_some(), "índice quebrado na publicação continua saindo");
+        assert_eq!(failure_key(&round("update_download_unreachable"), at()), None, "conexão caída no meio do pacote");
+        assert!(failure_key(&round("update_download_failed"), at()).is_some(), "pacote ausente na publicação continua saindo");
         assert_eq!(failure_key(&round("update_restart_wmi_unavailable"), at()), None, "reinício que o WMI recusou antes de parar algo");
         assert!(failure_key(&round("update_restart_failed"), at()).is_some(), "reinício que falhou por outro motivo continua saindo");
         assert!(failure_key(&round(crate::update::ABANDONED), at()).is_some(), "abandonada nesta vida continua saindo");

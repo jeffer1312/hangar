@@ -301,6 +301,63 @@ async fn update_index_cut_mid_body_is_read_again() {
     server.await.unwrap();
 }
 
+/// Responde a cada conexão, em ordem, com a cabeça e o corpo dados; corpo menor que o `Content-Length` é conexão cortada.
+async fn scripted(replies: Vec<(String, Vec<u8>)>) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (base, tokio::spawn(async move {
+        for (head, body) in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // A requisição inteira antes da resposta: fechar com bytes por ler manda RST e perde a resposta.
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        }
+    }))
+}
+
+/// Conexão que cai no meio do pacote não vira atualização falha: o download tenta de novo e a segunda
+/// resposta, inteira, é extraída.
+#[tokio::test]
+async fn update_package_cut_mid_body_is_downloaded_again() {
+    let machine = Machine::new();
+    let bytes = package(NEW, "commit-novo", &[]);
+    let entry = PlatformEntry { version: NEW.into(), asset: format!("hangar-{NEW}-{PLATFORM}.tar.gz"), sha256: sha(&bytes),
+        protocol: PROTOCOL, api: 1, commit: "commit-novo".into(), dist_key: None, notes: None };
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+    let (base, server) = scripted(vec![(head.clone(), bytes[..bytes.len() / 2].to_vec()), (head, bytes.clone())]).await;
+    let release = Release { base_url: base, channel: "latest".into() };
+    let client = crate::http_client().no_proxy().build().unwrap();
+
+    let dir = super::prepare(&client, &release, &entry, &machine.layout, Duration::from_secs(60)).await.unwrap();
+
+    assert_eq!(dir.file_name(), Some(NEW.as_ref()));
+    assert!(dir.join("manifest.json").exists());
+    server.await.unwrap();
+}
+
+/// Servidor fora do ar (5xx) no pacote é falha passageira; pacote ausente (404) é a publicação quebrada.
+#[tokio::test]
+async fn update_download_server_error_is_unreachable_but_missing_asset_is_not() {
+    let reply = |status: &str| (format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new());
+    let (base, server) = scripted(vec![reply("503 Service Unavailable"), reply("404 Not Found")]).await;
+    let client = crate::http_client().no_proxy().build().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let file = dest.path().join("pacote");
+    let get = || super::download(&client, &base, &file, Duration::from_secs(30));
+
+    assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
+    assert_eq!(get().await.unwrap_err().code(), "update_download_failed");
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn update_happy_path_swaps_restarts_proves_and_prunes() {
     let fake = FakeRelease::new().await;
