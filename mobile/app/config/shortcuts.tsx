@@ -43,7 +43,8 @@ type Form = {
 };
 type ExportDraft = { loading: boolean; saving: boolean; items: Shortcut[]; selected: Set<string> };
 type SecretField = { id: string; label: string; name: string; value: string };
-type ImportDraft = { data: unknown; preview: ShortcutImportResult; fields: SecretField[]; expanded: Set<string>; applying: boolean };
+/** `typed`: alguém digitou um segredo; ao voltar sem eles (ficam só na tela), todos precisam ser digitados de novo. */
+type ImportDraft = { data: unknown; preview: ShortcutImportResult; fields: SecretField[]; expanded: Set<string>; applying: boolean; typed?: boolean };
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const newId = () => `a-${Date.now().toString(36)}-${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
@@ -107,6 +108,8 @@ export default function ShortcutsScreen() {
   const [exportDraft, setExportDraft] = useKept<ExportDraft | null>(k('export'), null);
   const [importDraft, setImportDraft] = useKept<ImportDraft | null>(k('import'), null);
   const [secretValues, setSecretValues] = useState<Record<number, string>>({});
+  // Rascunho que volta com segredos digitados antes de sair: em branco, o Importar gravaria vazio o que a pessoa já preencheu.
+  const [refill, setRefill] = useState(() => !!keptGet<ImportDraft | null>(k('import'), null)?.typed);
   const [importLoading, setImportLoading] = useKept(k('importLoading'), false);
   const [note, setNote] = useKept<{ text: string; error: boolean } | null>(k('note'), null);
   const [warnings, setWarnings] = useKept<string[]>(k('warnings'), []);
@@ -306,6 +309,7 @@ export default function ShortcutsScreen() {
         p.names.map((name) => ({ id: p.id, label: p.label, name, value: '' })));
       setWarnings(preview.warnings ?? []);
       setSecretValues({});
+      setRefill(false);
       setImportDraft({ data, preview, fields, expanded: new Set(), applying: false });
     } catch (e) {
       if (current()) setNote({ text: m.native_shortcuts_import_invalid({ error: message(e) }), error: true });
@@ -315,10 +319,10 @@ export default function ShortcutsScreen() {
   };
 
   const secretOf = (i: number) => secretValues[i] ?? '';
-  const scriptSecretMissing = !!importDraft?.fields.some((f, i) => isScript(f.id) && !secretOf(i));
+  const secretMissing = !!importDraft?.fields.some((f, i) => (refill || isScript(f.id)) && !secretOf(i));
 
   const applyImport = () => {
-    if (!server || !importDraft || saving || importDraft.applying || scriptSecretMissing) return;
+    if (!server || !importDraft || saving || importDraft.applying || secretMissing) return;
     const current = keptSince(k('transfer'));
     const secrets: Record<string, Record<string, string>> = {};
     importDraft.fields.forEach((f, i) => { (secrets[f.id] ??= {})[f.name] = secretOf(i); });
@@ -554,10 +558,12 @@ export default function ShortcutsScreen() {
                 })}
               </View>
             ) : null}
-            {importDraft.fields.some((f) => !isScript(f.id)) ? (
+            {!refill && importDraft.fields.some((f) => !isScript(f.id)) ? (
               <Text style={[styles.small, { color: c.muted }]}>{m.native_shortcuts_import_secrets()}</Text>
             ) : null}
-            {importDraft.fields.some((f) => isScript(f.id)) ? (
+            {refill ? (
+              <Text style={[styles.small, { color: c.muted }]}>{m.mobile_shortcuts_import_secrets_again()}</Text>
+            ) : importDraft.fields.some((f) => isScript(f.id)) ? (
               <Text style={[styles.small, { color: c.muted }]}>{m.shortcut_script_secrets_required()}</Text>
             ) : null}
             {importDraft.fields.map((f, i) => (
@@ -569,7 +575,10 @@ export default function ShortcutsScreen() {
                   autoCorrect={false}
                   editable={!importDraft.applying}
                   accessibilityLabel={`${f.label}: ${f.name}`}
-                  onChangeText={(value) => setSecretValues((s) => ({ ...s, [i]: value }))}
+                  onChangeText={(value) => {
+                    setSecretValues((s) => ({ ...s, [i]: value }));
+                    if (value && !importDraft.typed) setImportDraft((d) => (d ? { ...d, typed: true } : d));
+                  }}
                   style={[styles.input, { borderColor: c.borderStrong, backgroundColor: c.inset, color: c.text }]}
                 />
               </Field>
@@ -579,7 +588,7 @@ export default function ShortcutsScreen() {
               <PrimaryButton
                 label={m.native_shortcuts_import()}
                 loading={importDraft.applying}
-                disabled={saving || scriptSecretMissing}
+                disabled={saving || secretMissing}
                 onPress={applyImport}
               />
             </View>

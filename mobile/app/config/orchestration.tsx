@@ -83,10 +83,13 @@ export default function OrchestrationPage() {
     getOrqPoliticaForServer(server)
       .then((next) => {
         if (!now()) return;
+        // Voltando com uma conta aberta, o rascunho é do arquivo de antes: o mtime relido deixaria gravá-lo por cima do
+        // que mudou fora, sem o 409. Fica o arquivo de antes até o recarregar pedido.
+        if (!clear && keptGet(k('draft'), null)) return;
         setData(next);
-        // Voltando à tela, o que a pessoa já mexeu na conta aberta fica; recarregar pedido volta ao do servidor.
+        // Recarregar pedido volta a conta aberta ao do servidor; a que saiu do inventário fecha.
         setDraft((d) => (d && next.inventario.some((a) => a.provider === d.provider && a.conta === d.conta)
-          ? clear ? draftFor(next, d.provider, d.conta) : d : null));
+          ? draftFor(next, d.provider, d.conta) : null));
       })
       .catch((cause: unknown) => { if (now()) setLoadError(errorText(cause)); })
       .finally(() => { if (now()) setLoading(false); });

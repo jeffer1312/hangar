@@ -12,7 +12,7 @@ import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { CodexContaLogin, forgetCodexLogin } from '../../src/features/config/CodexContaLogin';
 import { keptGet, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
-import { AntigravityContaLogin } from '../../src/features/config/AntigravityContaLogin';
+import { AntigravityContaLogin, abandonAntigravityLogin } from '../../src/features/config/AntigravityContaLogin';
 import { AntigravityTermos } from '../../src/features/config/AntigravityTermos';
 import { antigravityAccountLabel, antigravityLoginText } from '../../src/features/accounts/antigravity';
 import { ResetFeedback } from '../../src/features/accounts/CodexReset';
@@ -120,7 +120,14 @@ function ServerAccounts({ server }: { server: Server | null }) {
       setAgyError('');
       const pending = termsAfterLogin.current ? next.contas.find((account) => account.padrao && account.termos_aceitos === false) : undefined;
       termsAfterLogin.current = false;
-      if (pending) { setAgyLogin(null); setAgyTerms(pending); }
+      if (pending) {
+        // A página segue no painel dos Termos: o que a folha guardou (tentativa concluída, conta criada) não pode
+        // reaparecer no próximo Entrar.
+        const open = keptGet<{ accountId?: string } | null>(k('agyLogin'), null);
+        if (open) abandonAntigravityLogin(target, open.accountId);
+        setAgyLogin(null);
+        setAgyTerms(pending);
+      }
     } catch (cause: unknown) {
       if (!alive.current || generationNow !== agyGeneration.current) return;
       termsAfterLogin.current = false;
@@ -313,6 +320,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
       Alert.alert(m.mobile_antigravity_accept_terms(), error instanceof Error ? error.message : String(error));
     }
   };
+  // Outra conta no lugar da folha aberta: a tentativa da anterior ficaria sem quem a lesse ou cancelasse.
+  const openAgyLogin = (next: { accountId?: string }) => {
+    const was = keptGet<{ accountId?: string } | null>(k('agyLogin'), null);
+    if (server && was && was.accountId !== next.accountId) abandonAntigravityLogin(server, was.accountId);
+    setAgyLogin(next);
+  };
   const startLogin = (accountId?: string) => {
     if (!server) return;
     setNewLogin(accountId === undefined);
@@ -413,7 +426,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     editEngine: (name) => engines.setEditing(name),
     removeEngine: (name) => engines.remove(name),
     refreshClaude: () => refreshClaude(),
-    antigravitySignIn: (id) => setAgyLogin({ accountId: id }),
+    antigravitySignIn: (id) => openAgyLogin({ accountId: id }),
     antigravitySignOut: (account) => signOutAgy(account),
     antigravityRemove: (account) => removeAgy(account),
     antigravityTerms: (account) => setAgyTerms(account),
@@ -428,7 +441,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     actions.push({ label: m.contas_nova(), onPress: () => startLogin() });
     actions.push({ label: m.mobile_accounts_claude_add(), onPress: () => setNewClaude(true), disabled: loading });
     // A folha pergunta: entrar na padrão ou criar uma adicional.
-    if (agy?.instalado) actions.push({ label: m.mobile_accounts_antigravity_add(), onPress: () => setAgyLogin({}) });
+    if (agy?.instalado) actions.push({ label: m.mobile_accounts_antigravity_add(), onPress: () => openAgyLogin({}) });
   }
 
   return (
@@ -481,7 +494,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {server && agyTerms ? (
         <AntigravityTermos key={JSON.stringify([server.id, server.baseUrl, server.token])} server={server}
           onDone={() => { setAgyTerms(null); void load(server); }}
-          onSignIn={() => { setAgyTerms(null); setAgyLogin({ accountId: 'default' }); }}
+          onSignIn={() => { setAgyTerms(null); openAgyLogin({ accountId: 'default' }); }}
           onOpenTerminal={() => { const account = agyTerms; setAgyTerms(null); void openAgyTermsInTerminal(account); }}
           onClose={() => setAgyTerms(null)} />
       ) : null}

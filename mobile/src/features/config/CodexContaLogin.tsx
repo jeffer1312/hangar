@@ -99,8 +99,9 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
       let id = account;
       if (!id) {
         const created = await createCodexAccountForServer(s, name.trim());
-        if (!current()) return;
+        // A conta já existe no servidor: mesmo sem a vez, o próximo Entrar entra nela em vez de criar outra.
         id = created.id; setAccount(id);
+        if (!current()) return;
       }
       const prepared = await prepareAccount(s, id, current, signal);
       if (!prepared || !current()) return;

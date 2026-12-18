@@ -7214,6 +7214,7 @@
   "native_shortcuts_import_summary": "{added} novo(s), {replaced} substituído(s). Os demais atalhos ficam como estão.",
   "native_shortcuts_import_verify": "Comandos de verificação (rodam logo depois de importar)",
   "native_shortcuts_import_secrets": "O arquivo não traz credenciais. Preencha as suas; em branco, o atalho é salvo mas não roda até você completar.",
+  "mobile_shortcuts_import_secrets_again": "As credenciais digitadas não ficam guardadas ao sair da tela. Preencha todas de novo antes de importar.",
   "native_shortcuts_imported": "Atalhos importados.",
   "native_shortcuts_verifying": "Conferindo se os atalhos importados funcionam nesta máquina…",
   "native_shortcuts_verify_failed": "Não consegui conferir os atalhos importados: {error}",

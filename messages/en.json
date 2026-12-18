@@ -7214,6 +7214,7 @@
   "native_shortcuts_import_summary": "{added} new, {replaced} replaced. The other shortcuts stay as they are.",
   "native_shortcuts_import_verify": "Verification commands (run right after importing)",
   "native_shortcuts_import_secrets": "The file carries no credentials. Fill in yours; left blank, the shortcut is saved but won't run until you complete it.",
+  "mobile_shortcuts_import_secrets_again": "Typed credentials aren't kept when you leave the screen. Fill them all in again before importing.",
   "native_shortcuts_imported": "Shortcuts imported.",
   "native_shortcuts_verifying": "Checking whether the imported shortcuts work on this machine…",
   "native_shortcuts_verify_failed": "Couldn't check the imported shortcuts: {error}",

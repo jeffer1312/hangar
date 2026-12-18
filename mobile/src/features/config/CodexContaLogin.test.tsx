@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CodexContaLogin } from './CodexContaLogin';
+import { CodexContaLogin, forgetCodexLogin } from './CodexContaLogin';
 
 const calls = vi.hoisted(() => ({
   create: vi.fn(), prepare: vi.fn(), preparation: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), accounts: vi.fn(),
@@ -176,6 +176,32 @@ describe('CodexContaLogin', () => {
       expect(back.container.textContent).toContain('CODE');
       expect(calls.read).toHaveBeenLastCalledWith(server, 'new', expect.any(AbortSignal));
     } finally { await act(async () => back.root.unmount()); }
+  });
+
+  it('fechar e reabrir no meio de criar: a conta criada fica na folha nova e o Entrar não cria outra', async () => {
+    let created: (v: { id: string; name: string }) => void = () => {};
+    calls.create.mockReturnValue(new Promise((resolve) => { created = resolve; }));
+    calls.start.mockResolvedValue({ ...attempt, account_id: 'new' });
+    const first = render();
+    await act(async () => first.root.render(createElement(CodexContaLogin, { server, onComplete: vi.fn() })));
+    await act(async () => {
+      const input = first.container.querySelector('textarea')!;
+      input.value = 'work';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(first.container, 'Entrar');
+    await act(async () => first.root.unmount());
+    forgetCodexLogin(server);
+
+    const again = render();
+    try {
+      await act(async () => again.root.render(createElement(CodexContaLogin, { server, onComplete: vi.fn() })));
+      await act(async () => created({ id: 'new', name: 'work' }));
+      expect(again.container.querySelector('textarea')).toBeNull();
+      await click(again.container, 'Entrar');
+      expect(calls.create).toHaveBeenCalledTimes(1);
+      expect(calls.start).toHaveBeenCalledWith(server, 'new');
+    } finally { await act(async () => again.root.unmount()); }
   });
 
   it('cadastra a conta antes de preparar e iniciar o login', async () => {

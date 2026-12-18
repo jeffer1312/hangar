@@ -111,6 +111,20 @@ describe('sair e voltar', () => {
     expect(value(m.connect_email())).toBe('ana@example.com');
     expect(value(m.login_senha())).toBe('');
   });
+
+  it('a conta aberta não deixa o nome digitado para a próxima pessoa', async () => {
+    useConnect.setState({ signInAnywhere: vi.fn(async () => ({ kind: 'account' as const })) } as never);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.connect_account_name(), 'ana');
+    await type(m.login_senha(), 'fixture-right');
+    await click(m.login_entrar());
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    expect((el.querySelector(`input[aria-label="${m.connect_account_name()}"]`) as HTMLInputElement).value).toBe('');
+  });
 });
 
 describe('criar conta pela tela do Connect', () => {

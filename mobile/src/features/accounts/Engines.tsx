@@ -3,7 +3,7 @@ import { Alert, Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { deleteEngineForServer, getEnginesForServer, type EnginesResponse, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { keptClear, serverScope, useKept, useKeptPage } from '../config/keptState';
+import { keptClear, keptGet, serverScope, useKept, useKeptPage } from '../config/keptState';
 
 export function useEngines(server: Server | null, onChanged: () => void) {
   // O editor aberto e o "salvo" ficam com o servidor: gravar com a tela fechada termina e aparece ao voltar.
@@ -31,14 +31,19 @@ export function useEngines(server: Server | null, onChanged: () => void) {
     setLoading(true); setError('');
     try {
       const response = await getEnginesForServer(server);
-      if (alive.current && turn === seq.current) setData(response);
+      if (alive.current && turn === seq.current) {
+        setData(response);
+        // O motor do editor guardado foi apagado em outro lugar: gravar o recriaria em branco.
+        const open = keptGet<string | null>(k('editing'), null);
+        if (open && !response.arquivo_corrompido && !(open in response.motores)) setEditing(null);
+      }
     } catch (cause) {
       if (alive.current && turn === seq.current) {
         setData(null);
         setError(cause instanceof Error ? cause.message : m.erro_desconhecido());
       }
     } finally { if (alive.current && turn === seq.current) setLoading(false); }
-  }, [server?.id, server?.baseUrl, server?.token]);
+  }, [server?.id, server?.baseUrl, server?.token, k, setEditing]);
   useEffect(() => {
     alive.current = true;
     void reload();

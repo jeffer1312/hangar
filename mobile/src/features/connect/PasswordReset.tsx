@@ -4,11 +4,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useSettingsColors } from '../config/colors';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
-import { keptClear, useKept, useKeptPage } from '../config/keptState';
+import { keptClear, keptKey, useKept, useKeptPage } from '../config/keptState';
 import { useConnect } from './connectStore';
 import { validCode } from './EmailCodeStep';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+/** Esquece o login digitado na recuperação: quem entrou não deixa o nome para a próxima pessoa. */
+export const forgetResetDraft = () => keptClear(keptKey('connect-reset', '', ''));
 
 /** "Esqueci a senha": pede o código pelo nome ou e-mail e troca a senha com ele; a conta abre como num login. */
 export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: string; onBack: () => void; onDone: () => void }) {

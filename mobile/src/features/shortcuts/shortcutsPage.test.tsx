@@ -8,18 +8,19 @@ import * as m from '@hangar/core/src/paraglide/messages';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
-const calls = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn() }));
+const calls = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), import: vi.fn() }));
 
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getConfigForServer: calls.get,
   patchConfigForServer: calls.patch,
+  importShortcuts: calls.import,
 }));
 vi.mock('../../stores/servers', () => ({
   useServers: (selector: (s: { active: () => Server }) => unknown) => selector({ active: () => a }),
 }));
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }));
-vi.mock('expo-file-system', () => ({ Directory: { pickDirectoryAsync: vi.fn() }, File: class {} }));
+vi.mock('expo-file-system', () => ({ Directory: { pickDirectoryAsync: vi.fn() }, File: class { size = 16; async text() { return '{"version":1}'; } } }));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(),
   Switch: () => null,
@@ -34,6 +35,7 @@ vi.mock('../config/PageHeader', () => ({
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('./ShortcutIcon', () => ({ ShortcutIcon: () => null, GLYPHS: [], NATIVE_LABEL: new Proxy({}, { get: () => () => 'nativo' }), NATIVE_ICON: {} }));
 
+import * as DocumentPicker from 'expo-document-picker';
 import ShortcutsScreen from '../../../app/config/shortcuts';
 
 const roots = new Set<Root>();
@@ -97,5 +99,32 @@ describe('Atalhos: sair e voltar', () => {
     expect(calls.patch).toHaveBeenCalledTimes(1);
     await act(async () => answer({ campos: { shortcuts: { valor: '' } } }));
     expect(back.textContent).not.toContain(m.native_shortcuts_loading());
+  });
+
+  it('a importação que volta sem os segredos já digitados pede todos de novo antes de importar', async () => {
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///pacote.json' }] } as never);
+    calls.import.mockResolvedValue({ placeholders: [{ id: 'deploy', label: 'Deploy', names: ['TOKEN'] }], warnings: [] });
+    calls.patch.mockResolvedValue({});
+    const secret = (c: HTMLElement) => c.querySelector<HTMLTextAreaElement>('[aria-label="Deploy: TOKEN"]')!;
+    const apply = (c: HTMLElement) => c.querySelector<HTMLElement>(`[role="button"][aria-label="${m.native_shortcuts_import()}"]`)!;
+    const typeSecret = (c: HTMLElement, value: string) => act(async () => {
+      secret(c).value = value;
+      secret(c).dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const first = await mount();
+    await act(async () => [...first.querySelectorAll('button')].find((b) => b.textContent === m.native_shortcuts_import())!.click());
+    // Sem sair, o campo de atalho sem script pode ficar em branco, como antes.
+    expect(apply(first).getAttribute('aria-disabled')).not.toBe('true');
+    await typeSecret(first, 'segredo');
+    await unmountAll();
+
+    const back = await mount();
+    expect(back.textContent).toContain(m.mobile_shortcuts_import_secrets_again());
+    expect(secret(back).value).toBe('');
+    await act(async () => apply(back).click());
+    expect(calls.import).toHaveBeenCalledTimes(1);
+    await typeSecret(back, 'segredo');
+    await act(async () => apply(back).click());
+    expect(calls.import).toHaveBeenLastCalledWith(expect.objectContaining({ apply: true, secrets: { deploy: { TOKEN: 'segredo' } } }), a);
   });
 });

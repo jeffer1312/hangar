@@ -116,6 +116,21 @@ describe('Orquestração: sair e voltar', () => {
     expect(byText(back, m.native_orchestration_reload()).length).toBeGreaterThan(1);
   });
 
+  it('voltar com a conta aberta não troca o arquivo lido por baixo: a gravação leva o mtime do rascunho', async () => {
+    calls.get.mockResolvedValue(restricted);
+    calls.conta.mockResolvedValue({ ok: true, mtime: 3 });
+    const first = await mount();
+    await act(async () => first.querySelector<HTMLButtonElement>('[aria-label="Pessoal"]')!.click());
+    await act(async () => first.querySelector<HTMLButtonElement>(`[aria-label="${m.native_orchestration_can_switch()}"]`)!.click());
+    await unmountAll();
+
+    // Alguém mudou o arquivo enquanto a tela estava fechada.
+    calls.get.mockResolvedValue({ ...restricted, mtime: 2 });
+    const back = await mount();
+    await act(async () => byText(back, m.native_orchestration_save())[0]!.click());
+    expect(calls.conta).toHaveBeenCalledExactlyOnceWith(a, 'pessoal', expect.objectContaining({ mtime: 1, trocar: false }));
+  });
+
   it('gravar a conta com uma releitura em voo não deixa o "carregando" preso', async () => {
     calls.get.mockResolvedValue(restricted);
     let finish: (v: { ok: boolean; mtime: number }) => void = () => {};

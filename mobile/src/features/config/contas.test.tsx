@@ -13,6 +13,7 @@ const calls = vi.hoisted(() => ({
   agyLoginDone: null as null | ((accountId: string) => void),
   terms: null as null | { onDone: () => void; onSignIn: () => void; onOpenTerminal: () => void; onClose: () => void },
   createSession: vi.fn(),
+  abandonAgy: vi.fn(),
 }));
 
 const server = { id: 'server-b', label: 'Servidor B', baseUrl: 'https://b.local', token: 'token-b' };
@@ -49,6 +50,7 @@ vi.mock('./CodexContaLogin', () => ({
   },
 }));
 vi.mock('./AntigravityContaLogin', () => ({
+  abandonAntigravityLogin: calls.abandonAgy,
   AntigravityContaLogin: (props: { server: unknown; accountId?: string; onComplete: (accountId: string) => void }) => {
     calls.agyLogin = { server: props.server, accountId: props.accountId };
     calls.agyLoginDone = props.onComplete;
@@ -111,6 +113,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
 
 import { motivoLoginIndisponivel, type Credencial } from '@hangar/core';
 import Contas from '../../../app/config/contas';
+import { keptGet, keptKey, keptSet, serverScope } from './keptState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('contas Codex', () => {
@@ -126,6 +129,7 @@ describe('contas Codex', () => {
     calls.agyLoginDone = null;
     calls.terms = null;
     calls.createSession.mockReset();
+    calls.abandonAgy.mockReset();
     calls.list.mockResolvedValue([
       { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'a@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } },
       { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'disconnected', email: null, plan: null }, sync: { status: 'ready', trust_pending: false, issues: [] } },
@@ -186,6 +190,17 @@ describe('contas Codex', () => {
     expect(back.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
     expect(calls.login).toEqual({ server, accountId: 'work' });
     await act(async () => again.unmount());
+  });
+
+  it('o editor guardado de um motor apagado em outro lugar fecha ao reler a lista, sem recriá-lo em branco', async () => {
+    const editing = keptKey('engines', serverScope(server), 'editing');
+    keptSet(editing, 'apagado');
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    expect(keptGet(editing, 'aberto')).toBeNull();
+    await act(async () => root.unmount());
   });
 
   it('diz por que o login não foi conferido no lugar do indisponível genérico', async () => {
@@ -301,6 +316,11 @@ describe('contas Codex', () => {
     expect(buttons().some((b) => b.textContent === m.mobile_accounts_antigravity_add())).toBe(true);
     await act(async () => buttons().find((b) => b.textContent === 'Entrar')!.click());
     expect(calls.agyLogin).toEqual({ server, accountId: 'default' });
+    expect(calls.abandonAgy).not.toHaveBeenCalled();
+    // Outra folha no lugar: a tentativa da padrão não fica sem dono.
+    await act(async () => buttons().find((b) => b.textContent === m.mobile_accounts_antigravity_add())!.click());
+    expect(calls.agyLogin).toEqual({ server, accountId: undefined });
+    expect(calls.abandonAgy).toHaveBeenCalledExactlyOnceWith(server, 'default');
     root.unmount();
   });
 
@@ -334,6 +354,8 @@ describe('contas Codex', () => {
     await act(async () => Promise.resolve());
     expect(login()).toBeNull();
     expect(terms()).toBeTruthy();
+    // A página fechou a folha sozinha: o "Concluído" guardado nela não volta no próximo Entrar.
+    expect(calls.abandonAgy).toHaveBeenCalledExactlyOnceWith(server, 'default');
     root.unmount();
   });
 

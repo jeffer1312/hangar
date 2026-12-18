@@ -34,7 +34,8 @@ export default function Plugin() {
   const plugin = usePlugins((s) => s.state?.plugins.find((p) => p.id === id));
   const hasState = usePlugins((s) => !!s.state);
   const busy = usePlugins((s) => s.busy);
-  const actionError = usePlugins((s) => s.actionError);
+  // A falha de outro plugin fica na lista, não no detalhe deste.
+  const actionError = usePlugins((s) => s.actionErrorKey?.slice(0, s.actionErrorKey.lastIndexOf(':')) === id ? s.actionError : '');
   const [details, setDetails] = useState<PluginDetails | null>(null);
   const [detailsError, setDetailsError] = useState('');
   // Remoção que deu certo tira o plugin do estado antes de a tela sair: sem isso, pisca "não encontrado".

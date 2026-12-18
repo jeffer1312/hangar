@@ -16,7 +16,8 @@ import { Pill } from './PageHeader';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
 import { useSettingsColors } from './colors';
-import { keptClear, keptGet, keptSince, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
+import { keptClear, keptGet, keptKey, keptSince, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
+import { useServers } from '../../stores/servers';
 import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antigravity';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -26,6 +27,22 @@ const fail = (e: unknown) => e instanceof Error ? e.message : m.erro_desconhecid
 const running = (a: AntigravityLoginAttempt | null) => a?.estado === 'iniciando' || a?.estado === 'aguardando_codigo';
 
 type Live = { server: Server; id: string; attemptId: string };
+
+/**
+ * Larga a folha de login desta conta: cancela a tentativa viva no servidor e esquece o que ficou guardado. Para quando
+ * a folha não volta mais (outra máquina, outra conta no lugar, a página seguiu sozinha); sair da tela não chama isto.
+ */
+export function abandonAntigravityLogin(server: Server, accountId?: string) {
+  const key = (field: string) => keptKey('agy-login', serverScope(server), `${accountId ?? ''}:${field}`);
+  // Início em voo perde a vez e cancela a tentativa que abrir.
+  keptTurn(key('turn'));
+  const live = keptGet<Live | null>(key('live'), null);
+  keptClear(key(''));
+  if (!live) return;
+  void cancelAntigravityLoginForServer(live.server, live.id, live.attemptId).catch((e: unknown) => {
+    Alert.alert(m.mobile_antigravity_login_title(), `${m.contas_login_servidor({ nome: live.server.label })}\n${fail(e)}`);
+  });
+}
 
 /**
  * Login da conta Google pelo próprio agy: o servidor mostra o link do Google e escreve no processo o
@@ -227,6 +244,9 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
       listener.remove();
       mounted.current = false;
       stopReading();
+      // Sair da tela não cancela; trocar de máquina, sim: a folha desta não volta e ninguém leria a tentativa.
+      const now = useServers.getState().active();
+      if (!now || serverScope(now) !== serverScope(server)) abandonAntigravityLogin(server, accountId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- uma vez por folha; o contas.tsx remonta por servidor
   }, []);
