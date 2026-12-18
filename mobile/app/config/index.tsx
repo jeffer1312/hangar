@@ -29,7 +29,7 @@ import {
 import { useSettingsRecents } from '../../src/features/config/settingsRecents';
 import { SettingsCard, SettingsCategoryRow, SettingsSectionLabel } from '../../src/features/config/SettingsMenu';
 import { SettingsCompactHeaderTitle, SettingsViewingHeader } from '../../src/features/config/SettingsViewingHeader';
-import { SETTINGS_DOCK_HEIGHT, SettingsThumbDock, useActiveSettingsServer } from '../../src/features/config/SettingsThumbDock';
+import { SETTINGS_TOP_BAR_HEIGHT, SettingsTopBar, useActiveSettingsServer } from '../../src/features/config/SettingsTopBar';
 import { SettingsServerSheet } from '../../src/features/config/SettingsServerSheet';
 import { SettingsSearchLayer } from '../../src/features/config/SettingsSearchLayer';
 
@@ -45,6 +45,7 @@ export default function ConfigIndex() {
   const scrollY = useSharedValue(0);
   const atTopShared = useSharedValue(true);
   const [atTop, setAtTop] = useState(true);
+  const [barHeight, setBarHeight] = useState(SETTINGS_TOP_BAR_HEIGHT);
   const [searchOpen, setSearchOpen] = useState(false);
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
 
@@ -145,7 +146,7 @@ export default function ConfigIndex() {
           style={styles.scroll}
           contentContainerStyle={[
             styles.content,
-            { paddingTop: headerHeight, paddingBottom: SETTINGS_DOCK_HEIGHT + insets.bottom + theme.base.space[6] },
+            { paddingTop: headerHeight + barHeight, paddingBottom: insets.bottom + theme.base.space[6] },
           ]}
           contentInsetAdjustmentBehavior="never"
           onScroll={onScroll}
@@ -180,7 +181,13 @@ export default function ConfigIndex() {
         </Animated.ScrollView>
       </TourHidden.Provider>
 
-      <SettingsThumbDock server={server} onOpenSearch={openSearch} onOpenServer={openServerSheet} />
+      <SettingsTopBar
+        server={server}
+        topOffset={headerHeight}
+        onHeightChange={(h) => setBarHeight((prev) => (prev === h ? prev : h))}
+        onOpenSearch={openSearch}
+        onOpenServer={openServerSheet}
+      />
       <SettingsServerSheet open={serverSheetOpen && Boolean(server?.canSwitch)} onClose={() => setServerSheetOpen(false)} />
       <SettingsSearchLayer open={searchOpen} available={available} onClose={() => setSearchOpen(false)} onSelect={openFromSearch} />
     </Screen>

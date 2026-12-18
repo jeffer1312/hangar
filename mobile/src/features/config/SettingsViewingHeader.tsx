@@ -58,8 +58,8 @@ export function SettingsCompactHeaderTitle({ title, scrollY }: {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  wrap: { paddingTop: theme.base.space[5], paddingBottom: theme.base.space[6] },
-  wrapLarge: { paddingTop: theme.base.space[3], paddingBottom: theme.base.space[4] },
+  wrap: { paddingTop: theme.base.space[3], paddingBottom: theme.base.space[5] },
+  wrapLarge: { paddingTop: theme.base.space[2], paddingBottom: theme.base.space[4] },
   title: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, letterSpacing: -0.6 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], marginTop: theme.base.space[2] },
   dot: { width: 8, height: 8, borderRadius: theme.base.radius.full },

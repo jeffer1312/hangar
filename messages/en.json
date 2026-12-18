@@ -16568,5 +16568,5 @@
   "native_settings_search_clear": "Clear search",
   "native_settings_server_sheet_title": "Active server",
   "native_settings_server_sessions": "{n} sessions",
-  "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the bottom."
+  "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the top."
 }

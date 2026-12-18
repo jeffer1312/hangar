@@ -24,7 +24,7 @@ import { SettingsGlyph } from './SettingsSeal';
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const EASE_ICON = Easing.bezier(0.2, 0, 0, 1);
 
-/** Camada de busca ancorada no polegar: sobe acima do teclado, mostra Acesso rápido + Recentes e filtra em 0ms. */
+/** Camada de busca ancorada no topo: acompanha a barra superior, mostra Acesso rápido + Recentes e filtra em 0ms. */
 export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
   open: boolean;
   available: ReadonlyMap<SettingsPageId, SettingsPageEntry>;
@@ -116,9 +116,43 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
             </Pressable>
           </View>
 
+          <View style={[styles.inputDock, { borderBottomColor: c.border }]}>
+            <View style={[styles.inputField, { backgroundColor: superficie(theme, 0.8), borderColor: c.accentText }]}>
+              <Icon name="Search" size={16} color={c.muted} />
+              <TextInput
+                ref={inputRef}
+                value={query}
+                onChangeText={setQuery}
+                placeholder={m.native_settings_search()}
+                placeholderTextColor={c.faint}
+                accessibilityLabel={m.native_settings_search()}
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+                style={[styles.input, { color: c.text }]}
+              />
+              <Animated.View
+                style={clearAnim}
+                pointerEvents={hasQuery ? 'auto' : 'none'}
+                accessibilityElementsHidden={!hasQuery}
+                importantForAccessibility={hasQuery ? 'auto' : 'no-hide-descendants'}
+              >
+                <Pressable
+                  onPress={() => { setQuery(''); inputRef.current?.focus(); }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={m.native_settings_search_clear()}
+                  style={[styles.clearBtn, { backgroundColor: c.hover }]}
+                >
+                  <Icon name="X" size={14} color={c.text} />
+                </Pressable>
+              </Animated.View>
+            </View>
+          </View>
+
           <ScrollView
             style={styles.flex}
-            contentContainerStyle={styles.body}
+            contentContainerStyle={[styles.body, { paddingBottom: Math.max(theme.base.space[4], insets.bottom) }]}
             keyboardShouldPersistTaps="handled"
           >
             {!hasQuery ? (
@@ -190,40 +224,6 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
               </>
             )}
           </ScrollView>
-
-          <View style={[styles.inputDock, { borderTopColor: c.border, paddingBottom: Math.max(theme.base.space[4], insets.bottom) }]}>
-            <View style={[styles.inputField, { backgroundColor: superficie(theme, 0.8), borderColor: c.accentText }]}>
-              <Icon name="Search" size={16} color={c.muted} />
-              <TextInput
-                ref={inputRef}
-                value={query}
-                onChangeText={setQuery}
-                placeholder={m.native_settings_search()}
-                placeholderTextColor={c.faint}
-                accessibilityLabel={m.native_settings_search()}
-                autoCorrect={false}
-                autoCapitalize="none"
-                returnKeyType="search"
-                style={[styles.input, { color: c.text }]}
-              />
-              <Animated.View
-                style={clearAnim}
-                pointerEvents={hasQuery ? 'auto' : 'none'}
-                accessibilityElementsHidden={!hasQuery}
-                importantForAccessibility={hasQuery ? 'auto' : 'no-hide-descendants'}
-              >
-                <Pressable
-                  onPress={() => { setQuery(''); inputRef.current?.focus(); }}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={m.native_settings_search_clear()}
-                  style={[styles.clearBtn, { backgroundColor: c.hover }]}
-                >
-                  <Icon name="X" size={14} color={c.text} />
-                </Pressable>
-              </Animated.View>
-            </View>
-          </View>
         </KeyboardAvoidingView>
       </Animated.View>
     </Modal>
@@ -259,8 +259,8 @@ const styles = StyleSheet.create((theme) => ({
   chipText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   empty: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[4], fontSize: theme.base.text.sm },
   inputDock: {
-    borderTopWidth: 1,
-    paddingTop: theme.base.space[3],
+    borderBottomWidth: 1,
+    paddingVertical: theme.base.space[3],
     paddingHorizontal: theme.base.space[4],
   },
   inputField: {

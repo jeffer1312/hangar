@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ownServers, useServers } from '../../stores/servers';
@@ -13,7 +12,7 @@ import { useSettingsColors, withAlpha } from './colors';
 const PRESS_EASE = Easing.bezier(0.23, 1, 0.32, 1);
 const PRESS_RETENTION = { top: 10, bottom: 10, left: 10, right: 10 } as const;
 
-export type DockServerInfo = {
+export type SettingsServerInfo = {
   id: string;
   label: string;
   color: string;
@@ -23,8 +22,8 @@ export type DockServerInfo = {
   canSwitch: boolean;
 };
 
-/** Estado do servidor ativo para o cabeçalho e a pílula do dock; devolve `null` sem servidor próprio. */
-export function useActiveSettingsServer(): DockServerInfo | null {
+/** Estado do servidor ativo para o cabeçalho e a pílula da barra superior; devolve `null` sem servidor próprio. */
+export function useActiveSettingsServer(): SettingsServerInfo | null {
   const { theme } = useUnistyles();
   const byServer = useSessions((s) => s.byServer);
   const allServers = useServers((s) => s.servers);
@@ -58,18 +57,19 @@ export function useActiveSettingsServer(): DockServerInfo | null {
   };
 }
 
-/** Altura reservada na base do ScrollView para o último item parar com 24pt livres acima do dock. */
-export const SETTINGS_DOCK_HEIGHT = 88;
+/** Altura inicial reservada no topo do ScrollView antes da primeira medição por `onLayout`. */
+export const SETTINGS_TOP_BAR_HEIGHT = 64;
 
-/** Dock flutuante na zona do polegar: pílula de Busca + pílula do Servidor ativo. */
-export function SettingsThumbDock({ server, onOpenSearch, onOpenServer }: {
-  server: DockServerInfo | null;
+/** Barra fixa logo abaixo do cabeçalho nativo: pílula de Busca + pílula do Servidor ativo. */
+export function SettingsTopBar({ server, topOffset, onHeightChange, onOpenSearch, onOpenServer }: {
+  server: SettingsServerInfo | null;
+  topOffset: number;
+  onHeightChange?: (height: number) => void;
   onOpenSearch: () => void;
   onOpenServer: () => void;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
 
   const searchScale = useSharedValue(1);
@@ -100,7 +100,14 @@ export function SettingsThumbDock({ server, onOpenSearch, onOpenServer }: {
   const offlineBorder = server?.offline ? withAlpha(theme.tokens.status.error, 0.45) : undefined;
 
   return (
-    <View style={[styles.dock, { paddingBottom: Math.max(theme.base.space[4], insets.bottom) }]} pointerEvents="box-none">
+    <View
+      style={[styles.bar, { top: topOffset }]}
+      pointerEvents="box-none"
+      onLayout={(event) => {
+        const measured = Math.ceil(event.nativeEvent.layout.height);
+        if (measured > 0) onHeightChange?.(measured);
+      }}
+    >
       <Animated.View style={[styles.searchFlex, searchAnim]}>
         {/* Glass envolve o Pressable: garante que o primeiro View colorido dentro do botão de servidor seja a bolinha de status. */}
         <Glass variant="chrome" style={styles.pillGlass}>
@@ -157,13 +164,12 @@ export function SettingsThumbDock({ server, onOpenSearch, onOpenServer }: {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  dock: {
+  bar: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
     paddingHorizontal: theme.base.space[4],
-    paddingTop: theme.base.space[2],
+    paddingVertical: theme.base.space[2],
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.base.space[2],
