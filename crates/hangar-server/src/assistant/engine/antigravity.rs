@@ -20,7 +20,7 @@ const END: &str = "hangar_acp_end";
 static LIMITED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)quota|rate limit|resource.?exhausted|usage limit").unwrap());
 static LOGGED_OUT: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?i)not logged in|not authenticated|unauthenticated|log ?in required|please (log|sign) in|authentication required").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"(?i)not logged in|not authenticated|unauthenticated|log ?in required|please (log ?in|sign ?in|authenticate)|sign in to continue|authentication (required|failed)").unwrap());
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -102,7 +102,7 @@ impl Driver {
     /// A linha de fim que a classificação lê; `None` enquanto o turno não acabou.
     pub fn summary(&self) -> Option<String> {
         let end = self.end.as_ref()?;
-        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "prepare": end["prepare"], "logged_out": end["logged_out"], "refused": self.refused, "progressed": self.progressed, "cancelled": self.cancelled}).to_string())
+        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "prepare": end["prepare"], "refused": self.refused, "progressed": self.progressed, "cancelled": self.cancelled}).to_string())
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<String> {
@@ -161,8 +161,7 @@ impl Driver {
         if let Some(error) = error.filter(|e| !e.is_null()) {
             // Antes do pedido o turno nem começou: outro motor pode rodar no lugar.
             let prepare = !matches!(step, Step::Prompt);
-            let logged_out = matches!(step, Step::Authenticate);
-            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado")), "prepare": prepare, "logged_out": logged_out}));
+            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado")), "prepare": prepare}));
             return Vec::new();
         }
         let result = result.unwrap_or(&Value::Null);
@@ -318,7 +317,7 @@ pub(super) fn classify(out: &Output) -> Classified {
         if LIMITED.is_match(&text) {
             return Classified::Limited;
         }
-        if end["logged_out"] == true || LOGGED_OUT.is_match(&text) {
+        if LOGGED_OUT.is_match(&text) {
             return Classified::NotLoggedIn;
         }
         if end["prepare"] == true {
@@ -416,9 +415,11 @@ mod tests {
         let mut refused = self::driver();
         refused.start();
         refused.feed(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
-        refused.feed(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"denied"}}"#);
+        refused.feed(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"network down"}}"#);
         let out = Output { code: 0, stdout: refused.summary().unwrap(), stderr: "Authenticated as dono@x\n".into() };
-        assert_eq!(classify(&out), Classified::NotLoggedIn, "a falha do authenticate é falta de login");
+        assert_eq!(classify(&out), Classified::Unavailable("authenticate: network down".into()), "\"Authenticated as\" não é falta de login");
+        let out = Output { code: 0, stdout: out.stdout.replace("network down", "Please sign in to continue"), stderr: String::new() };
+        assert_eq!(classify(&out), Classified::NotLoggedIn);
         assert!(!turn_started(r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"s1"}}"#), "abrir a sessão não é o turno");
     }
 
