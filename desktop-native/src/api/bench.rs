@@ -33,6 +33,14 @@ fn tokens<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     })
 }
 
+/// Arquivos como texto ou como o registro grava (`{path, status}`).
+fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => items.iter().filter_map(|item| item.as_str().or_else(|| item["path"].as_str()).map(str::to_owned)).collect(),
+        _ => Vec::new(),
+    })
+}
+
 fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Bool(b) => b,
@@ -252,7 +260,7 @@ pub struct RunDetail {
 #[serde(default)]
 pub struct ExecDetail {
     #[serde(deserialize_with = "lenient")] pub failed: Vec<String>,
-    #[serde(deserialize_with = "lenient")] pub files: Vec<String>,
+    #[serde(deserialize_with = "paths")] pub files: Vec<String>,
     #[serde(deserialize_with = "lenient")] pub diff: String,
     #[serde(deserialize_with = "truthy")] pub diff_truncated: bool,
     #[serde(deserialize_with = "lenient")] pub reply: String,
@@ -301,7 +309,8 @@ mod tests {
 
     #[test]
     fn exec_detail_reads_tokens_and_session_in_either_shape() {
-        let detail: ExecDetail = serde_json::from_value(json!({"tokens": [10, 20, 0, 5], "session": {"name": "bench-a"}, "detail": {"code": 1}})).unwrap();
+        let detail: ExecDetail = serde_json::from_value(json!({"tokens": [10, 20, 0, 5], "session": {"name": "bench-a"}, "detail": {"code": 1}, "files": [{"path": "src/a.ts", "status": "M"}, "src/b.ts"]})).unwrap();
+        assert_eq!(detail.files, ["src/a.ts", "src/b.ts"]);
         assert_eq!((detail.tokens, detail.session.as_deref(), detail.detail.as_deref()), (Some(35.), Some("bench-a"), Some("{\"code\":1}")));
         let exec: Exec = serde_json::from_value(json!({"state": "failed", "pct": 50.0, "leak": "read"})).unwrap();
         assert_eq!((exec.graded(), exec.leak), (None, true));

@@ -16456,6 +16456,7 @@
   "native_bench_cell_ungraded": "sem nota · sessão caiu",
   "native_bench_cell_no_grade": "sem nota",
   "native_bench_tests_of": "{ok} de {total} testes",
+  "native_bench_tests_of_one": "{ok} de {total} teste",
   "native_bench_broken_one": "{n} quebrado",
   "native_bench_broken_many": "{n} quebrados",
   "native_bench_leak_ok": "leu fora da cópia, nota vale",

@@ -16456,6 +16456,7 @@
   "native_bench_cell_ungraded": "no grade · session dropped",
   "native_bench_cell_no_grade": "no grade",
   "native_bench_tests_of": "{ok} of {total} tests",
+  "native_bench_tests_of_one": "{ok} of {total} test",
   "native_bench_broken_one": "{n} broken",
   "native_bench_broken_many": "{n} broken",
   "native_bench_leak_ok": "read outside the copy, grade stands",

@@ -399,7 +399,7 @@ fn empty_state() -> Div {
 
 fn tests_label(exec: &Exec) -> String {
     let mut text = match (exec.ok, exec.total) {
-        (Some(ok), Some(total)) => tr("bench_tests_of").replace("{ok}", &ok.to_string()).replace("{total}", &total.to_string()),
+        (Some(ok), Some(total)) => tr(if total == 1 { "bench_tests_of_one" } else { "bench_tests_of" }).replace("{ok}", &ok.to_string()).replace("{total}", &total.to_string()),
         _ => String::new(),
     };
     if exec.regressions > 0 {
@@ -512,7 +512,7 @@ impl Hangar {
             let gap = match &row.gap {
                 Gap::NoCompare => div().text_color(theme::faint()).child(tr("bench_gap_none")),
                 Gap::Equal => div().text_color(theme::faint()).child(tr("bench_gap_equal")),
-                Gap::Ahead(id, d) => div().flex().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(name(id)))
+                Gap::Ahead(id, d) => div().flex().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(short_name(&name(id))))
                     .child(format!("+{}", points(*d))),
             };
             let best = match &row.gap { Gap::Ahead(id, _) => Some(id.clone()), _ => None };
@@ -547,6 +547,11 @@ impl Hangar {
     }
 }
 
+/// "Claude Code · Opus 5.5" → "Opus 5.5": a coluna estreita fica com o que distingue o competidor.
+fn short_name(full: &str) -> String {
+    full.rsplit(" · ").next().unwrap_or(full).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Category, Gap, board, case_rows, verdict_text};
@@ -570,6 +575,12 @@ mod tests {
         assert!(text.body.contains("Beta custou metade") && text.body.contains("Alfa terminou antes"), "{}", text.body);
         assert!(text.chips.iter().any(|c| c.warn && c.text.contains("Alfa: 1 caso sem nota")), "{:?}", text.chips);
         assert!(text.repeat.is_some_and(|r| r.contains("2 casos")));
+    }
+
+    #[test]
+    fn the_gap_column_keeps_the_model_part_of_the_name() {
+        assert_eq!(super::short_name("Claude Code · Opus 5.5"), "Opus 5.5");
+        assert_eq!(super::short_name("Agente A"), "Agente A");
     }
 
     #[test]
