@@ -15,6 +15,7 @@ const numbers = ['context_window', 'auto_compact_window', 'max_output_tokens'] a
 type Flag = typeof flags[number];
 type NumberField = typeof numbers[number];
 type TextField = 'name' | 'label' | 'base_url' | 'api_key' | 'model' | 'subagent_model' | NumberField;
+type Texts = Record<TextField, string>;
 
 export function EngineEditor({ keep, server, name, engine, names, onSaved, onClose, onCliproxy }: {
   /** Prefixo do keptState deste editor: o formulário (menos a chave de API) e a gravação em curso voltam com a tela. */
@@ -25,7 +26,7 @@ export function EngineEditor({ keep, server, name, engine, names, onSaved, onClo
 }) {
   const c = useSettingsColors();
   const kept = (field: string) => `${keep}:${field}`;
-  const [initialText] = useState<Omit<Record<TextField, string>, 'api_key'>>(() => ({
+  const [initialText] = useState<Omit<Texts, 'api_key'>>(() => ({
     name: name ?? '', label: engine?.label ?? name ?? '', base_url: engine?.base_url ?? '',
     model: engine?.model ?? '', subagent_model: engine?.subagent_model ?? '',
     context_window: engine?.context_window?.toString() ?? '', auto_compact_window: engine?.auto_compact_window?.toString() ?? '',
@@ -35,8 +36,8 @@ export function EngineEditor({ keep, server, name, engine, names, onSaved, onClo
   const [keptText, setKeptText] = useKept(kept('text'), initialText);
   const [apiKey, setApiKey] = useState('');
   const apiKeyNow = useRef(apiKey);
-  const text: Record<TextField, string> = { ...keptText, api_key: apiKey };
-  const setText = (update: (prev: Record<TextField, string>) => Record<TextField, string>) => {
+  const text: Texts = { ...keptText, api_key: apiKey };
+  const setText = (update: (prev: Texts) => Texts) => {
     const { api_key, ...rest } = update({ ...keptGet(kept('text'), initialText), api_key: apiKeyNow.current });
     apiKeyNow.current = api_key;
     setApiKey(api_key);
@@ -107,7 +108,7 @@ export function EngineEditor({ keep, server, name, engine, names, onSaved, onClo
   }
   async function save() {
     if (saving() || detectingNow() || closed.current) return;
-    const value = Object.fromEntries(Object.entries(text).map(([key, value]) => [key, value.trim()])) as Record<TextField, string>;
+    const value = Object.fromEntries(Object.entries(text).map(([key, value]) => [key, value.trim()])) as Texts;
     const id = name ?? value.name;
     const baseUrl = proxyUrl ?? value.base_url;
     if (!id || !value.label || !baseUrl || !value.model || (!proxyUrl && !engine?.api_key_definida && !value.api_key)) {
