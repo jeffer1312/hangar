@@ -16571,6 +16571,7 @@
   "native_settings_search_results": "{n} resultado(s)",
   "native_settings_search_clear": "Limpar busca",
   "native_settings_server_sheet_title": "Servidor configurado",
+  "native_settings_server_sessions_1": "1 sessão",
   "native_settings_server_sessions": "{n} sessões",
   "mobile_tour_tip_settings_groups_body": "Toque num grupo para abrir os ajustes dele ou use a busca no topo."
 }

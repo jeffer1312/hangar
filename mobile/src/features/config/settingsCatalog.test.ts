@@ -27,6 +27,7 @@ describe('settingsCatalog', () => {
     expect(isGroupId('inexistente')).toBe(false);
     expect(isGroupId('toString')).toBe(false);
     expect(isGroupId('constructor')).toBe(false);
+    expect(isGroupId(['projects'])).toBe(false);
     expect(isGroupId(undefined)).toBe(false);
   });
 

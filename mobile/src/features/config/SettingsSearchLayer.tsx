@@ -53,9 +53,10 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
   }, [open, progress, reduced]);
 
   const hasQuery = query.trim().length > 0;
+  const hasText = query.length > 0;
   useEffect(() => {
-    clearVis.value = reduced ? (hasQuery ? 1 : 0) : withTiming(hasQuery ? 1 : 0, { duration: 180, easing: EASE_ICON });
-  }, [clearVis, hasQuery, reduced]);
+    clearVis.value = reduced ? (hasText ? 1 : 0) : withTiming(hasText ? 1 : 0, { duration: 180, easing: EASE_ICON });
+  }, [clearVis, hasText, reduced]);
 
   const layerAnim = useAnimatedStyle(() => {
     const p = progress.value;
@@ -99,7 +100,13 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
       navigationBarTranslucent
       onRequestClose={onClose}
     >
-      <Animated.View style={[styles.root, { backgroundColor: theme.tokens.bg.base, paddingTop: insets.top }, layerAnim]}>
+      <Animated.View
+        style={[
+          styles.root,
+          { backgroundColor: theme.tokens.bg.base, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
+          layerAnim,
+        ]}
+      >
         <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.flex}>
           <View style={[styles.header, { borderBottomColor: c.border }]}>
             <Text style={[styles.headerTitle, { color: c.text }]} accessibilityRole="header">
@@ -133,9 +140,9 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
               />
               <Animated.View
                 style={clearAnim}
-                pointerEvents={hasQuery ? 'auto' : 'none'}
-                accessibilityElementsHidden={!hasQuery}
-                importantForAccessibility={hasQuery ? 'auto' : 'no-hide-descendants'}
+                pointerEvents={hasText ? 'auto' : 'none'}
+                accessibilityElementsHidden={!hasText}
+                importantForAccessibility={hasText ? 'auto' : 'no-hide-descendants'}
               >
                 <Pressable
                   onPress={() => { setQuery(''); inputRef.current?.focus(); }}
@@ -241,12 +248,13 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     borderBottomWidth: 1,
   },
-  headerTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
-  closeBtn: { minHeight: 44, justifyContent: 'center', paddingLeft: theme.base.space[3] },
+  headerTitle: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  closeBtn: { flexShrink: 0, minHeight: 44, justifyContent: 'center', paddingLeft: theme.base.space[3] },
   closeLabel: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   body: { padding: theme.base.space[4] },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   chip: {
+    maxWidth: '100%',
     minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
@@ -256,7 +264,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.base.radius.md,
     borderWidth: 1,
   },
-  chipText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  chipText: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   empty: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[4], fontSize: theme.base.text.sm },
   inputDock: {
     borderBottomWidth: 1,

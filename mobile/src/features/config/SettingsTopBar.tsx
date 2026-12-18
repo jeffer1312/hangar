@@ -23,6 +23,12 @@ export type SettingsServerInfo = {
   canSwitch: boolean;
 };
 
+export function formatServerSessions(count: number): string {
+  return count === 1
+    ? m.native_settings_server_sessions_1()
+    : m.native_settings_server_sessions({ n: String(count) });
+}
+
 /** Estado do servidor ativo para o cabeçalho e a pílula da barra superior; devolve `null` sem servidor próprio. */
 export function useActiveSettingsServer(): SettingsServerInfo | null {
   const { theme } = useUnistyles();
@@ -43,7 +49,7 @@ export function useActiveSettingsServer(): SettingsServerInfo | null {
     ? offline ? m.lista_servidor_offline({ label: active.label }) : `${active.label}, ${bucket.error}`
     : bucket?.loaded ? `${active.label}, ${m.native_connected()}` : active.label;
   const sessionsSummary = !bucket?.error && bucket?.loaded
-    ? `${m.native_connected()} · ${m.native_settings_server_sessions({ n: String(bucket.sessions.length) })}`
+    ? `${m.native_connected()} · ${formatServerSessions(bucket.sessions.length)}`
     : null;
   return {
     id: active.id,

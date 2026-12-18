@@ -54,8 +54,8 @@ export const GROUP_SEAL_PAGE: Record<Group, SettingsPageId> = {
 
 export const QUICK_ACCESS_PAGES: readonly SettingsPageId[] = ['appearance', 'accounts', 'memory', 'servers'];
 
-export function isGroupId(id: string | undefined): id is Group {
-  return !!id && Object.prototype.hasOwnProperty.call(headings, id);
+export function isGroupId(id: unknown): id is Group {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(headings, id);
 }
 
 export function groupOfPage(page: SettingsPageId): Group {

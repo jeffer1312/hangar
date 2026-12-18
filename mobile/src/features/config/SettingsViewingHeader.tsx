@@ -51,7 +51,12 @@ export function SettingsCompactHeaderTitle({ title, scrollY }: {
   });
 
   return (
-    <Animated.View style={anim}>
+    <Animated.View
+      style={anim}
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
       <Text style={[styles.compact, { color: c.text }]} numberOfLines={1}>{title}</Text>
     </Animated.View>
   );
