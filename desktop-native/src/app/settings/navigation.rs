@@ -140,8 +140,10 @@ pub(super) fn reveal_nav_item(scroll: ScrollHandle, target: Rc<Cell<Option<Page>
     canvas(move |bounds, window, _| {
         if target.get() != Some(page) { return; }
         let area = scroll.bounds();
-        // O contêiner ainda não foi medido neste quadro: tenta de novo no próximo.
-        if area.size.height <= px(0.) { window.refresh(); return; }
+        if area.size.height <= px(0.) {
+            target.set(None);
+            return;
+        }
         let (offset, max) = (scroll.offset(), scroll.max_offset());
         let y = px(reveal_offset_y(
             f32::from(offset.y), f32::from(max.y),
@@ -149,11 +151,12 @@ pub(super) fn reveal_nav_item(scroll: ScrollHandle, target: Rc<Cell<Option<Page>
             f32::from(bounds.top()), f32::from(bounds.bottom()),
             8.,
         ));
+        target.set(None);
         if y != offset.y {
             scroll.set_offset(point(offset.x, y));
-            window.refresh();
+            // Durante o prepaint `window.refresh()` é ignorado; agenda o redesenho no próximo quadro.
+            window.on_next_frame(|window, _| window.refresh());
         }
-        target.set(None);
     }, |_, _, _, _| {}).absolute().inset_0()
 }
 

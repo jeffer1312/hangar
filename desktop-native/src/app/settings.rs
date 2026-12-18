@@ -1057,12 +1057,11 @@ impl Hangar {
 
     /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
     fn server_scope_context(&self, cx: &mut Context<Self>) -> ServerScopeContext {
-        // Deriva o servidor ativo da API que executa as ações, evitando divergência se o campo de conexão for editado e cancelado.
-        let raw_current = self.api.as_ref().map(|api| api.identity())
-            .unwrap_or_else(|| self.address.read(cx).value().to_string());
-        let current = servers::norm(&raw_current);
+        // Deriva o servidor ativo da API conectada para não divergir do campo de conexão editado/cancelado ou desconectado.
+        let raw_current = self.api.as_ref().map(|api| api.identity()).unwrap_or_default();
+        let current = canonical_server_key(&raw_current);
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
-        let active = self.servers.iter().find(|s| servers::norm(&s.address) == current);
+        let active = (!current.is_empty()).then(|| self.servers.iter().find(|s| canonical_server_key(&s.address) == current)).flatten();
         let label = if current.is_empty() {
             String::new()
         } else {
@@ -1077,7 +1076,7 @@ impl Hangar {
 
     /// Menu suspenso de troca de servidor, usado quando há muitas máquinas ou quando o destino atual é um convite.
     fn render_server_picker(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> AnyElement {
-        let display_label = if scope.label.is_empty() { self.server_label(cx) } else { scope.label.clone() };
+        let display_label = if scope.label.is_empty() { tr("settings_switch_server") } else { scope.label.clone() };
         let text = div().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(display_label);
         if !scope.has_switch_target() {
             return div().max_w(px(220.)).flex().items_center().gap(px(6.))
@@ -1097,7 +1096,7 @@ impl Hangar {
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                 let mut menu = sidebar::menu_style(menu).min_w(px(220.)).label(tr("settings_group_server"));
                 for entry in eligible.clone() {
-                    let (weak, on, id, name) = (weak.clone(), servers::norm(&entry.address) == current, entry.id.clone(), server_entry_label(&entry));
+                    let (weak, on, id, name) = (weak.clone(), !current.is_empty() && canonical_server_key(&entry.address) == current, entry.id.clone(), server_entry_label(&entry));
                     menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(8.))
                             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
                             .child(div().flex_1().min_w_0().truncate().child(name.clone())))
@@ -1143,13 +1142,13 @@ impl Hangar {
         }
         let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint())
             .child(tr("settings_desktop_scope_in"));
-        let current_in_eligible = scope.eligible.iter().any(|s| servers::norm(&s.address) == scope.current);
+        let current_in_eligible = !scope.current.is_empty() && scope.eligible.iter().any(|s| canonical_server_key(&s.address) == scope.current);
         if scope.eligible.len() <= 4 && current_in_eligible {
             let tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
                 .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(9.))
                 .border_1().border_color(theme::border()).bg(theme::inset())
                 .children(scope.eligible.iter().cloned().map(|entry| {
-                    let on = servers::norm(&entry.address) == scope.current;
+                    let on = canonical_server_key(&entry.address) == scope.current;
                     let id = entry.id.clone();
                     let label = server_entry_label(&entry);
                     let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
@@ -1501,8 +1500,17 @@ struct ServerScopeContext {
 
 impl ServerScopeContext {
     fn has_switch_target(&self) -> bool {
-        self.eligible.iter().any(|s| servers::norm(&s.address) != self.current)
+        self.eligible.iter().any(|s| canonical_server_key(&s.address) != self.current)
     }
+}
+
+/// Canonicaliza URLs como `Api::identity()` (remove `:443`/`:80` e barra final) para comparar com endereços salvos.
+fn canonical_server_key(address: &str) -> String {
+    let trimmed = address.trim();
+    if trimmed.is_empty() { return String::new(); }
+    url::Url::parse(trimmed)
+        .map(|u| servers::norm(u.as_str()))
+        .unwrap_or_else(|_| servers::norm(trimmed))
 }
 
 fn server_entry_label(entry: &ServerEntry) -> String {
@@ -2006,5 +2014,13 @@ mod tests {
         for page in Page::SERVER {
             assert_eq!(page.scope(), PageScope::Server, "{page:?} deveria ser do servidor");
         }
+    }
+
+    #[test]
+    fn canonical_server_key_matches_default_ports_and_trailing_slashes() {
+        use super::canonical_server_key;
+        assert_eq!(canonical_server_key("https://notebook.ts.net:443/"), canonical_server_key("https://notebook.ts.net"));
+        assert_eq!(canonical_server_key("http://127.0.0.1:80"), canonical_server_key("http://127.0.0.1/"));
+        assert_eq!(canonical_server_key("  "), "");
     }
 }
