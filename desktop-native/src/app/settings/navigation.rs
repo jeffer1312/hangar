@@ -12,11 +12,35 @@ const GROUPS: &[(&str, &[Page])] = &[
     ("settings_group_system", &[Page::Status, Page::Diary, Page::Updates, Page::Beta, Page::Advanced, Page::Manual]),
 ];
 
+/// Altura estimada do cabeçalho e do rodapé fixos da barra lateral, fora da área rolável.
+const NAV_CHROME_RESERVE: f32 = 200.;
+const GROUP_HEADER_HEIGHT: f32 = 38.;
+const GROUP_DRAWER_CHROME: f32 = 14.;
+const PAGE_ROW_HEIGHT: f32 = 32.;
+const SCOPE_LABEL_HEIGHT: f32 = 24.;
+const SECTION_DIVIDER_HEIGHT: f32 = 15.;
+const GROUP_SEAL_SIZE: f32 = 24.;
+
+/// Página representativa que fornece o selo oficial e a cor de cada grupo na barra lateral.
+pub(super) fn group_seal_page(key: &str) -> Page {
+    match key {
+        "settings_group_preferences" => Page::Appearance,
+        "settings_group_projects" => Page::Sessions,
+        "settings_group_agents" => Page::Assistant,
+        "settings_group_accounts" => Page::Accounts,
+        "settings_group_integrations" => Page::Integrations,
+        "settings_group_machines" => Page::Servers,
+        _ => Page::Advanced,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Navigation {
-    expanded: HashSet<&'static str>,
+    /// Grupos abertos em ordem de abertura: o mais antigo fica na frente e fecha primeiro se faltar altura.
+    expanded: Vec<&'static str>,
     pub(super) scroll: ScrollHandle,
-    reveal: Option<Page>,
+    /// Página que deve ficar visível dentro da lista rolável após abrir ou selecionar; limpa depois de ajustar a rolagem.
+    pub(super) reveal: Rc<Cell<Option<Page>>>,
 }
 
 impl Hangar {
@@ -24,7 +48,7 @@ impl Hangar {
         self.open_settings(Page::Appearance, window, cx);
         // O balão aponta o título Preferências, acima da página selecionada.
         let nav = &mut self.settings_ui.navigation;
-        nav.reveal = None;
+        nav.reveal.set(None);
         nav.scroll.scroll_to_top_of_item(0);
     }
 }
@@ -32,84 +56,235 @@ impl Hangar {
 impl Navigation {
     pub(super) fn select(&mut self, page: Page) {
         if let Some(&(key, _)) = GROUPS.iter().find(|(_, pages)| pages.contains(&page)) {
-            self.expanded.insert(key);
+            self.mark_open(key);
+            self.reveal.set(Some(page));
+        } else {
+            self.reveal.set(None);
         }
-        self.reveal = Some(page);
+    }
+
+    fn mark_open(&mut self, key: &'static str) {
+        self.expanded.retain(|&existing| existing != key);
+        self.expanded.push(key);
     }
 
     fn toggle(&mut self, key: &'static str, open: bool) {
         if open {
-            self.expanded.insert(key);
-            // Se o título estiver no fim da janela, deixe a primeira opção à vista.
-            self.reveal = GROUPS.iter().find(|(id, _)| *id == key).and_then(|(_, pages)| pages.first()).copied();
+            self.mark_open(key);
+            // Se o grupo estiver no fim da janela, deixa o conteúdo aberto à vista.
+            self.reveal.set(GROUPS.iter().find(|(id, _)| *id == key).and_then(|(_, pages)| pages.first()).copied());
         } else {
-            self.expanded.remove(key);
+            self.expanded.retain(|&existing| existing != key);
         }
     }
 
-    pub(super) fn rows(&mut self, page: Page, guides: bool) -> Vec<Row> {
-        let mut rows = Vec::new();
+    /// Fecha os grupos abertos mais antigos quando a lista ultrapassa a altura útil da barra lateral,
+    /// mantendo sempre o grupo aberto mais recentemente.
+    pub(super) fn trim_to_height(&mut self, viewport_height: f32, guides: bool) {
+        if viewport_height <= 0. { return; }
+        let budget = (viewport_height - NAV_CHROME_RESERVE).max(0.);
+        while self.expanded.len() > 1 && self.estimated_height(guides) > budget {
+            self.expanded.remove(0);
+        }
+    }
+
+    fn estimated_height(&self, guides: bool) -> f32 {
+        let mut total = GROUPS.len() as f32 * GROUP_HEADER_HEIGHT + SECTION_DIVIDER_HEIGHT;
         for &(key, pages) in GROUPS {
-            let visible = pages.iter().copied().filter(|page| guides || !matches!(page, Page::Updates | Page::Manual));
-            let open = self.expanded.contains(key);
-            rows.push(Row::Group { key, open, count: visible.clone().count(), active: pages.contains(&page) });
-            if open { rows.extend(visible.map(Row::Page)); }
+            if !self.expanded.contains(&key) { continue; }
+            let visible: Vec<Page> = pages.iter().copied().filter(|p| guides || !matches!(p, Page::Updates | Page::Manual)).collect();
+            let mixed = visible.iter().any(|p| p.scope() != PageScope::Server) && visible.iter().any(|p| p.scope() == PageScope::Server);
+            total += GROUP_DRAWER_CHROME + visible.len() as f32 * PAGE_ROW_HEIGHT;
+            if mixed { total += 2. * SCOPE_LABEL_HEIGHT; }
         }
-        if let Some(target) = self.reveal.take() && let Some(index) = rows.iter().position(|row| matches!(row, Row::Page(p) if *p == target)) {
-            self.scroll.scroll_to_item(index);
+        total
+    }
+
+    pub(super) fn blocks(&mut self, page: Page, guides: bool, viewport_height: f32) -> Vec<GroupBlock> {
+        self.trim_to_height(viewport_height, guides);
+        let mut out = Vec::with_capacity(GROUPS.len());
+        let reveal_target = self.reveal.get();
+        let mut reveal_visible = false;
+        for &(key, pages) in GROUPS {
+            let visible: Vec<Page> = pages.iter().copied().filter(|p| guides || !matches!(p, Page::Updates | Page::Manual)).collect();
+            let open = self.expanded.contains(&key);
+            let active = visible.contains(&page);
+            if open && reveal_target.is_some_and(|target| visible.contains(&target)) {
+                reveal_visible = true;
+            }
+            out.push(GroupBlock { key, open, active, pages: visible });
         }
-        rows
+        if reveal_target.is_some() && !reveal_visible {
+            self.reveal.set(None);
+        }
+        out
     }
 }
 
-pub(super) enum Row {
-    Group { key: &'static str, open: bool, count: usize, active: bool },
-    Page(Page),
+/// Calcula o deslocamento mínimo para manter a linha selecionada visível dentro da barra lateral.
+pub(super) fn reveal_offset_y(offset_y: f32, max_y: f32, area_top: f32, area_bottom: f32, item_top: f32, item_bottom: f32, margin: f32) -> f32 {
+    let top_limit = area_top + margin;
+    let bottom_limit = area_bottom - margin;
+    let next = if item_top < top_limit {
+        offset_y + (top_limit - item_top)
+    } else if item_bottom > bottom_limit {
+        offset_y - (item_bottom - bottom_limit)
+    } else {
+        offset_y
+    };
+    next.clamp(-max_y.max(0.), 0.)
 }
 
-pub(super) fn heading(key: &'static str, open: bool, count: usize, active: bool, dot: Option<Hsla>, window: &mut Window, cx: &mut Context<Hangar>) -> Div {
+/// Ajusta a rolagem da barra lateral até a página selecionada dentro da gaveta, sem voltar ao topo do grupo.
+pub(super) fn reveal_nav_item(scroll: ScrollHandle, target: Rc<Cell<Option<Page>>>, page: Page) -> impl IntoElement {
+    canvas(move |bounds, window, _| {
+        if target.get() != Some(page) { return; }
+        let area = scroll.bounds();
+        if area.size.height <= px(0.) {
+            target.set(None);
+            return;
+        }
+        let (offset, max) = (scroll.offset(), scroll.max_offset());
+        let y = px(reveal_offset_y(
+            f32::from(offset.y), f32::from(max.y),
+            f32::from(area.top()), f32::from(area.bottom()),
+            f32::from(bounds.top()), f32::from(bounds.bottom()),
+            8.,
+        ));
+        target.set(None);
+        if y != offset.y {
+            scroll.set_offset(point(offset.x, y));
+            // Durante o prepaint `window.refresh()` é ignorado; agenda o redesenho no próximo quadro.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }, |_, _, _, _| {}).absolute().inset_0()
+}
+
+pub(super) struct GroupBlock {
+    pub(super) key: &'static str,
+    pub(super) open: bool,
+    pub(super) active: bool,
+    pub(super) pages: Vec<Page>,
+}
+
+/// Rótulo suave de escopo dentro de um grupo misto ("Neste computador", "Em todas as máquinas" ou "Em <servidor>").
+pub(super) fn scope_subheading(scope: PageScope, server_dot: Option<Hsla>, server_label: &str, spaced: bool) -> Div {
+    let mut row = div().flex().items_center().gap(px(6.)).pl(px(10.)).pr(px(8.)).pt(px(if spaced { 8. } else { 5. })).pb(px(3.))
+        .text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint());
+    match scope {
+        PageScope::App => row = row.child(chrome::small_icon(IconName::Monitor, 11., theme::faint())).child(tr("settings_desktop_scope_app")),
+        PageScope::Fleet => row = row.child(chrome::small_icon(IconName::Globe, 11., theme::faint())).child(tr("settings_desktop_scope_fleet")),
+        PageScope::Server => {
+            row = row.when_some(server_dot, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)));
+            if server_label.is_empty() {
+                row = row.child(tr("settings_group_server"));
+            } else {
+                row = row
+                    .child(tr("settings_desktop_scope_in"))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(server_label.to_owned()));
+            }
+        }
+    }
+    row
+}
+
+/// Bloco de um grupo na barra lateral: fechado é uma linha com selo oficial; aberto vira uma gaveta suave que envolve pai e filhos.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn group_container(
+    block: &GroupBlock,
+    dot: Option<Hsla>,
+    server_dot: Option<Hsla>,
+    server_label: &str,
+    render_item: impl Fn(Page, &mut Context<Hangar>) -> Div,
+    window: &mut Window,
+    cx: &mut Context<Hangar>,
+) -> Div {
+    let key = block.key;
+    let open = block.open;
+    let active = block.active;
+    let seal_page = group_seal_page(key);
     let focus = window.use_keyed_state(SharedString::from(format!("{key}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
     let weak = cx.entity().downgrade();
-    let button = AccordionTrigger::new(key).open(open).track_focus(&focus).aria_label(tr(key))
-        .flex().items_center().w_full().rounded(px(6.)).cursor_pointer()
+    let trigger = AccordionTrigger::new(key).open(open).track_focus(&focus).aria_label(tr(key))
+        .flex().items_center().w_full().rounded(px(8.)).cursor_pointer()
         .border_1().border_color(transparent_black()).focus_visible(|el| el.border_color(theme::accent_focus()))
-        .when(active && !open, |el| el.bg(theme::accent_dim()))
-        .hover(|el| el.bg(theme::hover()))
+        .when(!open, |el| el.hover(|s| s.bg(theme::hover())))
         .on_change(move |expanded, _, _, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.settings_ui.navigation.toggle(key, expanded);
                 cx.notify();
             });
         })
-        .child(group_label(key, open, count, dot));
-    div().flex_shrink_0().when(key == "settings_group_preferences", |el| popup::anchor(el, crate::tour::anchors::SETTINGS_GROUPS)).child(button)
+        .child(group_label(key, seal_page, open, active, dot));
+    let anchored = div().flex_shrink_0()
+        .when(key == "settings_group_preferences", |el| popup::anchor(el, crate::tour::anchors::SETTINGS_GROUPS))
+        .child(trigger);
+
+    let mut box_el = div().flex_shrink_0().flex().flex_col().rounded(px(10.))
+        .border_1().border_color(if open { theme::settings_card_border() } else { transparent_black() })
+        .when(open, |el| el.bg(theme::settings_section_head_bg()).p(px(4.)).my(px(2.)))
+        .when(!open && active, |el| el.bg(theme::hover()))
+        .child(anchored);
+
+    if open {
+        let non_server: Vec<Page> = block.pages.iter().copied().filter(|p| p.scope() != PageScope::Server).collect();
+        let only_server: Vec<Page> = block.pages.iter().copied().filter(|p| p.scope() == PageScope::Server).collect();
+        let mixed = !non_server.is_empty() && !only_server.is_empty();
+        let mut items = div().flex().flex_col().gap(px(1.)).pt(px(3.));
+        if mixed {
+            let first_scope = non_server[0].scope();
+            items = items
+                .child(scope_subheading(first_scope, None, server_label, false))
+                .children(non_server.into_iter().map(|page| render_item(page, cx)))
+                .child(scope_subheading(PageScope::Server, server_dot, server_label, true))
+                .children(only_server.into_iter().map(|page| render_item(page, cx)));
+        } else {
+            items = items.children(block.pages.iter().copied().map(|page| render_item(page, cx)));
+        }
+        box_el = box_el.child(items);
+    }
+
+    box_el
 }
 
-fn group_label(key: &str, open: bool, count: usize, dot: Option<Hsla>) -> Div {
-    div().w_full().flex().items_center().gap(px(6.)).px(px(6.)).min_h(px(34.))
-        .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD).child(tr(key)))
-        .when_some(dot, |el, color| el.child(div().size(px(7.)).rounded_full().bg(color)))
-        .child(div().text_xs().text_color(theme::muted()).child(count.to_string()))
+fn group_label(key: &str, seal_page: Page, open: bool, active: bool, dot: Option<Hsla>) -> Div {
+    let pip = dot.or_else(|| (!open && active).then(|| seal_page.area().list_color()));
+    div().w_full().flex().items_center().gap(px(10.)).px(px(if open { 6. } else { 8. })).min_h(px(if open { 34. } else { 36. }))
+        .child(seal_page.seal(GROUP_SEAL_SIZE))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD).child(tr(key)))
+        .when_some(pip, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)))
+        .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 13., if open { theme::muted() } else { theme::faint() }))
 }
 
-pub(super) fn page_label(page: Page) -> Div {
+/// Rótulo de uma página na barra lateral: ícone calmo quando inativo e na cor oficial da área quando ativo.
+pub(super) fn page_label(page: Page, active: bool) -> Div {
+    let color = if active { page.area().list_color() } else { theme::faint() };
     div().w_full().flex().items_center().gap(px(9.))
-        .child(page.icon().render(LIST_GLYPH, page.area().list_color()))
-        .child(div().flex_1().min_w_0().whitespace_normal().text_size(px(13.5)).child(page.title()))
+        .child(page.icon().render(LIST_GLYPH, color))
+        .child(div().flex_1().min_w_0().whitespace_normal().text_size(px(13.)).child(page.title()))
 }
 
 pub(crate) fn settings_groups_preview(open: bool) -> Div {
     let (key, pages) = PROJECTS;
-    div().flex().flex_col().text_color(theme::muted())
-        .child(group_label(key, open, pages.len(), None))
-        .when(open, |el| el.children(pages.iter().map(|&page| page_label(page).min_h(px(32.)).pl(px(26.)))))
-        .child(group_label(AGENTS.0, false, AGENTS.1.len(), None))
+    let first = pages.first().copied();
+    let mut card = div().flex().flex_col().rounded(px(10.))
+        .border_1().border_color(if open { theme::settings_card_border() } else { transparent_black() })
+        .when(open, |el| el.bg(theme::settings_section_head_bg()).p(px(4.)))
+        .child(group_label(key, group_seal_page(key), open, false, None));
+    if open {
+        card = card.child(div().flex().flex_col().gap(px(1.)).pt(px(3.)).children(pages.iter().map(|&page| {
+            let on = Some(page) == first;
+            page_label(page, on).min_h(px(30.)).px(px(10.)).rounded(px(6.)).when(on, |el| el.bg(theme::selected_row()).text_color(theme::text()))
+        })));
+    }
+    div().flex().flex_col().gap(px(4.)).text_color(theme::muted())
+        .child(card)
+        .child(div().border_1().border_color(transparent_black()).child(group_label(AGENTS.0, group_seal_page(AGENTS.0), false, false, None)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, Navigation, Page, Row};
+    use super::{GROUPS, Navigation, Page};
 
     #[test]
     fn navigation_matches_the_shared_groups_and_keeps_about_separate() {
@@ -125,17 +300,54 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_destination_reveals_it_without_closing_other_groups_or_exposing_hidden_guides() {
+    fn multiple_groups_stay_open_when_space_allows_and_oldest_closes_when_tight() {
         let mut nav = Navigation::default();
-        nav.select(Page::Memory);
-        nav.toggle("settings_group_system", true);
-        assert_eq!(nav.reveal, Some(Page::Status));
-        nav.toggle("settings_group_system", false);
-        assert!(!nav.rows(Page::Memory, true).iter().any(|r| matches!(r, Row::Page(Page::Status))));
+        nav.select(Page::Appearance);
+        nav.toggle("settings_group_accounts", true);
+
+        // Numa janela alta, ambos permanecem abertos.
+        let wide = nav.blocks(Page::Appearance, true, 1200.);
+        assert!(wide.iter().any(|b| b.key == "settings_group_preferences" && b.open));
+        assert!(wide.iter().any(|b| b.key == "settings_group_accounts" && b.open));
+
+        // Ao abrir um grupo grande numa janela menor, o grupo mais antigo (Preferências) fecha primeiro.
+        nav.toggle("settings_group_agents", true);
+        let tight = nav.blocks(Page::Appearance, true, 760.);
+        assert!(!tight.iter().any(|b| b.key == "settings_group_preferences" && b.open));
+        assert!(tight.iter().any(|b| b.key == "settings_group_agents" && b.open));
+    }
+
+    #[test]
+    fn hidden_guides_stay_out_of_system_group_when_disabled() {
+        let mut nav = Navigation::default();
         nav.select(Page::Status);
-        let visible = nav.rows(Page::Status, false);
-        assert!(visible.iter().any(|r| matches!(r, Row::Page(Page::Memory))));
-        assert!(visible.iter().any(|r| matches!(r, Row::Page(Page::Status))));
-        assert!(!visible.iter().any(|r| matches!(r, Row::Page(Page::Updates | Page::Manual | Page::About))));
+        let blocks = nav.blocks(Page::Status, false, 1000.);
+        let system = blocks.iter().find(|b| b.key == "settings_group_system").unwrap();
+        assert!(system.open);
+        assert!(system.pages.contains(&Page::Status));
+        assert!(!system.pages.contains(&Page::Updates));
+        assert!(!system.pages.contains(&Page::Manual));
+    }
+
+    #[test]
+    fn mixed_groups_never_mix_app_and_fleet_scopes_together() {
+        use super::PageScope;
+        for &(key, pages) in GROUPS {
+            let non_server: Vec<PageScope> = pages.iter().map(|p| p.scope()).filter(|&s| s != PageScope::Server).collect();
+            if let Some(&first) = non_server.first() {
+                assert!(non_server.iter().all(|&s| s == first), "{key} mistura App e Fleet no mesmo grupo");
+            }
+        }
+    }
+
+    #[test]
+    fn reveal_offset_keeps_selected_page_in_view_without_jumping_when_already_visible() {
+        use super::reveal_offset_y;
+        // Já visível dentro da área: não mexe na rolagem.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 220., 252., 8.), -120.);
+        // Abaixo da dobra numa janela baixa: desce o mínimo para mostrar o fim da linha selecionada.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 410., 442., 8.), -170.);
+        // Acima da dobra: sobe o mínimo para mostrar o topo da linha selecionada.
+        assert_eq!(reveal_offset_y(-120., 400., 100., 400., 70., 102., 8.), -82.);
     }
 }
