@@ -79,7 +79,7 @@ Order inside `change` (full snapshot):
    handle each nitpick identically; if any nitpick was skipped, post one top-level `@coderabbitai`
    comment listing which and why.
 4. **`bot_comments`** replying to you: ignore agreements; analyze new technical objections.
-5. **`coderabbit: "NEUTRAL"`** (concluded without reviewing this head, usually rate-limited): run
+5. **`coderabbit: "NEUTRAL"` or `"SKIPPED"`** (concluded without reviewing this head: rate limit, or every changed file is in a path CodeRabbit filters out): run
    `code-review` skill once (`high <N>`; without it, run stack reviewer on `gh pr diff <N>`), fix
    valid findings (§4), log rest, then run
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <last-pushed-head>`. For a
@@ -115,7 +115,7 @@ commit, reply); read after compaction so you never reply twice to the same item.
 ## 5. Ready → merge
 
 The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on the head or
-`NEUTRAL` marked for that head as in §3 step 5, zero unresolved threads, every check terminal with
+`NEUTRAL`/`SKIPPED` marked for that head as in §3 step 5, zero unresolved threads, every check terminal with
 none failed, unchanged 90 s), except it does not track nitpicks.
 
 1. Confirm every nitpick in your log is handled, and verify

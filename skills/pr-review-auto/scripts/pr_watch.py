@@ -155,8 +155,10 @@ def locally_reviewed_head(owner, repo, pr):
 
 
 def ready(s, reviewed_head):
-    # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it.
-    reviewed = s["coderabbit"] == "SUCCESS" or (s["coderabbit"] == "NEUTRAL" and reviewed_head == s["head"])
+    # NEUTRAL (rate limit) and SKIPPED (path filter): CodeRabbit concluded without reviewing this head; only a
+    # local review replaces it.
+    reviewed = s["coderabbit"] == "SUCCESS" or (
+        s["coderabbit"] in {"NEUTRAL", "SKIPPED"} and reviewed_head == s["head"])
     return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
             and reviewed and not s["threads"] and not s["failed"] and not s["pending"])
 
