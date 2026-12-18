@@ -19,8 +19,11 @@ use tokio::sync::Mutex as AsyncMutex;
 pub struct ClaudeLogins {
     attempts: Arc<AsyncMutex<HashMap<AccountKey, Arc<Attempt>>>>,
     gates: super::locks::KeyedGates,
+    /// Prazo da tentativa sem conclusão; `None` = `LOGIN_ABANDONED`. Os testes passam zero.
+    abandon_after: Option<Duration>,
 }
-/// Sair da página não cancela o login: quem some sem cancelar solta a trava da conta por este prazo.
+/// Sair da página não cancela o login: passado este prazo, a leitura do passo fecha a tentativa e solta a trava da
+/// conta, como o Antigravity faz com o processo dele.
 const LOGIN_ABANDONED: Duration = Duration::from_secs(10 * 60);
 struct Attempt {
     account: Account,
@@ -34,6 +37,7 @@ struct Attempt {
     channel: Option<Arc<dyn BrowserChannel>>,
     /// Um código foi entregue e a confirmação (com prazo próprio) está em curso: o prazo de abandono espera por ela.
     confirming: AtomicBool,
+    started: std::time::Instant,
 }
 /// Prazos da abertura e da consulta; os testes encurtam.
 #[derive(Clone, Copy)]
@@ -392,6 +396,7 @@ impl AccountService {
             dispatch: Mutex::new(None),
             channel: target.as_ref().map(|login| login.channel.clone()),
             confirming: AtomicBool::new(false),
+            started: std::time::Instant::now(),
         });
         self.claude_logins
             .attempts
@@ -427,27 +432,7 @@ impl AccountService {
             let task = tokio::spawn(self.clone().dispatch_browser(attempt.clone(), login, url_file));
             *attempt.dispatch.lock().unwrap() = Some(task.abort_handle());
         }
-        tokio::spawn(self.clone().expire_abandoned(attempt, client));
         Ok(json!({"ok":true}))
-    }
-    /// Passado o prazo, a tentativa que ninguém concluiu nem cancelou fecha e solta a trava da conta.
-    async fn expire_abandoned(self, attempt: Arc<Attempt>, client: WindowClient) {
-        tokio::time::sleep(LOGIN_ABANDONED).await;
-        loop {
-            {
-                let gate = self.claude_logins.gates.gate(&attempt.key);
-                let _gate = gate.lock().await;
-                if !self.current_attempt(&attempt).await { return; }
-                if !attempt.confirming.load(Ordering::Acquire) {
-                    tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
-                    if self.close_attempt(&attempt, &client).await.is_err() {
-                        tracing::warn!(code = "claude_login_abandoned_close_failed", "a tentativa vencida não fechou");
-                    }
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
     }
     /// Máquina e operação da tentativa com navegador escolhido; fora da trava da conta, porque a
     /// transmissão chama a outra máquina várias vezes por segundo.
@@ -597,6 +582,13 @@ impl AccountService {
                 let pane = client.call(&key, &attempt.operation, "read", None).await?;
                 if let Some(done) = service.observe_attempt(&attempt, &client, false).await? {
                     return Ok(json!({"etapa":"concluido","url":null,"email":done["email"],"plano":done["plano"]}));
+                }
+                // Com um código em confirmação, quem decide é o prazo dela.
+                let limit = service.claude_logins.abandon_after.unwrap_or(LOGIN_ABANDONED);
+                if attempt.started.elapsed() >= limit && !attempt.confirming.load(Ordering::Acquire) {
+                    tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
+                    service.close_attempt(&attempt, &client).await?;
+                    return Ok(json!({"etapa":"idle","url":null,"email":null,"plano":null}));
                 }
                 let browser = attempt.browser.lock().unwrap().clone();
                 let mut step = json!({"etapa":"aguardando","url":pane["url"],"email":null,"plano":null});
@@ -894,17 +886,17 @@ mod tests {
         assert!(channel.opened.lock().unwrap().is_empty());
     }
 
-    // Relógio do tokio parado: os 10 min passam sem esperar.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn an_abandoned_login_closes_and_frees_the_account_after_the_limit() {
-        let (_root, service, key) = logged_out_service();
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::ZERO);
         let (client, mut observed) = recorder();
         service.start_claude_login("work", client.clone()).await.unwrap();
         assert_eq!(action(&mut observed).await.as_deref(), Some("open"));
-        let closed = tokio::time::timeout(LOGIN_ABANDONED * 2, action(&mut observed)).await.expect("a tentativa vencida não fechou");
-        assert_eq!(closed.as_deref(), Some("close"));
+        assert_eq!(service.claude_step("work", client.clone()).await.unwrap()["etapa"], "idle", "a tentativa vencida não espera mais");
+        assert_eq!(action(&mut observed).await.as_deref(), Some("read"));
+        assert_eq!(action(&mut observed).await.as_deref(), Some("close"));
         assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
-        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "idle");
         assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok(), "a trava da conta ficou presa");
     }
 

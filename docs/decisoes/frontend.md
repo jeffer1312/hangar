@@ -295,8 +295,11 @@ deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha 
 
 Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em
 10 min no servidor. O Claude segura uma trava exclusiva da conta e uma janela escondida do CLI, sem prazo; ganhou o mesmo
-prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), que espera a confirmação de um código já enviado. Trocar de
-servidor continua cancelando.
+prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), conferido na leitura do passo, como o do Antigravity, e que
+espera a confirmação de um código já enviado. O app aberto lê o passo a cada 2 s mesmo fora da página, então é ele quem
+fecha a tentativa vencida; com o app fechado ela fica até a próxima leitura, um login novo ou o servidor reiniciar, como
+antes. Uma tarefa de espera em segundo plano foi descartada: ela segurava o serviço e a trava da conta além da vida dele.
+Trocar de servidor continua cancelando.
 
 ## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
 
