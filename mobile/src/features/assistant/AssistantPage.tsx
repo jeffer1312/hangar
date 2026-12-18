@@ -181,6 +181,8 @@ export function AssistantPage() {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [save, setSave] = useState<{ state: SaveState; text: string }>({ state: 'idle', text: '' });
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editSeq = useRef(0);
+  const lastEdit = useRef<Record<string, number>>({});
   const showSave = useCallback((state: SaveState, text = '') => {
     if (savedTimer.current) clearTimeout(savedTimer.current);
     setSave({ state, text });
@@ -196,6 +198,11 @@ export function AssistantPage() {
   const persist = useCallback((patch: AssistantSettingsInput | (() => AssistantSettingsInput), scope: Scope, opts: PersistOpts = {}) => {
     const server = opts.server ?? placeRef.current?.server;
     if (!server) return Promise.resolve(false);
+    // Uma edição do mesmo campo que entrou na fila depois desta já está na tela: a resposta desta não a desfaz.
+    const seq = ++editSeq.current;
+    const keys = typeof patch === 'function' ? [] : Object.keys(patch);
+    for (const k of keys) lastEdit.current[k] = seq;
+    const later = (k: string) => (lastEdit.current[k] ?? seq) > seq;
     setError(scope, '');
     if (opts.indicator) showSave('saving');
     const run = async () => {
@@ -206,12 +213,13 @@ export function AssistantPage() {
         const saved = pick(next, body);
         // A próxima da fila monta o corpo antes do render: a base precisa já trazer esta gravação.
         if (placeRef.current?.server.id === server.id && settingsRef.current) settingsRef.current = { ...settingsRef.current, ...saved };
-        setSettings((s) => (s ? { ...s, ...saved } : s));
+        const shown = Object.fromEntries(Object.entries(saved).filter(([k]) => !later(k)));
+        setSettings((s) => (s ? { ...s, ...shown } : s));
         if (opts.indicator) showSave('saved');
         if (opts.ok) toast.ok(opts.ok);
         return true;
       } catch (e) {
-        opts.revert?.();
+        if (!keys.some(later)) opts.revert?.();
         const text = m.assistant_page_save_failed({ error: errorText(e) });
         haptic.error();
         setError(scope, text);
@@ -1060,6 +1068,8 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   // Servidor antigo não manda o teto: vale o padrão dele.
   const ceiling = settings.quota_ceiling_pct ?? 90;
   const [draft, setDraft] = useState({ owner, text: String(ceiling) });
+  const enginesInFlight = useRef(0);
+  const confirmedEngines = useRef<AssistantEngineSlot[]>([]);
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
   if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
   const quota = draft.owner === owner ? draft.text : String(ceiling);
@@ -1084,9 +1094,16 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
     } });
   };
   const saveEngines = (next: AssistantEngineSlot[]) => {
-    const before = settings.engines ?? [];
+    // Sem gravação na fila, a lista da tela é a gravada; a falha volta à última que a máquina confirmou.
+    if (enginesInFlight.current === 0) confirmedEngines.current = settings.engines ?? [];
+    enginesInFlight.current += 1;
     setSettings((s) => (s ? { ...s, engines: next } : s));
-    void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, engines: before } : s)) });
+    void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(),
+      revert: () => setSettings((s) => (s ? { ...s, engines: confirmedEngines.current } : s)) })
+      .then((ok) => {
+        enginesInFlight.current -= 1;
+        if (ok) confirmedEngines.current = next;
+      });
   };
   const seg = (
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>

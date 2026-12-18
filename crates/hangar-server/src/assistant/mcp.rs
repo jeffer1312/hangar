@@ -478,6 +478,7 @@ impl Handler {
                 }
                 check_schema(&tool.input_schema, &arguments).map_err(|e| format!("assistant_invalid_arguments: {e}"))?;
                 if let Some(quote) = &quote
+                    && !round.cards_only()
                     && !whatsapp(&config, &tool)
                     && hangar_assistant::mentions(quote, &integration_words(&config))
                     && self.owner_ordered(round, quote, hangar_assistant::order_words("integration_write")).await
@@ -610,7 +611,7 @@ impl Handler {
                     Some(quote) => self.owner_ordered(round, quote, hangar_assistant::order_words(name)).await,
                     None => false,
                 };
-                let direct = round.trigger == RoundTrigger::Owner && (asked || !round.read_third_party());
+                let direct = round.trigger == RoundTrigger::Owner && !round.cards_only() && (asked || !round.read_third_party());
                 let raw = match direct.then(|| asks_approval(name, raw.clone())) {
                     Some(Some(raw)) => raw,
                     _ => return self.propose_hangar(round, name, raw).await,
@@ -618,7 +619,7 @@ impl Handler {
                 // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
                 self.st.assistant.mark_acting(&round.id);
                 // Uma leitura de terceiros que chegou em paralelo, depois da conferência acima, também vale.
-                if !asked && round.read_third_party() {
+                if round.cards_only() || (!asked && round.read_third_party()) {
                     return self.propose_hangar(round, name, raw).await;
                 }
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };

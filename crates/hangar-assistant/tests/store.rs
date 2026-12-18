@@ -315,19 +315,23 @@ fn store_settings_save_keeps_the_stored_notes() {
 #[test]
 fn store_settings_engines_keep_their_order_and_refuse_bad_entries() {
     use hangar_api::assistant::{ENGINES_MAX, EngineProvider, EngineSlot};
-    let (_dir, store) = open();
+    let (dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
+    let claude_b = dir.path().join(".claude-b").to_string_lossy().into_owned();
     let slot = |provider, account: Option<&str>, model: &str| EngineSlot { provider, account: account.map(str::to_owned), model: model.into() };
     let mut edit = store.settings().unwrap();
     edit.engines = vec![
         slot(EngineProvider::Codex, Some("trabalho"), "gpt-6"),
         slot(EngineProvider::Claude, None, "sonnet"),
-        slot(EngineProvider::Claude, Some("/home/dono/.claude-b"), "opus"),
+        slot(EngineProvider::Claude, Some(&claude_b), "opus"),
         slot(EngineProvider::Antigravity, Some("dono-gmail-com"), "gemini-4-neon-high"),
     ];
     let saved = store.save_settings(edit.clone(), now).unwrap();
     assert_eq!(saved.engines, edit.engines);
     assert_eq!(store.settings().unwrap().engines, edit.engines);
+    let mut agy = saved.clone();
+    agy.engines = vec![slot(EngineProvider::Antigravity, Some("default"), "")];
+    assert_eq!(store.save_settings(agy, now).unwrap().engines, [slot(EngineProvider::Antigravity, None, "")], "default é a conta padrão");
 
     let refused = |engines: Vec<EngineSlot>| {
         let mut bad = saved.clone();

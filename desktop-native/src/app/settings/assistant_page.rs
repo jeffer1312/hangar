@@ -1738,6 +1738,8 @@ pub(super) struct EngineUi {
     codex: Remote<Value>,
     agy: Remote<Value>,
     models: HashMap<String, Remote<Vec<ModelOption>>>,
+    /// Cada abertura da página: a resposta de modelos de uma abertura anterior não entra.
+    opened: u64,
     /// A vez da animação de cada linha que entrou ou trocou de lugar: a chave nova recomeça o movimento.
     moved: HashMap<String, u64>,
     moves: u64,
@@ -1792,6 +1794,11 @@ impl Hangar {
         let engines = &mut self.assistant.page.engines;
         engines.lists_for = Some(key.clone());
         engines.models.clear();
+        engines.opened += 1;
+        // Sem isto, até a resposta chegar, o menu ofereceria as contas da máquina anterior.
+        engines.claude.reset();
+        engines.codex.reset();
+        engines.agy.reset();
         let reads = [("claude-configs", engines.claude.start()), ("codex-contas", engines.codex.start()), ("antigravity-contas", engines.agy.start())];
         for (path, seq) in reads {
             let (api, key) = (api.clone(), key.clone());
@@ -1810,6 +1817,7 @@ impl Hangar {
         let Some(key) = self.assistant.page.engines.lists_for.clone() else { return };
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
         let entry = engine_key(provider, account.as_deref());
+        let opened = self.assistant.page.engines.opened;
         let remote = self.assistant.page.engines.models.entry(entry.clone()).or_default();
         if remote.value.is_some() || remote.loading { return; }
         let seq = remote.start();
@@ -1825,7 +1833,7 @@ impl Hangar {
             api.server_read(&["model-options"], &query, TIMEOUT * 2).await
         }, cx, move |this: &mut Self, result, cx| {
             let engines = &mut this.assistant.page.engines;
-            if engines.lists_for.as_deref() != Some(key.as_str()) { return; }
+            if engines.lists_for.as_deref() != Some(key.as_str()) || engines.opened != opened { return; }
             let parsed = result.map_err(|error| Self::fetch_failure(&error)).and_then(|value| catalog_models(&value));
             engines.models.entry(entry).or_default().finish(seq, parsed);
             cx.notify();

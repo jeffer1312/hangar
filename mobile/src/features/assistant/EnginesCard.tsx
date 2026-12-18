@@ -4,7 +4,7 @@ import { MenuView } from '@react-native-menu/menu';
 import Animated, { FadeOut, LinearTransition, withTiming, type EntryExitAnimationFunction } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  ASSISTANT_ENGINES_MAX, getAntigravityAccountsForServer, getCodexAccountsForServer, listClaudeConfigsForServer, modelOptionsForServer,
+  ASSISTANT_ENGINES_MAX, errorText, getAntigravityAccountsForServer, getCodexAccountsForServer, listClaudeConfigsForServer, modelOptionsForServer, providerName,
   type AssistantEngineSlot, type ModelOption, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -20,13 +20,12 @@ type Provider = AssistantEngineSlot['provider'];
 /** Uma conta que a lista pode levar; a padrão de cada motor é `account: null`, como no `EngineSlot`. */
 export interface EngineChoice { provider: Provider; account: string | null; label: string; signedIn: boolean | null }
 
-const TITLE: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const key = (provider: Provider, account: string | null) => `${provider}\u001f${account ?? ''}`;
 const serverKey = (server: Server) => `${server.id}\n${server.baseUrl}`;
 
-/** As contas das três rotas, no formato do `EngineSlot`. */
-export async function loadEngineChoices(server: Server): Promise<EngineChoice[]> {
-  // Uma lista que falha não esconde as outras; só sem nenhuma o menu mostra o erro.
+/** As contas das três rotas, no formato do `EngineSlot`, e o erro de cada rota que não respondeu. */
+export async function loadEngineChoices(server: Server): Promise<{ choices: EngineChoice[]; failed: string[] }> {
+  // Uma lista que falha não esconde as outras, e o erro dela aparece no menu.
   const [c, x, a] = await Promise.allSettled([
     listClaudeConfigsForServer(server), getCodexAccountsForServer(server), getAntigravityAccountsForServer(server),
   ]);
@@ -35,7 +34,9 @@ export async function loadEngineChoices(server: Server): Promise<EngineChoice[]>
   const codex = x.status === 'fulfilled' ? x.value : [];
   const agy = a.status === 'fulfilled' ? a.value : { instalado: false, contas: [] };
   const standard = m.assistant_engines_default();
-  return [
+  const failed = ([['claude', c], ['codex', x], ['antigravity', a]] as const)
+    .flatMap(([provider, r]) => (r.status === 'rejected' ? [`${providerName(provider)}: ${errorText(r.reason)}`] : []));
+  const choices = [
     ...claude.map((c): EngineChoice => ({ provider: 'claude', account: c.active ? null : c.path, label: c.active ? standard : c.label, signedIn: null })),
     ...codex.map((c): EngineChoice => ({
       provider: 'codex', account: c.is_default ? null : c.id, label: c.is_default ? standard : c.name,
@@ -43,6 +44,7 @@ export async function loadEngineChoices(server: Server): Promise<EngineChoice[]>
     })),
     ...agy.contas.map((c): EngineChoice => ({ provider: 'antigravity', account: c.padrao ? null : c.id, label: c.padrao ? standard : c.id, signedIn: c.logado })),
   ];
+  return { choices, failed };
 }
 
 const loadModels = async (server: Server, provider: Provider, account: string | null): Promise<ModelOption[]> =>
@@ -63,7 +65,8 @@ export function EnginesSection({ server, engines, save, claudeModel, claudeModel
   const anchor = useTourAnchor('settings-assistant-engines');
   const choices = useLoaded(`engines\n${serverKey(server)}`, () => loadEngineChoices(server));
   const auto = engines.length === 0;
-  const list = choices.status === 'ok' ? choices.data : [];
+  const list = choices.status === 'ok' ? choices.data.choices : [];
+  const failed = choices.status === 'ok' ? choices.data.failed : [];
   const present = new Set(engines.map((e) => key(e.provider, e.account)));
   const available = list.filter((c) => !present.has(key(c.provider, c.account)));
   const full = engines.length >= ASSISTANT_ENGINES_MAX;
@@ -94,8 +97,10 @@ export function EnginesSection({ server, engines, save, claudeModel, claudeModel
           choice={list.find((c) => c.provider === slot.provider && c.account === slot.account)} />)}
         <View style={styles.addRow}>
           <MenuView title={m.assistant_engines_add()}
-            actions={available.length ? available.map((c) => ({ id: key(c.provider, c.account), title: `${TITLE[c.provider]} · ${c.label}` }))
-              : [{ id: 'none', title: choices.status === 'loading' ? m.comum_carregando() : choices.status === 'error' ? choices.error : m.assistant_engines_add_none(), attributes: { disabled: true } }]}
+            actions={[...available.map((c) => ({ id: key(c.provider, c.account), title: `${providerName(c.provider)} · ${c.label}` })),
+              ...failed.map((text, i) => ({ id: `failed:${i}`, title: text, attributes: { disabled: true } })),
+              ...(available.length || failed.length ? []
+                : [{ id: 'none', title: choices.status === 'loading' ? m.comum_carregando() : choices.status === 'error' ? choices.error : m.assistant_engines_add_none(), attributes: { disabled: true } }])]}
             onPressAction={({ nativeEvent }) => {
               const c = available.find((x) => key(x.provider, x.account) === nativeEvent.event);
               if (!c || full) return;
@@ -144,7 +149,7 @@ function EngineRow({ server, slot, index, engines, save, choice }: {
   return (
     <Animated.View entering={rowIn} exiting={FadeOut.duration(180)} layout={LinearTransition.duration(260)}>
       <EngineRowView index={index} provider={slot.provider} account={account} chip={chip}
-        model={<MenuView title={TITLE[slot.provider]}
+        model={<MenuView title={providerName(slot.provider)}
           actions={[...options.map((o) => ({ id: `m:${o.id}`, title: o.label, state: (o.id === slot.model ? 'on' : 'off') as 'on' | 'off' })),
             ...(models.status === 'loading' ? [{ id: 'loading', title: m.comum_carregando(), attributes: { disabled: true } }] : []),
             ...(models.status === 'error' ? [{ id: 'error', title: models.error, attributes: { disabled: true } }] : [])]}
@@ -154,11 +159,11 @@ function EngineRow({ server, slot, index, engines, save, choice }: {
             haptic.selection();
             save(engines.map((e, i) => (i === index ? { ...e, model: id } : e)));
           }}>
-          <View accessible accessibilityRole="button" accessibilityLabel={`${TITLE[slot.provider]}: ${current}`} style={styles.touch}>
+          <View accessible accessibilityRole="button" accessibilityLabel={`${providerName(slot.provider)}: ${current}`} style={styles.touch}>
             <ModelPill text={current} />
           </View>
         </MenuView>}
-        right={<MenuView title={`${TITLE[slot.provider]} · ${account}`} actions={steps}
+        right={<MenuView title={`${providerName(slot.provider)} · ${account}`} actions={steps}
           onPressAction={({ nativeEvent }) => {
             haptic.selection();
             if (nativeEvent.event === 'up') move(index - 1);
@@ -198,7 +203,7 @@ export function EngineRowView({ index, provider, account, model, chip, right, gl
       <ProviderGlyph provider={provider} size={30} />
       <View style={styles.texts}>
         <View style={styles.nameLine}>
-          <Text style={[styles.name, { color: p.ink }]}>{TITLE[provider]}</Text>
+          <Text style={[styles.name, { color: p.ink }]}>{providerName(provider)}</Text>
           {chip ? <Text style={[styles.chip, { color: chip.color, borderColor: chip.color, backgroundColor: `${chip.color}1f` }]}>{chip.text}</Text> : null}
         </View>
         <Text numberOfLines={1} style={[styles.account, { color: p.sub }]}>{account}</Text>

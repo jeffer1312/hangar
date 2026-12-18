@@ -12116,6 +12116,7 @@ impl Hangar {
             return;
         }
         if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.show_settings_groups(window, cx); }
+        if note.anchor == crate::tour::anchors::ASSISTANT_ENGINES { self.open_settings(settings::Page::Assistant, window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }

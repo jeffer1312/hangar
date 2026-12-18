@@ -37,6 +37,8 @@ pub enum Classified {
     NotLoggedIn,
     /// Passou do freio de gasto da rodada (só o Claude informa gasto).
     Budget,
+    /// O motor não chegou ao turno (o modelo pedido foi recusado, por exemplo): a rodada tenta o próximo.
+    Unavailable(String),
     Failed(String),
 }
 

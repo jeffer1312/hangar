@@ -1,6 +1,6 @@
 //! A rodada no `agy acp`: o Hangar é o cliente ACP. Libera só a permissão do MCP do Assistente e recusa o resto
 //! (comando, outros MCP, arquivo na home); a ferramenta `schedule`, que roda sem pedir e segura o turno, cancela o
-//! turno. Medição em `docs/decisoes/harnesses.md`, "Antigravity como motor da rodada do Assistente".
+//! turno.
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -54,6 +54,8 @@ pub struct Driver {
     prompt: Vec<Value>,
     session: Option<String>,
     refused: Vec<String>,
+    /// O turno andou (texto ou ferramenta) depois da última recusa: a recusa que encerra o turno sem nada depois falhou.
+    progressed: bool,
     cancelled: Option<String>,
     end: Option<Value>,
 }
@@ -79,6 +81,7 @@ impl Driver {
             prompt,
             session: None,
             refused: Vec::new(),
+            progressed: true,
             cancelled: None,
             end: None,
         }
@@ -99,7 +102,7 @@ impl Driver {
     /// A linha de fim que a classificação lê; `None` enquanto o turno não acabou.
     pub fn summary(&self) -> Option<String> {
         let end = self.end.as_ref()?;
-        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "refused": self.refused, "cancelled": self.cancelled}).to_string())
+        Some(json!({"type": END, "stopReason": end["stopReason"], "error": end["error"], "prepare": end["prepare"], "refused": self.refused, "progressed": self.progressed, "cancelled": self.cancelled}).to_string())
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<String> {
@@ -131,6 +134,7 @@ impl Driver {
         let ours = call["rawInput"]["ServerName"] == SERVER;
         let kind = if ours { "allow_once" } else { "reject_once" };
         if !ours {
+            self.progressed = false;
             self.refused.push(call["title"].as_str().unwrap_or("ferramenta").chars().take(120).collect());
         }
         let option = params["options"].as_array().into_iter().flatten().find(|o| o["kind"] == kind).and_then(|o| o["optionId"].as_str());
@@ -139,6 +143,9 @@ impl Driver {
     }
 
     fn update(&mut self, update: &Value) -> Vec<String> {
+        if matches!(update["sessionUpdate"].as_str(), Some("agent_message_chunk" | "tool_call")) {
+            self.progressed = true;
+        }
         // Só a ferramenta `schedule` (título "Run schedule", com `DurationSeconds`): ler o esquema da tool `scheduled_tasks`
         // do MCP também tem "schedule" no título.
         let schedule = update["sessionUpdate"] == "tool_call"
@@ -152,7 +159,9 @@ impl Driver {
 
     fn answer(&mut self, step: Step, result: Option<&Value>, error: Option<&Value>) -> Vec<String> {
         if let Some(error) = error.filter(|e| !e.is_null()) {
-            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado"))}));
+            // Antes do pedido o turno nem começou: outro motor pode rodar no lugar.
+            let prepare = !matches!(step, Step::Prompt);
+            self.end = Some(json!({"error": format!("{}: {}", step.method(), error["message"].as_str().unwrap_or("sem resultado")), "prepare": prepare}));
             return Vec::new();
         }
         let result = result.unwrap_or(&Value::Null);
@@ -164,7 +173,7 @@ impl Driver {
             }
             Step::Open => {
                 let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
-                    self.end = Some(json!({"error": "session/new: sem sessionId"}));
+                    self.end = Some(json!({"error": "session/new: sem sessionId", "prepare": true}));
                     return Vec::new();
                 };
                 self.session = Some(session.clone());
@@ -305,6 +314,9 @@ pub(super) fn classify(out: &Output) -> Classified {
         if LOGGED_OUT.is_match(&text) {
             return Classified::NotLoggedIn;
         }
+        if end["prepare"] == true {
+            return Classified::Unavailable(error.to_owned());
+        }
         return Classified::Failed(error.to_owned());
     }
     if let Some(title) = end["cancelled"].as_str() {
@@ -312,8 +324,8 @@ pub(super) fn classify(out: &Output) -> Classified {
     }
     let refused: Vec<&str> = end["refused"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     match end["stopReason"].as_str() {
-        // A recusa não desfaz o que o turno fez depois dela: só fica no log.
-        Some("end_turn") => {
+        // Depois da recusa o turno andou: o que ele fez vale, e a recusa fica no log.
+        Some("end_turn") if refused.is_empty() || end["progressed"] != false => {
             if !refused.is_empty() {
                 tracing::info!(code = "assistant_agy_refused", refused = %refused.join(", "), "o agy pediu ferramenta recusada e terminou o turno");
             }
@@ -337,7 +349,7 @@ mod tests {
         serde_json::from_str(line).unwrap()
     }
 
-    /// Abre a sessão como o `agy` 1.5.32 respondeu na medição.
+    /// Abre a sessão como o `agy` responde.
     fn opened(driver: &mut Driver) {
         driver.start();
         let auth = driver.feed(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}"#);
@@ -363,13 +375,37 @@ mod tests {
         let hangar = driver.feed(r#"{"jsonrpc":"2.0","id":11,"method":"session/request_permission","params":{"toolCall":{"title":"MCP Tool who_am_i","rawInput":{"ServerName":"hangar","ToolName":"who_am_i"}},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}}"#);
         assert_eq!(parse(&hangar[0])["result"]["outcome"]["optionId"], "deny");
         driver.feed(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#);
+        let refused = Classified::Failed("o Antigravity tentou usar echo oi && ls /, MCP Tool who_am_i e foi recusado.".into());
         let out = Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() };
-        assert_eq!(classify(&out), Classified::Done, "o turno terminou: a recusa fica no log");
+        assert_eq!(classify(&out), refused, "a recusa encerrou o turno sem nada depois");
         let stuck = driver.summary().unwrap().replace("end_turn", "refusal");
         assert_eq!(classify(&Output { code: 0, stdout: stuck, stderr: String::new() }),
             Classified::Failed("o Antigravity tentou usar echo oi && ls /, MCP Tool who_am_i e foi recusado.".into()));
         let early = Output { code: 1, stdout: String::new(), stderr: "Error: Not logged in\n".into() };
         assert_eq!(classify(&early), Classified::NotLoggedIn, "saiu antes do fim: o stderr diz o motivo");
+    }
+
+    #[test]
+    fn a_turn_that_goes_on_after_a_refusal_is_done() {
+        let mut driver = driver();
+        opened(&mut driver);
+        driver.feed(r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"toolCall":{"title":"ls /","rawInput":{"CommandLine":"ls /"}},"options":[{"optionId":"deny","kind":"reject_once"}]}}"#);
+        driver.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}"#);
+        driver.feed(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#);
+        assert_eq!(classify(&Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() }), Classified::Done);
+    }
+
+    #[test]
+    fn a_refused_model_lets_the_next_engine_run() {
+        let mut driver = driver();
+        driver.start();
+        driver.feed(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        driver.feed(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#);
+        driver.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"s1"}}"#);
+        driver.feed(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"unknown model"}}"#);
+        assert!(driver.finished(), "sem modelo o turno nem começa");
+        let out = Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() };
+        assert_eq!(classify(&out), Classified::Unavailable("session/set_model: unknown model".into()));
     }
 
     #[test]

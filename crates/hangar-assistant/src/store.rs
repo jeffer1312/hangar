@@ -1242,6 +1242,10 @@ fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result
     let mut seen = BTreeSet::new();
     for slot in engines.iter_mut() {
         slot.model = slot.model.trim().to_owned();
+        // `default` é o id que a rota de contas do Antigravity dá à padrão: a mesma conta da lista, e a mesma linha de cota.
+        if slot.provider == EngineProvider::Antigravity && slot.account.as_deref().map(str::trim) == Some("default") {
+            slot.account = None;
+        }
         // Vazio é o modelo padrão do motor.
         if !slot.model.is_empty() && !valid_engine_model(&slot.model) {
             return Err(Error::invalid(format!("Modelo inválido na lista de motores: '{}'.", slot.model)));

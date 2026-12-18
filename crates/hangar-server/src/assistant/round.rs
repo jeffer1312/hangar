@@ -153,7 +153,9 @@ impl Cli {
         // A conta em login ou troca (trava exclusiva) não roda agora.
         let _guard = crate::dictation::harness::account_guard(st, &context).map_err(|code| start(codex_reason(code)))?;
         let mut command = st.accounts.codex_command().ok_or_else(|| start("codex CLI não encontrado".to_owned()))?;
-        let images = image_files(attempt.mcp.dir, attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
+        // Uma pasta por tentativa: a conta seguinte grava as mesmas imagens sem esbarrar nas da anterior.
+        let images_dir = tempfile::Builder::new().prefix("imagens-").tempdir_in(attempt.mcp.dir).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
+        let images = image_files(images_dir.path(), attempt.prompt.images).map_err(|e| start(format!("imagem do dono: {}", e.kind())))?;
         command.args(engine::codex::args(attempt.engine.model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
         let mut environment = context.env.clone();
         crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
@@ -564,13 +566,14 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     loop {
         tried.push(current.clone());
         *account = Some(current.label());
-        // A pesquisa na web do `agy` roda sem pedir permissão e traz texto de terceiros sem o servidor saber: toda ação
-        // dessa rodada vira cartão.
-        if current.provider == EngineProvider::Antigravity {
-            st.assistant.mark_third_party_read(&round.id);
-        }
         let provider = current.provider;
         let on_line = |line: &str| {
+            // O `agy` abriu: a pesquisa na web dele roda sem pedir permissão e traz texto de terceiros sem o servidor
+            // saber, então toda ação dele vira cartão, até a que cita a ordem do dono.
+            if provider == EngineProvider::Antigravity {
+                st.assistant.mark_third_party_read(&round.id);
+                st.assistant.set_cards_only(&round.id, true);
+            }
             let found = engine::tool_calls(provider, line);
             if let Some(source) = found.iter().rev().find_map(|(_, call)| hangar_assistant::reading_source(call, &names)) {
                 st.assistant.set_reading(Some(source));
@@ -593,6 +596,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             }
         };
         let result = executor.run(Attempt { engine: &current, prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
+        st.assistant.set_cards_only(&round.id, false);
         let hit_limit = match classify(provider, result) {
             Outcome::Limited => true,
             Outcome::NotLoggedIn(_) => {
@@ -619,8 +623,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         if st.assistant.writes(&round.id).is_some_and(|w| w.messages > 0) {
             return exhausted(logged_out, unavailable);
         }
-        // Só o limite pede reler: a leitura em cache pode ser velha. Conta sem login não muda a cota das outras.
-        if hit_limit {
+        // Só o limite pede reler: a leitura em cache pode ser velha. Conta sem login não muda a cota das outras, e a lista
+        // do dono já toda tentada não ganha motor novo com a releitura.
+        let listed_tried = !settings.engines.is_empty()
+            && settings.engines.iter().all(|slot| tried.iter().any(|e| e.provider == slot.provider && e.account == slot.account));
+        if hit_limit && !listed_tried {
             candidates = match executor.quotas(true).await {
                 Ok(rows) => engine::candidates(&settings, &rows, installed, crate::accounts::quotas::now()).0,
                 Err(e) => {
@@ -668,6 +675,7 @@ fn classify(provider: EngineProvider, result: Result<Output, Failure>) -> Outcom
             Classified::Limited => Outcome::Limited,
             Classified::NotLoggedIn => Outcome::NotLoggedIn(Vec::new()),
             Classified::Budget => Outcome::Failed(format!("passou do freio de segurança de US$ {ROUND_SAFETY_USD:.0} numa rodada.")),
+            Classified::Unavailable(reason) => Outcome::Unavailable(reason),
             Classified::Failed(reason) => Outcome::Failed(reason),
         },
     }
