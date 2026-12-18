@@ -299,7 +299,7 @@ impl Book {
 
     /// Tira os vínculos do escopo esquecido e as aprovações deles; os que deixaram lote num depósito
     /// saem por [Book::take_retired].
-    fn forget(&mut self, root: &Path, scope: &str) -> Result<(), Error> {
+    fn forget(&mut self, root: &Path, scope: &str) {
         let (gone, kept): (Vec<Link>, Vec<Link>) = std::mem::take(&mut self.links)
             .into_iter()
             .partition(|link| link.local.scope() == scope);
@@ -310,12 +310,11 @@ impl Book {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
             });
-            if removed.is_err() {
-                tracing::warn!(code = "memory_forget_approval_kept", "Aprovação de projeto esquecido ficou no disco");
+            if let Err(error) = removed {
+                tracing::warn!(code = "memory_forget_approval_kept", scope, ?error, "Aprovação de projeto esquecido ficou no disco");
             }
         }
         self.retired.extend(gone);
-        Ok(())
     }
 
     fn find(&mut self, scope: &str, peer: &str, card: &str) -> Result<&mut Link, Error> {
@@ -367,9 +366,9 @@ pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize,
         // Cada id por si: um que falha sempre (link simbólico, registro torto) não segura os outros.
         let mut failed = 0;
         for id in &ids {
-            let local = hangar_memory::forget::forget_local(root, id);
-            let links = book.forget(root, id);
-            if local.is_err() || links.is_err() {
+            book.forget(root, id);
+            if let Err(error) = hangar_memory::forget::forget_local(root, id) {
+                tracing::warn!(code = "memory_forget_failed", %id, ?error, "Projeto esquecido ainda não saiu desta máquina");
                 failed += 1;
             }
         }
@@ -379,9 +378,6 @@ pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize,
         Ok((failed, book.take_retired()))
     })
     .await?;
-    if failed > 0 {
-        tracing::warn!(code = "memory_forget_failed", failed, "Projeto esquecido ainda não saiu desta máquina");
-    }
     for old in retired {
         worker::purge(st.clone(), old);
     }

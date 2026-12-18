@@ -103,11 +103,10 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         if list.pushed.get(&peer).is_some_and(|sent| *sent >= total) {
             continue;
         }
-        if replication::call::<serde_json::Value>(st, &peer, PEER, &body)
-            .await
-            .is_ok()
-        {
-            delivered.push(peer);
+        match replication::call::<serde_json::Value>(st, &peer, PEER, &body).await {
+            Ok(_) => delivered.push(peer),
+            // Máquina fora do ar ou na versão antiga: tenta de novo na próxima volta.
+            Err(error) => tracing::debug!(%peer, ?error, "Projetos esquecidos ainda não entregues a esta máquina"),
         }
     }
     if !delivered.is_empty() {

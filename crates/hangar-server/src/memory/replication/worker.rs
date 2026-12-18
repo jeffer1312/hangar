@@ -80,8 +80,11 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             let generation = state.generation;
-            if let Err(error) = crate::memory::forget::sweep(&st, generation).await {
-                tracing::debug!(?error, "Limpeza de projeto esquecido adiada");
+            match crate::memory::forget::sweep(&st, generation).await {
+                // Lista ilegível ou disco com problema: a memória inteira fica indisponível, então aparece.
+                Err(error @ Error::Unavailable) => tracing::warn!(code = "memory_forget_unavailable", ?error, "Limpeza de projeto esquecido falhou"),
+                Err(error) => tracing::debug!(?error, "Limpeza de projeto esquecido adiada"),
+                Ok(()) => {}
             }
             if let Err(error) = link_fleet(&st, generation).await {
                 tracing::debug!(?error, "Vínculo automático da memória adiado");
