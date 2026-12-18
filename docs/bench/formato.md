@@ -336,3 +336,14 @@ cada tentativa que abriu sessão e não chegou ao registro: lido do transcript d
   ou passaria dele com o previsto para o que falta. Continuar passa pela mesma conta do teto.
 - Rodada sem `service.json` (a do terminal) aparece como `done` com tudo registrado e `interrupted` faltando
   execução; com a trava de outro processo vivo, `running`.
+- `draft.json` (na pasta da bancada): o rascunho único da Nova rodada e do Escrever caso, com `revision` (o `PUT`
+  com a versão velha recebe 409 e a de agora) e o `request_id` da próxima rodada, que só muda depois que ela
+  começou.
+- `holdout` no pedido: um terço dos casos (para baixo; pede ao menos 3) vira a prova final escondida. O
+  `run.json` grava `holdout: {seed, cases}`; a mesma semente e os mesmos casos refazem a mesma divisão. Esses casos
+  ficam fora do placar, do veredito e das listas por caso do `GET runs/{id}`, que traz só `holdout: {cases,
+  competitors: [{id, name, mean_pct, graded, executions}]}`; o detalhe de uma execução escondida responde 403.
+- A estimativa (`POST estimate`) soma, além do custo, o tempo médio de agente das execuções com nota de cada
+  competidor no caso (ou do mesmo modelo) mais o preparo e a nota medidos nos eventos (`copy_ready` até `recorded`,
+  menos o agente), dividido pelo paralelismo; e estima a semana de cada conta pelos pontos por US$ que
+  `quota.start`/`quota.end` mediram nas rodadas anteriores dela (sem rodada assim, nulo).

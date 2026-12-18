@@ -2,7 +2,7 @@
 //! campo ausente, nulo ou de outro tipo vira o padrão, e item de lista que não se lê fica de fora, para a página
 //! seguir de pé enquanto o contrato do servidor se ajusta.
 use serde::de::{DeserializeOwned, Deserializer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
@@ -101,6 +101,7 @@ pub struct RunSummary {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
     #[serde(deserialize_with = "lenient")] pub created_ts: f64,
     #[serde(deserialize_with = "lenient")] pub suite_name: String,
+    #[serde(deserialize_with = "lenient")] pub suite_path: String,
     #[serde(deserialize_with = "lenient")] pub state: RunState,
     #[serde(deserialize_with = "count")] pub total: u32,
     #[serde(deserialize_with = "count")] pub done: u32,
@@ -246,6 +247,25 @@ pub struct Report {
     #[serde(deserialize_with = "list")] pub suspect_tests: Vec<SuspectCase>,
 }
 
+/// A nota total de um competidor na prova final escondida.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HoldoutRow {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+    #[serde(deserialize_with = "lenient")] pub mean_pct: Option<f64>,
+    #[serde(deserialize_with = "count")] pub graded: u32,
+    #[serde(deserialize_with = "count")] pub executions: u32,
+}
+
+/// A prova final escondida da rodada: quantos casos e só a nota total por competidor.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Holdout {
+    #[serde(deserialize_with = "count")] pub cases: u32,
+    #[serde(deserialize_with = "list")] pub competitors: Vec<HoldoutRow>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RunDetail {
@@ -254,6 +274,99 @@ pub struct RunDetail {
     #[serde(deserialize_with = "lenient")] pub verdict: Verdicts,
     #[serde(deserialize_with = "list")] pub execs: Vec<Exec>,
     #[serde(deserialize_with = "list")] pub cases: Vec<CaseInfo>,
+    #[serde(deserialize_with = "lenient")] pub holdout: Option<Holdout>,
+}
+
+/// Um competidor do arquivo do servidor (`GET competitors`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CompetitorEntry {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+    #[serde(deserialize_with = "lenient")] pub harness: String,
+    #[serde(deserialize_with = "lenient")] pub model: String,
+    #[serde(deserialize_with = "lenient")] pub effort: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub account: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub engine: Option<String>,
+    /// Os ambientes que o harness aceita.
+    #[serde(deserialize_with = "lenient")] pub envs: Vec<String>,
+    #[serde(deserialize_with = "truthy")] pub ran_suite: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CompetitorList {
+    #[serde(deserialize_with = "lenient")] pub file: String,
+    #[serde(deserialize_with = "list")] pub competitors: Vec<CompetitorEntry>,
+    #[serde(deserialize_with = "text_or_json")] pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EstimateCompetitor {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+    #[serde(deserialize_with = "lenient")] pub usd: f64,
+    /// Execuções sem base de custo.
+    #[serde(deserialize_with = "count")] pub unestimated: u32,
+    /// Tempo de agente somado das execuções com base.
+    #[serde(deserialize_with = "lenient")] pub agent_s: Option<f64>,
+    #[serde(deserialize_with = "count")] pub time_unestimated: u32,
+    #[serde(deserialize_with = "lenient")] pub account: Option<String>,
+}
+
+/// A semana de uma assinatura agora e depois da rodada; `pct_after` nulo = sem base.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EstimateAccount {
+    #[serde(deserialize_with = "lenient")] pub account: String,
+    #[serde(deserialize_with = "lenient")] pub label: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub provider: Option<String>,
+    #[serde(deserialize_with = "truthy")] pub default: bool,
+    #[serde(deserialize_with = "lenient")] pub competitors: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub pct_now: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub pct_after: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub reset_ts: Option<f64>,
+}
+
+/// `POST estimate`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Estimate {
+    #[serde(deserialize_with = "count")] pub cases: u32,
+    #[serde(deserialize_with = "count")] pub executions: u32,
+    #[serde(deserialize_with = "count")] pub parallel: u32,
+    #[serde(deserialize_with = "lenient")] pub holdout_cases: Option<u32>,
+    #[serde(deserialize_with = "lenient")] pub total_usd: f64,
+    #[serde(deserialize_with = "count")] pub unestimated: u32,
+    #[serde(deserialize_with = "lenient")] pub max_usd: Option<f64>,
+    #[serde(deserialize_with = "lenient")] pub time_s: Option<f64>,
+    #[serde(deserialize_with = "count")] pub time_unestimated: u32,
+    #[serde(deserialize_with = "list")] pub competitors: Vec<EstimateCompetitor>,
+    #[serde(deserialize_with = "list")] pub accounts: Vec<EstimateAccount>,
+    #[serde(deserialize_with = "text_or_json")] pub quota_error: Option<String>,
+}
+
+/// As escolhas da Nova rodada, como ficam no rascunho do servidor.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct NewRunChoice {
+    #[serde(deserialize_with = "lenient")] pub suite: String,
+    /// `all`, `back` ou `front`.
+    #[serde(deserialize_with = "lenient")] pub category: String,
+    #[serde(deserialize_with = "lenient")] pub competitors: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub env: String,
+    #[serde(deserialize_with = "lenient")] pub repeat: u32,
+    #[serde(deserialize_with = "truthy")] pub holdout: bool,
+}
+
+/// `GET|PUT draft`: o rascunho único do servidor; o `request_id` é o da próxima rodada.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Draft {
+    #[serde(deserialize_with = "lenient")] pub revision: u64,
+    #[serde(deserialize_with = "lenient")] pub request_id: String,
+    #[serde(deserialize_with = "lenient")] pub new_run: Option<NewRunChoice>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -314,6 +427,19 @@ mod tests {
         assert_eq!((detail.tokens, detail.session.as_deref(), detail.detail.as_deref()), (Some(35.), Some("bench-a"), Some("{\"code\":1}")));
         let exec: Exec = serde_json::from_value(json!({"state": "failed", "pct": 50.0, "leak": "read"})).unwrap();
         assert_eq!((exec.graded(), exec.leak), (None, true));
+    }
+
+    /// O rascunho novo vem com `new_run` nulo; a estimativa sem base, com nulos no tempo e na semana.
+    #[test]
+    fn the_new_run_answers_read_their_nulls() {
+        let draft: Draft = serde_json::from_value(json!({"revision": 1, "request_id": "req-1", "new_run": null, "case": null})).unwrap();
+        assert_eq!((draft.revision, draft.request_id.as_str(), draft.new_run), (1, "req-1", None));
+        let estimate: Estimate = serde_json::from_value(json!({"total_usd": 0.0, "unestimated": 2, "max_usd": 5.0, "time_s": null, "parallel": 2,
+            "competitors": [{"id": "a", "usd": 0.0, "unestimated": 1, "agent_s": null, "account": "claude:/x"}],
+            "accounts": [{"account": "claude:/x", "default": true, "pct_now": 30.0, "pct_after": null}], "quota_error": null})).unwrap();
+        assert_eq!((estimate.time_s, estimate.max_usd, estimate.competitors[0].agent_s, estimate.accounts[0].pct_after), (None, Some(5.), None, None));
+        let detail: RunDetail = serde_json::from_value(json!({"holdout": {"cases": 2, "competitors": [{"id": "a", "mean_pct": 75.0, "graded": 2, "executions": 2}]}})).unwrap();
+        assert_eq!(detail.holdout.unwrap().competitors[0].mean_pct, Some(75.));
     }
 
     #[test]

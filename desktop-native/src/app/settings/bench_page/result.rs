@@ -2,7 +2,7 @@
 //! confiança, o placar por competidor e a tabela por caso, tudo no recorte Tudo/Front/Back.
 use super::*;
 use super::super::page_kit::{money, seg, seg_option};
-use crate::api::bench::{CaseInfo, Exec, RunDetail, RunSummary, Verdict, VerdictKind, Verdicts};
+use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunSummary, Verdict, VerdictKind, Verdicts};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum Category { #[default] All, Front, Back }
@@ -371,6 +371,23 @@ impl Hangar {
     }
 }
 
+/// A prova final escondida: só a nota total de cada competidor, sem caso a caso.
+fn holdout_card(holdout: &Holdout, name: &dyn Fn(&str) -> String) -> Div {
+    let rows = holdout.competitors.iter().map(|row| div().flex().items_center().gap(px(12.)).px(px(20.)).py(px(9.)).border_t_1().border_color(theme::border())
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::text()).child(name(&row.id)))
+        .child(div().flex_shrink_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
+            .child(row.mean_pct.map_or_else(|| tr("bench_cell_no_grade"), pct)))
+        .child(div().w(px(160.)).flex_shrink_0().flex().justify_end().text_size(px(11.5)).text_color(theme::faint())
+            .child(tr("bench_holdout_graded").replace("{n}", &row.graded.to_string()).replace("{total}", &row.executions.to_string()))));
+    bench_card()
+        .child(div().flex().items_center().gap(px(8.)).px(px(20.)).pt(px(16.)).pb(px(4.))
+            .child(chrome::small_icon(IconName::Lock, 15., theme::muted()))
+            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_holdout_title").replace("{n}", &holdout.cases.to_string()))))
+        .child(div().px(px(20.)).pb(px(10.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("bench_holdout_sub")))
+        .children(rows)
+        .child(div().pb(px(6.)))
+}
+
 fn glossary() -> Div {
     let item = |title: &str, text: &str| div().flex().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr(title))).child(tr(text));
     div().flex().flex_wrap().gap(px(16.)).px(px(4.)).text_size(px(12.)).text_color(theme::muted())
@@ -435,7 +452,8 @@ impl Hangar {
         let verdict = category.verdict(&detail.verdict).map(|v| self.bench_verdict_card(verdict_text(v, &name, category), cx));
         let board = self.bench_board_card(board(detail, &ids, category), &name, category);
         let cases = self.bench_cases_card(case_rows(detail, &ids, category), &ids, &name, cx);
-        div().flex().flex_col().gap(px(16.)).children(verdict).child(glossary()).child(board).child(cases).into_any_element()
+        let holdout = detail.holdout.as_ref().filter(|h| h.cases > 0).map(|h| holdout_card(h, &name));
+        div().flex().flex_col().gap(px(16.)).children(verdict).child(glossary()).child(board).children(holdout).child(cases).into_any_element()
     }
 
     fn bench_verdict_card(&self, v: VerdictText, cx: &mut Context<Self>) -> Div {

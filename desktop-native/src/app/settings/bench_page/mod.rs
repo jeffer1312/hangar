@@ -4,6 +4,7 @@
 //! avisa no sistema quando a rodada termina.
 mod detail;
 mod live;
+mod new_run;
 mod result;
 
 use super::*;
@@ -46,6 +47,7 @@ pub(in crate::app) struct PageUi {
     pending_stop: Option<String>,
     action: Remote<()>,
     toast: Toast,
+    new_run: new_run::NewRunUi,
 }
 
 /// O que o evento `bench` mudou.
@@ -56,6 +58,12 @@ impl PageUi {
     /// Voltar à página relê tudo do servidor; o que já estava na tela fica até a resposta chegar.
     pub(super) fn opened(&mut self) {
         (self.run_for, self.exec_for, self.pending_stop) = (None, None, None);
+        self.new_run.opened();
+    }
+
+    /// A aba Resultado com a rodada ativa: depois do Começar ou quando ela já existia.
+    pub(super) fn show_live(&mut self) {
+        (self.tab, self.chosen, self.open_case, self.run_for) = (Tab::Result, None, None, None);
     }
 
     /// Outro servidor na tela: o que era do anterior sai antes de chegar o dele.
@@ -64,6 +72,7 @@ impl PageUi {
         self.overview.reset();
         self.run.reset();
         self.exec.reset();
+        self.new_run = new_run::NewRunUi::default();
     }
 
     fn set_live(&mut self, server: &str, active: Option<RunSummary>) -> bool {
@@ -263,7 +272,12 @@ impl Hangar {
                 aside = panel;
                 body
             }
-            Tab::NewRun | Tab::Cases => div().mt(px(24.)).child(settings_alert_banner(theme::Alert::Info, tr("bench_next_delivery"))).into_any_element(),
+            Tab::NewRun => {
+                let (body, panel) = self.render_bench_new_run(&server, window, cx);
+                aside = panel;
+                body
+            }
+            Tab::Cases => div().mt(px(24.)).child(settings_alert_banner(theme::Alert::Info, tr("bench_next_delivery"))).into_any_element(),
         };
         let page = div().relative().w_full().flex().flex_col().child(head).child(tabs).child(body)
             .children(self.settings_ui.bench.toast.render(window, cx));
@@ -288,6 +302,7 @@ impl Hangar {
         press(id, Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, _, cx| {
             let page = &mut this.settings_ui.bench;
             (page.overview_for, page.run_for, page.exec_for) = (None, None, None);
+            page.new_run.opened();
             this.load_bench_overview(cx);
         }))
     }
@@ -351,6 +366,18 @@ mod tests {
         page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 3)), finished: None });
         assert_eq!(page.receive_event("pc", Event { active: None, finished: finished() }).notify.map(|f| f.run_id), Some("r1".to_owned()));
         assert!(page.receive_event("pc", Event { active: None, finished: finished() }).notify.is_none());
+    }
+
+    /// Começar com outra rodada já ativa (outro aparelho, outro clique): a tela vai para o andamento dela.
+    #[test]
+    fn going_live_shows_the_active_run_on_the_result_tab() {
+        let mut page = PageUi::default();
+        page.tab = super::Tab::NewRun;
+        page.chosen = Some("old".into());
+        page.receive_event("pc", Event { active: Some(run("r9", RunState::Running, 0)), finished: None });
+        page.show_live();
+        assert_eq!(page.tab, super::Tab::Result);
+        assert!(matches!(page.shown("pc"), Shown::Live(r) if r.run_id == "r9"));
     }
 
     #[test]
