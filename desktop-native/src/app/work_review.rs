@@ -172,7 +172,10 @@ fn updated_ago(at: &str) -> Option<String> {
 impl Hangar {
     /// Resumo do evento para a linha `server`/`name` (chave `servers::norm`).
     pub(super) fn work_review_badge(&self, server: &str, name: &str) -> Option<(String, WorkReviewTone)> {
-        let badge = self.work_reviews.get(server)?.get(name)?.badge.as_ref()?;
+        let summary = self.work_reviews.get(server)?.get(name)?;
+        // Decidida (aplicando ou concluída) não pede mais nada: a etiqueta sai da linha, da aba e da busca.
+        if matches!(summary.state, WorkReviewState::Applying | WorkReviewState::Done) { return None; }
+        let badge = summary.badge.as_ref()?;
         Some((badge.text.clone(), badge.tone))
     }
 

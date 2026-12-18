@@ -215,6 +215,11 @@ export function firstPendingIndex(review: WorkReview, choices: WorkReviewChoices
 
 export function initialReason(choice: WorkReviewChoice): string { return choice.default_reason ?? ''; }
 
+/** Etiqueta da revisão na linha da sessão: decidida (aplicando ou concluída) não pede mais nada e sai da lista. */
+export function rowReviewBadge(summary: Pick<WorkReviewSummary, 'state' | 'badge'> | null | undefined): WorkReviewBadge | null {
+  return summary && summary.state !== 'done' && summary.state !== 'applying' ? summary.badge : null;
+}
+
 export function stateTone(state: WorkReviewState): WorkReviewTone {
   if (state === 'running') return 'accent';
   if (state === 'waiting') return 'warning';

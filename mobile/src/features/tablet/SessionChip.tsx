@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, shownState, slotItems, tagHex, trimGroupPrefix, waitsForUser,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, subagentsRunning, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -12,6 +12,7 @@ import type { GroupLook } from './barRows';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { HeadlessSignal } from '../sessions/HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
+import { BotMark } from '../../ui/BotMark';
 import { StateDot } from '../../ui/StateDot';
 import { accountChip } from '../sessions/accountChip';
 import { AccountGlyph } from '../sessions/SessionPlate';
@@ -76,7 +77,9 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const on = [session, ...members].some(s => keyOf(s) === selectedKey);
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
-  const review = useWorkReviewSummary(session.serverId, session.name);
+  const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
+  const subagents = subagentsRunning(session);
+  const subagentsLabel = subagents ? subagentsCountLabel(subagents.count) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
   for (const child of children) {
@@ -90,7 +93,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const ahead = session.git_ahead ?? 0;
   const behind = session.git_behind ?? 0;
   const meta = doing ?? (full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '');
-  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${review?.badge ? `, ${review.badge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
+  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
   const chosen = useRowLayoutNow();
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
   const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
@@ -110,18 +113,19 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{shownName}</Text>, join: 'gap' },
   };
   if (session.headless) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
-  if (review?.badge) {
-    parts.review = {
-      node: onWorkReview ? (
-        // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
-        <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
-          accessibilityRole="button" accessibilityLabel={review.badge.text} style={styles.reviewTarget}>
-          <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>
-        </Pressable>
-      ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>,
-      join: 'gap',
-    };
-  }
+  const reviewNode = reviewBadge ? (onWorkReview ? (
+    // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
+    <Pressable key="review" testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
+      accessibilityRole="button" accessibilityLabel={reviewBadge.text} style={styles.reviewTarget}>
+      <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>
+    </Pressable>
+  ) : <Text key="review" numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>) : null;
+  // Os subagentes vão na peça da revisão, como na lista: robô e quantos, no tom de destaque.
+  const subagentsNode = subagentsLabel ? <View key="subagents" testID="subagents-tag" style={styles.subagents}>
+    <BotMark size={11} color={theme.tokens.accent.base} />
+    <Text numberOfLines={1} style={[styles.review, { color: theme.tokens.accent.base }]}>{subagentsLabel}</Text>
+  </View> : null;
+  if (reviewNode || subagentsNode) parts.review = { node: subagentsNode && reviewNode ? <View style={styles.reviewGroup}>{subagentsNode}{reviewNode}</View> : subagentsNode ?? reviewNode, join: 'gap' };
   if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');
@@ -280,6 +284,8 @@ const styles = StyleSheet.create((theme) => ({
   pending: { flexShrink: 0, fontSize: theme.base.text.xxs, color: theme.tokens.status.warning },
   review: { flexShrink: 1, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
+  subagents: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], flexShrink: 1, maxWidth: 96 },
+  reviewGroup: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], flexShrink: 1, minWidth: 0 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   tagLegend: { position: 'absolute', top: -8, left: 8, maxWidth: 96, paddingHorizontal: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.bg.base },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },

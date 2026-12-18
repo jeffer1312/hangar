@@ -1,13 +1,15 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, type State, type ThemeTokens } from '@hangar/core';
+import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, subagentsAge, subagentsCountLabel, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
 import { EdgeButton } from '../ui/EdgeButton';
 import { SessionAvatar } from '../features/sessions/SessionAvatar';
 import { WorkingMark } from '../ui/WorkingMark';
+import { BotMark } from '../ui/BotMark';
+import { useNow } from '../ui/useNow';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
 import { PairAccessChips } from '../features/pair/PairAccess';
 import { useSessions } from '../stores/sessions';
@@ -31,6 +33,8 @@ export function ChatHeader({
   onTitlePress,
   onHome,
   chipLoop,
+  subagents = null,
+  onSubagents,
   header = 'phone',
   onTogglePanel,
   panelOpen,
@@ -44,6 +48,9 @@ export function ChatHeader({
   onMore: () => void;
   onTitlePress: () => void;
   chipLoop?: React.ReactNode;
+  // Subagentes rodando: pílula na linha de baixo, ao lado do loop; o toque abre os agentes.
+  subagents?: SubagentsRunning | null;
+  onSubagents?: () => void;
   header?: 'phone' | 'tablet';
   onTogglePanel?: () => void;
   panelOpen?: boolean;
@@ -154,10 +161,43 @@ export function ChatHeader({
           </Pressable>
         </TourAnchor></TourAnchor>
       </View>
-      {chipLoop ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>{chipLoop}</View> : null}
+      {chipLoop || subagents ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>
+        {subagents ? <SubagentsPill count={subagents.count} since={subagents.since} onPress={onSubagents} /> : null}
+        {chipLoop}
+      </View> : null}
     </View>
   );
 }
+
+/** Pílula contornada dos subagentes: robô, quantos e há quanto tempo o mais antigo roda. O relógio é só dela. */
+function SubagentsPill({ count, since, onPress }: { count: number; since: number | null; onPress?: () => void }) {
+  const { theme } = useUnistyles();
+  const now = useNow(since !== null);
+  const accent = theme.tokens.accent.base;
+  const label = subagentsCountLabel(count);
+  const age = subagentsAge(since, now);
+  return (
+    <Pressable
+      testID="chat-subagents-pill"
+      onPress={onPress}
+      disabled={!onPress}
+      hitSlop={PILL_HIT_SLOP}
+      style={({ pressed }) => [styles.subagents, { borderColor: `${accent}73`, backgroundColor: `${accent}1a` }, pressed && styles.tocado]}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={[label, age].filter(Boolean).join(', ')}
+      accessibilityHint={onPress ? m.subagents_open_hint() : undefined}
+    >
+      <BotMark size={13} color={accent} />
+      <Text style={[styles.subagentsText, { color: accent }]} numberOfLines={1}>
+        {label}
+        {age ? <Text style={[styles.subagentsAge, { color: theme.tokens.text.muted }]}>{` · ${age}`}</Text> : null}
+      </Text>
+    </Pressable>
+  );
+}
+
+// A pílula mede uns 24 pt: a folga completa os 44 do toque sem empurrar a linha.
+const PILL_HIT_SLOP = { top: 10, bottom: 10 };
 
 /** Linha da descrição sob o nome; com `onEdit`, ela é o botão de editar e, vazia, convida a escrever (escondida,
  * ninguém descobria que dava). A animação da novidade usa a mesma. */
@@ -217,6 +257,18 @@ const styles = StyleSheet.create((theme) => ({
   // Vazia: o convite fica mais apagado que uma descrição de verdade.
   descriptionAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], opacity: 0.7 },
   descriptionText: { fontSize: theme.base.text.xs },
+  subagents: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.base.space[1.5],
+    minHeight: 24,
+    flexShrink: 1,
+    paddingHorizontal: theme.base.space[2],
+    borderWidth: 1,
+    borderRadius: theme.base.radius.full,
+  },
+  subagentsText: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  subagentsAge: { fontWeight: theme.base.weight.normal },
   chipsTablet: { paddingLeft: theme.base.space[10] + theme.base.space[1] + theme.base.space[0.5] },
   chipsHome: { paddingLeft: theme.base.space[10] * 3 + theme.base.space[2] + theme.base.space[0.5] },
   marca: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },

@@ -239,6 +239,12 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// Subagentes rodando agora (`list::subagents_count`); zero não vai ao JSON. Só existe no Rust.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub subagents_running: u32,
+    /// Começo (segundos desde a época) do subagente rodando mais antigo; ausente quando algum começo é desconhecido.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents_since: Option<f64>,
     #[serde(default)]
     pub options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

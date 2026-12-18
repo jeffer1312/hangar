@@ -280,10 +280,10 @@ impl Hangar {
         mark_slot(&self.panes.marks, area, key, size, color)
     }
 
-    /// O avatar da sessão: trabalhando, ele é pintado fora da view guardada (a animação não redesenha a área); nos
-    /// outros estados é parado, dentro dela.
+    /// O avatar da sessão: trabalhando ou com subagente rodando, ele é pintado fora da view guardada (a animação não
+    /// redesenha a área); nos outros estados é parado, dentro dela.
     pub(super) fn avatar_slot(&self, area: Area, key: impl Into<SharedString>, look: super::chrome::AvatarLook, size: f32) -> AnyElement {
-        if !look.working() { return super::chrome::session_avatar(&look, size, None).into_any_element(); }
+        if !look.animated() { return super::chrome::session_avatar(&look, size, None).into_any_element(); }
         div().size(px(size)).flex_shrink_0()
             .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Avatar(look))).into_any_element()
     }
@@ -310,6 +310,16 @@ impl Hangar {
         let style = super::chrome::ShimmerStyle::default();
         let text = SharedString::from(text);
         div().relative().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
+            .text_color(transparent_black()).child(text.clone())
+            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
+            .into_any_element()
+    }
+
+    /// O texto com o brilho de "pensando" (`size`/`weight` do lugar), pintado fora da view guardada.
+    pub(super) fn text_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
+        let style = super::chrome::ShimmerStyle { accent: false, size, weight };
+        let text = SharedString::from(text);
+        div().relative().min_w_0().truncate().text_size(px(size)).font_weight(weight)
             .text_color(transparent_black()).child(text.clone())
             .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
             .into_any_element()

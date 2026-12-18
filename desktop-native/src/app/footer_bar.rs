@@ -182,6 +182,29 @@ impl Hangar {
         }
     }
 
+    /// Subagentes rodando na conversa aberta, pelo que ela mesma sabe, e o começo (época) do mais antigo.
+    pub(super) fn open_subagents(&self) -> (usize, Option<f64>) {
+        let mut since: Option<f64> = None;
+        let mut count = 0;
+        for agent in self.conversation.running_agents().filter(|agent| self.footer_agent_pinned(agent)) {
+            count += 1;
+            let run = (!self.in_tab_preview).then(|| self.effective_agent(agent.call)).flatten();
+            if let Some(at) = run.and_then(|r| r.started_at).or(agent.started_at) { since = Some(since.map_or(at, |s| s.min(at))); }
+        }
+        (count, since)
+    }
+
+    /// Subagentes de uma linha: o campo da lista e, na sessão aberta, também o que a conversa sabe; vale o maior,
+    /// para a marca não piscar enquanto uma fonte alcança a outra.
+    pub(super) fn subagents_of(&self, target: &super::sidebar::Target, session: &SessionInfo) -> (usize, Option<f64>) {
+        let listed = (session.subagents_running as usize, session.subagents_since);
+        if self.selected_target().as_ref() != Some(target) { return listed; }
+        let (open, since) = self.open_subagents();
+        (listed.0.max(open), [listed.1, since].into_iter().flatten().reduce(f64::min))
+    }
+
+    pub(super) fn open_agents_drawer(&mut self, cx: &mut Context<Self>) { self.set_footer_drawer(FooterDrawer::Agents, cx); }
+
     fn footer_has_visible_band(&self, readable: bool) -> bool {
         readable
             && crate::plugin_ui::shown_band(&self.plugin_band, appearance::get().task_list,
@@ -302,6 +325,8 @@ impl Hangar {
         let preview = self.in_tab_preview;
         let mark = self.agent_row_mark(agent, preview);
         let status = self.agent_row_status(agent, preview);
+        // A gaveta só lista quem roda; o de fundo não liga o relógio vivo, então o brilho não depende dele.
+        let live = !agent.waiting && !preview;
 
         let left = div()
             .flex_1()
@@ -310,24 +335,30 @@ impl Hangar {
             .items_center()
             .gap(px(8.))
             .child(mark)
-            .child(
+            .child(if live {
+                div().flex_shrink_0().child(self.text_shimmer_slot(panes::Area::Bottom,
+                    format!("footer-agent-name-{}", agent.event_id), agent.name.clone(), 12., FontWeight::SEMIBOLD))
+            } else {
                 div()
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
-                    .child(agent.name.clone()),
-            )
+                    .child(agent.name.clone())
+            })
             .when(!agent.description.is_empty(), |el| {
-                el.child(
+                el.child(if live {
+                    div().flex_1().min_w_0().child(self.text_shimmer_slot(panes::Area::Bottom,
+                        format!("footer-agent-text-{}", agent.event_id), agent.description.clone(), 12., FontWeight::NORMAL))
+                } else {
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.))
                         .text_color(theme::muted())
-                        .child(agent.description.clone()),
-                )
+                        .child(agent.description.clone())
+                })
             });
 
         let right = div()
@@ -464,10 +495,16 @@ impl Hangar {
             .map(|summary| self.render_steps_pill(summary, chip_open(view.active_drawer, FooterDrawer::Steps), cx));
         let agents_pill = (!view.running_agents.is_empty()).then(|| {
             self.render_agents_pill(
-                view.running_agents.len(),
+                view.running_agents,
                 chip_open(view.active_drawer, FooterDrawer::Agents),
+                view.working_live,
                 cx,
             )
+        });
+        // Sessão parada com subagente rodando: a linha corre na base da barra, avisando que ainda há trabalho.
+        let background = (!view.running_agents.is_empty() && !view.working_live && !self.in_tab_preview).then(|| {
+            div().absolute().left(px(12.)).right(px(12.)).bottom_0().h(px(2.))
+                .child(chrome::SlideBar::new("footer-bar-subagents-line", theme::accent()))
         });
         let band_el = view.band_inner.map(|inner| {
             div()
@@ -484,6 +521,7 @@ impl Hangar {
 
         div()
             .id("footer-status-bar")
+            .relative()
             .w_full()
             .min_h_0()
             .flex_shrink(1.)
@@ -512,6 +550,7 @@ impl Hangar {
             .children(agents_pill)
             .children(band_el)
             .child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W)).h(px(24.)).flex().items_center().justify_end().children(working_el))
+            .children(background)
             .into_any_element()
     }
 
@@ -610,8 +649,15 @@ impl Hangar {
             )
     }
 
-    fn render_agents_pill(&self, count: usize, open: bool, cx: &mut Context<Self>) -> Button {
-        let label = counted("footer_agents_pill", count);
+    /// Parada, a pílula diz que os subagentes seguem em segundo plano; trabalhando, a marca do turno já diz, e ela fica
+    /// curta. Ao lado, há quanto tempo roda o mais antigo.
+    fn render_agents_pill(&self, agents: &[RunningAgentEntry], open: bool, working: bool, cx: &mut Context<Self>) -> Button {
+        let count = agents.len();
+        let label = if working { chrome::subagents_label(count) }
+            else if count == 1 { tr_shared("subagents_background_one", &[]) }
+            else { tr_shared("subagents_background", &[("count", &count.to_string())]) };
+        let oldest = agents.iter().filter(|a| !a.waiting).filter_map(|a| a.elapsed).max()
+            .filter(|_| !self.in_tab_preview).and_then(|elapsed| Instant::now().checked_sub(elapsed));
         let toggle_tip = tr("footer_agents_toggle");
         let icon_color = if open {
             theme::accent_text()
@@ -633,6 +679,8 @@ impl Hangar {
                     // A pílula só existe com agente rodando: a antena balança enquanto ela está à vista.
                     .child(chrome::BotMark::new("footer-bar-agents-bot", 13., icon_color))
                     .child(label)
+                    .when_some(oldest, |el, since| el.child(div().h(px(18.)).flex().items_center()
+                        .child(self.elapsed_slot(panes::Area::Bottom, "footer-bar-agents-elapsed", since, None))))
                     .child(chrome::small_icon(
                         if open {
                             IconName::ChevronDown

@@ -3,12 +3,13 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, subagentsRunning, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
+import { BotMark } from '../../ui/BotMark';
 import { StateDot } from '../../ui/StateDot';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { SessionPlate } from './SessionPlate';
@@ -125,7 +126,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const foraNome = fora ? pairShownName(fora) : '';
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
-  const reviewBadge = fora ? null : reviewSummary?.badge ?? null;
+  const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
+  const subagents = fora ? null : subagentsRunning(s);
+  const subagentsLabel = subagents ? subagentsCountLabel(subagents.count) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
   // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
   const visualShown = useVisualStore((st) => {
@@ -305,7 +308,12 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     fora ? <Chip key="level" icon={s.guest_kind === 'share' ? 'Pencil' : 'Eye'}>{s.guest_kind === 'share' ? m.pair_level_full_short() : m.pair_level_view_short()}</Chip> : null,
   ].filter(Boolean);
   if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
-  if (reviewBadge) parts.review = { node: <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} />, join: 'gap', chip: true };
+  // A etiqueta dos subagentes mora ao lado da revisão, no mesmo formato, e vai junto para onde a peça for.
+  const subagentsChip = subagentsLabel ? <Chip key="subagents" tone="accent" leading={<BotMark size={11} color={theme.tokens.accent.base} />}>{subagentsLabel}</Chip> : null;
+  const reviewChip = reviewBadge ? <WorkReviewChip key="review" badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} /> : null;
+  if (subagentsChip || reviewChip) {
+    parts.review = { node: subagentsChip && reviewChip ? <View style={styles.badges}>{subagentsChip}{reviewChip}</View> : subagentsChip ?? reviewChip, join: 'gap', chip: true };
+  }
   if (s.last_activity) {
     const clock = lookOf(view, 'time') === 'clock';
     parts.time = {
@@ -506,7 +514,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);

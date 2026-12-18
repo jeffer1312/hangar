@@ -10147,7 +10147,7 @@ impl Hangar {
             .children(session.last_activity.map(side::since));
         // Id da marca com a máquina: a de mesmo nome em outra máquina não divide a animação.
         let row_key = if remote.is_some() { target.id() } else { name.clone() };
-        let mut look = sidebar::session_look(&session);
+        let mut look = sidebar::session_look(&session).subagents(self.subagents_of(&target, &session).0 > 0);
         // O que só esta linha conta (envio recusado, problema, fila) continua no anel; o resto o avatar já mostra.
         if !matches!(state, "working" | "input" | "idle" | "limited" | "dead" | "unknown") { look = look.ring(theme::conversation_status(state)); }
         let status = self.nav_avatar(format!("conversation-mark-{row_key}"), look, 18.);
@@ -10272,8 +10272,9 @@ impl Hangar {
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let mark_size = layout.mark.side(30., 22.);
+        let (subagents, _) = self.subagents_of(&target, &session);
         let avatar = mark_size.map(|size| {
-            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
+            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session).subagents(subagents > 0), size);
             if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
         });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
@@ -10353,7 +10354,10 @@ impl Hangar {
         let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
-        parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
+        let review = self.work_review_chip_button(&target, false, cx);
+        let subagents_tag = (subagents > 0).then(|| chrome::subagents_tag(format!("row-subagents-{row_key}"), subagents, false));
+        parts.put(ItemKind::Review, (review.is_some() || subagents_tag.is_some())
+            .then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(subagents_tag).children(review)));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
         parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
@@ -10414,6 +10418,7 @@ impl Hangar {
         if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
+        if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
         session_row_frame(SharedString::from(row_id), selected)
             .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
@@ -12495,6 +12500,14 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
+        // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
+        let header_subagents = self.selected_target().zip(self.selected.as_ref())
+            .map(|(target, s)| self.subagents_of(&target, s)).filter(|(n, _)| *n > 0 && session_chip)
+            .map(|(n, since)| {
+                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
+                let since = since.and_then(|at| Instant::now().checked_sub(Duration::from_secs_f64((now - at).max(0.))));
+                chrome::subagents_chip(n, since, cx.listener(|this, _, _, cx| this.open_agents_drawer(cx)))
+            });
         let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
@@ -12530,6 +12543,7 @@ impl Render for Hangar {
                     .child(div().min_w_0().truncate().child(self.session_label(cx))))))
                     .children(header_description))
                 .children(pair_chips)
+                .children(header_subagents)
                 // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
                 .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
                         // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.

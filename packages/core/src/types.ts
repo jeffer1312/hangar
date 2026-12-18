@@ -106,6 +106,10 @@ export interface SessionInfo {
   ports?: PortEntry[];
   /** Mensagens esperando no painel da fila; o servidor não manda o zero. */
   queue_waiting?: number;
+  /** Subagentes rodando agora; o servidor não manda o zero. */
+  subagents_running?: number;
+  /** Época em segundos do começo do subagente mais antigo rodando; ausente sem nenhum. */
+  subagents_since?: number;
   /** Onde a sessão adormecida reabre ao acordar. */
   wake_surface?: 'terminal' | 'headless';
   /** Servidores MCP criados por plugin (`$.tool.register`); a pele 'terminal' deixa as chamadas deles fora da dobra. */

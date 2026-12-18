@@ -40,7 +40,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, VisualPair } from '@hangar/core';
@@ -344,6 +344,21 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);
+  // O que a conversa já sabe ganha da lista, que chega atrasada; a lista cobre o lançamento fora da parte carregada.
+  const listSubagents = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.subagents_running ?? 0);
+  const listSubagentsSince = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.subagents_since ?? 0);
+  const localSubagentsSince = useMemo(() => {
+    let since: number | null = null;
+    if (!agentesRodando.length) return since;
+    const ids = new Set(agentesRodando.map((agent) => agent.id));
+    for (const ev of events) {
+      if (ev.kind === 'tool_use' && ev.tool_use_id && ids.has(ev.tool_use_id) && ev.ts) since = since === null ? ev.ts : Math.min(since, ev.ts);
+    }
+    return since;
+  }, [agentesRodando, events, eventsRevision]);
+  // Só números nas dependências: evento novo não troca o objeto e não redesenha o cabeçalho.
+  const subagents = useMemo(() => subagentsRunning({ subagents_running: listSubagents, subagents_since: listSubagentsSince || undefined },
+    { count: agentesRodando.length, since: localSubagentsSince }), [listSubagents, listSubagentsSince, agentesRodando.length, localSubagentsSince]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
@@ -662,6 +677,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         onMore={onMore}
         onTitlePress={onTitlePress}
         chipLoop={chipLoop}
+        subagents={subagents}
+        onSubagents={onAbrirAgentes}
         header={header}
         onTogglePanel={onTogglePanel}
         panelOpen={panelOpen}
@@ -774,6 +791,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               agentesRodando={agentesRodando}
               agentSubagents={agentSubagents}
               onAbrirAgentes={onAbrirAgentes}
+              subagents={subagents}
               queuePanel={queuePanel}
               canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
             />

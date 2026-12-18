@@ -769,7 +769,7 @@ pub fn provider_logo(provider: &str, size: f32, color: Hsla) -> Option<Svg> {
 
 /// O que o avatar da sessão mostra: o agente dentro do círculo e o estado no anel, como o `SessionAvatar` do app.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla> }
+pub struct AvatarLook { glyph: SharedString, state: AvatarState, limited: bool, ring: Option<Hsla>, subagents: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarState { Working, Waiting, Ready, Other }
@@ -782,18 +782,26 @@ impl AvatarLook {
         let state = match state_name { "working" => AvatarState::Working, "awaiting_input" => AvatarState::Waiting, "idle" => AvatarState::Ready, _ => AvatarState::Other };
         // Sessão morta fica com o anel vermelho: sem ele pareceria só parada.
         let ring = (state_name == "dead").then(theme::danger);
-        Self { glyph: glyph.to_owned().into(), state, limited, ring }
+        Self { glyph: glyph.to_owned().into(), state, limited, ring, subagents: false }
     }
+
+    /// Subagente rodando: o selo vira o robô e, com a sessão fora do trabalho, um anel tracejado gira em volta.
+    pub fn subagents(mut self, running: bool) -> Self { self.subagents = running; self }
 
     /// Anel numa cor própria, para um estado que o app não tem (envio recusado, problema da sessão).
     pub fn ring(mut self, color: Hsla) -> Self { self.ring = Some(color); self }
 
     pub fn working(&self) -> bool { self.state == AvatarState::Working }
+    /// Tem o que animar: o trabalho da sessão ou o robô dos subagentes.
+    pub fn animated(&self) -> bool { self.working() || self.subagents }
     pub fn glyph(&self) -> &str { &self.glyph }
 }
 
 const AVATAR_PULSE: Duration = Duration::from_millis(1600);
 const AVATAR_TURN: Duration = Duration::from_millis(1400);
+/// Volta do anel tracejado dos subagentes: devagar, para não parecer o trabalho da sessão.
+const SUBAGENT_ORBIT: Duration = Duration::from_millis(7000);
+const ORBIT_DASHES: usize = 10;
 
 /// O avatar parado, ou num quadro da animação (`motion` = respiro 0..1 e giro em graus). Trabalhando sem `motion` é o
 /// movimento reduzido: anel no destaque, brilho fixo e a bolinha no alto.
@@ -801,6 +809,13 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
     let accent = theme::accent();
     let working = look.working();
     let ready = look.state == AvatarState::Ready;
+    let limited_badge = ready && look.limited;
+    // O anel segue sendo da sessão: trabalhando fica o giro do trabalho, esperando e limite ficam no laranja.
+    let orbit = look.subagents && !working && look.state != AvatarState::Waiting && look.ring.is_none() && !limited_badge;
+    let (orbit_turn, antenna) = match motion {
+        Some(_) => (pulse_phase(SUBAGENT_ORBIT), antenna_angle(pulse_phase(ANTENNA_SWING))),
+        None => (0., 0.),
+    };
     let ring = if let Some(color) = look.ring { color }
         else if look.state == AvatarState::Waiting || (ready && look.limited) { theme::warning() }
         else if working && motion.is_none() { accent } else { theme::muted().opacity(0.4) };
@@ -827,7 +842,12 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
                 window.paint_quad(fill(circle(d), accent.opacity(glow)).corner_radii(px(d / 2.)));
             }
             let d = side - 2.;
-            window.paint_quad(quad(circle(d), px(d / 2.), transparent_black(), px(1.5), ring, BorderStyle::Solid));
+            if orbit {
+                let dashes: Vec<_> = (0..ORBIT_DASHES).map(|i| (orbit_turn + i as f32 / ORBIT_DASHES as f32, 0.55 / ORBIT_DASHES as f32, accent)).collect();
+                paint_ring_on(bounds, d, 1.6, transparent_black(), &dashes, window);
+            } else {
+                window.paint_quad(quad(circle(d), px(d / 2.), transparent_black(), px(1.5), ring, BorderStyle::Solid));
+            }
             if working {
                 let dot = (side * 5. / 36.).max(3.);
                 let angle = (motion.map_or(0., |(_, turn)| turn) - 90.).to_radians();
@@ -837,9 +857,19 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
             }
         }).absolute().inset_0())
         .child(inner)
-        .when(ready, |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
+        .when(ready && (!look.subagents || limited_badge), |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
             .bg(if look.limited { theme::warning() } else { theme::success() }).flex().items_center().justify_center()
             .child(small_icon(if look.limited { IconName::Hourglass } else { IconName::Check }, badge * 0.72, theme::surface()))))
+        .when(look.subagents && !limited_badge, |el| el.child(div().absolute().right(px(-1.)).bottom(px(-1.)).size(px(badge)).rounded_full()
+            .bg(accent).flex().items_center().justify_center().child(bot_glyph(badge * 0.7, theme::surface(), antenna))))
+}
+
+/// O robô dos agentes parado num ângulo da antena, para quem já anda no relógio comum (o avatar vivo).
+fn bot_glyph(size: f32, color: Hsla, antenna: f32) -> Div {
+    div().relative().size(px(size)).flex_shrink_0()
+        .child(svg().path(crate::BOT_BODY).absolute().top_0().left_0().size(px(size)).text_color(color))
+        .child(svg().path(crate::BOT_ANTENNA).absolute().top_0().left_0().w(px(size)).h(px(size * 16. / 24.))
+            .text_color(color).with_transformation(Transformation::rotate(radians(antenna.to_radians()))))
 }
 
 /// O avatar trabalhando, animado no relógio comum numa view própria guardada entre quadros, como a `WorkingMark`:
@@ -1089,6 +1119,88 @@ pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> An
                 .child(div().absolute().size_0().child(AgoTick { key: "header-state-tick".into(), since, shown }))
         })
         .into_any_element()
+}
+
+/// Quantos subagentes rodam: "1 subagente", "N subagentes".
+pub fn subagents_label(count: usize) -> String {
+    if count == 1 { crate::i18n::tr_shared("subagents_count_one", &[]) }
+    else { crate::i18n::tr_shared("subagents_count", &[("count", &count.to_string())]) }
+}
+
+/// Etiqueta da linha da sessão com subagentes rodando: o robô e quantos, no formato das etiquetas da revisão.
+/// `short`: só o robô e o número, para o cartão estreito.
+pub fn subagents_tag(id: impl Into<SharedString>, count: usize, short: bool) -> Div {
+    let id: SharedString = id.into();
+    div().flex_shrink_0().h(px(16.)).px(px(5.)).flex().items_center().gap(px(3.)).rounded(px(5.))
+        .bg(theme::accent().opacity(0.16)).border_1().border_color(theme::accent().opacity(0.35))
+        .text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text()).whitespace_nowrap()
+        .child(BotMark::new(SharedString::from(format!("{id}-bot")), 11., theme::accent_text()))
+        .child(if short { count.to_string() } else { subagents_label(count) })
+}
+
+/// Pílula dos subagentes no cabeçalho, ao lado do selo do estado: o robô, quantos e há quanto tempo roda o mais
+/// antigo (`since`). O clique abre a gaveta Agentes.
+pub fn subagents_chip(count: usize, since: Option<Instant>, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    let color = theme::accent_text();
+    let label = subagents_label(count);
+    div().id("header-subagents").flex_shrink_0().h(px(28.)).px(px(12.)).flex().items_center().gap(px(7.)).rounded_full()
+        .bg(theme::accent().opacity(0.10)).border_1().border_color(theme::accent().opacity(0.45)).text_color(color)
+        .text_size(px(13.)).font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
+        .hover(|el| el.bg(theme::accent().opacity(0.18)))
+        .role(Role::Button).aria_label(format!("{label} ({})", crate::i18n::tr_shared("subagents_open_hint", &[])))
+        .on_click(open)
+        .child(BotMark::new("header-subagents-bot", 14., color)).child(label)
+        .when_some(since, |el, since| {
+            let shown = format_ago(since.elapsed());
+            el.child(div().font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(format!("· {shown}")))
+                .child(div().absolute().size_0().child(AgoTick { key: "header-subagents-tick".into(), since, shown }))
+        })
+        .into_any_element()
+}
+
+/// Linha fina de brilho correndo, sem começo nem fim: ainda há trabalho, sem prazo para acabar. Parada com
+/// movimento reduzido.
+#[derive(IntoElement)]
+pub struct SlideBar { key: ElementId, color: Hsla }
+
+impl SlideBar {
+    pub fn new(key: impl Into<ElementId>, color: Hsla) -> Self { Self { key: key.into(), color } }
+}
+
+const SLIDE_BAR: Duration = Duration::from_millis(2400);
+/// Fração da largura que o brilho ocupa.
+const SLIDE_SPAN: f32 = 0.3;
+
+struct SlideBarView { color: Hsla }
+
+impl Render for SlideBarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = self.color;
+        let phase = motion_allowed(cx).then(|| { let t = pulse_phase(SLIDE_BAR); t * t * (3. - 2. * t) });
+        div().size_full().relative().overflow_hidden().rounded(px(1.)).bg(color.opacity(0.12))
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                let Some(phase) = phase else { return };
+                let width = f32::from(bounds.size.width);
+                let span = width * SLIDE_SPAN;
+                let left = -span + (width + span) * phase;
+                // Três faixas de opacidade crescente até o meio: o degradê sem medir a largura em pixels.
+                for (inset, alpha) in [(0., 0.25), (0.2, 0.55), (0.38, 1.)] {
+                    let x = left + span * inset;
+                    let w = span * (1. - 2. * inset);
+                    let at = Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y), size(px(w), bounds.size.height));
+                    window.paint_quad(fill(at, color.opacity(alpha)));
+                }
+            }).absolute().inset_0())
+    }
+}
+
+impl RenderOnce for SlideBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &SlideBarView| true, cx); SlideBarView { color } });
+        view.update(cx, |view, cx| if view.color != color { view.color = color; cx.notify(); });
+        view.cached(StyleRefinement::default().size_full())
+    }
 }
 
 /// Redesenha a raiz quando o texto de `format_ago` desde `since` muda, sem pintar nada: o tempo fica em quem o

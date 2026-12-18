@@ -617,7 +617,12 @@ impl Hangar {
             session.scheduled.as_ref().map(|mark| popup::anchor(row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element()),
         ].into_iter().flatten().filter(|_| !mother).collect();
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(badges)));
-        parts.put(ItemKind::Review, (!mother).then(|| self.work_review_badge(&target.server, &target.name).and_then(|_| self.work_review_chip_button(target, false, cx))).flatten());
+        // A aba é estreita: os subagentes vão só com o robô e o número.
+        let (subagents, _) = self.subagents_of(target, session);
+        let subagents_tag = (subagents > 0).then(|| chrome::subagents_tag(format!("tab-subagents-{id}"), subagents, true));
+        let review = (!mother).then(|| self.work_review_chip_button(target, false, cx)).flatten();
+        parts.put(ItemKind::Review, (review.is_some() || subagents_tag.is_some())
+            .then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(subagents_tag).children(review)));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty() && trim.is_none())
             .map(|t| badge(format!("🤝 {t}"), theme::muted()).max_w(px(120.)).truncate()));
@@ -714,7 +719,7 @@ impl Hangar {
             // O avatar animado é o mesmo da aba: pintado fora da faixa guardada, o giro não a redesenha.
             let mark = match &outside {
                 Some(_) => chrome::small_icon(IconName::Link, 9., theme::accent()).into_any_element(),
-                None => self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid), 10.),
+                None => self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid).subagents(self.subagents_of(target, kid).0 > 0), 10.),
             };
             let text = outside.as_ref().map_or_else(|| text.clone(), |owner| format!("{} · {text}", owner.split_whitespace().next().unwrap_or(owner)));
             chip().id(SharedString::from(format!("tab-kid-{}", target.id()))).min_w_0().max_w(px(if outside.is_some() { 120. } else { 76. })).cursor_pointer()
@@ -773,7 +778,8 @@ impl Hangar {
         let aria = self.session_number_label(mother, spoken);
         let side = layout.mark.side(20., 16.);
         let mark = side.map(|side| {
-            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), row_pieces::look_for(layout.state, session), side);
+            let look = row_pieces::look_for(layout.state, session).subagents(self.subagents_of(mother, session).0 > 0);
+            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), look, side);
             if layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
         let state_end = row_pieces::state_end(layout.state, session,
@@ -903,6 +909,8 @@ impl Hangar {
         if let Some(parent) = &session.orphaned_from { label.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         let review = self.work_review_badge(&target.server, &target.name);
         if let Some((text, _)) = &review { label.push_str(&format!(" · {text}")); }
+        let (subagents, _) = self.subagents_of(target, session);
+        if subagents > 0 { label.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
         // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
         // Conversa nova: o estado entra na aba; a conta fica na placa de cima, como no visual de sempre.
         let beta_end = appearance::conversation_beta() && slot.is_none();
@@ -928,7 +936,7 @@ impl Hangar {
         };
         let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
         let mark = side.map(|side| {
-            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session), side);
+            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).subagents(subagents > 0), side);
             if compact || layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
         let pick = target.clone();

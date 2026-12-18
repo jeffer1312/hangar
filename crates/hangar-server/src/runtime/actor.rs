@@ -2601,7 +2601,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     live.update(|state| {
                                         state.binding=view["conversation"].as_str().filter(|conversation|!conversation.is_empty()).map(|conversation|crate::interactions::InteractionBinding {key:target.key.clone(),generation:target.generation,conversation:conversation.into()});
                                         state.public_state = view["public_state"].clone();
-                                        state.usage = json!({"current_model": view["current_model"], "token_usage": view["token_usage"]});
+                                        state.usage = json!({"current_model": view["current_model"], "token_usage": view["token_usage"], "subagents": view["subagents"]});
                                     });
                                     // Só o uso de contexto mudou: a lista lê da vista, e o estado igual não redesenha os aparelhos.
                                     let state_changed = view["public_state"] != durable_view["public_state"];

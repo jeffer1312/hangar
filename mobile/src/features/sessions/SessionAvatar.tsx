@@ -8,8 +8,10 @@ import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { BotMark } from '../../ui/BotMark';
+import Svg, { Circle } from 'react-native-svg';
 
-type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply'> & { state: AggSession['state'] | null };
+type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply' | 'subagents_running'> & { state: AggSession['state'] | null };
 
 // Abaixo disso o anel não se distingue da borda (filhos do grupo na aba).
 const RING_MIN_SIZE = 22;
@@ -30,11 +32,17 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const glyph = provider === 'claude' && engine && /gpt|openai|codex/i.test(engine) ? 'codex' : provider;
   const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity'].includes(glyph);
   const accent = theme.tokens.accent.base;
+  const subagents = (session.subagents_running ?? 0) > 0;
+  // O anel tracejado é dos subagentes com a sessão quieta: trabalhando, vale a animação dela; esperando, o laranja.
+  // Sem estado (mostrado no fim da linha) não se sabe se ela trabalha, e o anel fica de fora.
+  const orbiting = subagents && !!state && !working && !warning && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
   const pulse = useSharedValue(0);
   const turn = useSharedValue(0);
+  const slowTurn = useSharedValue(0);
   const running = working && !reduced && !paused;
+  const circling = orbiting && !reduced && !paused;
   useEffect(() => {
     if (!running) return;
     // A inversão do ciclo usa o valor de partida; retomar no pico apagaria a respiração.
@@ -51,11 +59,26 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
     transform: [{ scale: reduced ? 1 : 0.9 + pulse.value * 0.18 }],
   }));
   const orbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${reduced ? 0 : turn.value}deg` }] }));
+  useEffect(() => {
+    if (!circling) return;
+    slowTurn.value = withRepeat(withTiming(slowTurn.value + 360, { duration: 7000, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(slowTurn);
+  }, [circling, slowTurn]);
+  const slowOrbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${reduced ? 0 : slowTurn.value}deg` }] }));
+  const dashR = size / 2 - 1.75;
+  // Nove traços na volta, como no desenho aprovado, em qualquer tamanho de marca.
+  const dashStep = (dashR * 2 * Math.PI) / 9;
   return (
     <View testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {working ? <Animated.View style={[styles.glow, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }, glow]} /> : null}
-      <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />
+      {orbiting ? <Animated.View testID="session-avatar-subagents-ring" style={[styles.orbit, slowOrbit]}>
+        <Svg width={size} height={size}>
+          <Circle cx={size / 2} cy={size / 2} r={dashR} fill="none" stroke={accent} strokeWidth={1.5}
+            strokeDasharray={[dashStep * 0.54, dashStep * 0.46]} strokeLinecap="round" />
+        </Svg>
+      </Animated.View>
+        : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
       {/* O arco cobre a borda (inset 1, 1.5 de largura), começando no topo. */}
       {ctxPct !== null ? <View testID="session-avatar-context" style={styles.context}>
         <ContextRing pct={ctxPct} size={size} showValue={false} stroke={2} />
@@ -65,7 +88,9 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
       </Animated.View> : null}
       {known ? <ProviderGlyph provider={glyph} size={size * 20 / 36} inline color={glyph === 'codex' ? theme.tokens.text.primary : undefined} />
         : <HangarMark size={size * 20 / 36} color={theme.tokens.text.secondary} />}
-      {ready ? <View testID="session-avatar-badge" style={[styles.badge, { backgroundColor: limited ? theme.tokens.status.warning : theme.tokens.status.success }]}>
+      {subagents ? <View testID="session-avatar-subagents" style={[styles.badge, { backgroundColor: accent }]}>
+        <BotMark size={10} color={theme.tokens.bg.base} />
+      </View> : ready ? <View testID="session-avatar-badge" style={[styles.badge, { backgroundColor: limited ? theme.tokens.status.warning : theme.tokens.status.success }]}>
         <Icon name={limited ? 'Hourglass' : 'Check'} size={10} color={theme.tokens.bg.base} />
       </View> : null}
     </View>
