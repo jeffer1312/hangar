@@ -183,6 +183,11 @@ fn target(id: &str) -> InteractionTarget {
 }
 fn unavailable() -> ServiceError { ServiceError("plugin_store_unavailable") }
 fn changed() -> ServiceError { ServiceError("erro_interacao_desatualizada") }
+/// Um `/pull` aberto ou uma batida recente.
+fn plugin_alive(s: &Session, now: Instant) -> bool {
+    s.waiter.is_some() || s.heartbeat.is_some_and(|at| now.saturating_duration_since(at) < ALIVE)
+}
+
 fn session<'a>(memory: &'a mut Memory, binding: &InteractionBinding) -> Result<&'a mut Session, ServiceError> {
     memory.sessions.get_mut(&binding.key).filter(|s| s.binding == *binding).ok_or_else(changed)
 }
@@ -612,8 +617,7 @@ impl Store {
     }
     pub fn alive(&self, binding: &InteractionBinding, now: Instant) -> Result<bool, ServiceError> {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-        let s = session(&mut memory, binding)?;
-        Ok(s.waiter.is_some() || s.heartbeat.is_some_and(|at| now.saturating_duration_since(at) < ALIVE))
+        Ok(plugin_alive(session(&mut memory, binding)?, now))
     }
     /// O plugin prova que a conversa do vínculo é a atual: um `/pull` aberto agora, que só entra com o
     /// `session_id` dela, e nenhum `session.end` (`fim`, o `/clear` incluso) depois de ele começar.
@@ -735,9 +739,12 @@ impl Store {
         Ok(session(&mut memory, binding)?.agents.clone())
     }
     /// Só os que rodam, copiados sob a trava: a lista consulta a cada rodada e o histórico da sessão não tem poda.
-    pub fn running_agents(&self, binding: &InteractionBinding) -> Result<HashMap<String, AgentLife>, ServiceError> {
+    /// Com o plugin calado, nenhum: o Claude pode ter saído sem o `SubagentStop`, com o tmux de pé.
+    pub fn running_agents(&self, binding: &InteractionBinding, now: Instant) -> Result<HashMap<String, AgentLife>, ServiceError> {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-        Ok(session(&mut memory, binding)?.agents.iter().filter(|(_, life)| life.state == AgentState::Running)
+        let s = session(&mut memory, binding)?;
+        if !plugin_alive(s, now) { return Ok(HashMap::new()); }
+        Ok(s.agents.iter().filter(|(_, life)| life.state == AgentState::Running)
             .map(|(id, life)| (id.clone(), life.clone())).collect())
     }
     /// Plugin vivo que declarou saber entregar a subagentes.
@@ -1435,6 +1442,20 @@ mod tests {
         store.bind(&next).unwrap();
         assert!(store.agent_lives(&next).unwrap().is_empty());
         assert!(store.agent_lives(&binding).is_err());
+    }
+
+    #[test]
+    fn running_agents_count_only_while_the_plugin_is_alive() {
+        let (store, binding) = setup();
+        store.record_agent(&binding, "a1", AgentState::Running, None).unwrap();
+        store.record_agent(&binding, "a2", AgentState::Finished, None).unwrap();
+        assert!(store.running_agents(&binding, Instant::now()).unwrap().is_empty(), "plugin que nunca pediu");
+        let poll = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        assert_eq!(store.running_agents(&binding, Instant::now()).unwrap().keys().collect::<Vec<_>>(), ["a1"]);
+        drop(poll);
+        let now = Instant::now();
+        assert_eq!(store.running_agents(&binding, now).unwrap().len(), 1, "batida recente");
+        assert!(store.running_agents(&binding, now + ALIVE).unwrap().is_empty(), "o Claude saiu sem o SubagentStop");
     }
 
     /// O `/agent` com prazo pode chegar depois do aviso seguinte: o fim mais velho não cobre a retomada mais nova.

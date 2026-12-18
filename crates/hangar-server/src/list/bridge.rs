@@ -395,7 +395,8 @@ impl ListBridge {
     /// Os subagentes que o plugin de cada sessão Claude diz rodando, lidos da memória.
     fn plugin_lives(&self, plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) -> super::subagents_count::PluginLives {
         let Some(store) = self.plugin_runtime.get().and_then(|registry| registry.plugin().ok()) else { return Default::default() };
-        plugins.iter().filter_map(|(name, reading)| Some((name.clone(), store.running_agents(&reading.as_ref().ok()?.binding).ok()?))).collect()
+        let now = Instant::now();
+        plugins.iter().filter_map(|(name, reading)| Some((name.clone(), store.running_agents(&reading.as_ref().ok()?.binding, now).ok()?))).collect()
     }
 
     fn project_plugins(&self, rows: &mut [SessionRow], plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) {
@@ -673,7 +674,6 @@ impl ListBridge {
         let dirs = self.dirs()?;
         let (env, caches, handle) = (self.env.clone(), self.caches.clone(), tokio::runtime::Handle::current());
         let published = self.published.clone();
-        let inputs = round.inputs.clone();
         let done = tokio::task::spawn_blocking(move || {
             let config_dirs = caches.config_dirs(&dirs);
             let alive = |pid: i64| pid_alive(&*env.procs, pid);
@@ -706,7 +706,7 @@ impl ListBridge {
         if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
-        super::subagents_count::fill(&mut changed, inputs.headless.as_ref(), &self.plugin_lives(&plugins));
+        super::subagents_count::fill_partial(&mut changed, &snap.rows, &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut changed);
         super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);

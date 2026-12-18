@@ -20,12 +20,35 @@ pub(crate) fn fill(rows: &mut [SessionRow], headless: Option<&BTreeMap<String, V
     }
 }
 
+/// Rodada parcial: o retrato do runtime ainda é o da última rodada inteira, então a linha sem terminal guarda o que a
+/// anterior (`previous`) tinha e só as com plugin são recontadas. Morta segue sem nenhum.
+pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plugin: &PluginLives) {
+    for row in rows.iter_mut() {
+        let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| row.headless) {
+            Some(_) if row.state == "dead" => (0, None),
+            Some(kept) => (kept.subagents_running, kept.subagents_since),
+            None => running(row, None, plugin.get(&row.name)),
+        };
+        row.subagents_running = count;
+        row.subagents_since = since;
+    }
+}
+
+/// `{id: {"state"}}` de cada subagente da vista do ator, com o estado cru. O do Codex sai das filhas gravadas
+/// (`subagents_saved`): a vista `subagents` dele tira o estado enquanto a TUI não aceita envio, e a contagem zeraria a
+/// cada religação. O Claude sem terminal não recorta e só tem a `subagents`.
+pub(crate) fn actor_states(view: &Value) -> Value {
+    let all = view["subagents_saved"].as_object().or_else(|| view["subagents"].as_object());
+    all.map_or(Value::Null, |all| all.iter().map(|(id, agent)| (id.clone(), serde_json::json!({"state": agent["state"]}))).collect())
+}
+
 fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
     // Sessão morta não tem subagente vivo, mesmo que o fim dele nunca tenha chegado.
     if row.state == "dead" { return (0, None); }
     let mut lives = plugin.cloned().unwrap_or_default();
-    // A mesma junção da rota `/subagents`. Conta a vista do ator (`subagent_states`), não o `codex_subagents` do
-    // estado público: esse é o recorte que os aparelhos veem, só da conversa atual e sem estado quando não dá para enviar.
+    // A mesma junção da rota `/subagents`. Conta a vista do ator (`subagent_states`, estado cru de cada agente, até
+    // quando não dá para enviar), não o `codex_subagents` do estado público: esse é o recorte que os aparelhos veem,
+    // só da conversa atual e sem estado quando não dá para enviar.
     let resumed_at = snapshot.map(|s| crate::subagents::merge_lives(&mut lives, &s["view"]["subagent_states"])).unwrap_or_default();
     let running: Vec<_> = lives.iter().filter(|(_, life)| life.state == AgentState::Running).collect();
     let count = u32::try_from(running.len()).unwrap_or(u32::MAX);
@@ -42,6 +65,10 @@ mod tests {
     use serde_json::json;
 
     fn row(state: &str) -> SessionRow { serde_json::from_value(json!({"name": "s", "provider": "claude", "state": state})).unwrap() }
+    fn listed(name: &str, state: &str, headless: bool, count: u32) -> SessionRow {
+        serde_json::from_value(json!({"name": name, "provider": "claude", "state": state, "headless": headless,
+            "subagents_running": count, "subagents_since": 5.})).unwrap()
+    }
     fn life(state: AgentState, since: Option<&str>) -> AgentLife { AgentLife { state, ended_at: None, since: since.map(str::to_owned) } }
 
     #[test]
@@ -66,5 +93,27 @@ mod tests {
         fill(&mut rows, None, &PluginLives::new());
         assert_eq!((rows[0].subagents_running, rows[0].subagents_since), (0, None));
         assert!(serde_json::to_value(&rows[0]).unwrap().get("subagents_running").is_none(), "zero não vai ao JSON");
+    }
+
+    #[test]
+    fn the_partial_round_keeps_the_headless_count_and_recounts_the_plugin_ones() {
+        let previous = vec![listed("h", "working", true, 2), listed("t", "working", false, 3), listed("d", "working", true, 1)];
+        let mut rows = vec![listed("h", "idle", true, 0), listed("t", "idle", false, 0), listed("d", "dead", true, 0)];
+        let plugin = PluginLives::from([("t".to_owned(), HashMap::from([("a".to_owned(), life(AgentState::Running, None))]))]);
+        fill_partial(&mut rows, &previous, &plugin);
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.subagents_running, r.subagents_since)).collect();
+        assert_eq!(got, [("h", 2, Some(5.)), ("t", 1, None), ("d", 0, None)]);
+    }
+
+    #[test]
+    fn the_codex_count_reads_the_raw_state_even_when_the_tui_cannot_take_messages() {
+        let codex = json!({"subagents": {"c": {"state": null, "can_message": false}},
+            "subagents_saved": {"c": {"state": "running", "parent": "root"}}});
+        assert_eq!(actor_states(&codex), json!({"c": {"state": "running"}}));
+        let snapshot = json!({"view": {"subagent_states": actor_states(&codex)}});
+        assert_eq!(running(&row("idle"), Some(&snapshot), None), (1, None));
+        let claude = json!({"subagents": {"a": {"state": "completed", "run_id": "r", "end_time": 1}}});
+        assert_eq!(actor_states(&claude), json!({"a": {"state": "completed"}}));
+        assert_eq!(actor_states(&json!({})), Value::Null);
     }
 }

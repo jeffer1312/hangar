@@ -163,9 +163,16 @@ impl Hangar {
     }
 
     fn footer_has_running_agents(&self) -> bool {
-        self.conversation
-            .running_agents()
-            .any(|agent| self.footer_agent_pinned(agent))
+        self.footer_agents().next().is_some()
+    }
+
+    /// Os subagentes que a gaveta Agentes lista, com o evento e o pedido de cada um: a pílula, a gaveta e a conta da
+    /// conversa aberta saem desta mesma lista.
+    fn footer_agents(&self) -> impl Iterator<Item = (&conversation::AgentRun, &ChatEvent, (Option<String>, String))> + '_ {
+        self.conversation.running_agents().filter(|agent| self.footer_agent_pinned(agent)).filter_map(|agent| {
+            let call = self.chat.events.get(agent.call)?;
+            Some((agent, call, super::activity::agent_request(call)?))
+        })
     }
 
     fn footer_agent_pinned(&self, agent: &conversation::AgentRun) -> bool {
@@ -182,34 +189,42 @@ impl Hangar {
         }
     }
 
-    /// Conta uma vez por desenho (da raiz ou de uma área) os subagentes rodando na conversa aberta e o começo (época)
-    /// do mais antigo; linhas, abas e trilho só leem o resultado.
+    /// Conta uma vez por desenho (da raiz ou de uma área) os agentes da gaveta Agentes na conversa aberta e o começo
+    /// (época) do mais antigo; linhas, abas e trilho só leem o resultado. `None` enquanto a conversa não carregou.
     pub(super) fn refresh_open_subagents(&mut self) {
+        if !self.history_installed { self.open_subagents = None; return; }
         let mut since: Option<f64> = None;
         let mut count = 0;
-        for agent in self.conversation.running_agents().filter(|agent| self.footer_agent_pinned(agent)) {
+        for (agent, _, _) in self.footer_agents() {
             count += 1;
             let start = if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) };
             if let Some(at) = start { since = Some(since.map_or(at, |s| s.min(at))); }
         }
-        self.open_subagents = (count, since);
+        self.open_subagents = Some((count, since));
     }
 
-    /// Subagentes de uma linha: o campo da lista e, na sessão aberta, também o que a conversa sabe; vale o maior,
-    /// para a marca não piscar enquanto uma fonte alcança a outra.
+    /// Subagentes de uma linha. Na sessão aberta com a conversa carregada vale o que a gaveta lista; nas outras, e na
+    /// aberta enquanto a conversa carrega, o campo da lista. Sem misturar as duas: a linha mostraria um agente que a
+    /// gaveta não tem. Morta não tem nenhum, mesmo com o fim de algum perdido.
     pub(super) fn subagents_of(&self, target: &super::sidebar::Target, session: &SessionInfo) -> (usize, Option<f64>) {
-        let listed = (session.subagents_running as usize, session.subagents_since);
-        if self.selected_target().as_ref() != Some(target) { return listed; }
-        let (open, since) = self.open_subagents;
-        (listed.0.max(open), [listed.1, since].into_iter().flatten().reduce(f64::min))
+        if session.state == "dead" { return (0, None); }
+        match self.open_subagents.filter(|_| self.selected_target().as_ref() == Some(target)) {
+            Some(open) => open,
+            None => (session.subagents_running as usize, session.subagents_since),
+        }
     }
 
-    /// Subagentes da sessão aberta: a mesma conta para a pílula do cabeçalho e a do rodapé.
+    /// Subagentes da sessão aberta que a gaveta Agentes lista, para a pílula do cabeçalho e o tempo da do rodapé: o
+    /// clique na pílula sempre abre algo.
     pub(super) fn selected_subagents(&self) -> (usize, Option<f64>) {
-        self.selected_target().zip(self.selected.as_ref()).map_or((0, None), |(target, session)| self.subagents_of(&target, session))
+        if self.selected.as_ref().is_none_or(|session| session.state == "dead") { return (0, None); }
+        self.open_subagents.unwrap_or_default()
     }
 
-    pub(super) fn open_agents_drawer(&mut self, cx: &mut Context<Self>) { self.set_footer_drawer(FooterDrawer::Agents, cx); }
+    /// Sem agente na gaveta não grava nada: a escolha guardada a abriria sozinha quando o próximo aparecesse.
+    pub(super) fn open_agents_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.footer_has_running_agents() { self.set_footer_drawer(FooterDrawer::Agents, cx); }
+    }
 
     fn footer_has_visible_band(&self, readable: bool) -> bool {
         readable
@@ -495,9 +510,10 @@ impl Hangar {
             )
         });
         // Sessão parada com subagente rodando: a linha corre na base da barra, avisando que ainda há trabalho.
+        // Pintada fora da view guardada, como os segundos: o brilho correndo não redesenha a faixa de baixo.
         let background = (!view.running_agents.is_empty() && !view.working_live && !self.in_tab_preview).then(|| {
             div().absolute().left(px(12.)).right(px(12.)).bottom_0().h(px(2.))
-                .child(chrome::SlideBar::new("footer-bar-subagents-line", theme::accent()))
+                .child(self.slide_bar_slot(panes::Area::Bottom, "footer-bar-subagents-line", theme::accent()))
         });
         let band_el = view.band_inner.map(|inner| {
             div()
@@ -717,17 +733,7 @@ impl Hangar {
         let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
         let preview = self.in_tab_preview;
         let mut out = Vec::new();
-        for agent in self
-            .conversation
-            .running_agents()
-            .filter(|agent| self.footer_agent_pinned(agent))
-        {
-            let Some(call) = self.chat.events.get(agent.call) else {
-                continue;
-            };
-            let Some(request) = super::activity::agent_request(call) else {
-                continue;
-            };
+        for (agent, call, request) in self.footer_agents() {
             let input = |field: &str| {
                 call.tool_input
                     .as_ref()

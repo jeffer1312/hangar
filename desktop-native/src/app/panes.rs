@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), BrainPulse(f32) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), BrainPulse(f32), SlideBar(Hsla) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -331,6 +331,11 @@ impl Hangar {
         mark_place(self.panes.marks.clone(), area, key.into(), Floating::BrainPulse(icon_size)).into_any_element()
     }
 
+    /// A linha de brilho correndo (`SlideBar`), pintada fora da view guardada; ocupa a caixa de quem a põe.
+    pub(super) fn slide_bar_slot(&self, area: Area, key: impl Into<SharedString>, color: Hsla) -> AnyElement {
+        mark_place(self.panes.marks.clone(), area, key.into(), Floating::SlideBar(color)).into_any_element()
+    }
+
     /// O que anima nos lugares da área, desenhado fora da view guardada: a batida suja só isso e a raiz, que redesenha
     /// em todo quadro, e a área segue reusada do cache. Fica depois da área na árvore, para ler os lugares já gravados.
     pub(super) fn working_mark_float(&self, area: Area, fade: Duration, reduce_motion: bool) -> AnyElement {
@@ -405,6 +410,7 @@ impl Element for FloatingMark {
                 Floating::Ago(since, suffix, look) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).look(look).into_any_element(),
                 Floating::Shimmer(text, style) => super::chrome::Shimmer::new(place.key.clone(), text).with_style(style).into_any_element(),
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
+                Floating::SlideBar(color) => super::chrome::SlideBar::new(place.key.clone(), color).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

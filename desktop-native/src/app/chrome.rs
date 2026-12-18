@@ -1125,20 +1125,20 @@ pub fn subagents_label(count: usize) -> String {
 }
 
 /// Etiqueta da linha da sessão com subagentes rodando: o robô e quantos, na pílula de destaque do mock.
-/// `short`: só o robô e o número, para o cartão estreito.
-pub fn subagents_tag(id: impl Into<SharedString>, count: usize, short: bool) -> Div {
-    let id: SharedString = id.into();
+/// `short`: só o robô e o número, para o cartão estreito. O robô fica parado: a etiqueta mora na view guardada da
+/// área, e a antena balançando ali a redesenharia a cada batida; quem balança é o selo do avatar, pintado fora dela.
+pub fn subagents_tag(count: usize, short: bool) -> Div {
     div().flex_shrink_0().h(px(16.)).px(px(5.)).flex().items_center().gap(px(3.)).rounded(px(5.))
         .bg(theme::accent().opacity(0.16)).border_1().border_color(theme::accent().opacity(0.35))
         .text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text()).whitespace_nowrap()
-        .child(BotMark::new(SharedString::from(format!("{id}-bot")), 11., theme::accent_text()))
+        .child(bot_glyph(11., theme::accent_text(), 0.))
         .child(if short { count.to_string() } else { subagents_label(count) })
 }
 
 /// A vaga da revisão na linha ou na aba: a etiqueta dos subagentes antes da revisão; nada quando não há nenhuma.
 /// `short` é a aba, estreita: a etiqueta curta e o espaço menor.
-pub fn subagents_and_review(id: String, subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
-    let tag = (subagents > 0).then(|| subagents_tag(id, subagents, short));
+pub fn subagents_and_review(subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
+    let tag = (subagents > 0).then(|| subagents_tag(subagents, short));
     (tag.is_some() || review.is_some())
         .then(|| div().flex_shrink_0().flex().items_center().gap(px(if short { 4. } else { 6. })).children(tag).children(review))
 }

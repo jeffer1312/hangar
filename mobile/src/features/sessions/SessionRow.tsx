@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, subagentsRunning, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -115,7 +115,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const view = layout ?? chosen;
   // Estado no fim da linha: a marca fica sem o selo e sem a animação dele.
   const stateApart = view.state === 'end' || view.state === 'text';
-  const quiet = useMemo(() => ({ ...s, state: null }), [s]);
+  // Sem o estado a marca não sabe que a sessão morreu: o zero dos subagentes vai junto.
+  const quiet = useMemo(() => ({ ...s, state: null, subagents_running: subagentsRunning(s)?.count }), [s]);
   const options = useRowOptions((o) => o.options);
   const trim = options.group_rows_trim && inGroup;
   const oneLine = options.row_compact && !selected;
@@ -127,7 +128,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
-  const subagentsCount = fora ? 0 : s.subagents_running ?? 0;
+  const subagentsCount = fora ? 0 : subagentsRunning(s)?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
   // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.

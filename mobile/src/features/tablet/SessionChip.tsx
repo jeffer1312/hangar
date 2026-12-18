@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, subagentsRunning, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -78,7 +78,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
   const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
-  const subagentsCount = session.subagents_running ?? 0;
+  const subagentsCount = subagentsRunning(session)?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
@@ -98,7 +98,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
   const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
   const stateApart = view.state === 'end' || view.state === 'text';
-  const quiet = useMemo(() => ({ ...session, state: null }), [session]);
+  // Sem o estado a marca não sabe que a sessão morreu: o zero dos subagentes vai junto.
+  const quiet = useMemo(() => ({ ...session, state: null, subagents_running: subagentsRunning(session)?.count }), [session]);
   const muted = theme.tokens.text.muted;
   const tiny = (value: string, color = muted): Part => ({ node: <Text numberOfLines={1} style={[styles.metaText, { color }]}>{value}</Text>, join: 'gap' });
   const labeled = (icon: IconName, value: string, look: RowLook | undefined): Part => ({

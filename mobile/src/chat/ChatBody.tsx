@@ -344,7 +344,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);
-  // O que a conversa já sabe ganha da lista, que chega atrasada; a lista cobre o lançamento fora da parte carregada.
+  // Com a conversa carregada, a conta é a dos agentes rodando dela (os mesmos da gaveta Agentes); antes, a da lista.
   const listSubagents = useSessions(useShallow((s) => {
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
     return { subagents_running: r?.subagents_running, subagents_since: r?.subagents_since };
@@ -353,9 +353,12 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const starts = agentesRodando.flatMap((agent) => (agent.ts ? [agent.ts] : []));
     return starts.length ? Math.min(...starts) : null;
   }, [agentesRodando]);
+  const conversationLoaded = !loading && !error;
+  const sessionState = stateEvent?.state ?? listSession?.state;
   // Só valores estáveis nas dependências: evento novo não troca o objeto e não redesenha o cabeçalho.
-  const subagents = useMemo(() => subagentsRunning(listSubagents, { count: agentesRodando.length, since: localSubagentsSince }),
-    [listSubagents, agentesRodando.length, localSubagentsSince]);
+  const subagents = useMemo(() => subagentsRunning({ ...listSubagents, state: sessionState },
+    { loaded: conversationLoaded, count: agentesRodando.length, since: localSubagentsSince }),
+  [listSubagents, sessionState, conversationLoaded, agentesRodando.length, localSubagentsSince]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],

@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
-import { sessionContextPct, shownState, type AggSession } from '@hangar/core';
+import { sessionContextPct, shownState, subagentsRunning, type AggSession } from '@hangar/core';
 import { ContextRing } from '../../chat/ContextRing';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { HangarMark } from '../../ui/HangarMark';
@@ -33,8 +33,11 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const glyph = provider === 'claude' && engine && /gpt|openai|codex/i.test(engine) ? 'codex' : provider;
   const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity'].includes(glyph);
   const accent = theme.tokens.accent.base;
-  const subagents = (session.subagents_running ?? 0) > 0;
-  // O anel tracejado é dos subagentes com a sessão quieta: trabalhando, vale a animação dela; esperando, o laranja.
+  const subagents = !!subagentsRunning(session);
+  // O limite fica no selo, como no desktop: o robô só entra sem a ampulheta.
+  const limitedBadge = ready && limited;
+  // O anel tracejado é dos subagentes com a sessão quieta: trabalhando, vale a animação dela; esperando ou no
+  // limite, o laranja.
   // Sem estado (mostrado no fim da linha) não se sabe se ela trabalha, e o anel fica de fora.
   const orbiting = subagents && !!state && !working && !warning && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
@@ -83,7 +86,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
       </Animated.View> : null}
       {known ? <ProviderGlyph provider={glyph} size={size * 20 / 36} inline color={glyph === 'codex' ? theme.tokens.text.primary : undefined} />
         : <HangarMark size={size * 20 / 36} color={theme.tokens.text.secondary} />}
-      {subagents ? <View testID="session-avatar-subagents" style={[styles.badge, { backgroundColor: accent }]}>
+      {subagents && !limitedBadge ? <View testID="session-avatar-subagents" style={[styles.badge, { backgroundColor: accent }]}>
         <BotMark size={10} color={theme.tokens.bg.base} />
       </View> : ready ? <View testID="session-avatar-badge" style={[styles.badge, { backgroundColor: limited ? theme.tokens.status.warning : theme.tokens.status.success }]}>
         <Icon name={limited ? 'Hourglass' : 'Check'} size={10} color={theme.tokens.bg.base} />
