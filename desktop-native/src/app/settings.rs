@@ -1061,7 +1061,8 @@ impl Hangar {
         let raw_current = self.api.as_ref().map(|api| api.identity()).unwrap_or_default();
         let current = canonical_server_key(&raw_current);
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
-        let active = (!current.is_empty()).then(|| self.servers.iter().find(|s| entry_matches_current(s, &current))).flatten();
+        let active = resolve_active_server(&self.servers, &current);
+        let active_id = active.map(|s| s.id.clone());
         let label = if current.is_empty() {
             String::new()
         } else {
@@ -1071,7 +1072,7 @@ impl Hangar {
             })
         };
         let dot = active.map(|s| theme::server_color(&s.id));
-        ServerScopeContext { current, eligible, label, dot }
+        ServerScopeContext { active_id, eligible, label, dot }
     }
 
     /// Selo de escopo no canto direito do cabeçalho (para páginas do app, da frota ou de servidor único).
@@ -1097,7 +1098,7 @@ impl Hangar {
         let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
             .child(tr("settings_desktop_scope_in"));
         let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
-        let current_in_eligible = scope.eligible.iter().any(|s| entry_matches_current(s, &scope.current));
+        let current_in_eligible = scope.active_id.as_deref().is_some_and(|id| scope.eligible.iter().any(|s| s.id == id));
         let mut tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
             .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.))
             .border_1().border_color(theme::border()).bg(theme::inset());
@@ -1110,7 +1111,7 @@ impl Hangar {
                 .child(div().max_w(px(180.)).truncate().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(scope.label.clone())));
         }
         tray = tray.children(scope.eligible.iter().cloned().map(|entry| {
-            let on = entry_matches_current(&entry, &scope.current);
+            let on = scope.active_id.as_deref() == Some(entry.id.as_str());
             let id = entry.id.clone();
             let label = server_entry_label(&entry);
             let weak = weak.clone();
@@ -1448,7 +1449,7 @@ impl Hangar {
 
 /// Contexto de servidor calculado uma vez por quadro para os selos e a barra de troca das Configurações.
 struct ServerScopeContext {
-    current: String,
+    active_id: Option<String>,
     eligible: Vec<ServerEntry>,
     label: String,
     dot: Option<Hsla>,
@@ -1456,15 +1457,19 @@ struct ServerScopeContext {
 
 impl ServerScopeContext {
     fn has_switch_target(&self) -> bool {
-        self.eligible.iter().any(|s| !entry_matches_current(s, &self.current))
+        self.eligible.iter().any(|s| self.active_id.as_deref() != Some(s.id.as_str()))
     }
 }
 
-fn entry_matches_current(entry: &ServerEntry, current: &str) -> bool {
-    if current.is_empty() { return false; }
-    canonical_server_key(&entry.address) == current
-        || entry.lan.as_ref().is_some_and(|lan| canonical_server_key(&lan.url) == current)
-        || entry.connect.as_ref().is_some_and(|conn| canonical_server_key(&conn.url) == current)
+/// Resolve uma única entrada ativa: o endereço principal sempre vence sobre aliases LAN/Connect para evitar seleção duplicada.
+fn resolve_active_server<'a>(servers: &'a [ServerEntry], current: &str) -> Option<&'a ServerEntry> {
+    if current.is_empty() { return None; }
+    servers.iter().find(|s| canonical_server_key(&s.address) == current).or_else(|| {
+        servers.iter().find(|s| {
+            s.lan.as_ref().is_some_and(|lan| canonical_server_key(&lan.url) == current)
+                || s.connect.as_ref().is_some_and(|conn| canonical_server_key(&conn.url) == current)
+        })
+    })
 }
 
 /// Pílulas de escopo suaves usadas no cabeçalho das páginas (app, frota e servidor único).
@@ -2016,20 +2021,29 @@ mod tests {
 
     #[test]
     fn canonical_server_key_matches_default_ports_and_trailing_slashes() {
-        use super::{ServerEntry, canonical_server_key, entry_matches_current};
+        use super::{ServerEntry, canonical_server_key, resolve_active_server};
         assert_eq!(canonical_server_key("https://notebook.ts.net:443/"), canonical_server_key("https://notebook.ts.net"));
         assert_eq!(canonical_server_key("http://127.0.0.1:80"), canonical_server_key("http://127.0.0.1/"));
         assert_eq!(canonical_server_key("  "), "");
-        let entry = ServerEntry {
-            id: "nb".into(),
-            label: "Notebook".into(),
-            address: "https://notebook.ts.net:8443".into(),
+        let remote = ServerEntry {
+            id: "a".into(),
+            label: "Casa".into(),
+            address: "https://casa.ts.net:8443".into(),
             lan: Some(crate::api::route::Lan { url: "http://192.168.1.10:8765".into(), id: "lan1".into() }),
-            connect: Some(crate::api::route::ConnectRoute { url: "https://nb.socket.hangar.dev.br".into(), id: "c1".into(), device_id: "d1".into(), token: "t".into() }),
+            connect: Some(crate::api::route::ConnectRoute { url: "https://casa.socket.hangar.dev.br".into(), id: "c1".into(), device_id: "d1".into(), token: "t".into() }),
             ..Default::default()
         };
-        assert!(entry_matches_current(&entry, &canonical_server_key("https://notebook.ts.net:8443/")));
-        assert!(entry_matches_current(&entry, &canonical_server_key("http://192.168.1.10:8765/")));
-        assert!(entry_matches_current(&entry, &canonical_server_key("https://nb.socket.hangar.dev.br:443")));
+        let direct = ServerEntry {
+            id: "b".into(),
+            label: "Escritório".into(),
+            address: "http://192.168.1.10:8765".into(),
+            ..Default::default()
+        };
+        let list = [remote, direct];
+        // Quando o IP coincide com a LAN de A e o endereço principal de B, o endereço principal (B) vence.
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("http://192.168.1.10:8765/")).map(|s| s.id.as_str()), Some("b"));
+        // Sem endereço principal correspondente, cai no alias Connect de A.
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("https://casa.socket.hangar.dev.br:443")).map(|s| s.id.as_str()), Some("a"));
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("https://casa.ts.net:8443/")).map(|s| s.id.as_str()), Some("a"));
     }
 }
