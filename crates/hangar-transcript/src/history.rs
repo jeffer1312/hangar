@@ -794,6 +794,9 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
     parse_range_with(req, offset, end_at, notices, None)
 }
 
+/// Quanto o filtro do `--resume` olha para trás: quem lê do meio começa esse tempo antes.
+pub const REWRITE_WINDOW_S: f64 = claude::WINDOW_S;
+
 /// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
 /// `offset` é o início de uma linha.
 pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {

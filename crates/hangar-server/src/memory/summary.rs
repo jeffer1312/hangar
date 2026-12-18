@@ -1482,12 +1482,24 @@ struct Reading {
     boundary: bool,
     internal: bool,
     found_at: Option<u64>,
+    /// Linhas lidas na última janela do filtro do `--resume` e a última que ficou antes dela.
+    recent: std::collections::VecDeque<(f64, u64)>,
+    anchor: Option<u64>,
 }
 
 impl Reading {
     fn new(since: f64, resumed: u64) -> Self {
         let prefixes = crate::search::internal_prefixes();
-        Self { prefixes, since, resumed, boundary: false, internal: false, found_at: None }
+        Self {
+            prefixes,
+            since,
+            resumed,
+            boundary: false,
+            internal: false,
+            found_at: None,
+            recent: Default::default(),
+            anchor: None,
+        }
     }
 
     fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
@@ -1495,9 +1507,16 @@ impl Reading {
             return;
         }
         let waiting = batch.waiting();
+        if waiting && let Some(at) = event.offset {
+            self.recent.push_back((ts, at));
+            while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
+                self.anchor = self.recent.pop_front().map(|(_, at)| at);
+            }
+        }
         self.see(batch, ts, &event);
-        if waiting && !batch.waiting() {
-            self.found_at = event.offset;
+        // A releitura começa uma janela antes da posição: o filtro do `--resume` precisa das linhas dela.
+        if waiting && !batch.waiting() && event.offset.is_some() {
+            self.found_at = Some(self.anchor.unwrap_or(0));
         }
     }
 
@@ -1729,17 +1748,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(&dir.path().join("store"));
         let path = dir.path().join("claude.jsonl");
-        let line = |id: &str, text: &str| {
-            json!({"type":"user","uuid":id,"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":text}})
+        let line = |id: &str, minute: u32, text: &str| {
+            let time = format!("2026-01-01T00:{minute:02}:00Z");
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
                 .to_string()
         };
-        let internal = line("z", &crate::search::internal_prefixes()[0]);
+        let internal = line("z", 0, &crate::search::internal_prefixes()[0]);
         let padding = "#".repeat(internal.len());
-        let (a, b, c) = (line("a", "pedido a"), line("b", "pedido b"), line("c", "pedido c"));
+        let old = line("o", 0, "pedido velho");
+        let (a, b, c) = (line("a", 5, "pedido a"), line("b", 6, "pedido b"), line("c", 7, "pedido c"));
         let row: SessionRow =
             serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
                 .unwrap();
-        std::fs::write(&path, format!("{padding}\n{a}\n")).unwrap();
+        std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
         read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
@@ -1749,17 +1770,18 @@ mod tests {
             batch.resume_skipped(dir.path(), 7).unwrap();
             read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).map(|_| batch.input())
         };
-        let input = read(&format!("{padding}\n{a}\n{b}\n")).unwrap();
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
         assert!(input.contains("pedido b") && !input.contains("pedido a"));
+        // A próxima leitura começa na linha mais nova fora da janela do `--resume` antes da posição.
         let at = RESUME_AT.lock().unwrap().get(&path).copied();
         assert_eq!(at, Some(padding.len() as u64 + 1));
-        // O que veio antes da posição salva não é lido de novo.
-        let input = read(&format!("{internal}\n{a}\n{b}\n{c}\n")).unwrap();
-        assert!(input.contains("pedido b") && input.contains("pedido c"));
-        // Posição lembrada depois da salva: a leitura recomeça do início do arquivo.
-        let after_c = (padding.len() + a.len() + b.len() + 3) as u64;
+        // O que veio antes dela não é lido de novo, e a cópia de `--resume` da posição continua descartada.
+        let input = read(&format!("{internal}\n{old}\n{a}\n{b}\n{c}\n{a}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c") && !input.contains("pedido a"));
+        // Ponto lembrado depois da posição salva: a leitura recomeça do início do arquivo.
+        let after_c = (padding.len() + old.len() + a.len() + b.len() + c.len() + 5) as u64;
         RESUME_AT.lock().unwrap().insert(path.clone(), after_c);
-        let input = read(&format!("{padding}\n{a}\n{b}\n{c}\n")).unwrap();
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n{c}\n")).unwrap();
         assert!(input.contains("pedido b") && input.contains("pedido c"));
     }
 
