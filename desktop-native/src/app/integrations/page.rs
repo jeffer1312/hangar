@@ -8,26 +8,21 @@ pub(super) const TWO_PANES: f32 = 760.;
 const SECTION_GAP: f32 = 30.;
 
 impl Hangar {
-    /// A página é refeita a cada abertura e a cada conexão: nenhum rascunho ou dado de formulário sobrevive à saída.
+    /// A página nasce na primeira abertura e só é refeita com outra conexão: sair dela não interrompe testar, conectar
+    /// nem salvar, e a volta mostra como terminou.
     pub(in crate::app) fn render_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
             let top = PageHeader::new(tr_shared("integrations_title", &[])).lead(tr_shared("integrations_subtitle", &[]));
             return SettingsPage::new(top, muted(tr("settings_offline")));
         };
-        if self
-            .integrations_page
-            .as_ref()
-            .is_none_or(|(connection, _)| *connection != self.connection)
-        {
+        let page = Self::kept_page(&self.integrations_page, self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
-            let page = cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx));
-            self.integrations_page = Some((self.connection, page));
-        }
+            cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx))
+        });
+        self.integrations_page = Some((self.connection, page.clone()));
+        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // Sem cabeçalho fixo: o topo desenhado mora no corpo, como no Assistente.
-        match self.integrations_page.as_ref() {
-            Some((_, page)) => SettingsPage::bare(page.clone()),
-            None => SettingsPage::bare(div()),
-        }
+        SettingsPage::bare(page)
     }
 }
 

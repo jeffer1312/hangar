@@ -630,7 +630,7 @@ impl SettingsUi {
             if matches!(event, InputEvent::PressEnter { .. }) { this.confirm_save_theme(window, cx); }
         }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
-        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
+        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 // Atualizações e Manual somem para o convidado; a busca também não os acha.
                 let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
@@ -639,7 +639,7 @@ impl SettingsUi {
                 (ui.pick, ui.hit) = (0, None);
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => this.search_go(None, cx),
+            InputEvent::PressEnter { .. } => this.search_go(None, window, cx),
             _ => {}
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
@@ -668,8 +668,7 @@ impl Hangar {
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
         self.settings_ui.navigation.select(page);
-        // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
-        self.vault_page = None;
+        if !opening { self.settings_pages_left(window, cx); }
         self.api_keys.notice = None;
         self.api_keys.error = None;
         self.api_keys.error_feature = None;
@@ -679,8 +678,6 @@ impl Hangar {
                 self.api_keys.snapshot = None;
             }
         }
-        self.integrations_page = None;
-        self.plugins_page = None;
         self.settings_ui.live = false;
         self.settings_ui.memory_news = None;
         self.settings_ui.hit = None;
@@ -696,7 +693,7 @@ impl Hangar {
         self.close_recent();
         // Na troca de página, as bolinhas do que chegou ficam até a próxima abertura.
         if opening { self.guide_settings_opened(cx); }
-        self.settings_opened(page, cx);
+        self.settings_opened(page, window, cx);
         cx.notify();
     }
 
@@ -726,13 +723,12 @@ impl Hangar {
             self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
             self.keyboard.cancel_edit();
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
-            self.accounts_page_left();
-            self.sync_page_left();
-            self.guests_page_left();
-            self.connect_page_left();
+            self.settings_pages_left(window, cx);
+            self.accounts_page_left(window, cx);
+            self.sync_page_left(window, cx);
+            self.guests_page_left(window, cx);
+            self.connect_page_left(window, cx);
+            self.shortcuts_page_left(window, cx);
             self.webhooks_page_left();
             self.status_left();
             self.whatsapp_page_left();
@@ -740,6 +736,27 @@ impl Hangar {
             (ui.live, ui.hit, ui.drag) = (false, None, None);
             self.root_focus.focus(window, cx);
             cx.notify();
+        }
+    }
+
+    /// Saída de uma página: Plugins, Integrações e Cofre ficam vivos para a ação em voo terminar e aparecer na volta;
+    /// do Cofre saem só a senha revelada e as digitadas.
+    fn settings_pages_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+    }
+
+    /// A página guardada, se ela é da conexão atual: sair das Configurações não a descarta, trocar de servidor sim.
+    pub(super) fn kept_page<T: Clone>(slot: &Option<(u64, T)>, connection: u64) -> Option<T> {
+        slot.as_ref().filter(|(at, _)| *at == connection).map(|(_, page)| page.clone())
+    }
+
+    /// Volta a uma página que ficou viva: ela relê do servidor no próximo desenho, sem apagar o resultado da última ação.
+    pub(super) fn mark_kept_page_stale(&mut self, page: Page, cx: &mut Context<Self>) {
+        match page {
+            Page::Plugins => if let Some((_, page)) = &self.plugins_page { page.update(cx, |page, _| page.stale = true); },
+            Page::Integrations => if let Some((_, page)) = &self.integrations_page { page.update(cx, |page, _| page.stale = true); },
+            Page::Vault => if let Some((_, page)) = &self.vault_page { page.update(cx, |page, _| page.stale = true); },
+            _ => {}
         }
     }
 
@@ -761,7 +778,7 @@ impl Hangar {
 
     /// Leva ao resultado escolhido (ou ao marcado pelas setas): abre a página, rola até a linha e a destaca.
     /// O foco fica na busca para as setas continuarem escolhendo.
-    fn search_go(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+    fn search_go(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.settings_ui;
         let Some(&found) = ui.found.get(index.unwrap_or(ui.pick)) else { return };
         if let Some(n) = index { ui.pick = n; }
@@ -775,17 +792,14 @@ impl Hangar {
         }
         self.settings = Some(found.page);
         if opened {
-            // Como no `open_settings`: a senha revelada não sobrevive à saída da página.
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
+            self.settings_pages_left(window, cx);
             if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
                 self.api_keys.stale = true;
                 if matches!(self.api_keys.snapshot, Some(Err(_))) {
                     self.api_keys.snapshot = None;
                 }
             }
-            self.settings_opened(found.page, cx);
+            self.settings_opened(found.page, window, cx);
         }
         if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
         cx.notify();
@@ -1248,7 +1262,7 @@ impl Hangar {
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
                 .w_full().h_auto().min_h(px(32.)).px(px(10.)).py(px(6.)).rounded(px(6.))
                 .child(div().w_full().text_size(px(13.)).whitespace_normal().child(found.label()))
-                .on_click(cx.listener(move |this, _, _, cx| this.search_go(Some(n), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.search_go(Some(n), window, cx)))
         }))
     }
 
@@ -1740,6 +1754,14 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn a_kept_page_survives_leaving_and_goes_with_the_connection() {
+        let slot = Some((3u64, "plugins"));
+        assert_eq!(super::Hangar::kept_page(&slot, 3), Some("plugins"), "sair e voltar acha a mesma página");
+        assert_eq!(super::Hangar::kept_page(&slot, 4), None, "outro servidor começa do zero");
+        assert_eq!(super::Hangar::kept_page::<&str>(&None, 3), None);
+    }
 
     #[test]
     fn tutorial_search_keeps_the_old_manual_name() {

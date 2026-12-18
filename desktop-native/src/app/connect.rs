@@ -852,8 +852,17 @@ impl Hangar {
         }
     }
 
-    // Senha digitada e não enviada não fica no campo fora da página.
-    pub(super) fn connect_page_left(&mut self) { (self.connect.form, self.connect.email_step) = (None, None); }
+    /// Senha e código digitados não ficam fora da página, nem a senha guardada para o Reenviar; o resto do formulário e o
+    /// passo do e-mail voltam.
+    pub(super) fn connect_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.connect.form { secrets.push(form.password.clone()); }
+        if let Some(step) = self.connect.email_step.as_mut() {
+            secrets.extend([step.password.clone(), step.code.clone()]);
+            if let Some((_, password)) = step.sent.as_mut() { password.clear(); }
+        }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
     pub(super) fn connect_reset(&mut self) { self.connect = Connect::default(); }
@@ -898,7 +907,14 @@ impl Hangar {
         let Some(step) = &mut self.connect.email_step else { return };
         if step.busy { return; }
         let (email, password) = match step.sent.clone() {
-            Some(sent) => sent,
+            Some((email, password)) if !password.is_empty() => (email, password),
+            // A senha saiu com a página: o Reenviar volta ao formulário, com o e-mail, para pedi-la de novo.
+            Some((email, _)) => {
+                step.email.update(cx, |input, cx| input.set_value(email, window, cx));
+                step.sent = None;
+                cx.notify();
+                return;
+            }
             None => {
                 let email = step.email.read(cx).value().trim().to_owned();
                 if !looks_like_email(&email) {

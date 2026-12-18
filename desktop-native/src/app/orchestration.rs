@@ -102,13 +102,13 @@ fn policy_account_key(value: &str) -> String {
 }
 
 impl Hangar {
+    /// Página aberta: relê a política. Com a gravação em voo ou um rascunho aberto, nada é relido por baixo dele; o aviso
+    /// da última gravação fica até a próxima ação.
     pub(super) fn orchestration_opened(&mut self, cx: &mut Context<Self>) {
-        if self.orchestration.saving { return; }
-        let (seq, save_seq) = (self.orchestration.data.seq, self.orchestration.save_seq + 1);
-        self.orchestration = Orchestration::default();
-        self.orchestration.data.seq = seq;
-        self.orchestration.save_seq = save_seq;
+        if self.orchestration.saving || self.orchestration.draft.is_some() { return; }
+        let kept = (self.orchestration.saved, self.orchestration.reload_required);
         self.load_orchestration(cx);
+        (self.orchestration.saved, self.orchestration.reload_required) = kept;
     }
 
     fn load_orchestration(&mut self, cx: &mut Context<Self>) {

@@ -944,9 +944,9 @@ impl Hangar {
         }
     }
 
-    /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X".
+    /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X". O resultado
+    /// da última ação fica até a próxima: pode ter chegado com a página fechada.
     pub(super) fn accounts_opened(&mut self, cx: &mut Context<Self>) {
-        self.accounts.outcome = None;
         if !self.accounts.list.loading { self.load_accounts(false, cx); }
         if !self.accounts.agy.loading { self.load_agy_accounts(cx); }
         if !self.accounts.engines.loading { self.load_engines(cx); }

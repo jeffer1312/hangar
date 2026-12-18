@@ -33,6 +33,7 @@ fn most_common<T: Copy + PartialEq>(values: &[T]) -> Option<T> {
 }
 
 /// Uma máquina da pessoa: a leitura (`None` esperando) e o resultado da última gravação.
+#[derive(Clone)]
 struct Machine { key: String, label: String, read: Option<Result<AutoHide, String>>, wrote: Option<Result<(), String>> }
 
 #[derive(Default)]
@@ -88,6 +89,19 @@ impl AutoHidePage {
     }
 
     fn dirty(&self) -> bool { self.value().is_some_and(|v| Some(v) != self.reference()) }
+
+    /// A página abriu: na mesma conexão ficam o que foi digitado e o resultado de "Salvar em todas", e a gravação em voo
+    /// ainda acha a máquina; outra conexão começa do zero. As máquinas seguem a lista de agora.
+    fn reopen(&mut self, connection: u64, machines: impl IntoIterator<Item = (String, String)>) {
+        if self.connection != connection || self.machines.is_empty() {
+            *self = AutoHidePage { generation: self.generation + 1, connection, ..Default::default() };
+        }
+        let old = std::mem::take(&mut self.machines);
+        self.machines = machines.into_iter().map(|(key, label)| match old.iter().position(|m| m.key == key) {
+            Some(at) => Machine { label, ..old[at].clone() },
+            None => Machine { key, label, read: None, wrote: None },
+        }).collect();
+    }
 }
 
 impl Hangar {
@@ -108,12 +122,8 @@ impl Hangar {
     /// Página aberta: relê todas as máquinas, para o aviso de diferença valer o que está gravado agora.
     pub(super) fn auto_hide_opened(&mut self, cx: &mut Context<Self>) {
         let machines = self.auto_hide_machines(cx);
-        let generation = self.auto_hide.generation + 1;
-        self.auto_hide = AutoHidePage { generation, connection: self.connection, ..Default::default() };
-        for (key, label, api) in machines {
-            self.auto_hide.machines.push(Machine { key: key.clone(), label, read: None, wrote: None });
-            self.request_auto_hide(key, api, None);
-        }
+        self.auto_hide.reopen(self.connection, machines.iter().map(|(key, label, _)| (key.clone(), label.clone())));
+        for (key, _, api) in machines { self.request_auto_hide(key, api, None); }
         cx.notify();
     }
 
@@ -324,6 +334,21 @@ mod tests {
         page.machines.push(machine("lin", Some(Ok(on))));
         assert_eq!(page.reference(), Some(on), "a mais comum vence a primeira");
         assert_eq!(page.differs(), ["vps"]);
+    }
+
+    #[test]
+    fn auto_hide_coming_back_keeps_the_typed_hours_and_each_machine_result() {
+        let on = AutoHide { enabled: true, after_minutes: 180, sleep: None };
+        let failed = Machine { wrote: Some(Err("vps fora".into())), ..machine("vps", Some(Ok(on))) };
+        let mut page = AutoHidePage { generation: 3, connection: 7, machines: vec![failed, machine("nb", Some(Ok(on)))], draft: Some(on),
+            edited: true, hours_text: "12".into(), saving: 1, ..Default::default() };
+        page.reopen(7, [("nb".to_owned(), "nb".to_owned()), ("vps".to_owned(), "vps".to_owned())]);
+        assert_eq!(page.generation, 3, "a gravação em voo ainda acha a página");
+        assert_eq!((page.edited, page.hours_text.as_str(), page.saving), (true, "12", 1));
+        assert_eq!(page.machines.iter().find(|m| m.key == "vps").and_then(|m| m.wrote.clone()), Some(Err("vps fora".into())));
+        page.reopen(8, [("nb".to_owned(), "nb".to_owned())]);
+        assert_ne!(page.generation, 3, "outra conexão descarta as respostas da anterior");
+        assert!(!page.edited && page.hours_text.is_empty() && page.machines.iter().all(|m| m.wrote.is_none()));
     }
 
     #[test]

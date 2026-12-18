@@ -300,14 +300,16 @@ struct Changes {
 }
 
 impl Hangar {
-    /// O Sonho da página Memória, vivo enquanto ela é desenhada: reabrir a página relê tudo. Sem conexão, nada.
+    /// O Sonho da página Memória, vivo entre aberturas pela credencial e pelo acervo: os campos digitados voltam. Sem
+    /// conexão, nada.
     pub(super) fn memory_dream_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<DreamPage>> {
         let api = self.api.clone()?;
         let (label, runtime, owner) = (self.server_label(cx), self.runtime.clone(), cx.entity().downgrade());
         let this = &*self;
-        let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}-{}", api.identity(), self.settings_ui.memory_epoch)), cx, |window, cx| {
-            DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)
-        });
+        let key = format!("{}-{}", api.identity(), self.settings_ui.memory_epoch);
+        let kept = self.settings_ui.memory_page.dream_page.as_ref().filter(|(at, _)| *at == key).map(|(_, page)| page.clone());
+        let page = kept.unwrap_or_else(|| cx.new(|cx| DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)));
+        self.settings_ui.memory_page.dream_page = Some((key, page.clone()));
         page.update(cx, |page, cx| {
             // Outro token no mesmo endereço: o que foi lido com o anterior não vale.
             if !page.api.same_credential(&api) {

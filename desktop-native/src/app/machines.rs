@@ -789,6 +789,14 @@ impl Drop for Machines {
 }
 
 impl Machines {
+    /// A página abriu: o que é só de tela volta ao começo ("Não respondem" fechado, como o `<details>` do web remontado,
+    /// e as medições, refeitas; a resposta de um teste de antes cai pelo `seq`). Reinício, atualização, erros e o
+    /// identificador digitado ficam.
+    fn reopened(&mut self) {
+        (self.silent_open, self.peer_open, self.peer_advanced) = (false, None, false);
+        self.checks.clear();
+    }
+
     fn track(&mut self, track: Track) -> &mut Upgrade { match track { Track::Update => &mut self.upgrade, Track::DevMode => &mut self.dev_switch } }
     pub(super) fn dev_switch_busy(&self) -> bool { self.dev_switch.busy() }
     /// Um executor por vez no servidor: reiniciar, atualizar e trocar de modo se excluem.
@@ -844,22 +852,12 @@ impl Hangar {
         }
     }
 
-    /// Página aberta: relê identificador e alcance. Como o web remonta a tela, o resultado de um reinício anterior sai.
+    /// Página aberta: relê identificador e alcance. Reinício, atualização e troca de modo em curso seguem na tela, e o
+    /// resultado ou o erro de um que terminou com a página fechada fica até a próxima ação.
     pub(super) fn machines_opened(&mut self, cx: &mut Context<Self>) {
         self.sync_updater(cx);
-        let m = &mut self.machines;
-        if let Some(task) = m.restart.task.take() { task.abort(); }
-        m.restart = Restart { seq: m.restart.seq + 1, ..Restart::default() };
-        // Atualização em curso segue na tela; o resultado de uma anterior sai, como o do reinício.
-        if !m.upgrade.busy() { m.upgrade = Upgrade { seq: m.upgrade.seq + 1, ..Upgrade::default() }; }
-        if !m.dev_switch.busy() { m.dev_switch = Upgrade { seq: m.dev_switch.seq + 1, ..Upgrade::default() }; }
-        (m.id_saved, m.leave_error, m.peer_error, m.adopt_error, m.far_failed) = (false, None, None, None, false);
-        m.announced = None;
-        // "Não respondem" nasce fechado, como o `<details>` do web remontado; o painel volta a este servidor.
-        (m.silent_open, m.peer_open, m.peer_advanced, m.rename) = (false, None, false, None);
-        // Medições só em memória: cada abertura mede de novo, e a resposta de um teste de antes cai pelo `seq`.
-        m.checks.clear();
-        if !m.id_saving { self.load_machine_id(cx); }
+        self.machines.reopened();
+        if !self.machines.id_saving { self.load_machine_id(cx); }
         if !self.machines.web_ui_saving { self.load_web_ui(cx); }
         for kind in [Consent::AutoReport, Consent::Telemetry] {
             if !self.machines.consent_ref(kind).saving { self.load_consent(kind, cx); }
@@ -1502,8 +1500,10 @@ impl Hangar {
                 let parsed = result.map_err(|e| Self::failure(&e))
                     .and_then(|v| v.get("identificador").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| tr("invalid_response")));
                 let loaded = parsed.as_ref().ok().cloned();
+                // O que a pessoa digitou e não salvou não é coberto pela releitura.
+                let typed = self.machines.id_changed(cx);
                 if !self.machines.id.finish(seq, parsed) { return; }
-                if let Some(loaded) = loaded { self.show_machine_id(loaded, window, cx); }
+                if let Some(loaded) = loaded.filter(|_| !typed) { self.show_machine_id(loaded, window, cx); }
             }
             MachinesReply::IdSaved(seq, result) => {
                 let m = &mut self.machines;
@@ -2703,6 +2703,20 @@ mod tests {
         assert_eq!(dev_mode_value(Ok(serde_json::json!({"versoes": {}}))), Ok(None));
         assert_eq!(dev_mode_value(Err(refused(404, "Not Found"))), Ok(None));
         assert_eq!(dev_mode_value(Err(refused(503, "fixture-unavailable"))), Err("fixture-unavailable".into()), "o motivo do servidor");
+    }
+
+    #[test]
+    fn coming_back_keeps_the_restart_in_flight_and_the_last_errors() {
+        let mut m = Machines::default();
+        (m.adopt_error, m.silent_open) = (Some(("vps".into(), "recusado".into())), true);
+        (m.restart.seq, m.restart.waiting) = (4, true);
+        m.reopened();
+        assert!(m.restart.waiting && m.restart.seq == 4, "a espera do serviço novo segue e a resposta dela ainda vale");
+        assert_eq!(m.adopt_error, Some(("vps".into(), "recusado".into())));
+        assert!(!m.silent_open, "o que é só de tela volta ao começo");
+        (m.restart.waiting, m.restart.error) = (false, Some("não voltou em 120 s".into()));
+        m.reopened();
+        assert_eq!(m.restart.error.as_deref(), Some("não voltou em 120 s"), "o erro que chegou com a página fechada fica");
     }
 
     #[test]

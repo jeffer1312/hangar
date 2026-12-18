@@ -467,6 +467,8 @@ struct LegacyView {
 
 #[derive(Default)]
 pub(in crate::app) struct Guests {
+    /// A conexão de onde veio o que está na tela: outra conexão começa do zero.
+    connection: u64,
     list: Option<Result<Vec<GuestAccount>, String>>,
     /// Pedido em voo; a resposta só vale se for deste número.
     waiting: Option<u64>,
@@ -480,6 +482,13 @@ pub(in crate::app) struct Guests {
 }
 
 impl Guests {
+    /// A página abriu: outra conexão começa do zero; na mesma, formulário, aviso e falhas ficam. Verdadeiro quando a lista
+    /// deve ser relida agora: com Salvar ou Remover em voo, quem traz a lista é a resposta dele.
+    fn reopened(&mut self, connection: u64) -> bool {
+        if self.connection != connection { *self = Guests { connection, ..Guests::default() }; }
+        self.waiting.is_none()
+    }
+
     fn browser(&mut self) -> Option<&mut FolderBrowser> { self.form.as_mut()?.browser.as_mut() }
 
     /// Aplica o resultado de um Salvar: com falha o formulário fica aberto e salvar de novo repete só o que faltou.
@@ -513,7 +522,7 @@ pub(super) enum GuestsReply {
     FolderMade(u64, Result<String, String>),
 }
 
-// Número global: a página zera o estado ao sair e o seletor de pasta nasce de novo a cada abertura, e uma resposta
+// Número global: a troca de conexão zera o estado e o seletor de pasta nasce de novo a cada abertura, e uma resposta
 // antiga não pode casar com o pedido novo.
 fn ticket() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -543,19 +552,21 @@ impl Hangar {
         machine.api().map_err(|error| Hangar::failure(&error))
     }
 
-    /// Página aberta: a lista da máquina escolhida e as máquinas com contas antigas.
+    /// Página aberta: a lista da máquina escolhida e as máquinas com contas antigas. O formulário, o aviso e as falhas
+    /// por máquina ficam; com Salvar ou Remover em voo, a resposta dele traz a lista.
     pub(super) fn guests_opened(&mut self, cx: &mut Context<Self>) {
-        self.guests_page_left();
-        self.guests_reload(cx);
+        if self.guests.reopened(self.connection) { self.guests_reload(cx); }
         self.guests_find_legacy(cx);
     }
 
-    /// A sessão da sincronização do dono (cookie e chave) sai junto com a página.
-    pub(super) fn guests_page_left(&mut self) {
+    /// Saída da página: a sessão da sincronização do dono (cookie e chave) e as senhas digitadas não esperam a volta;
+    /// o resto fica para a resposta de Salvar e Remover ter onde aparecer.
+    pub(super) fn guests_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.guests.legacy.as_mut().and_then(|view| view.session.take()) {
             self.runtime.spawn(async move { close_legacy(&session.hub, &session.cookie).await });
         }
-        self.guests = Guests::default();
+        self.guests.legacy = None;
+        if let Some(form) = &self.guests.form { form.password.update(cx, |input, cx| input.set_value("", window, cx)); }
     }
 
     fn guests_reload(&mut self, cx: &mut Context<Self>) {
@@ -1248,13 +1259,25 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
-    use super::{Draft, Failure, GuestAccount, GuestOps, GuestServer, LegacyAccess, LegacyAdmin, Machine, OwnerServer, Root, STANDARD, decrypt_json,
+    use super::{Draft, Failure, GuestAccount, GuestOps, Guests, GuestServer, LegacyAccess, LegacyAdmin, Machine, OwnerServer, Root, STANDARD, decrypt_json,
         derive_keys, legacy_plan, remove_guest, resolve, save_guest, start_at, suggest_user, valid_user, validate};
     use super::super::sync::encrypt_json;
     use base64::Engine as _;
     use crate::i18n::tr_shared;
     use serde_json::{Value, json};
     use std::cell::RefCell;
+
+    #[test]
+    fn coming_back_keeps_the_save_in_flight_and_the_failures_per_machine() {
+        let mut guests = Guests { connection: 5, waiting: Some(9), failures: vec!["vps: fora do ar".into()], notice: Some("salvo".into()), ..Guests::default() };
+        assert!(!guests.reopened(5), "a releitura trocaria o número e a resposta do Salvar seria descartada");
+        assert_eq!((guests.waiting, guests.failures.as_slice(), guests.notice.as_deref()), (Some(9), ["vps: fora do ar".to_owned()].as_slice(), Some("salvo")));
+        guests.waiting = None;
+        assert!(guests.reopened(5));
+        assert_eq!(guests.failures, ["vps: fora do ar"], "a falha fica até a pessoa agir");
+        assert!(guests.reopened(6));
+        assert!(guests.failures.is_empty() && guests.notice.is_none() && guests.connection == 6, "outra conexão começa do zero");
+    }
 
     #[test]
     fn keys_match_the_web_derivation() {

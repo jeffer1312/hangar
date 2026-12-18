@@ -309,7 +309,17 @@ impl Hangar {
         cx.notify();
     }
 
-    /// A página saiu com o painel aberto: a tentativa parada no servidor (um processo do agy esperando o código) fecha aqui.
+    /// Saída da página: o login segue no servidor (que o encerra sozinho em 10 min) e a volta relê onde parou; o código
+    /// colado não espera a volta.
+    pub(super) fn agy_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agy_terms_close();
+        let Some(flow) = self.accounts.antigravity.as_mut() else { return };
+        flow.code.update(cx, |input, cx| input.set_value("", window, cx));
+        flow.has_code = false;
+    }
+
+    /// Troca de servidor com o painel aberto: a tentativa parada no servidor que sai (um processo do agy esperando o
+    /// código) fecha aqui.
     pub(super) fn agy_left(&mut self) {
         self.accounts.terms_after_login = false;
         self.agy_terms_close();

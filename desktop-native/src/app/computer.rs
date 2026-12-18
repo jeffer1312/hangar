@@ -308,11 +308,16 @@ impl Hangar {
         }
     }
 
+    /// Página aberta: relê o estado. A pasta e a configuração digitadas e não salvas ficam, e também o resultado e o erro
+    /// da última ação, até a próxima.
     pub(super) fn computer_opened(&mut self, cx: &mut Context<Self>) {
-        if self.computer.busy.is_none() {
-            (self.computer.error, self.computer.note) = (None, None);
-            self.load_computer(true, cx);
-        }
+        if self.computer.busy.is_none() { self.load_computer(!self.computer_typed(cx), cx); }
+    }
+
+    /// Os campos diferem do que o servidor tinha na última leitura.
+    fn computer_typed(&self, cx: &App) -> bool {
+        let (Some(form), Some(state)) = (&self.computer.form, self.computer.state.ok()) else { return false };
+        *form.project_dir.read(cx).value() != state.project_dir || *form.agent_config.read(cx).value() != state.agent_config
     }
 
     fn load_computer(&mut self, refill: bool, cx: &mut Context<Self>) {

@@ -249,6 +249,16 @@ pub(super) struct CookieForm {
     _subscriptions: Vec<Subscription>,
 }
 
+impl Hangar {
+    /// Saída da página: o formulário e a gravação em voo ficam; a chave, a senha do proxy e o cookie digitados não.
+    pub(super) fn keys_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.accounts.form { secrets.extend([form.key.clone(), form.mgmt.clone()]); }
+        if let Some(cookie) = &self.accounts.cookie { secrets.push(cookie.cookie.clone()); }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
+}
+
 pub(in crate::app) enum KeysReply {
     Tested(u64, Result<Value, Failure>),
     Saved(u64, String, Result<Value, Failure>),

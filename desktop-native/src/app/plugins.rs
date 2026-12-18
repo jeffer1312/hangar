@@ -180,6 +180,8 @@ pub(super) struct PluginsPage {
     error: Option<String>,
     source_error: Option<String>,
     reopen: Option<Reopen>,
+    /// Voltou à página: relê o disco no próximo desenho.
+    pub(super) stale: bool,
     query: Entity<InputState>,
     discover_query: Entity<InputState>,
     source: Entity<InputState>,
@@ -206,7 +208,7 @@ impl PluginsPage {
         ];
         let mut page = Self { api, runtime, hangar, seq: 0, available_seq: 0, tab: TAB_INSTALLED, filter: Filter::All, state: None, available: None,
             details: HashMap::new(), pending_details: HashSet::new(), details_generation: 0, open: None, busy: HashSet::new(), installed_now: HashSet::new(), checking: false, error: None,
-            source_error: None, reopen: None, query, discover_query, source, _subscriptions };
+            source_error: None, reopen: None, stale: false, query, discover_query, source, _subscriptions };
         page.load(window, cx);
         page
     }
@@ -217,9 +219,20 @@ impl PluginsPage {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A leitura poderia chegar depois da mudança em curso com o disco de antes.
         if self.locked() { return; }
+        (self.state, self.error) = (None, None);
+        self.read_state(window, cx);
+    }
+
+    /// A volta à página relê o disco por baixo do que está na tela: o resultado e o erro da última ação ficam até a
+    /// próxima. Com uma mudança em voo, quem relê é a resposta dela.
+    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || self.state.is_none() { return; }
+        self.read_state(window, cx);
+    }
+
+    fn read_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
         let seq = self.seq;
-        (self.state, self.error) = (None, None);
         let api = self.api.clone();
         run(&self.runtime, async move { api.server_read(&["plugins"], &[], READ_SECONDS).await }, window, cx, move |this: &mut Self, result, _, _| {
             if seq != this.seq { return; }
@@ -722,18 +735,19 @@ impl Render for PluginsPage {
 }
 
 impl Hangar {
-    /// A página é refeita a cada abertura e a cada conexão.
+    /// A página nasce na primeira abertura e só é refeita com outra conexão: sair dela não para nem esquece o que estava
+    /// em andamento.
     pub(super) fn render_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let top = || PageHeader::new(Page::Plugins.title()).lead(tr("plugins_subtitle"));
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(top(), muted(tr("settings_offline")));
         };
-        if self.plugins_page.as_ref().is_none_or(|(connection, _)| *connection != self.connection) {
+        let page = Self::kept_page(&self.plugins_page, self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
-            let page = cx.new(|cx| PluginsPage::new(api, runtime, hangar, window, cx));
-            self.plugins_page = Some((self.connection, page));
-        }
-        let Some(page) = self.plugins_page.as_ref().map(|(_, page)| page.clone()) else { return SettingsPage::new(top(), div()); };
+            cx.new(|cx| PluginsPage::new(api, runtime, hangar, window, cx))
+        });
+        self.plugins_page = Some((self.connection, page.clone()));
+        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // O cabeçalho sai da própria página: abas, filtros e Verificar mudam o estado dela, como o corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)

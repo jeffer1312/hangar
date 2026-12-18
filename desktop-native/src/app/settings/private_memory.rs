@@ -256,10 +256,10 @@ impl Hangar {
         if self.servers.iter().any(|entry| self.is_active_key(&servers::norm(&entry.address)) && (entry.invite || entry.ephemeral)) {
             return Err(div().into_any_element());
         }
-        // Troca de conexão descarta também os campos de edição.
-        let key = SharedString::from(format!("private-memory-{}", self.connection));
+        // Troca de conexão descarta também os campos de edição; sair da página, não.
+        let connection = self.connection;
         let owner = cx.entity().downgrade();
-        let panel = window.use_keyed_state(key, cx, |window, cx| {
+        let panel = Self::kept_page(&self.settings_ui.memory_page.panel, connection).unwrap_or_else(|| cx.new(|cx| {
             let mut panel = Panel {
                 owner,
                 api: api.clone(),
@@ -280,7 +280,9 @@ impl Hangar {
             };
             panel.configure(None, window, cx);
             panel
-        });
+        }));
+        self.settings_ui.memory_page.panel = Some((connection, panel.clone()));
+        if std::mem::take(&mut self.settings_ui.memory_page.reread) { panel.update(cx, |panel, cx| panel.reopened(window, cx)); }
         if !panel.read(cx).api.same_credential(&api) {
             return Err(muted(t("memory_beta_failed")).into_any_element());
         }
@@ -301,6 +303,13 @@ impl Panel {
     /// Liga ou desliga em todas as máquinas, pelo mesmo `configure` do painel.
     pub(super) fn set_enabled(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.configure(Some(json!({"enabled": on})), window, cx);
+    }
+
+    /// Volta à página: relê a configuração se a pasta digitada não tem mudança a perder. A importação em curso e o
+    /// resultado da última ficam.
+    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.storage_input.read(cx).value().to_string();
+        if self.config.as_ref().is_some_and(|config| config.shown_storage() == typed) { self.configure(None, window, cx); }
     }
 
     /// Lê (`None`) ou grava a configuração; a página acompanha pelo `busy` e pelo erro.

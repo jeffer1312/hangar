@@ -59,7 +59,7 @@ const RECOVERY_MIN: usize = 12;
 #[derive(Clone, Debug)]
 struct Peer { id: String }
 
-/// Campos da cópia de segurança e da restauração; nascem com a página e somem com ela.
+/// Campos da cópia de segurança e da restauração; as senhas se apagam ao sair da página.
 struct BackupFields {
     recovery: Entity<InputState>,
     confirm: Entity<InputState>,
@@ -129,6 +129,8 @@ pub(super) struct VaultPage {
     restore_peer: Option<String>,
     restore_busy: bool,
     restore_error: Option<String>,
+    /// Voltou à página: relê estado e lista no próximo desenho.
+    pub(super) stale: bool,
 }
 
 impl VaultPage {
@@ -142,7 +144,7 @@ impl VaultPage {
         };
         let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
             revealed: HashMap::new(), copied: None, busy: HashSet::new(), config_busy: false, error: None, fields, recovery_busy: false,
-            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None };
+            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None, stale: false };
         page.load(window, cx);
         page
     }
@@ -150,11 +152,29 @@ impl VaultPage {
     fn status_ok(&self) -> Option<&Status> { self.status.as_ref().and_then(|s| s.as_ref().ok()) }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.seq += 1;
-        let seq = self.seq;
         (self.status, self.entries, self.writer, self.error, self.peers_error) = (None, None, None, None, None);
         self.peers.clear();
         self.revealed.clear();
+        self.read(window, cx);
+    }
+
+    /// Saída da página: a senha revelada e as digitadas não esperam a volta. Ação em voo segue e o resultado fica.
+    pub(super) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.revealed, self.copied) = (HashMap::new(), None);
+        for input in [self.fields.recovery.clone(), self.fields.confirm.clone(), self.fields.restore_password.clone()] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    /// Volta à página: relê por baixo do que está na tela, sem apagar o resultado ou o erro da última ação.
+    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status.is_none() { return; }
+        self.read(window, cx);
+    }
+
+    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seq += 1;
+        let seq = self.seq;
         let api = self.api.clone();
         // A dona pode esperar o chaveiro antes de responder.
         run(&self.runtime, async move { api.server_read(&["vault", "status"], &[], 45).await }, window, cx, move |this: &mut Self, result, window, cx| {
@@ -692,19 +712,18 @@ impl Render for VaultForm {
 }
 
 impl Hangar {
-    /// A página é refeita a cada abertura e a cada conexão: nada revelado sobrevive à saída.
+    /// A página nasce na primeira abertura e só é refeita com outra conexão; a senha revelada sai junto com a página
+    /// (`VaultPage::left`).
     pub(super) fn render_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(PageHeader::new(Page::Vault.title()).lead(tr("vault_intro")), muted(tr("settings_offline")));
         };
-        if self.vault_page.as_ref().is_none_or(|(connection, _)| *connection != self.connection) {
+        let page = Self::kept_page(&self.vault_page, self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
-            let page = cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx));
-            self.vault_page = Some((self.connection, page));
-        }
-        let Some(page) = self.vault_page.as_ref().map(|(_, page)| page.clone()) else {
-            return SettingsPage::new(PageHeader::new(Page::Vault.title()), div());
-        };
+            cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx))
+        });
+        self.vault_page = Some((self.connection, page.clone()));
+        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)

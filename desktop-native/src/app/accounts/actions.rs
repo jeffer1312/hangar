@@ -106,9 +106,8 @@ pub(in crate::app) enum ChangeKind { SignOut, Remove }
 /// Sair ou remover em voo.
 pub(super) struct Change { pub(super) id: String, pub(super) kind: ChangeKind }
 
-/// Começar e confirmar levam de volta se a tentativa ainda tinha dono na tela. Sem dono (página fechada, ou a
-/// resposta de uma conexão antiga descartada no caminho, que derruba o remetente), a própria tarefa fecha a
-/// tentativa no servidor dela.
+/// Começar e confirmar levam de volta se a tentativa ainda tem dono. Sem dono (trocou de servidor, ou a resposta de uma
+/// conexão antiga descartada no caminho, que derruba o remetente), a própria tarefa fecha a tentativa no servidor dela.
 pub(in crate::app) enum ActionReply {
     Started(u64, Result<Value, Failure>, oneshot::Sender<bool>),
     Step(u64, Result<Value, Failure>),
@@ -544,22 +543,32 @@ impl Hangar {
         self.load_accounts(true, cx);
     }
 
-    /// A tentativa perdeu a tela (outra página, página fechada, outro servidor): o estado sai. Parada no meio, fecha
-    /// aqui, no servidor atual, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta.
-    pub(in crate::app) fn accounts_page_left(&mut self) {
-        // O que estava sendo digitado sai com a página; uma gravação em voo termina sozinha e relê as listas. O painel do
-        // Codex para de ler (como o web ao desmontar): a tentativa e a importação seguem no servidor. A redefinição
-        // pedida fica com a chave dela: voltar e repetir tem de ser a mesma tentativa, e a resposta ainda acha quem pediu.
+    /// Saída da página (outra página ou Configurações fechadas): login, criação e gravação seguem, e a volta mostra onde
+    /// pararam. Só o código, a chave e o cookie digitados se apagam. A transmissão da janela do login para (cada quadro
+    /// passa por duas máquinas) e volta pelo botão dela.
+    pub(in crate::app) fn accounts_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_login_view(window, cx);
+        if let Some(s) = self.accounts.sign_in.as_mut() {
+            s.code.update(cx, |input, cx| input.set_value("", window, cx));
+            s.has_code = false;
+        }
+        self.keys_page_left(window, cx);
+        self.agy_page_left(window, cx);
+    }
+
+    /// Troca de servidor: as tentativas abertas são do servidor que sai, e é nele que se cancelam. Parada no meio, fecha
+    /// aqui, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta. A redefinição pedida
+    /// fica com a chave dela: voltar e repetir tem de ser a mesma tentativa.
+    pub(in crate::app) fn leave_accounts(&mut self) {
         (self.accounts.form, self.accounts.cookie, self.accounts.codex) = (None, None, None);
         self.agy_left();
+        self.accounts.reset = None;
         let Some(s) = self.accounts.sign_in.take() else { return };
         let Some(api) = self.api.clone().filter(|_| s.open && !s.starting && !s.sending) else { return };
         let (label, turn) = (s.label.clone(), login_turn(&api, &s.label));
         self.runtime.spawn(async move { let _turn = turn.lock().await; cancel_unseen(&api, &label).await; });
     }
 
-    /// Troca de servidor: a tentativa aberta é do servidor que sai, e é nele que se cancela.
-    pub(in crate::app) fn leave_accounts(&mut self) { self.accounts_page_left(); self.accounts.reset = None; }
 
     pub(super) fn confirm_change(&mut self, id: String, kind: ChangeKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() { return; }
@@ -645,7 +654,6 @@ impl Hangar {
     }
 
     pub(super) fn receive_action(&mut self, reply: ActionReply, window: &mut Window, cx: &mut Context<Self>) {
-        let page_open = self.settings == Some(Page::Accounts);
         match reply {
             ActionReply::Targets(attempt, result) => {
                 let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.choosing.is_some()) else { return };
@@ -703,7 +711,7 @@ impl Hangar {
                 }
             }
             ActionReply::Started(attempt, result, owner) => {
-                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && page_open);
+                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt);
                 let _ = owner.send(s.is_some());
                 let Some(s) = s else { return };
                 s.starting = false;
@@ -714,7 +722,6 @@ impl Hangar {
                 }
             }
             ActionReply::Step(attempt, result) => {
-                if !page_open { self.accounts_page_left(); return; }
                 let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.open && !s.failed) else { return };
                 match result {
                     Ok(step) if step.get("etapa").and_then(Value::as_str) == Some("concluido") => {
@@ -749,7 +756,7 @@ impl Hangar {
                 }
             }
             ActionReply::Code(attempt, result, owner) => {
-                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.done.is_none() && page_open);
+                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.done.is_none());
                 let _ = owner.send(s.is_some());
                 let Some(s) = s else {
                     // Sem tela: a tarefa fecha a tentativa se precisar; a lista só muda se a conta entrou.

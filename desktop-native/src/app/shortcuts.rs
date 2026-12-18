@@ -316,14 +316,17 @@ impl Hangar {
         }
     }
 
-    /// Página aberta: edição de uma visita anterior não volta (o web desmonta o editor); relê do servidor.
-    /// Os números dos pedidos ficam, para resposta de antes não passar por resposta de agora.
+    /// Página aberta: relê do servidor. O formulário, a importação e a exportação em andamento e o aviso da última ficam;
+    /// a troca de conexão é que zera tudo.
     pub(super) fn shortcuts_opened(&mut self, cx: &mut Context<Self>) {
-        let (load, save_seq, saving) = (std::mem::take(&mut self.shortcuts.load.seq), self.shortcuts.save_seq, self.shortcuts.saving);
-        self.shortcuts = Shortcuts { save_seq, saving, transfer_seq: self.shortcuts.transfer_seq + 1, ..Shortcuts::default() };
-        self.shortcuts.load.seq = load;
+        self.shortcuts.dragging = None;
         self.load_shortcuts(cx);
         self.load_project_shortcuts();
+    }
+
+    /// Os valores secretos da importação não ficam fora da página.
+    pub(super) fn shortcuts_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(import) = &self.shortcuts.import { import.forget_secrets(window, cx); }
     }
 
     fn load_shortcuts(&mut self, cx: &mut Context<Self>) {

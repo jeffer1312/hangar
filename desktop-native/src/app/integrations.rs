@@ -570,6 +570,8 @@ pub(super) struct IntegrationsPage {
     /// `<id>@<server_id>` com "Usar daqui" ou "Copiar para esta máquina" em voo, e o retorno de cada uma.
     remote_busy: HashSet<String>,
     remote_feedback: HashMap<String, Feedback>,
+    /// Voltou à página: relê as listas no próximo desenho.
+    pub(super) stale: bool,
     _search_changed: Subscription,
 }
 
@@ -698,6 +700,7 @@ impl IntegrationsPage {
             remote: None,
             remote_busy: HashSet::new(),
             remote_feedback: HashMap::new(),
+            stale: false,
             _search_changed,
         };
         page.load(window, cx);
@@ -765,6 +768,15 @@ impl IntegrationsPage {
         self.remote_feedback.clear();
         self.load_remote(true, window, cx);
         cx.notify();
+    }
+
+    /// Volta à página: relê as listas por baixo do que está na tela. O retorno de testar, conectar e salvar fica até a
+    /// próxima ação; a resposta de uma em voo ainda chega aqui.
+    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.items.is_none() { return; }
+        self.reload_items(false, window, cx);
+        self.load_found(false, window, cx);
+        self.load_remote(false, window, cx);
     }
 
     /// Relê os MCPs dos agentes. `reset` volta ao "carregando" (Atualizar, Tentar de novo); depois de salvar, a lista

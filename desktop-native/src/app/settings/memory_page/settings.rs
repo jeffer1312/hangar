@@ -35,7 +35,7 @@ pub(super) struct SettingsUi {
     pending: Option<Pending>,
     pub(super) sync: Remote<SyncStatus>,
     /// A conexão e o projeto de onde veio o estado das máquinas.
-    sync_for: Option<(u64, String)>,
+    pub(super) sync_for: Option<(u64, String)>,
     syncing: bool,
     /// "Guardar para quem está desligada" desligado: espera a confirmação.
     stop_hosting: bool,
