@@ -21,7 +21,7 @@ use super::{
     progress, run,
 };
 
-const PREFIX: &str = "memory:";
+pub(in crate::dream) const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
 const SESSION_DREAM_PREFIX: &str = "sessions/dream-";
 const INPUT_BYTES: usize = 192 * 1024;

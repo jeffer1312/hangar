@@ -178,6 +178,18 @@ process.stdout.write(JSON.stringify({id:m.id,result})+'\n');});"#;
     );
 }
 
+/// Máquina sem processos: a varredura de uso não lê a tabela do runner, onde processo nascendo
+/// fica com o ambiente ilegível e recusa a conta.
+struct NoProcesses;
+impl hangar_server::list::procs::ProcessView for NoProcesses {
+    fn children(&self, _: std::time::Duration) -> std::io::Result<std::sync::Arc<hangar_server::list::procs::ChildrenMap>> { Ok(Default::default()) }
+    fn argv(&self, _: i64) -> Vec<String> { Vec::new() }
+    fn cwd(&self, _: i64) -> Option<std::path::PathBuf> { None }
+    fn env_var(&self, _: i64, _: &str) -> std::io::Result<Option<std::ffi::OsString>> { Ok(None) }
+    fn start_time(&self, _: i64) -> Option<f64> { None }
+    fn fds(&self, _: i64) -> Vec<std::path::PathBuf> { Vec::new() }
+}
+
 /// Barreira só do teste: segura a leitura real do Pi e confirma o término do writer nativo.
 async fn native_secondary_writer_retains_ownership(start: bool) {
     use axum::{Router, routing::post};
@@ -211,6 +223,8 @@ async fn native_secondary_writer_retains_ownership(start: bool) {
     let mut service = AccountService::new(AccountEnvironment::from_map(
         [("HOME".into(),root.path().to_string_lossy().into()),("USERPROFILE".into(),root.path().to_string_lossy().into())].into()));
     service.device_logins = DeviceLogins::new(DeviceOAuth::new(&format!("http://{address}")).unwrap());
+    service.process_view = Some(Arc::new(NoProcesses));
+    service.env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
     let (entered_tx, entered) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
     let gate = Mutex::new((entered_tx, released));

@@ -39,6 +39,9 @@ pub(crate) struct Service {
     /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
     /// chega de outra máquina não se cruzam.
     pub(super) choices: tokio::sync::Mutex<()>,
+    /// Tamanho da lista de esquecidos já limpa aqui, e em qual pasta da memória: a volta só varre quando a lista
+    /// cresce, a pasta muda ou a última limpeza falhou.
+    pub(super) forgotten_clean: std::sync::Mutex<Option<(usize, std::path::PathBuf)>>,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }
@@ -294,6 +297,35 @@ impl Book {
         Ok(local)
     }
 
+    /// Tira os vínculos do escopo esquecido e as aprovações deles; os que deixaram lote num depósito
+    /// saem por [Book::take_retired]. Devolve quantas aprovações não saíram.
+    fn forget(&mut self, root: &Path, scope: &str) -> usize {
+        let (gone, kept): (Vec<Link>, Vec<Link>) = std::mem::take(&mut self.links)
+            .into_iter()
+            .partition(|link| link.local.scope() == scope);
+        self.links = kept;
+        let mut failed = 0;
+        for link in gone {
+            let removed = match link.remote {
+                None => Ok(()),
+                Some(_) => authorization(root, &link).and_then(|file| match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                    _ => Ok(()),
+                }),
+            };
+            match removed {
+                Ok(()) => self.retired.push(link),
+                // O vínculo fica no livro e a próxima volta tenta apagar a aprovação de novo.
+                Err(error) => {
+                    tracing::warn!(code = "memory_forget_approval_kept", scope, ?error, "Aprovação de projeto esquecido ficou no disco");
+                    self.links.push(link);
+                    failed += 1;
+                }
+            }
+        }
+        failed
+    }
+
     fn find(&mut self, scope: &str, peer: &str, card: &str) -> Result<&mut Link, Error> {
         let link = self
             .links
@@ -324,6 +356,61 @@ async fn locked<T: Send + 'static>(
     })
     .await
     .map_err(|_| Error::Unavailable)?
+}
+
+/// Apaga nesta máquina as pastas, o registro, os vínculos e as aprovações dos projetos esquecidos que
+/// ainda deixaram algo aqui; devolve quantos falharam. Os lotes de um depósito saem depois, fora da trava.
+pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize, Error> {
+    let dir = st.hangar_dir.clone();
+    let (failed, retired) = tokio::task::spawn_blocking(move || {
+        settings::with_enabled(&dir, generation, |root| {
+            let listed = hangar_memory::forget::read(root)?.ids;
+            let mut ids: std::collections::BTreeSet<String> =
+                hangar_memory::forget::leftovers(root)?.into_iter().collect();
+            // Uma aprovação ilegível recusa o livro inteiro: as pastas saem mesmo assim e os vínculos esperam.
+            let mut book = match Book::read(root, generation) {
+                Ok(book) => Some(book),
+                Err(error) => {
+                    tracing::warn!(code = "memory_forget_links_unreadable", ?error, "Vínculos de projeto esquecido ficam para a próxima volta");
+                    None
+                }
+            };
+            let mut failed = usize::from(book.is_none());
+            if let Some(book) = &book {
+                ids.extend(
+                    book.links
+                        .iter()
+                        .map(|link| link.local.scope())
+                        .filter(|scope| listed.contains(*scope))
+                        .map(str::to_owned),
+                );
+            }
+            // Cada id por si: um que falha sempre (link simbólico, registro torto) não segura os outros.
+            for id in &ids {
+                if let Some(book) = book.as_mut() {
+                    failed += book.forget(root, id);
+                }
+                if let Err(error) = hangar_memory::forget::forget_local(root, id) {
+                    tracing::warn!(code = "memory_forget_failed", %id, ?error, "Projeto esquecido ainda não saiu desta máquina");
+                    failed += 1;
+                }
+            }
+            let retired = match book.as_mut() {
+                Some(book) if !ids.is_empty() => {
+                    book.save(root)?;
+                    book.take_retired()
+                }
+                _ => Vec::new(),
+            };
+            Ok((failed, retired))
+        })
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    for old in retired {
+        worker::purge(st.clone(), old);
+    }
+    Ok(failed)
 }
 
 fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Result<(), Error> {

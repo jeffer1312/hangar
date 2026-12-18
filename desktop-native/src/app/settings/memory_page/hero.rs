@@ -1,6 +1,7 @@
 //! O topo da página: o selo da memória, o estado numa linha, a frase de propósito e as três ações.
 use super::*;
-use super::super::page_kit::{Look, head_meta, live_status, page_head, press, toggle};
+use super::super::page_kit::{Look, head_meta, live_status, page_head_with_badge, press, toggle};
+use super::super::scope_chip_fleet;
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::component::shimmer::ShimmerText;
 
@@ -72,7 +73,8 @@ impl Hangar {
             let _ = weak.update(cx, |this, cx| this.switch_memory(next, &panel, window, cx));
         });
         let master = popup::anchor(div().child(master), crate::tour::anchors::PRIVATE_MEMORY);
-        page_head(mark, tr_shared("dream_title", &[]), vec![head_meta(parts).into_any_element(), tagline.into_any_element()],
+        page_head_with_badge(mark, tr_shared("dream_title", &[]), Some(scope_chip_fleet().into_any_element()),
+            vec![head_meta(parts).into_any_element(), tagline.into_any_element()],
             vec![how.into_any_element(), run.into_any_element(), master.into_any_element()])
     }
 }

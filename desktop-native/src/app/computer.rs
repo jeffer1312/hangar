@@ -556,7 +556,6 @@ impl Hangar {
         // O erro do Salvar fica no cabeçalho: o botão mora no rodapé, e o topo do corpo pode estar fora da vista.
         let header = PageHeader::new(Page::Windows.title())
             .badge(chip(tr("computer_control_platforms"), theme::accent_text(), theme::accent_dim()))
-            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .lead(tr("computer_control_what"))
             .when_some(self.computer.error.clone().filter(|_| self.api.is_some()), |el, error|
                 el.note(settings_alert_banner(theme::Alert::Danger, error).id("computer-error").role(Role::Alert)));

@@ -369,9 +369,12 @@ impl AccountService {
             let (service, owned, handle) = (self.clone(), key.clone(), tokio::runtime::Handle::current());
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let procs = crate::list::procs::SystemProcs::whole_machine();
+                    let procs: std::sync::Arc<dyn ProcessView> = match &service.process_view {
+                        Some(view) => view.clone(),
+                        None => std::sync::Arc::new(crate::list::procs::SystemProcs::whole_machine()),
+                    };
                     let fixture = service.env.terminal_fixture.clone();
-                    local_usage(&service, &owned, &procs, &mut || match &fixture {
+                    local_usage(&service, &owned, &*procs, &mut || match &fixture {
                         Some(fixture) => fixture().and_then(|stdout| parse_instances(&stdout)),
                         None => handle.block_on(terminal_instances()),
                     })
