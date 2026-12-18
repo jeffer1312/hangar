@@ -393,11 +393,14 @@ impl ListBridge {
     }
 
     /// Os subagentes que o plugin de cada sessão Claude diz rodando, lidos da memória.
-    /// Falha conta 0 e vai ao log de depuração; o plugin ainda não registrado (`erro_interacao_desatualizada`) é o
-    /// normal antes do primeiro aviso e fica calado.
+    /// Falha conta 0 e vai ao aviso; plugin ainda não registrado (`erro_interacao_desatualizada`) ou desligado
+    /// (`plugin_store_unavailable`) é o normal e fica calado.
     fn plugin_lives(&self, plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) -> super::subagents_count::PluginLives {
-        let note = |name: Option<&str>, code: &str| if crate::warn_limit::allow(name, &format!("subagents_count:{code}")) {
-            tracing::debug!(session = name.unwrap_or("-"), code, "lista: subagentes do plugin não lidos; a linha conta 0");
+        let note = |name: Option<&str>, code: &str| {
+            let expected = matches!(code, "erro_interacao_desatualizada" | "plugin_store_unavailable");
+            if !expected && crate::warn_limit::allow(name, &format!("subagents_count:{code}")) {
+                tracing::warn!(session = name.unwrap_or("-"), code, "lista: subagentes do plugin não lidos; a linha conta 0");
+            }
         };
         let Some(registry) = self.plugin_runtime.get() else { return Default::default() };
         let store = match registry.plugin() {
@@ -408,7 +411,7 @@ impl ListBridge {
         plugins.iter().filter_map(|(name, reading)| {
             let reading = reading.as_ref().map_err(|code| note(Some(name), code)).ok()?;
             let lives = store.running_agents(&reading.binding, now)
-                .map_err(|error| if error.0 != "erro_interacao_desatualizada" { note(Some(name), error.0) }).ok()?;
+                .map_err(|error| note(Some(name), error.0)).ok()?;
             Some((name.clone(), lives))
         }).collect()
     }
