@@ -7222,3 +7222,7 @@ Hangar em toda sessão da bancada (`HANGAR_MEMORY_BETA` no Claude, hooks de lemb
 `user` eles seguiam ligados e cada hook ou tool só colhia `memory_disabled`. A memória de conversas do próprio harness
 (Claude, Codex) segue como antes: no `user`, a escolha do usuário; desligada no `clean` e no `user_no_memory`. O
 app-server compartilhado do Codex não muda: o `user` segue nele.
+
+Os projetos que já existiam saem pelo esquecimento de projeto (`POST /api/memory/forget` com os ids de rótulo
+"agent"), que limpa todas as máquinas: apagar as pastas numa só não basta, a sincronização as recria. Ver
+[plataforma.md](plataforma.md#esquecer-projeto-da-memória-em-toda-a-frota-18122026).

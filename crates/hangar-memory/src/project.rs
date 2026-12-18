@@ -645,6 +645,59 @@ fn resolve_project_location(
     Ok((target, Some(raw_label.to_owned())))
 }
 
+/// Ids gravados no registro, com ou sem pasta.
+pub(crate) fn registered(private: &Path) -> Result<Vec<String>, Error> {
+    Ok(read_registry(private)?.into_keys().collect())
+}
+
+/// Apaga as pastas do projeto dentro de `private` (a do registro, a legada `<id>` e as que se identificam pelo
+/// `project.json`), tira a entrada do registro e regrava o índice da raiz. Link simbólico é recusado sem apagar o alvo.
+pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
+    let mut registry = read_registry(private)?;
+    let mut dirs = vec![project_id.to_owned()];
+    if let Some(record) = registry.get(project_id) {
+        let mut parts = Path::new(&record.dir).components();
+        if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) {
+            return Err(Error::Invalid);
+        }
+        dirs.push(record.dir.clone());
+    }
+    match fs::read_dir(private) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+                if name.starts_with('.') || entry.file_type()?.is_symlink() || !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                if read_dir_project_meta(&entry.path())?.is_some_and(|(id, _)| id == project_id) {
+                    dirs.push(name);
+                }
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    dirs.sort();
+    dirs.dedup();
+    for name in &dirs {
+        let dir = private.join(name);
+        match fs::symlink_metadata(&dir) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => fs::remove_dir_all(&dir)?,
+            Ok(_) => return Err(Error::Invalid),
+        }
+    }
+    if registry.remove(project_id).is_some() {
+        write_registry(private, &registry)?;
+    }
+    if private.is_dir() {
+        write_root_index(private, &registry)?;
+    }
+    Ok(())
+}
+
 fn allocate_project_dir_name(
     private: &Path,
     registry: &BTreeMap<String, ProjectRecord>,

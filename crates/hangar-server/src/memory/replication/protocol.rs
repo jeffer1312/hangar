@@ -107,6 +107,10 @@ pub(super) async fn accept(st: &Arc<AppState>, offer: Offer) -> Result<String, E
     }
     let key = link_key(st, state.generation).await?;
     let card = locked(st, state.generation, move |root, book| {
+        // Antes de abrir: o `open_scope` já grava o projeto no registro.
+        if hangar_memory::forget::forgotten(root, remote.scope())? {
+            return Err(Error::Disabled);
+        }
         open_scope(root, remote.scope(), &offer.label)?;
         if settings::paused(root, remote.scope()) {
             return Err(Error::Disabled);
@@ -163,7 +167,9 @@ pub(super) async fn receive(
                 link.active(&machine, &peers) && link.channel().is_ok_and(|id| id == channel)
             })
             .ok_or(Error::UnknownProject)?;
-        if settings::paused(root, link.local.scope()) {
+        if settings::paused(root, link.local.scope())
+            || hangar_memory::forget::forgotten(root, link.local.scope())?
+        {
             return Err(Error::Disabled);
         }
         Ok(link.clone())
@@ -240,6 +246,7 @@ impl Link {
             if scope.len() != 64
                 || !scope.bytes().all(|b| b.is_ascii_hexdigit())
                 || settings::paused(root, scope)
+                || hangar_memory::forget::forgotten(root, scope)?
                 || private.is_symlink()
                 || dir.is_symlink()
             {

@@ -907,6 +907,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
+- **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
+  (só do aparelho do dono) grava o id em `memory/forgotten.json`, lista que só cresce e vai às outras
+  máquinas pelo laço da sincronização (`POST /api/memory/forget/peer`); quem recebe repassa. Cada
+  máquina apaga as pastas, o registro, os vínculos, as aprovações e o que o Sonho guarda do projeto, e
+  passa a recusar oferta, lote e acesso desse id. Camada Pessoal ou Conhecimento nunca entra na lista.
+  [Motivo](#esquecer-projeto-da-memória-em-toda-a-frota-18122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho. A página do dono
@@ -1218,6 +1224,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Esquecer projeto da memória em toda a frota (18/12/2026)
+
+A bancada deixou 93 projetos "agent" na memória privada em 16/12/2026. Apagar as pastas numa máquina não
+bastava: cada vínculo de `sync.json` reabre o projeto pelo id (`Link::access`) e o lote da outra máquina recria a
+pasta, sem nome, em poucos segundos. Não havia como desfazer um vínculo nem tirar um projeto do estado do Sonho.
+
+A lista de esquecidos só cresce: juntar duas é a união, sem carimbo, e a versão entregue a cada máquina é o tamanho
+dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. A limpeza roda
+a cada volta do laço só para os ids que ainda deixaram pasta, registro ou vínculo, então a remoção que falhou (arquivo
+aberto no Windows) é refeita. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
+ordem inversa) e espera a rodada acabar, porque ela grava o estado inteiro que leu no começo. Quem recebe a lista
+repassa às máquinas dele, como as escolhas da memória: a máquina que a origem não alcança recebe por outra.
 
 ## Instruções do MCP viram índice por gatilho (17/12/2026)
 

@@ -69,6 +69,12 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if let Err(error) = crate::memory::shared::push(&st).await {
                 tracing::debug!(?error, "Configurações da memória ainda não entregues");
             }
+            if let Err(error) = crate::memory::forget::push(&st).await {
+                tracing::debug!(?error, "Projetos esquecidos ainda não entregues");
+            }
+            if let Err(error) = crate::memory::forget::sweep(&st).await {
+                tracing::debug!(?error, "Limpeza de projeto esquecido adiada");
+            }
             let Ok(state) = settings::read(&st.hangar_dir) else {
                 continue;
             };
@@ -179,7 +185,7 @@ pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<()
             .collect();
         let mut missing = Vec::new();
         for project in hangar_memory::project::list_projects(root)? {
-            if settings::paused(root, &project.id) {
+            if settings::paused(root, &project.id) || hangar_memory::forget::forgotten(root, &project.id)? {
                 continue;
             }
             for peer in &wanted {
