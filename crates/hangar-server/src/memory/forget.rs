@@ -16,6 +16,8 @@ use super::{AppState, denied, failure, replication};
 
 pub(super) const OWNER: &str = "/api/memory/forget";
 pub(super) const PEER: &str = "/api/memory/forget/peer";
+// Cada id ocupa 67 bytes no corpo: o lote fica bem abaixo do limite de um pedido entre máquinas.
+const BATCH: usize = 4096;
 
 /// Corpo das duas rotas: os ids que o dono esqueceu.
 #[derive(Serialize, Deserialize)]
@@ -95,19 +97,22 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     if total == 0 {
         return Ok(());
     }
-    let body = List {
-        ids: list.ids.into_iter().collect(),
-    };
+    let ids: Vec<String> = list.ids.into_iter().collect();
     let mut delivered = Vec::new();
-    for peer in peers {
+    'peers: for peer in peers {
         if list.pushed.get(&peer).is_some_and(|sent| *sent >= total) {
             continue;
         }
-        match replication::call::<serde_json::Value>(st, &peer, PEER, &body).await {
-            Ok(_) => delivered.push(peer),
-            // Máquina fora do ar ou na versão antiga: tenta de novo na próxima volta.
-            Err(error) => tracing::debug!(%peer, ?error, "Projetos esquecidos ainda não entregues a esta máquina"),
+        // A máquina só conta como entregue quando aceitou todos os lotes.
+        for chunk in ids.chunks(BATCH) {
+            let body = List { ids: chunk.to_vec() };
+            if let Err(error) = replication::call::<serde_json::Value>(st, &peer, PEER, &body).await {
+                // Máquina fora do ar ou na versão antiga: tenta de novo na próxima volta.
+                tracing::debug!(%peer, ?error, "Projetos esquecidos ainda não entregues a esta máquina");
+                continue 'peers;
+            }
         }
+        delivered.push(peer);
     }
     if !delivered.is_empty() {
         tokio::task::spawn_blocking(move || {

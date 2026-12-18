@@ -453,7 +453,7 @@ impl Hangar {
     }
 }
 
-/// Cerca de sete linhas: a lista longa rola por dentro e não empurra o resto do cartão.
+/// A lista longa rola por dentro e não empurra o resto do cartão.
 const LIST_MAX_H: f32 = 420.;
 
 /// Quem paga: o valor do servidor, o rótulo e o aviso depois de trocar um projeto.

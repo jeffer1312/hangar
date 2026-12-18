@@ -162,3 +162,42 @@ fn an_unreadable_list_is_unavailable_not_empty() {
     assert!(matches!(forgotten(temp.path(), A), Err(Error::Unavailable)));
     assert!(matches!(add(temp.path(), &[A.to_owned()]), Err(Error::Unavailable)));
 }
+
+#[test]
+fn an_unreadable_folder_of_another_project_does_not_hold_back_the_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    note(&private.join("meu-app"));
+    meta(&private.join("meu-app"), A);
+    fs::create_dir_all(private.join("quebrado/.hangar/project.json")).unwrap();
+    registry(&private, &[(A, "meu-app")]);
+    assert!(forget_local(root, A).is_err(), "a pasta ilegível continua sendo falha");
+    assert!(!private.join("meu-app").exists());
+    assert!(!fs::read_to_string(private.join(".hangar-projects.json")).unwrap().contains(A));
+    assert!(private.join("quebrado").is_dir());
+}
+
+#[test]
+fn a_folder_named_after_the_id_that_belongs_to_another_project_stays() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    note(&private.join(A));
+    meta(&private.join(A), B);
+    forget_local(root, A).unwrap();
+    assert!(private.join(A).join("decisions/regra.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_named_after_a_listed_id_is_a_leftover() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let target = root.join("fora");
+    note(&target);
+    fs::create_dir_all(root.join("private")).unwrap();
+    std::os::unix::fs::symlink(&target, root.join("private").join(A)).unwrap();
+    add(root, &[A.to_owned()]).unwrap();
+    assert_eq!(super::leftovers(root).unwrap(), vec![A.to_owned()]);
+}

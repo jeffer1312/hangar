@@ -508,14 +508,18 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
         && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
 }
 
-/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas.
-fn dirs_of(private: &Path, project_id: &str) -> Result<Vec<(String, Option<String>)>, Error> {
+/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas, e o
+/// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
+type Found = (Vec<(String, Option<String>)>, Option<Error>);
+
+fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
         Err(err) => return Err(err.into()),
     };
     let mut found = Vec::new();
+    let mut unreadable = None;
     for entry in entries {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -528,13 +532,15 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Vec<(String, Option<Strin
         if name.starts_with('.') {
             continue;
         }
-        if let Some((id, label)) = read_dir_project_meta(&entry.path())?
-            && id == project_id
-        {
-            found.push((name, label));
+        match read_dir_project_meta(&entry.path()) {
+            Ok(Some((id, label))) if id == project_id => found.push((name, label)),
+            Ok(_) => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
+            }
         }
     }
-    Ok(found)
+    Ok((found, unreadable))
 }
 
 // Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
@@ -542,7 +548,11 @@ fn bundle_by_meta(
     private: &Path,
     project_id: &str,
 ) -> Result<Option<(String, Option<String>)>, Error> {
-    let mut found = dirs_of(private, project_id)?.into_iter().filter(|(name, _)| name != project_id);
+    let (found, unreadable) = dirs_of(private, project_id)?;
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    let mut found = found.into_iter().filter(|(name, _)| name != project_id);
     Ok(match (found.next(), found.next()) {
         (Some((name, label)), None) => Some((name, label.filter(|l| !is_hex64(l)))),
         _ => None,
@@ -670,17 +680,25 @@ pub(crate) fn registered(private: &Path) -> Result<Vec<String>, Error> {
 /// `project.json`), tira a entrada do registro e regrava o índice da raiz. Link simbólico é recusado sem apagar o alvo.
 pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     let mut registry = read_registry(private)?;
-    let mut dirs = vec![project_id.to_owned()];
+    let mut candidates = vec![project_id.to_owned()];
     if let Some(record) = registry.get(project_id) {
         if !crate::portable::valid_folder_name(&record.dir) {
             return Err(Error::Invalid);
         }
-        // Registro torto pode apontar o id para a pasta de outro projeto: essa fica.
-        if read_dir_project_meta(&private.join(&record.dir))?.is_none_or(|(id, _)| id == project_id) {
-            dirs.push(record.dir.clone());
+        candidates.push(record.dir.clone());
+    }
+    // Registro torto ou cópia restaurada pode pôr a pasta de outro projeto no caminho: essa fica.
+    // Link simbólico segue para o laço, que o recusa sem apagar o alvo.
+    let mut dirs = Vec::new();
+    for name in candidates {
+        let dir = private.join(&name);
+        let real = fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.is_symlink());
+        if !real || read_dir_project_meta(&dir)?.is_none_or(|(id, _)| id == project_id) {
+            dirs.push(name);
         }
     }
-    dirs.extend(dirs_of(private, project_id)?.into_iter().map(|(name, _)| name));
+    let (found, unreadable) = dirs_of(private, project_id)?;
+    dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();
     dirs.dedup();
     for name in &dirs {
@@ -693,11 +711,12 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
         }
     }
     // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
+    // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
     if registry.remove(project_id).is_some() {
-        write_registry(private, &registry)?;
         write_root_index(private, &registry)?;
+        write_registry(private, &registry)?;
     }
-    Ok(())
+    unreadable.map_or(Ok(()), Err)
 }
 
 fn allocate_project_dir_name(

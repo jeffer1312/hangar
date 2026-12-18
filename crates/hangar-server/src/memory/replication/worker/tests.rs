@@ -1053,6 +1053,19 @@ async fn a_machine_that_was_offline_gets_the_list_on_a_later_round() {
 }
 
 #[tokio::test]
+async fn a_list_bigger_than_one_request_arrives_whole() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    let ids: Vec<String> = (1..=8000u32).map(|i| format!("{i:064x}")).collect();
+    crate::memory::forget::learn(&a.st, ids.clone()).await.unwrap();
+    crate::memory::forget::push(&a.st).await.unwrap();
+    assert_eq!(hangar_memory::forget::read(&b.root()).unwrap().ids.len(), ids.len());
+    let sent = hangar_memory::forget::read(&a.root()).unwrap().pushed;
+    assert_eq!(sent.get("notebook"), Some(&ids.len()));
+}
+
+#[tokio::test]
 async fn a_list_with_a_layer_or_a_bad_id_is_refused_whole() {
     let b = Machine::new("notebook").await;
     let good = hangar_core::ids::sha256_hex(b"rodada-1");
