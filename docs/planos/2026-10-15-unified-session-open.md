@@ -1,6 +1,6 @@
 # Abertura de sessão única no Rust — plano
 
-Spec: `docs/superpowers/specs/2026-10-15-unified-session-open.md`. Arquivos de fase da skill
+Spec: `docs/specs/2026-10-15-unified-session-open.md`. Arquivos de fase da skill
 `migrar-python-rust`: `/home/jefferson/Projetos/hangar/.superpowers/sdd/2026-10-15-abertura-de-sessao/`.
 Branch `feat/unified-session-open`, worktree `~/Projetos/hangar-abertura-unica`, um PR só (D-005).
 `docs/superpowers/` está no `.gitignore`: plano e spec entram com `git add -f`.

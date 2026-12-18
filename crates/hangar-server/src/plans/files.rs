@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::list::plan::{blank_fences, pin_path, read_pin, safe_stem, STEP_RE};
+use crate::list::plan::{blank_fences, find_plan, pin_path, read_pin, safe_stem, STEP_RE};
 
 /// Para onde vai o plano encerrado: subpasta da própria pasta de planos, que a descoberta não lê.
 pub const DONE_DIR: &str = "feitos";
@@ -33,12 +33,13 @@ pub fn write_pin(root: &Path, stem: Option<&str>) -> Result<(), WriteError> {
     }
 }
 
-/// O `.md` de `stem` dentro da pasta; stem com separador nunca vira caminho.
-pub fn plan_path(root: &Path, stem: &str) -> Result<PathBuf, WriteError> {
+/// O `.md` de `stem` na pasta que o tem (ou na primeira); stem com separador nunca vira caminho.
+pub fn plan_path(roots: &[PathBuf], stem: &str) -> Result<PathBuf, WriteError> {
     if !safe_stem(stem) {
         return Err(WriteError(format!("nome de plano inválido: {stem}")));
     }
-    Ok(root.join(format!("{stem}.md")))
+    let first = roots.first().ok_or_else(|| WriteError("repositório sem pasta de planos".into()))?;
+    Ok(find_plan(roots, stem).unwrap_or_else(|| first.join(format!("{stem}.md"))))
 }
 
 /// Marca ou desmarca o step `idx` (ordem do documento). Grava um byte: o resto do arquivo sai
@@ -72,15 +73,16 @@ pub fn mark_step(path: &Path, idx: i64, done: bool) -> Result<(), WriteError> {
     Ok(written?)
 }
 
-/// Move `<stem>.md` e o `.html` irmão para `feitos/`; devolve o que moveu. Mover, não apagar: o
-/// plano é o registro do que foi feito. Tudo ou nada: as colisões dos dois são conferidas antes.
-pub fn archive(root: &Path, stem: &str) -> Result<Vec<String>, WriteError> {
-    let md = plan_path(root, stem)?;
+/// Move `<stem>.md` e o `.html` irmão para `feitos/` da pasta dele; devolve o que moveu. Mover, não
+/// apagar: o plano é o registro do que foi feito. Tudo ou nada: as colisões dos dois são conferidas antes.
+pub fn archive(roots: &[PathBuf], stem: &str) -> Result<Vec<String>, WriteError> {
+    let md = plan_path(roots, stem)?;
     if !md.is_file() {
         return Err(WriteError(format!("plano não encontrado: {stem}")));
     }
     // Antes de mover: depois, o pin já não reconhece o stem e ficaria morto no disco.
-    let was_pinned = read_pin(root).as_deref() == Some(stem);
+    let was_pinned = read_pin(roots).as_deref() == Some(stem);
+    let root = md.parent().unwrap_or(Path::new("."));
     let target = root.join(DONE_DIR);
     fs::create_dir_all(&target)?;
     let names: Vec<String> = [".md", ".html"].iter().map(|ext| format!("{stem}{ext}")).filter(|n| root.join(n).is_file()).collect();
@@ -95,7 +97,7 @@ pub fn archive(root: &Path, stem: &str) -> Result<Vec<String>, WriteError> {
         }
         moved.push(name);
     }
-    if was_pinned && let Err(e) = write_pin(root, None) {
+    if was_pinned && let Err(e) = write_pin(&roots[0], None) {
         // O pin morto é inofensivo (a leitura o descarta); não desfaz o arquivamento feito.
         tracing::warn!(code = "plan_pin_release_failed", error = %e.0, "plano arquivado, pin não solto");
     }
@@ -164,7 +166,7 @@ mod tests {
         plan(&plans, "2026-07-01-p", PLAN);
         write_pin(&plans, Some("2026-07-01-p")).unwrap();
         assert_eq!(fs::read_to_string(d.path().join(".git/cp-plan-pin")).unwrap(), "2026-07-01-p\n");
-        assert_eq!(read_pin(&plans).as_deref(), Some("2026-07-01-p"));
+        assert_eq!(read_pin(&[plans.clone()]).as_deref(), Some("2026-07-01-p"));
         write_pin(&plans, None).unwrap();
         assert!(!d.path().join(".git/cp-plan-pin").exists());
         write_pin(&plans, None).unwrap();
@@ -181,9 +183,22 @@ mod tests {
     fn stems_with_separators_never_become_paths() {
         let (_d, plans) = repo();
         for bad in ["../../../fora", "a/b", "a\\b", "..", ".", ""] {
-            assert_eq!(plan_path(&plans, bad), Err(WriteError(format!("nome de plano inválido: {bad}"))));
-            assert!(archive(&plans, bad).is_err());
+            assert_eq!(plan_path(&[plans.clone()], bad), Err(WriteError(format!("nome de plano inválido: {bad}"))));
+            assert!(archive(&[plans.clone()], bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_plan_of_the_superpowers_folder_is_marked_and_archived_where_it_lives() {
+        let (d, legacy) = repo();
+        let plans = d.path().join("docs/planos");
+        fs::create_dir_all(&plans).unwrap();
+        plan(&legacy, "2026-07-01-p", PLAN);
+        let roots = [plans.clone(), legacy.clone()];
+        assert_eq!(plan_path(&roots, "2026-07-01-p").unwrap(), legacy.join("2026-07-01-p.md"));
+        assert_eq!(archive(&roots, "2026-07-01-p").unwrap(), ["2026-07-01-p.md"]);
+        assert!(legacy.join("feitos/2026-07-01-p.md").is_file());
+        assert!(!plans.join("feitos").exists());
     }
 
     #[test]
@@ -192,11 +207,11 @@ mod tests {
         plan(&plans, "2026-07-01-p", PLAN);
         fs::write(plans.join("2026-07-01-p.html"), "<p>").unwrap();
         write_pin(&plans, Some("2026-07-01-p")).unwrap();
-        assert_eq!(archive(&plans, "2026-07-01-p").unwrap(), ["2026-07-01-p.md", "2026-07-01-p.html"]);
+        assert_eq!(archive(&[plans.clone()], "2026-07-01-p").unwrap(), ["2026-07-01-p.md", "2026-07-01-p.html"]);
         assert!(plans.join("feitos/2026-07-01-p.md").is_file() && plans.join("feitos/2026-07-01-p.html").is_file());
         assert!(!plans.join("2026-07-01-p.md").exists());
         assert!(!d.path().join(".git/cp-plan-pin").exists(), "pin do plano arquivado solto");
-        assert_eq!(archive(&plans, "nada"), Err(WriteError("plano não encontrado: nada".into())));
+        assert_eq!(archive(&[plans.clone()], "nada"), Err(WriteError("plano não encontrado: nada".into())));
     }
 
     #[test]
@@ -206,7 +221,7 @@ mod tests {
         fs::write(plans.join("2026-07-01-p.html"), "<p>").unwrap();
         fs::create_dir_all(plans.join("feitos")).unwrap();
         fs::write(plans.join("feitos/2026-07-01-p.html"), "antigo").unwrap();
-        assert_eq!(archive(&plans, "2026-07-01-p"), Err(WriteError("já existe 2026-07-01-p.html em feitos/".into())));
+        assert_eq!(archive(&[plans.clone()], "2026-07-01-p"), Err(WriteError("já existe 2026-07-01-p.html em feitos/".into())));
         assert!(plans.join("2026-07-01-p.md").is_file() && plans.join("2026-07-01-p.html").is_file());
         assert_eq!(fs::read_to_string(plans.join("feitos/2026-07-01-p.html")).unwrap(), "antigo");
     }

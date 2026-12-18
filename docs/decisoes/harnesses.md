@@ -2553,7 +2553,7 @@ trabalho de fundo, hook ou status não renovam o cache e deixavam a conta atrasa
 O motor do Claude sem terminal (`crates/hangar-claude-engine/src/claude.rs`) jogava fora, no `_ => return` de `on_system`,
 eventos que o terminal mostra: nova tentativa da API, MCP e plugin que não subiram, hooks, avisos da
 CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não aparecia. Plano e decisões:
-`docs/superpowers/plans/2026-11-02-claude-avisos-sem-terminal.md`.
+`docs/planos/2026-11-02-claude-avisos-sem-terminal.md`.
 
 | Evento | Canal |
 |---|---|
@@ -2586,7 +2586,7 @@ só ao diário como `system/*`.
 ## Avisos do Claude com terminal pelo transcript (02/11/2026)
 
 O usuário vetou ler a tela do terminal para isso ("ler da tela é sempre um caminho ruim"); o que não sai
-por transcript ou plugin ficou de fora. Plano: `docs/superpowers/plans/2026-11-02-claude-avisos-com-terminal.md`.
+por transcript ou plugin ficou de fora. Plano: `docs/planos/2026-11-02-claude-avisos-com-terminal.md`.
 
 | Aviso | Fonte no transcript | Nota |
 |---|---|---|
@@ -2927,7 +2927,7 @@ provar que ele acontece.
 ## Codex com terminal no Rust: adoção e dono único
 
 (11/10/2026, branch `Hangar-rust`, contrato interno 52; desenho
-[`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md).)
+[`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md).)
 Antes, a tabela de escritas entregava o Codex com terminal ao Python, que mantinha um cliente
 WebSocket próprio no app-server do pane. Agora o Rust é o único cliente Hangar dessa sessão, além
 da TUI. A fronteira com o Python está em

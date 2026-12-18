@@ -1,6 +1,6 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
-//! spec gravado ⊕ `SessionChange`. Spec: `docs/superpowers/specs/2026-10-15-unified-session-open.md`.
+//! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
 pub mod adopt;
 pub mod agents;
 pub mod archive;

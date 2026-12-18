@@ -1225,6 +1225,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+- **Plano em `docs/planos/`, spec em `docs/specs/`; o servidor também lê `docs/superpowers/plans/`.**
+  A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
+  repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
+  [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Pasta de planos sem o nome do Superpowers (18/12/2026)
+
+Spec e plano do repositório moravam em `docs/superpowers/`, nome herdado do plugin Superpowers. A
+pasta passou a `docs/specs/` e `docs/planos/`, mas o servidor continua lendo
+`docs/superpowers/plans/` por dois motivos. É a pasta padrão do plugin: quem o usa em outro
+repositório perderia a barra de progresso. E `docs/superpowers/` está no `.gitignore`: só os 23
+arquivos versionados mudaram de lugar, e os planos locais de cada checkout ficaram na pasta antiga.
+Ler só a pasta nova esconderia esses planos no meio da execução.
 
 ## Esquecer projeto da memória em toda a frota (18/12/2026)
 
@@ -1552,7 +1565,7 @@ arquivo: o Claude Code 2.1.339 carrega o `AGENTS.md` quando a pasta não tem `CL
 
 Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
 locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
-Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 
 - **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
   sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
@@ -5823,7 +5836,7 @@ login `unknown`: "Outros agentes" é o grupo das chaves de API.
 ## Perguntas, permissões e ciclo de vida no Rust: fronteira com o Python
 
 (11/10/2026, branch `Hangar-rust`, contrato interno **52**; **58** depois das fusões com a
-`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md),
+`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md),
 decisões A/B do usuário de 11/10.) Perguntas, aprovações de ferramenta e modos de permissão do
 Claude e do Codex, e o ciclo de vida da sessão já aberta, passaram a ter um dono só: o
 `hangar-server`. O motivo é o mesmo do dono único: cada ida Rust → Python → Rust era um ponto onde
@@ -7517,7 +7530,7 @@ o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `mem
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar
 um crate sozinho guarda outra cópia das dependências no `target`). A divisão do que já existe segue
-[o plano](../superpowers/plans/2026-11-06-split-hangar-server.md).
+[o plano](../planos/2026-11-06-split-hangar-server.md).
 
 **Por quê.** O `hangar-server` é um crate só, e o `rustc` dele não cabe na máquina de trabalho:
 
@@ -7733,7 +7746,7 @@ no servidor, contra a regra "módulo novo nasce como crate próprio":
   `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
-  [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o
+  [plano da divisão](../planos/2026-11-06-split-hangar-server.md) leva inteiro para o
   `hangar-costs`, com o `py::normalized_number` de que ele depende. Extrair só este arquivo antes
   criaria um crate que a Task 6 fundiria em seguida.
 - `session_write/unowned.rs` e `runtime/close_name.rs` são partes de `session_write` e `runtime`,

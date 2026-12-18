@@ -244,8 +244,8 @@ fn cited_plan(rows: &[String]) -> Option<String> {
 fn plan_path(escaped: &str) -> Option<String> {
     let path = serde_json::from_str::<String>(&format!("\"{escaped}\"")).unwrap_or_else(|_| escaped.to_owned());
     let slashes = path.replace('\\', "/");
-    slashes
-        .split_once("docs/superpowers/plans/")
+    ["docs/planos/", "docs/superpowers/plans/"].iter()
+        .find_map(|dir| slashes.split_once(dir))
         .is_some_and(|(_, rest)| rest.len() > ".md".len() && rest.ends_with(".md"))
         .then_some(path)
 }
@@ -751,6 +751,12 @@ mod cited_plan_tests {
         assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\Users\u\repo/docs/superpowers/plans/2026-09-02-x.md"));
         let plain = r#"{"input":{"file_path":"/w/docs/superpowers/plans/a.md"}}"#;
         assert_eq!(super::cited_plan(&[plain.to_owned()]).as_deref(), Some("/w/docs/superpowers/plans/a.md"));
+    }
+
+    #[test]
+    fn a_plan_in_the_hangar_plan_folder_is_recognized() {
+        let line = r#"{"input":{"file_path":"/w/docs/planos/a.md"}}"#;
+        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some("/w/docs/planos/a.md"));
     }
 
     #[test]

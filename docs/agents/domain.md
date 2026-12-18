@@ -14,7 +14,7 @@ armadilhas medidas vivem em:
 - **`README.md`** — arquitetura e tabela de rotas da API.
 - **`docs/USAGE.md`** — o produto do ponto de vista de quem usa.
 - **`docs/polish-backlog.md`** — dívida conhecida e o motivo de ela ainda não ter sido paga.
-- **`docs/superpowers/specs/`** — research por assunto, com `arquivo:linha`.
+- **`docs/specs/`** — research por assunto, com `arquivo:linha`.
 
 Não há `docs/adr/`. Uma decisão nova de arquitetura entra em duas partes: o que foi decidido, como regra em "Regras
 vigentes" da área (no `AGENTS.md` só quando todo trabalho precisa dela), e o que foi **medido**, com a

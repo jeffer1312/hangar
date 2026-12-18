@@ -64,6 +64,21 @@ mod windows_readers_tests {
         // A normalização pertence à leitura do arquivo; o hash de uma string continua literal.
         assert_ne!(sha(body), sha(&body.replace('\n', "\r\n")));
     }
+
+    #[test]
+    fn plans_in_either_ignored_plan_folder_are_found() {
+        for dir in ["docs/planos", "docs/superpowers/plans"] {
+            let directory = tempfile::tempdir().unwrap();
+            let repo = directory.path();
+            assert!(std::process::Command::new("git").args(["init", "-q"])
+                .arg(repo).status().unwrap().success());
+            fs::write(repo.join(".gitignore"), "docs/planos/\ndocs/superpowers/\n").unwrap();
+            fs::create_dir_all(repo.join(dir)).unwrap();
+            fs::write(repo.join(dir).join("p.md"), "### Task 1: x\n- [ ] **Step 1: y**\n").unwrap();
+            let found = find(repo);
+            assert!(Path::new(found["path"].as_str().unwrap()).ends_with(format!("{dir}/p.md")), "{dir}: {found}");
+        }
+    }
 }
 fn without_fences(text: &str) -> String {
     let mut out = String::new();
@@ -133,7 +148,8 @@ pub fn find(repo: &Path) -> Value {
             Err(e) => problems.push(format!("git {}: {e}", args[2])),
         }
     }
-    if let Ok(entries) = fs::read_dir(repo.join("docs").join("superpowers").join("plans")) {
+    for dir in [&["docs", "planos"][..], &["docs", "superpowers", "plans"]] {
+        let Ok(entries) = fs::read_dir(dir.iter().fold(repo.to_path_buf(), |p, c| p.join(c))) else { continue };
         let mut kept: Vec<_> = entries
             .flatten()
             .map(|e| e.path())
