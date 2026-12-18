@@ -193,14 +193,11 @@ impl Hangar {
     /// (época) do mais antigo; linhas, abas e trilho só leem o resultado. `None` enquanto a conversa não carregou.
     pub(super) fn refresh_open_subagents(&mut self) {
         if !self.history_installed { self.open_subagents = None; return; }
-        let mut since: Option<f64> = None;
-        let mut count = 0;
-        for (agent, _, _) in self.footer_agents() {
-            count += 1;
-            let start = if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) };
-            if let Some(at) = start { since = Some(since.map_or(at, |s| s.min(at))); }
-        }
-        self.open_subagents = Some((count, since));
+        let starts: Vec<Option<f64>> = self.footer_agents()
+            .map(|(agent, _, _)| if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) }).collect();
+        // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
+        let since = starts.iter().copied().collect::<Option<Vec<f64>>>().and_then(|all| all.into_iter().reduce(f64::min));
+        self.open_subagents = Some((starts.len(), since));
     }
 
     /// Subagentes de uma linha. Na sessão aberta com a conversa carregada vale o que a gaveta lista; nas outras, e na

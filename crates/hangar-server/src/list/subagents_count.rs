@@ -20,11 +20,11 @@ pub(crate) fn fill(rows: &mut [SessionRow], headless: Option<&BTreeMap<String, V
     }
 }
 
-/// Rodada parcial: o retrato do runtime ainda é o da última rodada inteira, então a linha sem terminal guarda o que a
-/// anterior (`previous`) tinha e só as com plugin são recontadas. Morta segue sem nenhum.
+/// Rodada parcial: o retrato do runtime ainda é o da última rodada inteira, então a linha contada por ele (sem terminal
+/// e todo Codex) guarda o que a anterior (`previous`) tinha e só as com plugin são recontadas. Morta segue sem nenhum.
 pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plugin: &PluginLives) {
     for row in rows.iter_mut() {
-        let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| row.headless) {
+        let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| super::bridge::from_runtime(row)) {
             Some(_) if row.state == "dead" => (0, None),
             Some(kept) => (kept.subagents_running, kept.subagents_since),
             None => running(row, None, plugin.get(&row.name)),
@@ -34,12 +34,13 @@ pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plu
     }
 }
 
-/// `{id: {"state"}}` de cada subagente da vista do ator, com o estado cru. O do Codex sai das filhas gravadas
-/// (`subagents_saved`): a vista `subagents` dele tira o estado enquanto a TUI não aceita envio, e a contagem zeraria a
-/// cada religação. O Claude sem terminal não recorta e só tem a `subagents`.
+/// `{id: {"state"}}` de cada subagente da vista do ator, com o estado cru. O Codex já manda o recorte pronto
+/// (`subagent_states`: só as filhas da conversa atual, sem o corte de quando a TUI não aceita envio). O Claude sem
+/// terminal não recorta e só tem a `subagents`.
 pub(crate) fn actor_states(view: &Value) -> Value {
-    let all = view["subagents_saved"].as_object().or_else(|| view["subagents"].as_object());
-    all.map_or(Value::Null, |all| all.iter().map(|(id, agent)| (id.clone(), serde_json::json!({"state": agent["state"]}))).collect())
+    if let Some(codex) = view.get("subagent_states").filter(|states| states.is_object()) { return codex.clone(); }
+    view["subagents"].as_object()
+        .map_or(Value::Null, |all| all.iter().map(|(id, agent)| (id.clone(), serde_json::json!({"state": agent["state"]}))).collect())
 }
 
 fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
@@ -65,8 +66,8 @@ mod tests {
     use serde_json::json;
 
     fn row(state: &str) -> SessionRow { serde_json::from_value(json!({"name": "s", "provider": "claude", "state": state})).unwrap() }
-    fn listed(name: &str, state: &str, headless: bool, count: u32) -> SessionRow {
-        serde_json::from_value(json!({"name": name, "provider": "claude", "state": state, "headless": headless,
+    fn listed(name: &str, provider: &str, state: &str, headless: bool, count: u32) -> SessionRow {
+        serde_json::from_value(json!({"name": name, "provider": provider, "state": state, "headless": headless,
             "subagents_running": count, "subagents_since": 5.})).unwrap()
     }
     fn life(state: AgentState, since: Option<&str>) -> AgentLife { AgentLife { state, ended_at: None, since: since.map(str::to_owned) } }
@@ -96,19 +97,21 @@ mod tests {
     }
 
     #[test]
-    fn the_partial_round_keeps_the_headless_count_and_recounts_the_plugin_ones() {
-        let previous = vec![listed("h", "working", true, 2), listed("t", "working", false, 3), listed("d", "working", true, 1)];
-        let mut rows = vec![listed("h", "idle", true, 0), listed("t", "idle", false, 0), listed("d", "dead", true, 0)];
+    fn the_partial_round_keeps_the_runtime_count_and_recounts_the_plugin_ones() {
+        let previous = vec![listed("h", "claude", "working", true, 2), listed("t", "claude", "working", false, 3),
+            listed("d", "claude", "working", true, 1), listed("x", "codex", "working", false, 4)];
+        let mut rows = vec![listed("h", "claude", "idle", true, 0), listed("t", "claude", "idle", false, 0),
+            listed("d", "claude", "dead", true, 0), listed("x", "codex", "idle", false, 0)];
         let plugin = PluginLives::from([("t".to_owned(), HashMap::from([("a".to_owned(), life(AgentState::Running, None))]))]);
         fill_partial(&mut rows, &previous, &plugin);
         let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.subagents_running, r.subagents_since)).collect();
-        assert_eq!(got, [("h", 2, Some(5.)), ("t", 1, None), ("d", 0, None)]);
+        assert_eq!(got, [("h", 2, Some(5.)), ("t", 1, None), ("d", 0, None), ("x", 4, Some(5.))], "Codex com terminal também vem do runtime");
     }
 
     #[test]
     fn the_codex_count_reads_the_raw_state_even_when_the_tui_cannot_take_messages() {
-        let codex = json!({"subagents": {"c": {"state": null, "can_message": false}},
-            "subagents_saved": {"c": {"state": "running", "parent": "root"}}});
+        let codex = json!({"subagents": {"c": {"state": null, "can_message": false}, "n": {"state": null}},
+            "subagent_states": {"c": {"state": "running"}}});
         assert_eq!(actor_states(&codex), json!({"c": {"state": "running"}}));
         let snapshot = json!({"view": {"subagent_states": actor_states(&codex)}});
         assert_eq!(running(&row("idle"), Some(&snapshot), None), (1, None));

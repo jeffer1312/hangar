@@ -349,9 +349,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
     return { subagents_running: r?.subagents_running, subagents_since: r?.subagents_since };
   }));
+  // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
   const localSubagentsSince = useMemo(() => {
-    const starts = agentesRodando.flatMap((agent) => (agent.ts ? [agent.ts] : []));
-    return starts.length ? Math.min(...starts) : null;
+    const starts = agentesRodando.map((agent) => agent.ts);
+    return starts.length && starts.every((ts): ts is number => !!ts) ? Math.min(...starts) : null;
   }, [agentesRodando]);
   const conversationLoaded = !loading && !error;
   const sessionState = stateEvent?.state ?? listSession?.state;
