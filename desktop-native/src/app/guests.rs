@@ -6,7 +6,6 @@ use super::sync::{decrypt_json, derive_keys, secure_setup, sync_field};
 use super::create::choice;
 use super::folder_picker::{Root, Scan, crumbs, scan_of};
 use super::device::Remote;
-use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, settings_footer, PageHeader, SettingsPage};
 use super::servers::{ServerEntry, norm};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1171,11 +1170,10 @@ impl Hangar {
 
     pub(super) fn render_guests_page(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let title = tr_shared("convidados_titulo", &[]);
-        let scope = || chip(tr("server_scope"), theme::muted(), theme::inset());
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
-        if self.api.is_none() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr("settings_offline"))); }
+        if self.api.is_none() { return SettingsPage::new(PageHeader::new(title), muted(tr("settings_offline"))); }
         // Convite é máquina de outra pessoa: não guarda convidado deste dono.
-        if self.active_invite() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr_shared("guests_no_server", &[]))); }
+        if self.active_invite() { return SettingsPage::new(PageHeader::new(title), muted(tr_shared("guests_no_server", &[]))); }
         let busy = self.guests.waiting.is_some();
         // As falhas do último salvar valem para a página toda: ficam no cabeçalho, no formulário e na lista.
         // No cabeçalho fixo vai uma faixa só, com todas as falhas e altura limitada: uma por máquina o faria crescer sem teto.
@@ -1201,7 +1199,7 @@ impl Hangar {
         }
         // Convidar só com a lista lida: sem ela não dá para conferir nome repetido.
         let loaded = matches!(self.guests.list, Some(Ok(_)));
-        let header = with_failures(PageHeader::new(title).badge(scope()).lead(tr_shared("guests_connect_description", &[])))
+        let header = with_failures(PageHeader::new(title).lead(tr_shared("guests_connect_description", &[])))
             .when(loaded, |header| header.action(Button::new("guests-add").primary().small().icon(IconName::Plus)
                 .label(tr_shared("convidados_adicionar", &[])).disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.guests_open(None, window, cx)))));

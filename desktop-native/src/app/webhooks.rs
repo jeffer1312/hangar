@@ -914,7 +914,6 @@ impl Hangar {
         let show_create = self.webhooks.show_create;
 
         let header = PageHeader::new(Page::Webhooks.title())
-            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .lead(tr_shared("webhooks_subtitle", &[]))
             .action(
                 div()
