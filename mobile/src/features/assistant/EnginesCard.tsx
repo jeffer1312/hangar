@@ -26,9 +26,14 @@ const serverKey = (server: Server) => `${server.id}\n${server.baseUrl}`;
 
 /** As contas das três rotas, no formato do `EngineSlot`. */
 export async function loadEngineChoices(server: Server): Promise<EngineChoice[]> {
-  const [claude, codex, agy] = await Promise.all([
+  // Uma lista que falha não esconde as outras; só sem nenhuma o menu mostra o erro.
+  const [c, x, a] = await Promise.allSettled([
     listClaudeConfigsForServer(server), getCodexAccountsForServer(server), getAntigravityAccountsForServer(server),
   ]);
+  if (c.status === 'rejected' && x.status === 'rejected' && a.status === 'rejected') throw c.reason;
+  const claude = c.status === 'fulfilled' ? c.value : [];
+  const codex = x.status === 'fulfilled' ? x.value : [];
+  const agy = a.status === 'fulfilled' ? a.value : { instalado: false, contas: [] };
   const standard = m.assistant_engines_default();
   return [
     ...claude.map((c): EngineChoice => ({ provider: 'claude', account: c.active ? null : c.path, label: c.active ? standard : c.label, signedIn: null })),

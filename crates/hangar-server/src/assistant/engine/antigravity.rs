@@ -287,6 +287,13 @@ pub(super) fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
 pub(super) fn classify(out: &Output) -> Classified {
     let end = out.stdout.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok().filter(|v| v["type"] == END));
     let Some(end) = end else {
+        // Saiu antes do fim do turno: o motivo, quando há, está no stderr.
+        if LIMITED.is_match(&out.stderr) {
+            return Classified::Limited;
+        }
+        if LOGGED_OUT.is_match(&out.stderr) {
+            return Classified::NotLoggedIn;
+        }
         let line = out.stderr.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("sem saída");
         return Classified::Failed(format!("o agy acp saiu sem resultado: {}", line.chars().take(300).collect::<String>()));
     };
@@ -304,11 +311,15 @@ pub(super) fn classify(out: &Output) -> Classified {
         return Classified::Failed(format!("o Antigravity tentou agendar ({title}) e o turno foi cancelado."));
     }
     let refused: Vec<&str> = end["refused"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if !refused.is_empty() {
-        return Classified::Failed(format!("o Antigravity tentou usar {} e foi recusado.", refused.join(", ")));
-    }
     match end["stopReason"].as_str() {
-        Some("end_turn") => Classified::Done,
+        // A recusa não desfaz o que o turno fez depois dela: só fica no log.
+        Some("end_turn") => {
+            if !refused.is_empty() {
+                tracing::info!(code = "assistant_agy_refused", refused = %refused.join(", "), "o agy pediu ferramenta recusada e terminou o turno");
+            }
+            Classified::Done
+        }
+        Some(_) if !refused.is_empty() => Classified::Failed(format!("o Antigravity tentou usar {} e foi recusado.", refused.join(", "))),
         Some(reason) => Classified::Failed(format!("o turno do Antigravity parou: {reason}.")),
         None => Classified::Failed("o turno do Antigravity terminou sem motivo.".into()),
     }
@@ -353,7 +364,12 @@ mod tests {
         assert_eq!(parse(&hangar[0])["result"]["outcome"]["optionId"], "deny");
         driver.feed(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#);
         let out = Output { code: 0, stdout: driver.summary().unwrap(), stderr: String::new() };
-        assert_eq!(classify(&out), Classified::Failed("o Antigravity tentou usar echo oi && ls /, MCP Tool who_am_i e foi recusado.".into()));
+        assert_eq!(classify(&out), Classified::Done, "o turno terminou: a recusa fica no log");
+        let stuck = driver.summary().unwrap().replace("end_turn", "refusal");
+        assert_eq!(classify(&Output { code: 0, stdout: stuck, stderr: String::new() }),
+            Classified::Failed("o Antigravity tentou usar echo oi && ls /, MCP Tool who_am_i e foi recusado.".into()));
+        let early = Output { code: 1, stdout: String::new(), stderr: "Error: Not logged in\n".into() };
+        assert_eq!(classify(&early), Classified::NotLoggedIn, "saiu antes do fim: o stderr diz o motivo");
     }
 
     #[test]

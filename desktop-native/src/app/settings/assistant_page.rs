@@ -437,6 +437,8 @@ impl Hangar {
         // A lista de canais relê ao abrir: o Slack pode ter sido conectado na tela de integrações.
         page.channels_for = None;
         page.overview_for = None;
+        // As contas também: o login de uma conta nova acontece na tela de Contas.
+        page.engines.lists_for = None;
         self.discover_assistant(cx);
     }
 
@@ -1858,6 +1860,8 @@ impl Hangar {
         let engines = &self.assistant.page.engines;
         let choices = engine_choices(engines.claude.ok(), engines.codex.ok(), engines.agy.ok());
         let lists_loading = engines.claude.loading || engines.codex.loading || engines.agy.loading;
+        let lists_error = [&engines.claude, &engines.codex, &engines.agy].into_iter()
+            .find_map(|remote| remote.value.as_ref().and_then(|v| v.as_ref().err()).cloned());
         let first = settings.model.clone();
         let seg = div().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
             .children([(true, "assistant_engines_auto_tab"), (false, "assistant_engines_list_tab")].into_iter().map(|(is_auto, label)| {
@@ -1893,7 +1897,8 @@ impl Hangar {
                 .child(div().flex().items_center().gap(px(6.)).child(chrome::small_icon(IconName::Plus, 13., theme::muted())).child(tr("assistant_engines_add")))
                 .dropdown_menu(move |menu, _, _| {
                     if available.is_empty() {
-                        return menu.item(PopupMenuItem::new(tr(if lists_loading { "loading" } else { "assistant_engines_add_none" })).disabled(true));
+                        let text = if lists_loading { tr("loading") } else { lists_error.clone().unwrap_or_else(|| tr("assistant_engines_add_none")) };
+                        return menu.item(PopupMenuItem::new(text).disabled(true));
                     }
                     available.iter().fold(menu, |menu, choice| {
                         let (weak, base, choice) = (weak.clone(), base.clone(), choice.clone());

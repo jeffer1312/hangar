@@ -338,6 +338,9 @@ fn store_settings_engines_keep_their_order_and_refuse_bad_entries() {
     assert_eq!(refused(vec![slot(EngineProvider::Claude, Some("conta-b"), "sonnet")]), 400, "conta Claude é a pasta");
     assert_eq!(refused(vec![slot(EngineProvider::Codex, Some("../fora"), "gpt-6")]), 400);
     assert_eq!(refused(vec![slot(EngineProvider::Codex, None, "gpt 6")]), 400, "modelo com espaço");
+    let mut custom = saved.clone();
+    custom.engines = vec![slot(EngineProvider::Codex, Some("local"), "llama3:8b"), slot(EngineProvider::Codex, None, "qwen/qwen3-coder")];
+    assert_eq!(store.save_settings(custom, now).unwrap().engines.len(), 2, "id do provedor próprio do Codex");
     let mut default_model = saved.clone();
     default_model.engines = vec![slot(EngineProvider::Codex, None, "")];
     assert_eq!(store.save_settings(default_model, now).unwrap().engines[0].model, "", "vazio é o padrão do motor");
