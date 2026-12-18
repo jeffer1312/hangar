@@ -2,7 +2,6 @@
 //! Os textos dos itens são as tabelas de códigos do web (`harness_*`), lidas por `tr_web`.
 use super::*;
 use super::chrome::Skeleton;
-use super::server_config::chip;
 use super::settings::{Disclosure, Page, PageHeader, SettingsPage, settings_alert_banner, settings_box};
 use gpui_kit::component::{progress::Progress, switch::Switch};
 use serde::Deserialize;
@@ -1090,7 +1089,6 @@ impl Hangar {
     pub(super) fn render_harness(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let running = self.harness.repair.as_ref().is_some_and(|r| r.outcome.is_none());
         let header = PageHeader::new(Page::Harnesses.title())
-            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .lead(self.mark_fixed(div().rounded(px(6.)).child(tr("agents_subtitle")), "agents_subtitle"))
             .when(self.api.is_some(), |el| el.action(Button::new("harness-reload").ghost().small().icon(IconName::RefreshCw)
                 .label(tr("reload")).loading(self.harness.loading).disabled(self.harness.loading || running)
