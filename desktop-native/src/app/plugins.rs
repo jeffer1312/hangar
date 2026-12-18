@@ -180,8 +180,6 @@ pub(super) struct PluginsPage {
     error: Option<String>,
     source_error: Option<String>,
     reopen: Option<Reopen>,
-    /// Voltou à página: relê o disco no próximo desenho.
-    pub(super) stale: bool,
     query: Entity<InputState>,
     discover_query: Entity<InputState>,
     source: Entity<InputState>,
@@ -208,7 +206,7 @@ impl PluginsPage {
         ];
         let mut page = Self { api, runtime, hangar, seq: 0, available_seq: 0, tab: TAB_INSTALLED, filter: Filter::All, state: None, available: None,
             details: HashMap::new(), pending_details: HashSet::new(), details_generation: 0, open: None, busy: HashSet::new(), installed_now: HashSet::new(), checking: false, error: None,
-            source_error: None, reopen: None, stale: false, query, discover_query, source, _subscriptions };
+            source_error: None, reopen: None, query, discover_query, source, _subscriptions };
         page.load(window, cx);
         page
     }
@@ -225,7 +223,7 @@ impl PluginsPage {
 
     /// A volta à página relê o disco por baixo do que está na tela: o resultado e o erro da última ação ficam até a
     /// próxima. Com uma mudança em voo, quem relê é a resposta dela.
-    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked() || self.state.is_none() { return; }
         self.read_state(window, cx);
     }
@@ -742,12 +740,11 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(top(), muted(tr("settings_offline")));
         };
-        let page = Self::kept_page(&self.plugins_page, self.connection).unwrap_or_else(|| {
+        let page = Self::kept_page(&self.plugins_page, &self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
             cx.new(|cx| PluginsPage::new(api, runtime, hangar, window, cx))
         });
         self.plugins_page = Some((self.connection, page.clone()));
-        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // O cabeçalho sai da própria página: abas, filtros e Verificar mudam o estado dela, como o corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)

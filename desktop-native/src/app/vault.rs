@@ -129,8 +129,6 @@ pub(super) struct VaultPage {
     restore_peer: Option<String>,
     restore_busy: bool,
     restore_error: Option<String>,
-    /// Voltou à página: relê estado e lista no próximo desenho.
-    pub(super) stale: bool,
 }
 
 impl VaultPage {
@@ -144,7 +142,7 @@ impl VaultPage {
         };
         let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
             revealed: HashMap::new(), copied: None, busy: HashSet::new(), config_busy: false, error: None, fields, recovery_busy: false,
-            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None, stale: false };
+            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None };
         page.load(window, cx);
         page
     }
@@ -167,7 +165,7 @@ impl VaultPage {
     }
 
     /// Volta à página: relê por baixo do que está na tela, sem apagar o resultado ou o erro da última ação.
-    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.status.is_none() { return; }
         self.read(window, cx);
     }
@@ -718,12 +716,11 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(PageHeader::new(Page::Vault.title()).lead(tr("vault_intro")), muted(tr("settings_offline")));
         };
-        let page = Self::kept_page(&self.vault_page, self.connection).unwrap_or_else(|| {
+        let page = Self::kept_page(&self.vault_page, &self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
             cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx))
         });
         self.vault_page = Some((self.connection, page.clone()));
-        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)

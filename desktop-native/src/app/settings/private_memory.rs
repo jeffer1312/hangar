@@ -259,7 +259,7 @@ impl Hangar {
         // Troca de conexão descarta também os campos de edição; sair da página, não.
         let connection = self.connection;
         let owner = cx.entity().downgrade();
-        let panel = Self::kept_page(&self.settings_ui.memory_page.panel, connection).unwrap_or_else(|| cx.new(|cx| {
+        let panel = Self::kept_page(&self.settings_ui.memory_page.panel, &connection).unwrap_or_else(|| cx.new(|cx| {
             let mut panel = Panel {
                 owner,
                 api: api.clone(),

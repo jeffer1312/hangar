@@ -669,7 +669,6 @@ impl Hangar {
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
         self.settings_ui.navigation.select(page);
-        if !opening { self.settings_pages_left(window, cx); }
         self.api_keys.notice = None;
         self.api_keys.error = None;
         self.api_keys.error_feature = None;
@@ -725,15 +724,7 @@ impl Hangar {
             self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
             self.keyboard.cancel_edit();
-            self.settings_pages_left(window, cx);
-            self.accounts_page_left(window, cx);
-            self.sync_page_left(window, cx);
-            self.guests_page_left(window, cx);
-            self.connect_page_left(window, cx);
-            self.shortcuts_page_left(window, cx);
-            self.webhooks_page_left();
-            self.status_left();
-            self.whatsapp_page_left();
+            self.settings_pages_left(None, window, cx);
             let ui = &mut self.settings_ui;
             (ui.live, ui.hit, ui.drag) = (false, None, None);
             self.root_focus.focus(window, cx);
@@ -741,23 +732,34 @@ impl Hangar {
         }
     }
 
-    /// Saída de uma página: Plugins, Integrações e Cofre ficam vivos para a ação em voo terminar e aparecer na volta;
-    /// do Cofre saem só a senha revelada e as digitadas.
-    fn settings_pages_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+    /// As páginas que a pessoa deixou (todas, com `staying` vazio): o que estava em andamento segue e a volta mostra como
+    /// ficou; saem só os segredos digitados, a senha revelada do Cofre e o que é só de tela.
+    pub(super) fn settings_pages_left(&mut self, staying: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let left = |page: Page| staying != Some(page);
+        if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Accounts) { self.accounts_page_left(window, cx); }
+        if left(Page::Sync) { self.sync_page_left(window, cx); }
+        if left(Page::Guests) { self.guests_page_left(window, cx); }
+        if left(Page::Connect) { self.connect_page_left(window, cx); }
+        if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
+        if left(Page::Webhooks) { self.webhooks_page_left(); }
+        if left(Page::Status) { self.status_left(); }
+        if left(Page::WhatsApp) { self.whatsapp_page_left(); }
     }
 
-    /// A página guardada, se ela é da conexão atual: sair das Configurações não a descarta, trocar de servidor sim.
-    pub(super) fn kept_page<T: Clone>(slot: &Option<(u64, T)>, connection: u64) -> Option<T> {
-        slot.as_ref().filter(|(at, _)| *at == connection).map(|(_, page)| page.clone())
+    /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de
+    /// servidor sim.
+    pub(super) fn kept_page<K: PartialEq, T: Clone>(slot: &Option<(K, T)>, key: &K) -> Option<T> {
+        slot.as_ref().filter(|(at, _)| at == key).map(|(_, page)| page.clone())
     }
 
-    /// Volta a uma página que ficou viva: ela relê do servidor no próximo desenho, sem apagar o resultado da última ação.
-    pub(super) fn mark_kept_page_stale(&mut self, page: Page, cx: &mut Context<Self>) {
+    /// Volta a uma página que ficou viva: relê do servidor por baixo do que está na tela, sem apagar o resultado da
+    /// última ação. Na primeira abertura ela ainda não existe e nasce lendo.
+    pub(super) fn kept_page_reopened(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         match page {
-            Page::Plugins => if let Some((_, page)) = &self.plugins_page { page.update(cx, |page, _| page.stale = true); },
-            Page::Integrations => if let Some((_, page)) = &self.integrations_page { page.update(cx, |page, _| page.stale = true); },
-            Page::Vault => if let Some((_, page)) = &self.vault_page { page.update(cx, |page, _| page.stale = true); },
+            Page::Plugins => if let Some((_, page)) = self.plugins_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Integrations => if let Some((_, page)) = self.integrations_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Vault => if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             _ => {}
         }
     }
@@ -794,7 +796,6 @@ impl Hangar {
         }
         self.settings = Some(found.page);
         if opened {
-            self.settings_pages_left(window, cx);
             if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
                 self.api_keys.stale = true;
                 if matches!(self.api_keys.snapshot, Some(Err(_))) {
@@ -1760,9 +1761,9 @@ mod tests {
     #[test]
     fn a_kept_page_survives_leaving_and_goes_with_the_connection() {
         let slot = Some((3u64, "plugins"));
-        assert_eq!(super::Hangar::kept_page(&slot, 3), Some("plugins"), "sair e voltar acha a mesma página");
-        assert_eq!(super::Hangar::kept_page(&slot, 4), None, "outro servidor começa do zero");
-        assert_eq!(super::Hangar::kept_page::<&str>(&None, 3), None);
+        assert_eq!(super::Hangar::kept_page(&slot, &3), Some("plugins"), "sair e voltar acha a mesma página");
+        assert_eq!(super::Hangar::kept_page(&slot, &4), None, "outro servidor começa do zero");
+        assert_eq!(super::Hangar::kept_page::<u64, &str>(&None, &3), None);
     }
 
     #[test]

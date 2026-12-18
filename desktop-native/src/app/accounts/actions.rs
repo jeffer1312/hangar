@@ -569,7 +569,6 @@ impl Hangar {
         self.runtime.spawn(async move { let _turn = turn.lock().await; cancel_unseen(&api, &label).await; });
     }
 
-
     pub(super) fn confirm_change(&mut self, id: String, kind: ChangeKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() { return; }
         let Some(row) = self.find_row(&id) else { return };

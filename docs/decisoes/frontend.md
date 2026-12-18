@@ -289,8 +289,8 @@ plugin, ir a Geral e voltar trazia "Carregando plugins…", sem sinal da instala
 servidor terminava o trabalho; a resposta chegava a uma página que não existia mais. No Integrações, o "Conectar" criava
 o item e o login não abria, porque o segundo passo dependia da resposta do primeiro na página descartada.
 
-O que mudou: as três páginas ficam vivas pela conexão e marcam `stale` ao voltar, para reler sem apagar resultado e
-erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
+O que mudou: as três páginas ficam vivas pela conexão e, ao voltar, relêem por baixo do que está na tela, sem apagar
+resultado e erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
 deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha revelada do Cofre.
 
 Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em

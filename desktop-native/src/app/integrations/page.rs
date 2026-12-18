@@ -15,12 +15,11 @@ impl Hangar {
             let top = PageHeader::new(tr_shared("integrations_title", &[])).lead(tr_shared("integrations_subtitle", &[]));
             return SettingsPage::new(top, muted(tr("settings_offline")));
         };
-        let page = Self::kept_page(&self.integrations_page, self.connection).unwrap_or_else(|| {
+        let page = Self::kept_page(&self.integrations_page, &self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
             cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx))
         });
         self.integrations_page = Some((self.connection, page.clone()));
-        page.update(cx, |page, cx| if std::mem::take(&mut page.stale) { page.reopened(window, cx) });
         // Sem cabeçalho fixo: o topo desenhado mora no corpo, como no Assistente.
         SettingsPage::bare(page)
     }
