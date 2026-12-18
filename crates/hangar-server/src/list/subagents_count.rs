@@ -21,7 +21,8 @@ pub(crate) fn fill(rows: &mut [SessionRow], headless: Option<&BTreeMap<String, V
 }
 
 /// Rodada parcial: o retrato do runtime ainda é o da última rodada inteira, então a linha contada por ele (sem terminal
-/// e todo Codex) guarda o que a anterior (`previous`) tinha e só as com plugin são recontadas. Morta segue sem nenhum.
+/// e todo Codex) guarda o que a anterior (`previous`) tinha, já cortada pelo mesmo retrato, e só as com plugin são
+/// recontadas. Morta segue sem nenhum.
 pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plugin: &PluginLives) {
     for row in rows.iter_mut() {
         let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| super::bridge::from_runtime(row)) {
@@ -44,8 +45,10 @@ pub(crate) fn actor_states(view: &Value) -> Value {
 }
 
 fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
-    // Sessão morta não tem subagente vivo, mesmo que o fim dele nunca tenha chegado.
-    if row.state == "dead" { return (0, None); }
+    // Sessão morta não tem subagente vivo, mesmo que o fim dele nunca tenha chegado. O Codex sem terminal que caiu
+    // chega aqui `idle` (a classificação estaciona a vista parada), e só o retrato diz que o processo se foi. O Claude
+    // nunca publica a vista morta: dormindo, o ator já parou os subagentes dele.
+    if row.state == "dead" || snapshot.is_some_and(|s| s["view"]["alive"] == false) { return (0, None); }
     let mut lives = plugin.cloned().unwrap_or_default();
     // A mesma junção da rota `/subagents`. Conta a vista do ator (`subagent_states`, estado cru de cada agente, até
     // quando não dá para enviar), não o `codex_subagents` do estado público: esse é o recorte que os aparelhos veem,
@@ -90,6 +93,8 @@ mod tests {
         assert_eq!(running(&row("working"), Some(&snapshot), Some(&lives)), (2, Some(30.)), "b guarda o começo do plugin");
         let unknown = json!({"view": {"subagent_states": {"x": {"state": "running"}}}});
         assert_eq!(running(&row("working"), Some(&unknown), None), (1, None), "sem o começo de x");
+        let fallen = json!({"view": {"alive": false, "subagent_states": {"x": {"state": "running"}}}});
+        assert_eq!(running(&row("idle"), Some(&fallen), Some(&lives)), (0, None), "processo caído não conta");
         let mut rows = vec![row("idle")];
         fill(&mut rows, None, &PluginLives::new());
         assert_eq!((rows[0].subagents_running, rows[0].subagents_since), (0, None));

@@ -15,7 +15,7 @@ export function BotMark({ size = 14, color }: { size?: number; color: string }) 
   const { value: phase } = useLoop(true, SWING_MS);
   const swing = useAnimatedStyle(() => ({ transform: [{ rotate: `${SWING_DEG * Math.sin(phase.value * 2 * Math.PI)}deg` }] }));
   const stroke = strokeFor(size);
-  // A antena gira em volta do ponto onde encosta na cabeça (12, 8): é o centro do quadro de 24×16 dela.
+  // A antena gira em volta do ponto onde encosta na cabeça, que é o centro do quadro dela.
   return (
     <View style={{ width: size, height: size }} pointerEvents="none">
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={stroke}

@@ -6399,6 +6399,7 @@ impl Hangar {
         api::open_trace(|| format!("sync_rows prepared {} rows", self.row_ids.len()));
         self.check_cites(delta.stable_events, cx);
         if self.sync_transcript_question() { self.question_changed(cx); }
+        self.sync_open_subagents(cx);
     }
 
     /// Devolve se a pergunta mudou.

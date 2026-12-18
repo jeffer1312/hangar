@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, subagentsRunning, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -25,6 +25,7 @@ import { useVisualStore, visualKey } from '../visual/entries';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useSessionSubagents } from '../../stores/openSubagents';
 import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
@@ -115,8 +116,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const view = layout ?? chosen;
   // Estado no fim da linha: a marca fica sem o selo e sem a animação dele.
   const stateApart = view.state === 'end' || view.state === 'text';
+  const { subagents, shown: avatarSession } = useSessionSubagents(s);
   // Sem o estado a marca não sabe que a sessão morreu: o zero dos subagentes vai junto.
-  const quiet = useMemo(() => ({ ...s, state: null, subagents_running: subagentsRunning(s)?.count }), [s]);
+  const quiet = useMemo(() => ({ ...avatarSession, state: null }), [avatarSession]);
   const options = useRowOptions((o) => o.options);
   const trim = options.group_rows_trim && inGroup;
   const oneLine = options.row_compact && !selected;
@@ -128,14 +130,15 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
-  const subagentsCount = fora ? 0 : subagentsRunning(s)?.count ?? 0;
+  const subagentsCount = fora ? 0 : subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
   // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
+  // A revisão decidida sai da linha, mas a folha continua sendo dela: o item "visual" não volta por isso.
   const visualShown = useVisualStore((st) => {
     const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
     return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
-  }) && !reviewBadge && !fora && !!onWorkReview;
+  }) && !reviewSummary?.badge && !fora && !!onWorkReview;
   const parAtivo = !!onPair && !orq && !fora;
   const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   const wtNome = worktreeLabel(s);
@@ -525,7 +528,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       <AskFill on={options.row_ask_fill && shownState(s) === 'awaiting_input' && !selected} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
-        <SessionAvatar session={stateApart ? quiet : s} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
+        <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}
       <View style={styles.col}>
         <RowLines view={lines} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}

@@ -3,7 +3,7 @@ import { Text, View, type StyleProp, type TextStyle } from 'react-native';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { useLoop } from './useLoop';
 
-// O brilho do "Pensando" do app de PC (`ThinkingFocus`): uma faixa de 72 pt passa a cada 2,2 s, com o
+// O brilho do "Pensando" do app de PC (`ThinkingFocus`): a mesma faixa passa no mesmo ritmo, com o
 // alfa destes pontos (posição na faixa, alfa).
 const BAND = 72;
 const PASS_MS = 2200;

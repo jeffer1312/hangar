@@ -2,10 +2,12 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, subagentsRunning, tagHex, trimGroupPrefix, waitsForUser,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useSessionSubagents } from '../../stores/openSubagents';
+import { SessionSubagents } from '../sessions/SessionSubagents';
 import { AskFill } from '../../ui/AskFill';
 import { groupHex } from '../sessions/SessionSection';
 import type { GroupLook } from './barRows';
@@ -78,7 +80,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
   const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
-  const subagentsCount = subagentsRunning(session)?.count ?? 0;
+  const { subagents, shown: avatarSession } = useSessionSubagents(session);
+  const subagentsCount = subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
@@ -99,7 +102,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
   const stateApart = view.state === 'end' || view.state === 'text';
   // Sem o estado a marca não sabe que a sessão morreu: o zero dos subagentes vai junto.
-  const quiet = useMemo(() => ({ ...session, state: null, subagents_running: subagentsRunning(session)?.count }), [session]);
+  const quiet = useMemo(() => ({ ...avatarSession, state: null }), [avatarSession]);
   const muted = theme.tokens.text.muted;
   const tiny = (value: string, color = muted): Part => ({ node: <Text numberOfLines={1} style={[styles.metaText, { color }]}>{value}</Text>, join: 'gap' });
   const labeled = (icon: IconName, value: string, look: RowLook | undefined): Part => ({
@@ -218,7 +221,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
             style={({ pressed }) => [styles.main, { backgroundColor: pressed ? superficie(theme, 0.8) : 'transparent' }]}>
             {view.mark === 'none' ? null
-              : <SessionAvatar session={stateApart ? quiet : session} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
+              : <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
             <View style={styles.text}>
               <View style={styles.title}>{titleNodes}</View>
               {full && doing && !pieceShown(view, 'summary') ? <Text numberOfLines={1} style={[styles.metaText, { fontStyle: 'italic' }]}>{doing}</Text> : full ? <View style={styles.below}>
@@ -242,14 +245,15 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
         {plateNodes.length ? <View testID="machine-legend" pointerEvents="none" style={styles.machine}>{plateNodes}</View> : null}
       </View>
       {grouped ? <View style={styles.children}>
-          {children.slice(0, 3).map(child => <Pressable key={keyOf(child)} testID="child-chip" accessibilityRole="button"
-            accessibilityLabel={`${child.name}, ${description(child)}`} accessibilityState={{ selected: keyOf(child) === selectedKey }}
-            onPress={() => pick(child)} onLongPress={() => showName(child)} style={styles.childTarget}>
-            <View style={[styles.child, { borderColor: keyOf(child) === selectedKey ? theme.tokens.accent.base : theme.tokens.border.default }]}>
-              <SessionAvatar session={child} size={10} />
-              <Text numberOfLines={1} style={styles.childName}>{shortName(child.name, names)}</Text>
-            </View>
-          </Pressable>)}
+          {children.slice(0, 3).map(child => <SessionSubagents key={keyOf(child)} session={child}>{(shown, subagentsText) =>
+            <Pressable testID="child-chip" accessibilityRole="button"
+              accessibilityLabel={`${child.name}, ${description(child)}${subagentsText}`} accessibilityState={{ selected: keyOf(child) === selectedKey }}
+              onPress={() => pick(child)} onLongPress={() => showName(child)} style={styles.childTarget}>
+              <View style={[styles.child, { borderColor: keyOf(child) === selectedKey ? theme.tokens.accent.base : theme.tokens.border.default }]}>
+                <SessionAvatar session={shown} size={10} />
+                <Text numberOfLines={1} style={styles.childName}>{shortName(child.name, names)}</Text>
+              </View>
+            </Pressable>}</SessionSubagents>)}
           {children.length > 3 ? <Pressable onPress={() => setOpen(true)} style={styles.more} accessibilityRole="button"
             accessibilityLabel={m.tab_group_children({ n: members.length })}>
             <Text style={styles.count}>{`+${children.length - 3}`}</Text>
@@ -263,11 +267,12 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
               <Icon name="X" size={20} />
             </Pressable>
           </View>
-          {[session, ...children].map(s => <Pressable key={keyOf(s)} onPress={() => pick(s)} onLongPress={() => showName(s)}
-            accessibilityRole="button" accessibilityLabel={`${s.name}, ${description(s)}`} accessibilityState={{ selected: keyOf(s) === selectedKey }} style={styles.member}>
-            <SessionAvatar session={s} size={30} />
-            <View style={styles.text}><Text style={styles.name}>{s.name}</Text><Text style={styles.metaText}>{description(s)}</Text></View>
-          </Pressable>)}
+          {[session, ...children].map(s => <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
+            <Pressable onPress={() => pick(s)} onLongPress={() => showName(s)}
+              accessibilityRole="button" accessibilityLabel={`${s.name}, ${description(s)}${subagentsText}`} accessibilityState={{ selected: keyOf(s) === selectedKey }} style={styles.member}>
+              <SessionAvatar session={shown} size={30} />
+              <View style={styles.text}><Text style={styles.name}>{s.name}</Text><Text style={styles.metaText}>{description(s)}</Text></View>
+            </Pressable>}</SessionSubagents>)}
         </ScrollView>
       </Sheet> : null}
     </View>

@@ -239,7 +239,8 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
-    /// Subagentes rodando agora (`list::subagents_count`); zero não vai ao JSON. Só existe no Rust.
+    /// Subagentes rodando agora (`list::subagents_count`); zero não vai ao JSON. Só existe no Rust. Vai também ao
+    /// convidado da sessão, por token e por login (`list::hub`): é atividade da sessão que ele já vê, como o estado.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub subagents_running: u32,
     /// Começo (segundos desde a época) do subagente rodando mais antigo; ausente quando algum começo é desconhecido.

@@ -41,9 +41,10 @@ import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
-import { agentIdentities } from '../features/activity/agentModel';
+import { agentIdentities, runningSubsApart, subagentParents, subagentStatus } from '../features/activity/agentModel';
+import { publishOpenSubagents } from '../stores/openSubagents';
 import { createEventProjection } from './eventProjection';
-import type { AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, VisualPair } from '@hangar/core';
+import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
@@ -55,6 +56,7 @@ import { useMods } from '../stores/mods';
 const BORDA_DOCK = 20;
 const NO_LIVE_PAGES: readonly LivePage[] = [];
 const NO_VISUAL_PAIRS: readonly VisualPair[] = [];
+const NO_SUBAGENTS: readonly SubagentRun[] = [];
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
@@ -333,33 +335,63 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const provider: Provider | null = codexPreThread ? 'codex' : rowsProvider ?? fetchedSession?.provider ?? null;
   const agentConversation = useMemo(() => events.find(event => event.kind !== 'notice' && !event.id.startsWith('queued-'))?.id,
     [events, eventsRevision]);
-  const agentSubagents = useAgentSubagents(serverId, name,
-    transcriptActivity.agents.some(agent => agent.kind === 'agent' && (provider === 'codex' || agent.running))
-      || Object.keys(stateEvent?.codex_subagents ?? {}).length > 0, agentConversation, provider === 'codex', stateEvent?.codex_subagents);
-  const activity = useMemo(() => provider === 'codex' ? projectSubagentActivity(transcriptActivity, agentSubagents.subs, undefined, stateEvent?.codex_subagents) : transcriptActivity,
-    [provider, transcriptActivity, agentSubagents.subs, stateEvent?.codex_subagents]);
-  const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
-  const agentesRodando = useMemo(() => activity.agents.filter(agent => agent.running && (provider !== 'codex'
-    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds), agent.waiting, hasAgentIdentity(agent, agentIds)))
-    : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
-      || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
-  [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);
-  // Com a conversa carregada, a conta é a dos agentes rodando dela (os mesmos da gaveta Agentes); antes, a da lista.
+  // Com a conversa carregada, a conta é a dos agentes rodando dela e dos subagentes à parte (os mesmos da gaveta Agentes); antes, a da lista.
   const listSubagents = useSessions(useShallow((s) => {
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
     return { subagents_running: r?.subagents_running, subagents_since: r?.subagents_since };
   }));
+  // A lista também liga a busca: o subagente de fundo pode rodar sem agente aberto no transcript.
+  const subagentsFetch = transcriptActivity.agents.some(agent => agent.kind === 'agent' && (provider === 'codex' || agent.running))
+    || Object.keys(stateEvent?.codex_subagents ?? {}).length > 0 || (listSubagents.subagents_running ?? 0) > 0;
+  const agentSubagents = useAgentSubagents(serverId, name, subagentsFetch, agentConversation, provider === 'codex', stateEvent?.codex_subagents);
+  const activity = useMemo(() => provider === 'codex' ? projectSubagentActivity(transcriptActivity, agentSubagents.subs, undefined, stateEvent?.codex_subagents) : transcriptActivity,
+    [provider, transcriptActivity, agentSubagents.subs, stateEvent?.codex_subagents]);
+  const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
+  // Casar agente e subagente compara prompts inteiros: uma vez por agente. Só um subagente que ainda pode rodar pede
+  // o pai de todos; sem ele, bastam os agentes rodando.
+  const agentMatches = useMemo(() => {
+    const matches = new Map<AgentRun, SubagentRun | undefined>();
+    if (!agentSubagents.loaded) return matches;
+    const ids = provider === 'codex' ? undefined : agentIds;
+    const anyOpen = agentSubagents.subs.some((run) => subagentStatus(run, true, 0) === 'running');
+    for (const agent of activity.agents) {
+      if (anyOpen || agent.running) matches.set(agent, matchAgentSubagent(agentSubagents.subs, agent, ids));
+    }
+    return matches;
+  }, [activity, provider, agentSubagents.loaded, agentSubagents.subs, agentIds]);
+  const agentesRodando = useMemo(() => activity.agents.filter(agent => agent.running && (provider !== 'codex'
+    ? !(agentSubagents.loaded && subagentEnded(agentMatches.get(agent), agent.waiting, hasAgentIdentity(agent, agentIds)))
+    : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
+      || (agentSubagents.loaded && agentMatches.get(agent)?.state === 'running'))),
+  [activity, provider, agentSubagents.loaded, agentMatches, stateEvent?.codex_subagents, agentIds]);
+  // Os subagentes que a gaveta lista à parte: rodando no disco e sem agente rodando que já os represente.
+  const subsApart = useMemo(() => {
+    if (!agentSubagents.loaded) return NO_SUBAGENTS;
+    const parents = subagentParents(activity.agents, (agent) => agentMatches.get(agent));
+    const now = Date.now();
+    const rows = agentSubagents.subs.map((run) => ({ run, status: subagentStatus(run, parents.get(run.agentId) ?? null, now) }));
+    const shown = new Set(agentesRodando.map((agent) => agentMatches.get(agent)?.agentId));
+    const apart = runningSubsApart(rows, shown);
+    return apart.length ? apart.map((row) => row.run) : NO_SUBAGENTS;
+  }, [activity, agentSubagents.loaded, agentSubagents.subs, agentMatches, agentesRodando]);
   // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
   const localSubagentsSince = useMemo(() => {
-    const starts = agentesRodando.map((agent) => agent.ts);
+    const starts = [...agentesRodando.map((agent) => agent.ts), ...subsApart.map((run) => Date.parse(run.startedAt) / 1000)];
     return starts.length && starts.every((ts): ts is number => !!ts) ? Math.min(...starts) : null;
-  }, [agentesRodando]);
-  const conversationLoaded = !loading && !error;
+  }, [agentesRodando, subsApart]);
+  const subagentsCount = agentesRodando.length + subsApart.length;
+  // Com a busca ligada, a conversa só vale depois dos subagentes lidos: antes disso o indicador seguiria a lista.
+  const conversationLoaded = !loading && !error && (!subagentsFetch || agentSubagents.loaded);
   const sessionState = stateEvent?.state ?? listSession?.state;
   // Só valores estáveis nas dependências: evento novo não troca o objeto e não redesenha o cabeçalho.
   const subagents = useMemo(() => subagentsRunning({ ...listSubagents, state: sessionState },
-    { loaded: conversationLoaded, count: agentesRodando.length, since: localSubagentsSince }),
-  [listSubagents, sessionState, conversationLoaded, agentesRodando.length, localSubagentsSince]);
+    { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince }),
+  [listSubagents, sessionState, conversationLoaded, subagentsCount, localSubagentsSince]);
+  // A linha, a aba e a marca desta sessão seguem a mesma conta enquanto a conversa está aberta.
+  useEffect(() => {
+    publishOpenSubagents({ serverId, name }, { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince });
+  }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince]);
+  useEffect(() => () => publishOpenSubagents({ serverId, name }, null), [serverId, name]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],

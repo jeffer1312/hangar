@@ -1124,9 +1124,8 @@ pub fn subagents_label(count: usize) -> String {
     else { crate::i18n::tr_shared("linked_children_count", &[("count", &count.to_string())]) }
 }
 
-/// Etiqueta da linha da sessão com subagentes rodando: o robô e quantos, na pílula de destaque do mock.
-/// `short`: só o robô e o número, para o cartão estreito. O robô fica parado: a etiqueta mora na view guardada da
-/// área, e a antena balançando ali a redesenharia a cada batida; quem balança é o selo do avatar, pintado fora dela.
+/// Etiqueta dos subagentes na linha (`short`: só o robô e o número, no cartão estreito). O robô fica parado para não
+/// redesenhar a view guardada da área; quem balança é o selo do avatar, pintado fora dela.
 pub fn subagents_tag(count: usize, short: bool) -> Div {
     div().flex_shrink_0().h(px(16.)).px(px(5.)).flex().items_center().gap(px(3.)).rounded(px(5.))
         .bg(theme::accent().opacity(0.16)).border_1().border_color(theme::accent().opacity(0.35))
@@ -1152,6 +1151,7 @@ pub fn subagents_chip(count: usize, since: Option<Instant>, open: impl Fn(&Click
         .bg(theme::accent().opacity(0.10)).border_1().border_color(theme::accent().opacity(0.45)).text_color(color)
         .text_size(px(13.)).font_weight(FontWeight::MEDIUM).whitespace_nowrap().cursor_pointer()
         .hover(|el| el.bg(theme::accent().opacity(0.18)))
+        .focusable().tab_stop(true).focus_visible(|el| el.border_color(theme::accent_focus()))
         .role(Role::Button).aria_label(format!("{label} ({})", crate::i18n::tr_shared("subagents_open_hint", &[])))
         .on_click(open)
         .child(BotMark::new("header-subagents-bot", 14., color)).child(label)

@@ -48,7 +48,8 @@ export function SubagentsButton({ count, since, variant, background = false, onP
   );
 }
 
-// A pílula mede uns 24 pt e a barra uns 26: a folga completa os 44 do toque sem empurrar a linha.
+// A folga amplia o toque sem empurrar a linha, mas só dentro do pai: no cabeçalho, sem espaço em cima, ela vale
+// quase só para baixo.
 const OUTLINED_HIT_SLOP = { top: 10, bottom: 10 };
 const FILLED_HIT_SLOP = { top: 9, bottom: 9 };
 

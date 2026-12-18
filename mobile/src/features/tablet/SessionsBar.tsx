@@ -14,6 +14,7 @@ import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
 import { OutboxRequestsButton } from '../whatsapp/OutboxRequests';
 import { SessionRow } from '../sessions/SessionRow';
 import { SessionAvatar } from '../sessions/SessionAvatar';
+import { SessionSubagents } from '../sessions/SessionSubagents';
 import { useNoticeClock } from '../sessions/useNoticeClock';
 import { Glass } from '../../ui/Glass';
 import { Icon } from '../../ui/Icon';
@@ -79,12 +80,13 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
       childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
-      <Pressable key={keyOf(s)} onPress={() => onPick(s)} accessibilityRole="button"
-        accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`} accessibilityState={{ selected: isSelected(s) }}
-        style={({ pressed }) => [styles.railItem, { backgroundColor: isSelected(s) || pressed ? superficie(theme, 0.8) : 'transparent' }]}>
-        <SessionAvatar session={s} size={30} />
-        <View style={styles.dot}><StateDot state={s.state} size={6} /></View>
-      </Pressable>
+      <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
+        <Pressable onPress={() => onPick(s)} accessibilityRole="button"
+          accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${subagentsText}`} accessibilityState={{ selected: isSelected(s) }}
+          style={({ pressed }) => [styles.railItem, { backgroundColor: isSelected(s) || pressed ? superficie(theme, 0.8) : 'transparent' }]}>
+          <SessionAvatar session={shown} size={30} />
+          <View style={styles.dot}><StateDot state={s.state} size={6} /></View>
+        </Pressable>}</SessionSubagents>
     );
     return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
   };

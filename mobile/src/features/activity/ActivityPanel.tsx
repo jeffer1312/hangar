@@ -13,8 +13,8 @@ import { TaskRows } from './TaskRows';
 import { WorkflowList } from './WorkflowList';
 import { WorkflowDetailView } from './WorkflowDetailView';
 import { AgentDetailView } from './AgentDetailView';
-import { agentIdentities, agentModel, matchAgentSubagent } from './agentModel';
-import { SubagentLive, subagentProblemText, subagentStatus } from './SubagentLive';
+import { agentIdentities, agentModel, matchAgentSubagent, runningSubsApart, subagentParents, subagentStatus } from './agentModel';
+import { SubagentLive, subagentProblemText } from './SubagentLive';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 import { HeaderBack } from '../../ui/glassHeader';
@@ -200,7 +200,6 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
   // Casar agente e subagente compara prompts inteiros: uma vez por agente, e o id da tarefa junto.
   const agentInfo = useMemo(() => {
     const byAgent = new Map<AgentRun, { sub: SubagentRun | undefined; taskId: string | undefined }>();
-    const parentRunning = new Map<string, boolean>();
     const stoppable = new Set<string>();
     for (const call of backgroundCalls) {
       const id = call && agentIds.get(call);
@@ -212,8 +211,8 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
       const taskId = backgroundCalls.has(a.id) ? a.agentId ?? agentIds.get(a.id) : undefined;
       if (taskId) stoppable.add(taskId);
       byAgent.set(a, { sub, taskId });
-      if (sub && !parentRunning.has(sub.agentId)) parentRunning.set(sub.agentId, a.running);
     }
+    const parentRunning = subagentParents(activity.agents, (a) => byAgent.get(a)?.sub);
     return { byAgent, parentRunning, stoppable };
   }, [activity, subs, agentIds, backgroundCalls]);
 
@@ -230,7 +229,7 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
       return !sub || subRows.find((row) => row.run.agentId === sub.agentId)?.status === 'running';
     });
     const shown = new Set(runningAgents.map((a) => agentInfo.byAgent.get(a)?.sub?.agentId));
-    const runningSubs = subRows.filter((row) => row.status === 'running' && !shown.has(row.run.agentId));
+    const runningSubs = runningSubsApart(subRows, shown);
     return { subRows, runningAgents, runningSubs };
   }, [subs, activity, agentInfo, agora, nativeSubagents, nativeStates, agentIds]);
   const uncertainSubs = subRows.filter((row) => row.status === 'silent' || row.status === 'unknown');

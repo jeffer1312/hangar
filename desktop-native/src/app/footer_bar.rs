@@ -200,6 +200,14 @@ impl Hangar {
         self.open_subagents = Some((starts.len(), since));
     }
 
+    /// Reconta fora do desenho e, se mudou, redesenha quem a lê fora da conversa: a linha, as abas e o trilho (Nav), a
+    /// pílula do rodapé e a do cabeçalho, da raiz. Guardadas, essas áreas mostrariam a conta anterior.
+    pub(super) fn sync_open_subagents(&mut self, cx: &mut Context<Self>) {
+        let before = self.open_subagents;
+        self.refresh_open_subagents();
+        if self.open_subagents != before { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::BOTTOM, cx); }
+    }
+
     /// Subagentes de uma linha. Na sessão aberta com a conversa carregada vale o que a gaveta lista; nas outras, e na
     /// aberta enquanto a conversa carrega, o campo da lista. Sem misturar as duas: a linha mostraria um agente que a
     /// gaveta não tem. Morta não tem nenhum, mesmo com o fim de algum perdido.
@@ -335,7 +343,7 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Texto de 12 px da linha do subagente: com o brilho enquanto ele roda, parado na `color` nos outros casos.
+    /// Texto da linha do subagente: com o brilho enquanto ele roda, parado na `color` nos outros casos.
     fn agent_row_text(&self, live: bool, key: String, text: String, weight: FontWeight, color: Hsla) -> AnyElement {
         if live { return self.styled_shimmer_slot(panes::Area::Bottom, key, text, chrome::ShimmerStyle::plain(12., weight)); }
         div().min_w_0().truncate().text_size(px(12.)).font_weight(weight).text_color(color).child(text).into_any_element()

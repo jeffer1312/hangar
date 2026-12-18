@@ -195,6 +195,20 @@ fn finalize_orphaned_state(
     }
 }
 
+/// O fim que o arquivo do agente mostrou por cima de um Running do plugin (`.meta.json` de agente lançado por script, que
+/// não avisa o fim): estado e instante em ms, para gravar no plugin. A lista conta pela memória e não relê arquivo.
+fn file_end(id: &str, life: Option<&AgentLife>, shown: &Map<String, Value>) -> Option<(String, AgentState, Option<i64>)> {
+    if life.is_none_or(|life| life.state != AgentState::Running) { return None; }
+    let state = match shown.get("state").and_then(Value::as_str)? {
+        "finished" => AgentState::Finished,
+        "failed" => AgentState::Failed,
+        _ => return None,
+    };
+    // Sem o instante, vale "agora", que o plugin nunca põe antes do último aviso gravado.
+    let at = shown.get("endedAt").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    Some((id.to_owned(), state, at.map(|t| t.timestamp_millis())))
+}
+
 async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Option<&str>, headers: &HeaderMap) -> Response {
     // `events: int = 0` do FastAPI: texto é 422; negativo pede a lista vazia.
     let events = match crate::auth::query_param(query, "events") {
@@ -224,12 +238,16 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let mut codex_status = Value::Null;
     let mut codex_detail = None;
     let mut problem = None;
+    // Quem o plugin diz rodando: o fim que só o arquivo mostra volta à memória dele, de onde a lista conta.
+    let mut plugin_running = None;
     if blocked.is_none() {
         match plugin_binding(st, &name, &jsonl).await {
             Ok(Some(b)) => match st.plugin.agent_lives(&b) {
                 Ok(l) => {
                     lives = l;
                     blocked = plugin_block(st, &b);
+                    let ids: HashSet<String> = lives.iter().filter(|(_, life)| life.state == AgentState::Running).map(|(id, _)| id.clone()).collect();
+                    plugin_running = Some((b, ids));
                 }
                 // A memória respondeu: o plugin não registrou esta conversa. É ausência lida, não falha.
                 Err(e) if e.0 == "erro_interacao_desatualizada" => blocked = Some(NO_PLUGIN),
@@ -303,7 +321,9 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
         }
     }
     let problem = problem.map(|_| STATE_UNAVAILABLE);
+    let watched = plugin_running.as_ref().map(|(_, ids)| ids.clone()).unwrap_or_default();
     let done = tokio::task::spawn_blocking(move || {
+        let mut ended = Vec::new();
         let mut fill = |mut a: Map<String, Value>| {
             let id = a.get("agentId").and_then(Value::as_str);
             let life = id.and_then(|id| lives.get(id));
@@ -314,6 +334,9 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             } else { None };
             decorate(&mut a, resumed.as_ref().or(life), blocked, problem);
             finalize_orphaned_state(&mut a, &provider, parent_dead, claude_birth, resumed.as_ref().or(life));
+            if let Some(end) = a.get("agentId").and_then(Value::as_str).filter(|id| watched.contains(*id)).and_then(|id| file_end(id, life, &a)) {
+                ended.push(end);
+            }
             if provider == "codex" {
                 let status = a.get("agentId").and_then(Value::as_str).map(|id| &codex_status[id]);
                 let can_message = status.is_some_and(|status| status["can_message"] == true);
@@ -324,18 +347,27 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             }
             a
         };
-        match agent {
-            None => {
-                let rows = if provider == "codex" { codex::list_checked(&jsonl).map_err(Some)? } else { list_subagents(&provider, &jsonl) };
-                Ok(json!(rows.into_iter().map(&mut fill).collect::<Vec<_>>()))
-            }
+        let shown = match agent {
+            None => if provider == "codex" { codex::list_checked(&jsonl).map_err(Some) } else { Ok(list_subagents(&provider, &jsonl)) }
+                .map(|rows| json!(rows.into_iter().map(&mut fill).collect::<Vec<_>>())),
             Some(id) => {
                 let found = if provider == "codex" { codex_detail } else { get_subagent(&provider, &jsonl, &id, events) };
                 found.map(|a| Value::Object(fill(a))).ok_or(None)
             }
-        }
+        };
+        (shown, ended)
     })
     .await;
+    let done = done.map(|(shown, ended)| {
+        if let Some((binding, _)) = &plugin_running {
+            for (id, state, at_ms) in ended {
+                if let Err(error) = st.plugin.record_agent(binding, &id, state, at_ms) {
+                    tracing::debug!(session = %name, agent = %id, code = error.0, "fim do subagente lido do arquivo não gravado no plugin");
+                }
+            }
+        }
+        shown
+    });
     match done {
         Ok(Ok(v)) => reply(StatusCode::OK, v, headers),
         Ok(Err(None)) => refusal(StatusCode::NOT_FOUND, "erro_subagente_inexistente", "subagent not found", headers),
@@ -1762,6 +1794,20 @@ mod tests {
         let mut a = list_subagents("claude", &own).remove(0);
         decorate(&mut a, None, None, None);
         assert_eq!(a["state"], Value::Null);
+    }
+
+    /// O fim que só o arquivo mostra volta ao plugin, de onde a lista conta; o que segue rodando ou não era Running, não.
+    #[test]
+    fn the_end_only_the_file_shows_goes_back_to_the_plugin() {
+        let running = AgentLife { state: AgentState::Running, ended_at: None, since: Some("2027-01-15T08:00:00.000Z".into()) };
+        let shown = |state: &str, ended: Value| json!({"state": state, "endedAt": ended}).as_object().unwrap().clone();
+        assert_eq!(file_end("a1", Some(&running), &shown("finished", json!("2027-01-15T08:00:01.000Z"))),
+            Some(("a1".to_owned(), AgentState::Finished, Some(1_800_000_001_000))));
+        assert_eq!(file_end("a1", Some(&running), &shown("failed", Value::Null)), Some(("a1".to_owned(), AgentState::Failed, None)));
+        assert_eq!(file_end("a1", Some(&running), &shown("running", Value::Null)), None);
+        let finished = AgentLife { state: AgentState::Finished, ended_at: Some("2027-01-15T08:00:01.000Z".into()), since: None };
+        assert_eq!(file_end("a1", Some(&finished), &shown("finished", json!("2027-01-15T08:00:01.000Z"))), None);
+        assert_eq!(file_end("a1", None, &shown("finished", json!("2027-01-15T08:00:01.000Z"))), None);
     }
 
     /// O Claude Code regrava o `.meta.json` com `finished` no fim de cada execução; agente lançado de dentro de
