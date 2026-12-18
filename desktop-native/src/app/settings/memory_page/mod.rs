@@ -4,12 +4,12 @@
 //! máquinas.
 mod activity;
 mod api;
-mod detail;
+pub(in crate::app) mod detail;
 mod dream;
 mod explorer;
 mod hero;
 mod how;
-mod notes;
+pub(in crate::app) mod notes;
 mod places;
 mod settings;
 mod stats;

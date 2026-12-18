@@ -864,6 +864,10 @@ async fn execute(
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
+    // O cliente mostra de que projeto veio a nota; camada Pessoal e Conhecimento não têm projeto.
+    let names_project = agent
+        && matches!(action, Action::Read { .. } | Action::Save { .. })
+        && layers::target(&action).is_ok_and(|which| which == Layer::Project);
     let (mut result, shown) = tokio::task::spawn_blocking(move || {
         let mut shown = Vec::new();
         if matches!(action, Action::Unbind) {
@@ -877,7 +881,7 @@ async fn execute(
                 Ok((json!({"bound":false}), shown))
             });
         }
-        let result = access::in_project(&dir, generation, &path, |store| {
+        let mut result = access::in_project(&dir, generation, &path, |store| {
             let root = dir.join("memory");
             if store.project_id()? != check.project {
                 return Err(Error::ScopeChanged);
@@ -989,6 +993,10 @@ async fn execute(
             }
             Ok(result)
         })?;
+        if names_project {
+            let label = project::label(&dir.join("memory"), &check.project);
+            result["project"] = json!({"id": check.project, "label": label});
+        }
         if let Some(id) = owner_forgot {
             usage::forget(&state, &check.project, &[id]);
         }

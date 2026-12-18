@@ -29,6 +29,12 @@ vi.mock('../ui/Sheet', () => ({
   }),
 }));
 vi.mock('./tools/EditDiff', () => ({ EditDiff: () => null }));
+vi.mock('../features/privateMemory/useMemoryPage', () => ({ useMemoryServer: () => null }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: () => {} }) }));
+vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {}, list: {} }) }));
+vi.mock('react-native-enriched-markdown', () => ({
+  EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('span', null, markdown),
+}));
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   ('navbar_mais_acoes bubble_copiar bolha_compartilhar bubble_ouvir toast_copiado chat_servidor_removido '
     + 'tool_saida tool_saida_ao_vivo quiet_erro_carregar formato_rodando erro_desconhecido')
@@ -188,7 +194,8 @@ describe('ações da conversa usam o servidor da rota', () => {
     await act(async () => finish('saída antiga de A'));
     expect(container.textContent).toContain('saída de B');
     expect(container.textContent).not.toContain('saída antiga de A');
-    await act(async () => container.querySelector<HTMLButtonElement>('button')!.click());
+    const dismiss = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'dismiss')!;
+    await act(async () => dismiss.click());
     await act(async () => vi.advanceTimersByTimeAsync(4000));
     expect(h.output).toHaveBeenCalledTimes(2);
   });

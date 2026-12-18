@@ -276,6 +276,7 @@ impl IntegrationsPage {
             .child(self.render_policy(item, wide, cx))
             .child(self.render_tools(item, cx))
             .child(self.render_where(item, cx))
+            .child(self.render_share(item, cx))
             .child(self.render_footer(item, cx))
     }
 
@@ -941,7 +942,7 @@ fn block(title: String, hint: String, body: impl IntoElement) -> Div {
 }
 
 /// Linha de ajuste do detalhe: título e explicação à esquerda, o controle à direita, separada da de cima por um fio.
-fn setting_line(title: String, hint: String, control: AnyElement) -> Div {
+pub(super) fn setting_line(title: String, hint: String, control: AnyElement) -> Div {
     div().py(px(12.)).border_t_1().border_color(theme::settings_card_border()).flex().flex_col().child(
         div()
             .flex()

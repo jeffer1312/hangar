@@ -65,7 +65,7 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
     CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
-    AppWindow, PanelsTopLeft, SquareX, BookMarked]);
+    AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
@@ -84,6 +84,12 @@ pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
 pub const GLYPH_MEMORY: &str = "settings/memory.svg";
 pub const GLYPH_INTEGRATIONS: &str = "settings/integrations.svg";
 pub const GLYPH_ASSISTANT: &str = "settings/assistant.svg";
+/// Ícones das ferramentas de memória, um por ação: as fichas do `GLYPH_MEMORY` com o selo da ação no canto.
+pub const GLYPH_MEMORY_SAVE: &str = "memory/save.svg";
+pub const GLYPH_MEMORY_UPDATE: &str = "memory/update.svg";
+pub const GLYPH_MEMORY_SEARCH: &str = "memory/search.svg";
+pub const GLYPH_MEMORY_READ: &str = "memory/read.svg";
+pub const GLYPH_MEMORY_FORGET: &str = "memory/forget.svg";
 
 /// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
@@ -136,6 +142,11 @@ impl AssetSource for AppAssets {
             GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
             GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
             GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
+            GLYPH_MEMORY_SAVE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-save.svg")))),
+            GLYPH_MEMORY_UPDATE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-update.svg")))),
+            GLYPH_MEMORY_SEARCH => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-search.svg")))),
+            GLYPH_MEMORY_READ => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-read.svg")))),
+            GLYPH_MEMORY_FORGET => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-forget.svg")))),
             _ => {}
         }
         if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }

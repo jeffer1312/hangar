@@ -176,13 +176,23 @@ fn edit_changes_the_draft_text_of_an_open_action_card_only() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
-    let edited = store.edit_action_card(&card, "Olho amanhã", |arguments| Ok(format!("text: {}", arguments["text"]))).unwrap();
+    let edited = store.edit_action_card(&card, "Olho amanhã", None, |arguments| Ok(format!("text: {}", arguments["text"]))).unwrap();
     let CardBody::Action { arguments, preview, .. } = &edited.body else { panic!("{edited:?}") };
     assert_eq!((arguments["text"].as_str(), preview.as_str()), (Some("Olho amanhã"), "text: \"Olho amanhã\""));
     store.set_card_state(&card, CardState::Hidden, None).unwrap();
-    assert_eq!(store.edit_action_card(&card, "x", |_| Ok(String::new())).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.edit_action_card(&card, "x", None, |_| Ok(String::new())).unwrap_err().code, "assistant_card_not_open");
     let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap().id;
-    assert_eq!(store.edit_action_card(&task_card, "x", |_| Ok(String::new())).unwrap_err().status, 400, "tarefa não tem rascunho");
+    assert_eq!(store.edit_action_card(&task_card, "x", None, |_| Ok(String::new())).unwrap_err().status, 400, "tarefa não tem rascunho");
+
+    let other = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    assert_eq!(store.edit_action_card(&other, "x", Some("Título"), |_| Ok(String::new())).unwrap_err().status, 400, "recado não tem título");
+    let pm = CardBody::Action { integration: "Hangar".into(), tool: "help_create".into(), preview: "Criar PM no Help: Som".into(),
+        arguments: serde_json::json!({"titulo": "Som", "body": "No web toca.", "tipo": "Bug"}), config_fingerprint: "Hangar".into() };
+    let pm = store.add_message(MessageKind::Assistant, "", None, Some(pm), now).unwrap().card.unwrap().id;
+    assert_eq!(store.edit_action_card(&pm, "x", Some("  "), |_| Ok(String::new())).unwrap_err().status, 400, "título vazio");
+    let edited = store.edit_action_card(&pm, "No iOS não toca.", Some(" Som no iOS "), |_| Ok(String::new())).unwrap();
+    let CardBody::Action { arguments, .. } = &edited.body else { panic!("{edited:?}") };
+    assert_eq!((arguments["titulo"].as_str(), arguments["body"].as_str()), (Some("Som no iOS"), Some("No iOS não toca.")));
 }
 
 #[test]

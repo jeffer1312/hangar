@@ -62,7 +62,7 @@ fn site(url: Option<String>) -> Option<String> {
     url.filter(|u| u.starts_with("http://") || u.starts_with("https://"))
 }
 
-fn result_value(result: &str) -> Option<Value> {
+pub(super) fn result_value(result: &str) -> Option<Value> {
     // O rascunho com print chega com um bloco `[Image: source: …]` antes do JSON: sem ler bloco a bloco, ele vira falha.
     let join = |blocks: &[Value]| {
         let texts: Vec<&str> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
@@ -73,8 +73,9 @@ fn result_value(result: &str) -> Option<Value> {
         Some(match value {
             Value::Array(blocks) => join(&blocks)?,
             Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
+                // O structuredContent só vence trazendo o que os cartões leem; vazio ou de outro formato, valem os blocos de texto.
                 match o.get("structuredContent") {
-                    Some(s) if s.get("hangar_page").is_some() => s.clone(),
+                    Some(s) if ["hangar_page", "note", "notes", "deleted"].iter().any(|k| s.get(k).is_some()) => s.clone(),
                     _ => join(o["content"].as_array()?)?,
                 }
             }

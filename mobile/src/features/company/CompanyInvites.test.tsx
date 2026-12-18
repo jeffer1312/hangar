@@ -48,7 +48,7 @@ vi.mock('@hangar/core', async (original) => ({
   completeOrgSessionInvite: calls.complete,
 }));
 
-import { CompanyInvitesSheet, useCompanyInvites } from './CompanyInvites';
+import { CompanyInvitesSheet, CONNECT_OFF_RECHECK_MS, shouldPollCompanyInvites, useCompanyInvites } from './CompanyInvites';
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -117,4 +117,31 @@ it('o formulário recebe o nome do aceite, de onde sai a branch automática, e o
     new_session: { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main', branch: 'Revisao-API', name: 'Revisão API' },
     level: 'view',
   });
+});
+
+it('espaça o poll de convites para 10 min quando o Connect está desligado ou não reconhece a máquina', async () => {
+  expect(shouldPollCompanyInvites(null)).toBe(true);
+  expect(shouldPollCompanyInvites(20_000)).toBe(false);
+  expect(shouldPollCompanyInvites(CONNECT_OFF_RECHECK_MS - 1)).toBe(false);
+  expect(shouldPollCompanyInvites(CONNECT_OFF_RECHECK_MS)).toBe(true);
+
+  await act(async () => root.unmount());
+  useCompanyInvites.setState({ open: false });
+  vi.useFakeTimers();
+  try {
+    calls.list.mockReset().mockRejectedValue(Object.assign(new Error('409'), { status: 409, code: 'connect_not_linked' }));
+    root = createRoot(container);
+    await act(async () => root.render(createElement(CompanyInvitesSheet)));
+    expect(calls.list).toHaveBeenCalledTimes(1);
+
+    // Dentro dos 10 min não repete o pedido a cada 20 s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(CONNECT_OFF_RECHECK_MS - 20_000); });
+    expect(calls.list).toHaveBeenCalledTimes(1);
+
+    // Após 10 min confere novamente uma vez.
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(calls.list).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1,6 +1,7 @@
 [
   {
     "_justificativas": {
+      "Georgia": "Nome da fonte com serifa do título da folha de ferramenta no iOS (mobile/src/chat/tools/ToolSheetParts.tsx). É nome de fonte, não texto de tela.",
       "Haiku": "Nome do modelo Claude no seletor de modelo do Assistente (AssistantPage.tsx), como Opus e Sonnet. É nome de produto, não texto de tela.",
       "Slack": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Gmail": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
@@ -429,5 +430,6 @@
   "Slack",
   "Gmail",
   "Sentry",
-  "Shield"
+  "Shield",
+  "Georgia"
 ]

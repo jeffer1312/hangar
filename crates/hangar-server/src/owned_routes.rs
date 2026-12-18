@@ -376,11 +376,27 @@ mod tests {
             (Method::GET, "/api/integrations/github/tools"),
             (Method::POST, "/api/integrations/approvals/req-1"),
             (Method::DELETE, "/api/integrations/approvals/req-1"),
+            (Method::POST, "/api/integrations/github/calls"),
+            (Method::GET, "/api/integrations/calls/req-1/wait"),
+            (Method::GET, "/api/integrations/shared"),
+            (Method::GET, "/api/integrations/remote"),
+            (Method::PUT, "/api/integrations/remote/hidden"),
+            (Method::POST, "/api/integrations/github/copy"),
+            (Method::PUT, "/api/integrations/import"),
+            (Method::POST, "/api/integrations/remote/copy-here"),
+            (Method::PUT, "/api/integrations/github/token-sync"),
+            (Method::GET, "/api/integrations/github/token-latest"),
         ] {
             assert!(rust_route(&method, path), "rota de integrações fora do Rust: {method} {path}");
         }
         assert!(!rust_route(&Method::GET, "/api/integrations/oauth/other"));
         assert!(!rust_route(&Method::GET, "/api/integrations/approvals/req-1"));
         assert!(!rust_route(&Method::POST, "/api/integrations/catalog"));
+        assert!(!rust_route(&Method::GET, "/api/integrations/github/calls"));
+        // Integração antiga com id de rota nova segue alcançável.
+        assert!(rust_route(&Method::PATCH, "/api/integrations/shared"));
+        assert!(rust_route(&Method::DELETE, "/api/integrations/remote"));
+        assert!(rust_route(&Method::PATCH, "/api/integrations/import"));
+        assert!(rust_route(&Method::POST, "/api/integrations/remote/calls"));
     }
 }

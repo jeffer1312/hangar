@@ -52,7 +52,8 @@ export interface AssistantMessage {
 }
 /** O que a ação fez; o tipo que este cliente ainda não conhece chega como `other`. Espelha `hangar_api::assistant::DoneKind`. */
 export type AssistantDoneKind = 'send' | 'new_session' | 'close_session' | 'rename_session' | 'describe_session' | 'task_create'
-  | 'task_delete' | 'task_change' | 'task_run' | 'task_enable' | 'task_disable' | 'memory' | 'message' | 'integration' | 'other';
+  | 'task_delete' | 'task_change' | 'task_run' | 'task_enable' | 'task_disable' | 'memory' | 'message' | 'integration' | 'help_create'
+  | 'help_comment' | 'other';
 /** Espelha `hangar_api::assistant::DoneAction`: o título sai do `kind` no idioma da tela; o resto é dado. */
 export interface AssistantDoneAction {
   kind: AssistantDoneKind; target?: string; text?: string; session?: string; machine?: string; cwd?: string; provider?: string;
@@ -62,6 +63,8 @@ export interface AssistantDoneAction {
   note?: string;
   /** Saiu sem resposta (pode ter acontecido): o motivo. Nem feita nem falha. */
   uncertain?: string;
+  /** O endereço do que a ação criou fora do Hangar (a PM no Help). */
+  url?: string;
 }
 export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
 export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';
@@ -211,9 +214,10 @@ export const snoozeAssistantPending = (server: Server, id: string, until: 'tomor
 /** "Não me avise disso": não volta nem com mensagem nova, e a rodada passa a listar o assunto entre os dispensados. */
 export const muteAssistantPending = (server: Server, id: string) =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'mute'), { method: 'POST' });
-/** Troca o texto da resposta de um cartão de ação aberto; o servidor monta a `preview` de novo. */
-export const editAssistantCard = (server: Server, id: string, text: string) =>
-  apiFetchForServer<AssistantCard>(server, cardPath(id, 'edit'), json('POST', { text }));
+/** Troca o texto da resposta de um cartão de ação aberto (e o `title` da PM do Help); o servidor monta a `preview` de novo.
+ * Sem título o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
+export const editAssistantCard = (server: Server, id: string, text: string, title?: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'edit'), json('POST', title === undefined ? { text } : { text, title }));
 /** Desligado: 409 `assistant_disabled`; anexo que não veio de `uploadAssistantFile`: 400 `assistant_attachment_unknown`.
  * Sem anexo o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
 export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>

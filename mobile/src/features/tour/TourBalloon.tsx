@@ -12,6 +12,7 @@ export function tourText(id: string): { title: string; body: string } {
   // Passo que virou dica ("tour-search") fala como o passo.
   switch (id.replace(/^tour-/, '')) {
     case 'settings-tutorials': return { title: m.mobile_tour_tip_settings_tutorials_title(), body: m.mobile_tour_tip_settings_tutorials_body() };
+    case 'settings-groups': return { title: m.native_tour_tip_settings_groups_title(), body: m.native_tour_tip_settings_groups_body() };
     case 'api-keys': return { title: m.native_tour_tip_api_keys_title(), body: m.native_tour_tip_api_keys_body() };
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
@@ -52,6 +53,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'integrations-found': return { title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body() };
     case 'slack-app': return { title: m.mobile_tour_tip_slack_app_title(), body: m.mobile_tour_tip_slack_app_body() };
     case 'google-app': return { title: m.mobile_tour_tip_google_app_title(), body: m.mobile_tour_tip_google_app_body() };
+    case 'integrations-remote': return { title: m.mobile_tour_tip_integrations_remote_title(), body: m.mobile_tour_tip_integrations_remote_body() };
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };
     case 'assistant': return { title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() };

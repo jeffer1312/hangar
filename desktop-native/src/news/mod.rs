@@ -88,6 +88,7 @@ mod session_order;
 mod sleep_hidden;
 mod slack_app;
 mod google_app;
+mod remote_integrations;
 mod speech_pause;
 mod speed_choice;
 mod session_vault;
@@ -95,6 +96,7 @@ mod telemetry_consent;
 mod tour;
 mod tours_by_area;
 mod tree_actions;
+mod settings_groups;
 mod updates_manual;
 mod usage_card_harnesses;
 mod tutorial_gallery;
@@ -169,6 +171,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "scheduled-tasks" => Some(scheduled_tasks::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
+        "settings-groups" => Some(settings_groups::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
@@ -233,6 +236,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "slack-um-clique" => Some(slack_app::render),
         "google-um-clique" => Some(google_app::render),
+        "integracoes-entre-maquinas" => Some(remote_integrations::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),

@@ -1344,6 +1344,24 @@ fn confirm_row(state:&mut State,id:&str) {
     release_terminal_write_barrier(state);
 }
 
+fn confirmed_row_for_operation(state: &State, id: &str) -> bool {
+    let logical = id
+        .strip_prefix("wire:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .filter(|(_, seq)| !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(id, |(logical_id, _)| logical_id);
+    state.rows.iter().any(|row| {
+        if row["confirmed"] != true {
+            return false;
+        }
+        let rid = row_id(row);
+        !rid.is_empty()
+            && (rid == id
+                || rid == logical
+                || logical.strip_suffix(rid).is_some_and(|prefix| prefix.ends_with(':')))
+    })
+}
+
 /// Pergunta lateral (`/hangar-btw`, `/btw`): o plugin responde no painel e nada entra no transcript,
 /// então só a operação ACEITA dela confirma a entrada; despacho em curso ou incerto não confirma nada.
 fn confirm_side_question(state:&mut State,op_id:&str)->bool {
@@ -1746,7 +1764,19 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
         }
         Action::Finish { id, status, result } => {
             let terminal=state.operations.get(&id).is_some_and(|op|terminal_input(state,op));
-            let op = state.operations.get_mut(&id).ok_or_else(||invalid("operação não preparada"))?;
+            let Some(op) = state.operations.get_mut(&id) else {
+                // Operação já confirmada e podada pelo compact_inner: um Finish tardio (Accepted, Unknown ou write_outcome)
+                // não pode reabrir nem derrubar o ator.
+                if confirmed_row_for_operation(state, &id)
+                    && (matches!(status, Status::Accepted | Status::Unknown) || result.get("write_outcome").is_some())
+                {
+                    let mut op = Operation::new(&id, Value::Null, None);
+                    op.status = Status::Confirmed;
+                    op.result = result;
+                    return Ok(serde_json::to_value(op)?);
+                }
+                return Err(invalid("operação não preparada"));
+            };
             if terminal && status==Status::Deferred && matches!(op.status,Status::Accepted|Status::Unknown|Status::Confirmed|Status::Rejected) {
                 return Err(invalid("resultado terminal protegido não permite reentrega"));
             }
@@ -1755,6 +1785,13 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 return Ok(serde_json::to_value(op)?);
             }
             if matches!(op.status,Status::Accepted | Status::Confirmed | Status::Rejected) && status == Status::Unknown {
+                return Ok(serde_json::to_value(op)?);
+            }
+            if op.status == Status::Confirmed && status == Status::Accepted {
+                // Recibo incerto ou recusado de antes da prova não pode ser a resposta repetida de uma operação confirmada.
+                if result.get("disposition").is_some() && op.result["disposition"] != "accepted" {
+                    op.result = result;
+                }
                 return Ok(serde_json::to_value(op)?);
             }
             if op.status == Status::Unknown && matches!(status,Status::Prepared | Status::Dispatching | Status::Deferred) {
@@ -1789,12 +1826,14 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
         }
         Action::ConfirmOccurrence { id, proof } => {
             if state.used_occurrences.contains_key(&proof.occurrence.id) { return Ok(json!(false)); }
-            let operation = state.operations.get(&id).ok_or_else(||invalid("operação não preparada"))?;
+            // Operação pode ter sido confirmada e podada ou cancelada desde a leitura da fila: nada a fazer.
+            let Some(operation) = state.operations.get(&id) else { return Ok(json!(false)); };
             if operation.status == Status::Confirmed { return Ok(json!(false)); }
             let cursor: super::receipt::DispatchCursor = serde_json::from_value(operation.dispatch_cursor.clone())
                 .map_err(|_|invalid("operação sem cursor de despacho"))?;
-            let row = state.rows.iter().find(|r|Some(row_id(r)) == operation.entry_id.as_deref())
-                .ok_or_else(||invalid("entrada da operação não existe"))?;
+            let Some(row) = state.rows.iter().find(|r|Some(row_id(r)) == operation.entry_id.as_deref()) else {
+                return Ok(json!(false));
+            };
             if row["confirmed"] == true { return Ok(json!(false)); }
             let proven = if other_terminal_policy(state) {proof.validates_other(&cursor,row,&state.rows)} else {proof.validates(&cursor,row)};
             if !proven { return Err(invalid("prova de entrega não corresponde ao despacho")); }
@@ -2969,5 +3008,123 @@ mod panel_tests {
             ("h:begin".into(), Action::BeginDispatch { id: "h1".into(), wire_id: "w1".into(), staged: false }),
         ]).unwrap();
         assert!(std::fs::read_to_string(&projection).unwrap().contains("segurada"), "BeginDispatch publica projeção");
+    }
+
+    #[test]
+    fn finish_keeps_confirmed_status_and_tolerates_compacted_confirmed_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let mut store = store(&dir);
+        let mut receipt = crate::receipt::ReceiptIndex::new("claude", "sid-1");
+        let cursor = receipt.capture(&transcript).unwrap();
+
+        store.exec_batch(1, clock(10.0), vec![
+            ("c:append".into(), Action::Append { text: "turno longo".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("e1".into()) }),
+            ("c:prepare".into(), Action::Prepare { id: "e1".into(), payload: json!({"kind":"input"}), entry_id: Some("e1".into()) }),
+            ("c:prepare-wire".into(), Action::Prepare { id: "wire:e1:1".into(), payload: json!({"logical_id":"e1"}), entry_id: Some("e1".into()) }),
+            ("c:bind".into(), Action::BindDispatch { id: "e1".into(), cursor: serde_json::to_value(&cursor).unwrap() }),
+            ("c:begin".into(), Action::BeginDispatch { id: "e1".into(), wire_id: "wire:e1:1".into(), staged: false }),
+            ("c:begin-wire".into(), Action::BeginDispatch { id: "wire:e1:1".into(), wire_id: "wire:e1:1".into(), staged: false }),
+            ("c:finish".into(), Action::Finish { id: "e1".into(), status: Status::Accepted, result: json!({"operation_id":"e1","disposition":"accepted"}) }),
+            ("c:finish-wire".into(), Action::Finish { id: "wire:e1:1".into(), status: Status::Accepted, result: json!({"operation_id":"e1","disposition":"accepted"}) }),
+        ]).unwrap();
+
+        std::fs::write(
+            &transcript,
+            format!("{}\n", json!({"type":"user","uuid":"u1","sessionId":"sid-1","message":{"role":"user","content":"turno longo"}})),
+        ).unwrap();
+        receipt.scan(&transcript).unwrap();
+        let row_val = store.state().rows[0].clone();
+        let proof = receipt.match_after(&transcript, &cursor, &row_val, &store.state().used_occurrences).unwrap().expect("prova do eco");
+        let confirmed = store.exec(1, "c:proof", clock(11.0), Action::ConfirmOccurrence { id: "e1".into(), proof: proof.clone() }).unwrap();
+        assert_eq!(confirmed, json!(true));
+        assert_eq!(store.state().operations["e1"].status, Status::Confirmed);
+
+        // Segundo Finish com Accepted (ex.: confirm_input / consumed) não rebaixa Confirmed para Accepted.
+        store.exec(1, "c:finish-again", clock(12.0), Action::Finish {
+            id: "e1".into(),
+            status: Status::Accepted,
+            result: json!({"operation_id":"e1","disposition":"accepted","payload":{"confirmed":true}}),
+        }).unwrap();
+        assert_eq!(store.state().operations["e1"].status, Status::Confirmed);
+
+        // Avança mais de RECENT_CALLS chamadas para o compact_inner podar e1 e wire:e1:1.
+        for i in 0..(RECENT_CALLS + 8) {
+            store.exec(1, &format!("c:state:{i}"), clock(13.0 + i as f64), Action::AdvanceLifecycle {
+                generation: 1,
+                state: json!({"view":{"step":i}}),
+            }).unwrap();
+        }
+        assert!(!store.state().operations.contains_key("e1"), "e1 precisa ter saído na compactação");
+        assert!(!store.state().operations.contains_key("wire:e1:1"), "wire:e1:1 precisa ter saído na compactação");
+
+        // Finish tardio (Accepted, Unknown ou write_outcome) para operação já confirmada e podada não falha,
+        // inclusive quando o operation_id tem prefixo (ex.: SteerQueue `steer-1:e1` e `wire:steer-1:e1:9`).
+        for (call_id, op_id, st, res) in [
+            ("c:late-root", "e1", Status::Accepted, json!({"operation_id":"e1","disposition":"accepted","payload":{"consumed":true}})),
+            ("c:late-wire", "wire:e1:1", Status::Accepted, json!({"write_outcome":"written"})),
+            ("c:late-steer", "steer-1:e1", Status::Unknown, json!({"operation_id":"steer-1:e1","disposition":"unknown","payload":{"error":"cano encerrado"}})),
+            ("c:late-steer-wire", "wire:steer-1:e1:9", Status::Accepted, json!({"write_outcome":"written"})),
+        ] {
+            let late = store.exec(1, call_id, clock(400.0), Action::Finish {
+                id: op_id.into(),
+                status: st,
+                result: res,
+            }).unwrap();
+            assert_eq!(late["status"], json!("confirmed"), "call {call_id}");
+        }
+
+        // Operação realmente nunca preparada continua falhando normalmente.
+        assert!(store.exec(1, "c:missing", clock(402.0), Action::Finish {
+            id: "never-prepared".into(),
+            status: Status::Accepted,
+            result: json!({"operation_id":"never-prepared","disposition":"accepted"}),
+        }).is_err());
+
+        // ConfirmOccurrence tardio para operação já podada (com occurrence nova) vira no-op (false), não erro.
+        let mut stale_proof = proof;
+        stale_proof.occurrence.id = "other-occurrence".into();
+        let stale_confirm = store.exec(1, "c:stale-proof", clock(403.0), Action::ConfirmOccurrence {
+            id: "e1".into(),
+            proof: stale_proof,
+        }).unwrap();
+        assert_eq!(stale_confirm, json!(false));
+    }
+
+    #[test]
+    fn late_accepted_finish_replaces_stale_unknown_result_of_confirmed_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let mut store = store(&dir);
+        let mut receipt = crate::receipt::ReceiptIndex::new("claude", "sid-1");
+        let cursor = receipt.capture(&transcript).unwrap();
+
+        store.exec_batch(1, clock(10.0), vec![
+            ("u:append".into(), Action::Append { text: "entrega incerta".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("e1".into()) }),
+            ("u:prepare".into(), Action::Prepare { id: "e1".into(), payload: json!({"kind":"input"}), entry_id: Some("e1".into()) }),
+            ("u:bind".into(), Action::BindDispatch { id: "e1".into(), cursor: serde_json::to_value(&cursor).unwrap() }),
+            ("u:begin".into(), Action::BeginDispatch { id: "e1".into(), wire_id: "wire:e1:1".into(), staged: false }),
+            ("u:finish".into(), Action::Finish { id: "e1".into(), status: Status::Unknown, result: json!({"operation_id":"e1","disposition":"unknown","payload":{"error":"cano encerrado"}}) }),
+        ]).unwrap();
+
+        std::fs::write(
+            &transcript,
+            format!("{}\n", json!({"type":"user","uuid":"u1","sessionId":"sid-1","message":{"role":"user","content":"entrega incerta"}})),
+        ).unwrap();
+        receipt.scan(&transcript).unwrap();
+        let row_val = store.state().rows[0].clone();
+        let proof = receipt.match_after(&transcript, &cursor, &row_val, &store.state().used_occurrences).unwrap().expect("prova do eco");
+        assert_eq!(store.exec(1, "u:proof", clock(11.0), Action::ConfirmOccurrence { id: "e1".into(), proof }).unwrap(), json!(true));
+
+        store.exec(1, "u:late", clock(12.0), Action::Finish {
+            id: "e1".into(),
+            status: Status::Accepted,
+            result: json!({"operation_id":"e1","disposition":"accepted","payload":{"consumed":true}}),
+        }).unwrap();
+        let op = &store.state().operations["e1"];
+        assert_eq!(op.status, Status::Confirmed);
+        assert_eq!(op.result["disposition"], json!("accepted"), "a resposta repetida precisa sair aceita, não incerta");
     }
 }

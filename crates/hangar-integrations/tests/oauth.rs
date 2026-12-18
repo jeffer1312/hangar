@@ -98,6 +98,9 @@ fn remote_config(
         account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -1015,6 +1018,7 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
                 "groups:read",
                 "users:read",
                 "chat:write",
+                "files:read",
             ]
             .map(str::to_owned)
             .to_vec(),
@@ -3684,7 +3688,7 @@ async fn oauth_refresh_rejects_mismatched_config_fingerprint_before_posting() {
 // --- Login pelo app público do Hangar (Slack, PKCE sem segredo) ---
 
 const SLACK_APP_CLIENT_ID: &str = "12894633499463.12909866880946";
-const SLACK_APP_SCOPES: &str = "search:read,channels:history,groups:history,im:history,mpim:history,channels:read,groups:read,users:read,chat:write";
+const SLACK_APP_SCOPES: &str = "search:read,channels:history,groups:history,im:history,mpim:history,channels:read,groups:read,users:read,chat:write,files:read";
 
 fn slack_app_config(id: &str) -> IntegrationConfig {
     IntegrationConfig {
@@ -3701,6 +3705,9 @@ fn slack_app_config(id: &str) -> IntegrationConfig {
         account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -4400,4 +4407,147 @@ async fn google_app_reconnect_drops_the_previous_account_name() {
         None,
         "sem o e-mail do login novo, o da conta anterior não fica"
     );
+}
+
+/// As cópias do mesmo login em outras máquinas, vistas daqui: anota os avisos e, quando pedem, grava o token mais
+/// novo que uma delas teria.
+#[derive(Default)]
+struct FakeCopies {
+    renewed: std::sync::Mutex<Vec<String>>,
+    newer: std::sync::Mutex<Option<(Arc<SecretStore>, &'static str)>>,
+    /// Pedidos depois de o provedor recusar o token daqui.
+    asked: AtomicUsize,
+    /// A cópia já renovou antes desta máquina ir ao provedor.
+    renewed_first: AtomicBool,
+    group: std::sync::Mutex<Option<hangar_integrations::TokenGeneration>>,
+}
+
+impl hangar_integrations::LoginSync for FakeCopies {
+    fn machine(&self) -> String {
+        "maquina-a".to_owned()
+    }
+
+    fn renewed(&self, integration_id: &str) {
+        self.renewed.lock().unwrap().push(integration_id.to_owned());
+    }
+
+    fn group_generation<'a>(
+        &'a self,
+        _integration_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<hangar_integrations::TokenGeneration>> {
+        Box::pin(async move { self.group.lock().unwrap().clone() })
+    }
+
+    fn fetch_newer<'a>(&'a self, integration_id: &'a str, refused: bool) -> futures_util::future::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if refused {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+            } else if !self.renewed_first.load(Ordering::SeqCst) {
+                return false;
+            }
+            let newer = self.newer.lock().unwrap().clone();
+            let Some((store, token)) = newer else {
+                return false;
+            };
+            store
+                .update_with(integration_id, move |slot| {
+                    let oauth = slot.as_mut().and_then(|s| s.oauth.as_mut()).expect("login gravado");
+                    oauth.access_token = Zeroizing::new(token.to_owned());
+                    oauth.refresh_token = Some(Zeroizing::new("xoxe-da-copia".to_owned()));
+                    oauth.generation = Some(hangar_integrations::TokenGeneration { n: 9, server_id: "maquina-b".into() });
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            true
+        })
+    }
+}
+
+fn generation_of(secrets: &IntegrationSecrets) -> Option<(u64, String)> {
+    secrets.oauth.as_ref().and_then(|o| o.generation.as_ref()).map(|g| (g.n, g.server_id.clone()))
+}
+
+#[tokio::test]
+async fn every_new_token_gets_a_higher_generation_and_the_copies_hear_of_it() {
+    let (addr, _slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let copies = Arc::new(FakeCopies::default());
+    oauth.set_login_sync(copies.clone());
+
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(generation_of(&stored), Some((1, "maquina-a".to_owned())), "o login entra no grupo como geração 1");
+    assert_eq!(*copies.renewed.lock().unwrap(), ["slack"]);
+
+    assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-2");
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(generation_of(&stored), Some((2, "maquina-a".to_owned())));
+    assert_eq!(*copies.renewed.lock().unwrap(), ["slack", "slack"]);
+}
+
+#[tokio::test]
+async fn refused_renewal_takes_the_newer_token_of_a_copy_before_asking_to_reconnect() {
+    let (addr, slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let copies = Arc::new(FakeCopies::default());
+    oauth.set_login_sync(copies.clone());
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+
+    // Outra cópia já renovou com o refresh que esta ainda tem: o provedor recusa o daqui.
+    slack.lock().unwrap().refresh_error = Some("invalid_refresh_token");
+    *copies.newer.lock().unwrap() = Some((env.secrets.clone(), "xoxp-da-copia"));
+    assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-da-copia");
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready, "o login segue de pé");
+    assert_eq!(copies.asked.load(Ordering::SeqCst), 1);
+
+    // Nenhuma cópia tem coisa mais nova: aí sim pede para entrar de novo.
+    *copies.newer.lock().unwrap() = None;
+    let err = oauth.refresh_access_token("slack").await.unwrap_err();
+    assert!(matches!(err, OAuthError::InvalidGrant(_)), "{err:?}");
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired);
+    assert_eq!(copies.asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_copy_that_already_renewed_spares_the_provider() {
+    let (addr, slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let copies = Arc::new(FakeCopies::default());
+    oauth.set_login_sync(copies.clone());
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    let forms = slack.lock().unwrap().token_forms.len();
+
+    copies.renewed_first.store(true, Ordering::SeqCst);
+    *copies.newer.lock().unwrap() = Some((env.secrets.clone(), "xoxp-da-copia"));
+    assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-da-copia");
+    assert_eq!(slack.lock().unwrap().token_forms.len(), forms, "o refresh velho não vai ao provedor");
+}
+
+#[tokio::test]
+async fn a_new_login_goes_past_the_generation_the_group_knows() {
+    let (addr, _slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let copies = Arc::new(FakeCopies::default());
+    *copies.group.lock().unwrap() = Some(hangar_integrations::TokenGeneration { n: 50, server_id: "maquina-b".into() });
+    oauth.set_login_sync(copies.clone());
+
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(generation_of(&stored), Some((51, "maquina-a".to_owned())));
 }

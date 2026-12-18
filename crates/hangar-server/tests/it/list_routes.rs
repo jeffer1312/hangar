@@ -264,9 +264,7 @@ async fn burst_of_writes_coalesces() {
     next_named(&mut es, "sessions").await;
     let scans = calls(dir.path(), "list-panes");
     for state in ["working", "idle", "working"] {
-        for i in 0..10 {
-            write_marker(dir.path(), i, state);
-        }
+        write_markers(dir.path(), 10, state);
         let published = tokio::time::timeout(Duration::from_secs(5), async {
             let mut count = 0usize;
             loop {
