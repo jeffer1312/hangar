@@ -189,12 +189,15 @@ impl Hangar {
         }
     }
 
-    /// Conta uma vez por desenho (da raiz ou de uma área) os agentes da gaveta Agentes na conversa aberta e o começo
-    /// (época) do mais antigo; linhas, abas e trilho só leem o resultado. `None` enquanto a conversa não carregou.
+    /// Conta uma vez por desenho (da raiz ou de uma área) os subagentes rodando na conversa aberta e o começo (época) do
+    /// mais antigo: os da gaveta Agentes e os do disco sem cartão nela, a mesma conta do servidor e do app. Linhas, abas e
+    /// trilho só leem o resultado. `None` enquanto a conversa não carregou.
     pub(super) fn refresh_open_subagents(&mut self) {
         if !self.history_installed { self.open_subagents = None; return; }
-        let starts: Vec<Option<f64>> = self.footer_agents()
+        let mut starts: Vec<Option<f64>> = self.footer_agents()
             .map(|(agent, _, _)| if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) }).collect();
+        // A prévia da aba não tem a lista do disco dela.
+        if !self.in_tab_preview { starts.extend(self.subagent_starts_apart(self.footer_agents().map(|(agent, _, _)| agent))); }
         // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
         let since = starts.iter().copied().collect::<Option<Vec<f64>>>().and_then(|all| all.into_iter().reduce(f64::min));
         self.open_subagents = Some((starts.len(), since));
@@ -226,9 +229,10 @@ impl Hangar {
         self.open_subagents.unwrap_or_default()
     }
 
-    /// Sem agente na gaveta não grava nada: a escolha guardada a abriria sozinha quando o próximo aparecesse.
-    pub(super) fn open_agents_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.footer_has_running_agents() { self.set_footer_drawer(FooterDrawer::Agents, cx); }
+    /// A gaveta Agentes, quando lista algum; só com subagentes sem cartão na conversa, a aba Atividade, que os lista. A
+    /// gaveta vazia não é gravada: a escolha guardada a abriria sozinha quando o próximo aparecesse.
+    pub(super) fn open_agents_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.footer_has_running_agents() { self.set_footer_drawer(FooterDrawer::Agents, cx); } else { self.open_activity(window, cx); }
     }
 
     fn footer_has_visible_band(&self, readable: bool) -> bool {

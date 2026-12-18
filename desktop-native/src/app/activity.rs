@@ -261,8 +261,14 @@ fn agent_running(agent: &AgentRun, agents: &[AgentRun], subs: &[SubRun], now: f6
 
 fn running_count(activity: &Activity, subs: &[SubRun], now: f64) -> usize {
     let running: Vec<_> = activity.agents.iter().filter(|agent| agent_running(agent, &activity.agents, subs, now)).collect();
-    let shown: HashSet<_> = running.iter().filter_map(|agent| match_agent(subs, agent)).map(|sub| sub.agent_id.as_str()).collect();
-    running.len() + subs.iter().filter(|sub| !shown.contains(sub.agent_id.as_str()) && sub_status(&activity.agents, subs, sub, now) == SubStatus::Running).count()
+    running.len() + running_subs_apart(&activity.agents, subs, running.into_iter(), now).count()
+}
+
+/// Os subagentes rodando no disco que nenhum de `shown` (os Agent rodando já contados) representa: lançados por script ou
+/// sem o cartão na conversa.
+fn running_subs_apart<'a>(agents: &'a [AgentRun], subs: &'a [SubRun], shown: impl Iterator<Item = &'a AgentRun>, now: f64) -> impl Iterator<Item = &'a SubRun> {
+    let shown: HashSet<_> = shown.filter_map(|agent| match_agent(subs, agent)).map(|sub| sub.agent_id.as_str()).collect();
+    subs.iter().filter(move |sub| !shown.contains(sub.agent_id.as_str()) && sub_status(agents, subs, sub, now) == SubStatus::Running)
 }
 
 /// Terminou: o backend diz (Kimi, Pi) ou o Agent do pai que o lançou já teve o fim real — o registro do Claude não traz
@@ -1403,6 +1409,12 @@ impl Hangar {
         (!self.act.count_loaded).then(|| web("atividade_estado_pendente"))
     }
 
+    /// O começo de cada subagente rodando que a gaveta Agentes não lista (`shown`): a outra parte da conta da conversa
+    /// aberta, a mesma do `running_count`.
+    pub(super) fn subagent_starts_apart<'a>(&'a self, shown: impl Iterator<Item = &'a AgentRun>) -> Vec<Option<f64>> {
+        running_subs_apart(&self.conversation.activity.agents, &self.act.subs, shown, now_seconds()).map(|sub| sub.started).collect()
+    }
+
     fn running_subagent_count(&self) -> usize {
         if self.provider().0 == "codex" {
             let mut ids: HashSet<_> = self.act.subs.iter().filter(|sub| self.act.count_loaded && sub.state.as_deref() == Some("running")).map(|sub| sub.agent_id.as_str()).collect();
@@ -1534,7 +1546,7 @@ impl Hangar {
     }
 
     /// O botão do cabeçalho: abre o painel já na aba Atividade.
-    fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.side.open { self.toggle_side(cx); }
         self.choose_side_tab(SideTab::Activity, window, cx);
     }
@@ -2442,6 +2454,17 @@ mod tests {
     fn sub(id: &str, prompt: &str) -> SubRun {
         SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
             state: None, ended: None, updated: None, can_message: false, message_blocked: None, problem: None, model: None }
+    }
+
+    /// A conta da conversa aberta soma à gaveta os subagentes rodando sem cartão nela (lançados por script).
+    #[test]
+    fn subs_apart_are_the_running_ones_no_shown_agent_represents() {
+        use super::running_subs_apart;
+        let subs = vec![sub("a", "tarefa um"), sub("s", "lançado por script"), SubRun { state: Some("finished".into()), ..sub("f", "acabou") }];
+        let agents = [parent("t1", "tarefa um", Some("a"), true)];
+        let apart = |shown: &[AgentRun]| running_subs_apart(&agents, &subs, shown.iter(), 0.).map(|s| s.agent_id.clone()).collect::<Vec<_>>();
+        assert_eq!(apart(&agents), ["s"]);
+        assert_eq!(apart(&[]), ["a", "s"], "o Agent fora da gaveta não esconde o subagente dele");
     }
 
     #[test]

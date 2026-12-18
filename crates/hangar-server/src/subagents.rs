@@ -362,7 +362,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let done = done.map(|(shown, ended)| {
         if let Some((binding, _)) = &plugin_running {
             for (id, state, at_ms) in ended {
-                match st.plugin.record_agent(binding, &id, state, Some(at_ms)) {
+                match st.plugin.record_agent(binding, &id, state, Some(at_ms), false) {
                     Ok(()) => {}
                     // A conversa trocou de vínculo entre a leitura e a gravação: nada a gravar.
                     Err(error) if error.0 == "erro_interacao_desatualizada" =>

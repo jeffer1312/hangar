@@ -12502,7 +12502,7 @@ impl Render for Hangar {
         let header_description = self.render_header_description(cx);
         // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
         let header_subagents = Some(self.selected_subagents()).filter(|(n, _)| *n > 0 && session_chip)
-            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, _, cx| this.open_agents_drawer(cx))));
+            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, window, cx| this.open_agents_drawer(window, cx))));
         let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()

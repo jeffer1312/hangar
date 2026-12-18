@@ -69,14 +69,14 @@ const ended = new Set<string>();
 let agentQueue: Promise<void> = Promise.resolve();
 const AGENT_POST_MS = 1500;
 
-async function postAgent($: EngineInterface, agentId: string, estado: AgentEstado, at: number) {
+async function postAgent($: EngineInterface, agentId: string, estado: AgentEstado, at: number, foreground: boolean) {
   const p = bridge();
   if (!p) return;
   try {
     const r = await $.http.fetch(`${p.url}/agent`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessao: p.sessao, token: p.token, agentId, estado, at }),
+      body: JSON.stringify({ sessao: p.sessao, token: p.token, agentId, estado, at, foreground }),
     });
     if (r.status !== 200) $.ui.log(`hangar: aviso do subagente ${agentId} (${estado}) recusado: ${r.status} ${r.text}`, { to: "debug" });
   } catch (err) {
@@ -85,14 +85,15 @@ async function postAgent($: EngineInterface, agentId: string, estado: AgentEstad
   }
 }
 
-/** Avisa sem segurar o hook além do prazo: backend pendurado não atrasa o subagente nem o turno. */
-function agentLife($: EngineInterface, agentId: string, estado: AgentEstado): Promise<unknown> {
+/** Avisa sem segurar o hook além do prazo: backend pendurado não atrasa o subagente nem o turno. `foreground`: lançado
+ *  em primeiro plano, que não sobrevive ao turno do pai; o backend deixa de contá-lo quando o turno acaba sem o fim dele. */
+function agentLife($: EngineInterface, agentId: string, estado: AgentEstado, foreground = false): Promise<unknown> {
   if (!agentId || !bridge()) return Promise.resolve();
   if (estado === "running") ended.delete(agentId);
   else ended.add(agentId);
   const at = Date.now();
   // Cada passo também tem prazo: um POST pendurado não prende os avisos seguintes.
-  const step = agentQueue.then(() => Promise.race([postAgent($, agentId, estado, at), $.clock.sleep(AGENT_POST_MS)]));
+  const step = agentQueue.then(() => Promise.race([postAgent($, agentId, estado, at, foreground), $.clock.sleep(AGENT_POST_MS)]));
   agentQueue = step.then(() => {});
   return Promise.race([step, $.clock.sleep(AGENT_POST_MS)]);
 }
@@ -146,7 +147,7 @@ export function registerState(on: On) {
       spawned.add(r.agentId);
       if (e.background) background.add(r.agentId);
       // O de primeiro plano pode ter acabado antes de o `next` voltar.
-      if (!ended.has(r.agentId)) await agentLife($, r.agentId, "running");
+      if (!ended.has(r.agentId)) await agentLife($, r.agentId, "running", !e.background);
     }
     return r;
   });
