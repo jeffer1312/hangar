@@ -105,7 +105,7 @@ impl Hangar {
         let draw = |state: Cell| {
             let (icon, text, color) = match state {
                 Cell::Queue => (None, tr("bench_cell_queue"), theme::faint()),
-                Cell::Working(since) => (Some(IconName::LoaderCircle), tr("bench_cell_working").replace("{n}", &(((now - since).max(0.) / 60.).floor() as u64).to_string()), theme::accent_text()),
+                Cell::Working(since) => (Some(IconName::LoaderCircle), tr("bench_cell_working").replace("{tempo}", &elapsed(now - since)), theme::accent_text()),
                 Cell::Ready(grade, cost) => (Some(IconName::Check),
                     [grade.map(pct), cost.map(usd)].into_iter().flatten().collect::<Vec<_>>().join(" · "), theme::success_text()),
                 Cell::Dropped => (Some(IconName::CircleAlert), tr("bench_cell_dropped"), theme::danger_text()),

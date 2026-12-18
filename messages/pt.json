@@ -16681,7 +16681,7 @@
   "native_bench_live_execs": "Execuções",
   "native_bench_live_execs_sub": "cada competidor numa cópia isolada",
   "native_bench_cell_queue": "na fila",
-  "native_bench_cell_working": "trabalhando · {n} min",
+  "native_bench_cell_working": "trabalhando · {tempo}",
   "native_bench_cell_dropped": "caiu · sem nota",
   "native_bench_stop": "Parar rodada",
   "native_bench_stop_title": "Parar a rodada?",

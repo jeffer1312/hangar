@@ -161,6 +161,9 @@ fn effort_label(effort: &str) -> String {
 
 /// Competidor = harness + modelo + esforço.
 pub(super) fn competitor_label(c: &CompetitorEntry) -> String {
+    if !c.name.trim().is_empty() {
+        return [Some(c.name.trim().to_owned()), c.effort.as_deref().map(effort_label)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    }
     let harness = match c.harness.as_str() { "claude" => "Claude Code", "codex" => "Codex", "antigravity" => "Antigravity", other => other };
     [Some(harness.to_owned()), c.engine.clone(), Some(c.model.clone()), c.effort.as_deref().map(effort_label)]
         .into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
@@ -514,18 +517,16 @@ impl Hangar {
             let big = |value: String, sub: String, size: f32| div().flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(size)).font_weight(FontWeight::BOLD).text_color(theme::text()).child(value))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(sub));
-            card = card.child(div().mt(px(10.)).flex().items_end().gap(px(22.)).child(big(total, cost_sub, 26.)).child(big(time, together, 20.)));
+            // O cartão mora na coluna estreita ao lado: números e linhas empilham em vez de dividir a largura.
+            card = card.child(div().mt(px(10.)).flex().flex_col().gap(px(10.)).child(big(total, cost_sub, 26.)).child(big(time, together, 20.)));
             let lines = cost_lines(e, &name);
-            let cell = |text: String, w: f32| div().w(px(w)).flex_shrink_0().flex().justify_end().text_size(px(12.5)).text_color(theme::text()).child(text);
             card = card.child(div().mt(px(12.)).flex().flex_col()
-                .child(div().flex().items_center().gap(px(8.)).pb(px(6.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
-                    .child(div().flex_1().min_w_0().child(tr("bench_new_col_competitor")))
-                    .child(cell(tr("bench_new_col_usd"), 110.).text_color(theme::faint()))
-                    .child(cell(tr("bench_new_col_time"), 96.).text_color(theme::faint())))
-                .children(lines.into_iter().map(|line| div().flex().items_center().gap(px(8.)).py(px(7.)).border_b_1().border_color(theme::border())
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(theme::text()).truncate().child(line.name))
-                    .child(cell(line.usd, 110.))
-                    .child(cell(line.time, 96.)))));
+                .child(div().pb(px(6.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
+                    .child(format!("{} · {} · {}", tr("bench_new_col_competitor"), tr("bench_new_col_usd"), tr("bench_new_col_time"))))
+                .children(lines.into_iter().map(|line| div().flex().flex_col().gap(px(2.)).py(px(7.)).border_b_1().border_color(theme::border())
+                    .child(div().text_size(px(12.5)).text_color(theme::text()).whitespace_normal().child(line.name))
+                    .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
+                        .child(if line.usd.starts_with(|c: char| c.is_ascii_digit()) { format!("{} {} · {}", tr("bench_new_col_usd"), line.usd, line.time) } else { format!("{} · {}", line.usd, line.time) })))));
             let gaps = e.unestimated > 0 || e.time_unestimated > 0;
             card = card.child(hint(if gaps { format!("{} {}", tr("bench_new_basis_note"), tr("bench_new_no_basis_note")) } else { tr("bench_new_basis_note") }));
             if let Some(n) = e.holdout_cases.filter(|_| choice.holdout) {
@@ -681,5 +682,14 @@ mod tests {
         assert!(low.warn && low.text == "92% → ~93%" && low.note.as_deref().is_some_and(|n| n.contains("~7%")), "{low:?}");
         let unknown = week_line(&EstimateAccount { account: "claude:/h/.claude".into(), provider: Some("claude".into()), default: true, pct_now: Some(22.), ..Default::default() });
         assert_eq!((unknown.label.as_str(), unknown.text.as_str(), unknown.warn), ("Conta Claude padrão", "22% → sem base", false));
+    }
+
+    #[test]
+    fn a_competitor_reads_by_its_name_and_effort() {
+        crate::i18n::english_in_this_thread(false);
+        let named = super::CompetitorEntry { name: "Claude Code · Opus 5.5".into(), harness: "claude".into(), model: "claude-opus-5-5".into(), effort: Some("high".into()), ..Default::default() };
+        assert_eq!(super::competitor_label(&named), "Claude Code · Opus 5.5 · alto");
+        let bare = super::CompetitorEntry { harness: "codex".into(), model: "gpt-x".into(), ..Default::default() };
+        assert_eq!(super::competitor_label(&bare), "Codex · gpt-x");
     }
 }

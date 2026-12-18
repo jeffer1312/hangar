@@ -16681,7 +16681,7 @@
   "native_bench_live_execs": "Executions",
   "native_bench_live_execs_sub": "each competitor in an isolated copy",
   "native_bench_cell_queue": "queued",
-  "native_bench_cell_working": "working · {n} min",
+  "native_bench_cell_working": "working · {tempo}",
   "native_bench_cell_dropped": "dropped · no grade",
   "native_bench_stop": "Stop run",
   "native_bench_stop_title": "Stop the run?",
