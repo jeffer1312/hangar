@@ -6,7 +6,6 @@ use super::accounts::{step_item, step_states};
 use super::device::Remote;
 use super::harness::grouped_number;
 use super::plugins::date_text;
-use super::server_config::chip;
 use super::vault::{alert_banner, field_error};
 use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use serde::Deserialize;
@@ -540,7 +539,7 @@ impl Hangar {
     }
 
     pub(super) fn render_whatsapp(&mut self, cx: &mut Context<Self>) -> SettingsPage {
-        let mut header = PageHeader::new(Page::WhatsApp.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()));
+        let mut header = PageHeader::new(Page::WhatsApp.title());
         let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
             return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));

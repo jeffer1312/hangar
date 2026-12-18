@@ -1,7 +1,6 @@
 //! Sincronização deste servidor: estado lido da rota de setup e ações que preservam a conta.
 use super::*;
 use super::device::Remote;
-use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
 use hangar_connect_client::crypto;
@@ -230,7 +229,7 @@ impl Hangar {
     pub(super) fn render_sync(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         // A falha de gravar vale para a página toda: fica no cabeçalho, à vista de qualquer botão que a causou.
         let write_error = self.sync.error.clone().filter(|_| self.api.is_some());
-        let header = PageHeader::new(Page::Sync.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+        let header = PageHeader::new(Page::Sync.title())
             .lead(tr("sync_config_ganho"))
             .when_some(write_error, |header, error| header.note(settings_alert_banner(theme::Alert::Danger, error)
                 .id("sync-write-error").role(Role::Alert)));

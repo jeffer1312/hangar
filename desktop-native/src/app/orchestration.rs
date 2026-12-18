@@ -301,7 +301,6 @@ impl Hangar {
 
     pub(super) fn render_orchestration(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let header = PageHeader::new(Page::Orchestration.title())
-            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .lead(self.mark_fixed(div().rounded(px(6.)).child(tr("orchestration_intro")), "orchestration_intro"));
         let page = div().flex().flex_col().gap_4();
         if self.api.is_none() {

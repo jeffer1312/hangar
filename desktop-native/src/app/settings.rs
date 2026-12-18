@@ -36,6 +36,16 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 enum PageWidth { Comfortable, Wide, Full }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageScope {
+    /// Vale só neste computador.
+    App,
+    /// Vale em todas as máquinas conectadas.
+    Fleet,
+    /// Vale para o servidor escolhido no cabeçalho da página.
+    Server,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
     Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
@@ -48,6 +58,15 @@ impl Page {
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
     const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
+
+    /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
+    pub(super) fn scope(self) -> PageScope {
+        match self {
+            Page::General | Page::Appearance | Page::Beta | Page::Updates | Page::Manual | Page::About => PageScope::App,
+            Page::Sessions | Page::Assistant | Page::Memory => PageScope::Fleet,
+            _ => PageScope::Server,
+        }
+    }
 
     /// A ordem da voz e da busca independe dos grupos abertos.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
@@ -1036,28 +1055,43 @@ impl Hangar {
             })))
     }
 
-    /// Máquina que o grupo Servidor configura; troca como o seletor do web (convite e desligada ficam fora).
-    fn render_server_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
+    fn server_scope_context(&self, cx: &mut Context<Self>) -> ServerScopeContext {
         let current = servers::norm(&self.address.read(cx).value());
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
         let active = self.servers.iter().find(|s| servers::norm(&s.address) == current);
-        let label = active.map(|s| s.label.clone()).unwrap_or_else(|| self.server_label(cx));
-        let dot = |id: &str| div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(id));
-        let text = div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::text()).child(label);
-        if !eligible.iter().any(|s| servers::norm(&s.address) != current) {
-            return div().ml_auto().max_w(px(140.)).flex().items_center().gap(px(6.))
-                .children(active.map(|s| dot(&s.id))).child(text).into_any_element();
+        let label = if current.is_empty() {
+            String::new()
+        } else {
+            active.map(server_entry_label).unwrap_or_else(|| self.server_label(cx))
+        };
+        let dot = active.map(|s| theme::server_color(&s.id));
+        ServerScopeContext { current, eligible, label, dot }
+    }
+
+    /// Menu suspenso de troca de servidor, usado quando há muitas máquinas ou quando o destino atual é um convite.
+    fn render_server_picker(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> AnyElement {
+        let display_label = if scope.label.is_empty() { self.server_label(cx) } else { scope.label.clone() };
+        let text = div().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(display_label);
+        if !scope.has_switch_target() {
+            return div().max_w(px(220.)).flex().items_center().gap(px(6.))
+                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
+                .child(text).into_any_element();
         }
         let weak = cx.entity().downgrade();
-        Button::new("settings-server-picker").ghost().xsmall().ml_auto().max_w(px(160.))
+        let eligible = scope.eligible.clone();
+        let current = scope.current.clone();
+        Button::new("settings-server-picker").ghost().xsmall().h(px(28.)).px(px(10.)).max_w(px(240.)).rounded(px(8.))
+            .border_1().border_color(theme::border()).bg(theme::inset())
             .accessibility_label(tr("settings_switch_server")).tooltip(tr("settings_switch_server"))
             .child(div().min_w_0().flex().items_center().gap(px(6.))
-                .children(active.map(|s| dot(&s.id))).child(text)
+                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
+                .child(text)
                 .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                 let mut menu = sidebar::menu_style(menu).min_w(px(220.)).label(tr("settings_group_server"));
                 for entry in eligible.clone() {
-                    let (weak, on, id, name) = (weak.clone(), servers::norm(&entry.address) == current, entry.id.clone(), entry.label.clone());
+                    let (weak, on, id, name) = (weak.clone(), servers::norm(&entry.address) == current, entry.id.clone(), server_entry_label(&entry));
                     menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(8.))
                             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
                             .child(div().flex_1().min_w_0().truncate().child(name.clone())))
@@ -1067,6 +1101,76 @@ impl Hangar {
                 menu
             })
             .into_any_element()
+    }
+
+    /// Selo de escopo ao lado do título da página: mostra onde o ajuste vale sem adicionar controles extras.
+    fn render_page_scope_badge(&self, page: Page, scope: &ServerScopeContext) -> Option<AnyElement> {
+        let pill = || div().flex().items_center().gap(px(5.)).px(px(8.)).py(px(3.)).rounded_full()
+            .border_1().border_color(theme::border()).bg(theme::inset())
+            .text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme::muted());
+        match page.scope() {
+            PageScope::App => Some(pill()
+                .child(chrome::small_icon(IconName::Monitor, 12., theme::muted()))
+                .child(tr("settings_desktop_scope_app"))
+                .into_any_element()),
+            PageScope::Fleet => Some(pill()
+                .child(chrome::small_icon(IconName::Globe, 12., theme::muted()))
+                .child(tr("settings_desktop_scope_fleet"))
+                .into_any_element()),
+            PageScope::Server => {
+                // Com mais de um servidor, a faixa de troca abaixo do título já identifica a máquina ativa.
+                if scope.has_switch_target() || scope.label.is_empty() {
+                    return None;
+                }
+                Some(pill()
+                    .when_some(scope.dot, |el, color| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)))
+                    .child(format!("{} {}", tr("settings_desktop_scope_in"), scope.label))
+                    .into_any_element())
+            }
+        }
+    }
+
+    /// Faixa de troca de servidor no topo das páginas de servidor: abas rápidas quando cabem, menu suspenso quando há muitas máquinas.
+    fn render_page_server_bar(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !scope.has_switch_target() {
+            return None;
+        }
+        let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::faint())
+            .child(tr("settings_desktop_scope_in"));
+        let current_in_eligible = scope.eligible.iter().any(|s| servers::norm(&s.address) == scope.current);
+        if scope.eligible.len() <= 4 && current_in_eligible {
+            let tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
+                .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(9.))
+                .border_1().border_color(theme::border()).bg(theme::inset())
+                .children(scope.eligible.iter().cloned().map(|entry| {
+                    let on = servers::norm(&entry.address) == scope.current;
+                    let id = entry.id.clone();
+                    let label = server_entry_label(&entry);
+                    let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
+                    Button::new(SharedString::from(format!("settings-server-tab-{id}")))
+                        .role(Role::Tab).aria_selected(on)
+                        .custom(ButtonCustomVariant::new(cx)
+                            .color(if on { active_bg } else { transparent_black() })
+                            .foreground(if on { theme::text() } else { theme::muted() })
+                            .hover(theme::hover()).active(theme::hover()))
+                        .h(px(26.)).px(px(10.)).rounded(px(6.))
+                        .border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
+                        .when(on, |el| el.bg(active_bg))
+                        .child(div().flex().items_center().gap(px(6.))
+                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
+                            .child(div().max_w(px(180.)).truncate().text_size(px(12.5))
+                                .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .child(label)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !on {
+                                this.activate_server(entry.clone(), window, cx);
+                            }
+                        }))
+                }));
+            Some(div().flex().flex_wrap().items_center().gap(px(8.)).child(prefix).child(tray).into_any_element())
+        } else {
+            Some(div().flex().flex_wrap().items_center().gap(px(8.)).child(prefix).child(self.render_server_picker(scope, cx)).into_any_element())
+        }
     }
 
     pub(super) fn render_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1080,15 +1184,16 @@ impl Hangar {
         let status_dot = self.status_nav_dot();
         let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
         let guides = self.guide_visible(Page::Updates);
+        let server_scope = self.server_scope_context(cx);
         let nav_item = |page_item: Page, current: Page, cx: &mut Context<Self>| {
             let on = page_item == current;
             Button::new(SharedString::from(format!("settings-nav-{}", page_item.key())))
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(32.)).pl(px(if page_item == Page::About { 10. } else { 20. })).pr(px(6.)).rounded(px(6.))
+                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(8.)).rounded(px(7.))
                 .when(on, |el| el.bg(selected))
-                .child(navigation::page_label(page_item)
+                .child(navigation::page_label(page_item, on)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
                     .when(page_item == Page::Updates && !on && new_count > 0, |el| el.child(div().ml_auto()
                         .child(super::vault::chip(if new_count == 1 { tr("updates_new_one") } else { tr("updates_new_count").replace("{n}", &new_count.to_string()) },
@@ -1108,37 +1213,37 @@ impl Hangar {
                     .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
         };
         let menu = if searching {
-            self.render_found(cx).into_any_element()
+            self.render_found(&server_scope, cx).into_any_element()
         } else {
-            let navigation = &mut self.settings_ui.navigation;
-            let rows = navigation.rows(page, guides);
-            let list = div().id("settings-nav").h_full().overflow_y_scroll()
-                .track_scroll(&navigation.scroll).flex().flex_col().pr(px(10.)).gap(px(2.))
-                .children(rows.into_iter().map(|row| match row {
-                    navigation::Row::Page(item) => nav_item(item, page, cx),
-                    navigation::Row::Group { key, open, count, active } => {
-                        let dot = match key {
-                            "settings_group_system" if !open => status_dot.as_ref().map(|(color, _)| *color)
-                                .or_else(|| (guides && new_count > 0).then(theme::accent)),
-                            "settings_group_integrations" if !open && super::whatsapp::show_new_badge() => Some(theme::accent()),
-                            _ => None,
-                        };
-                        navigation::heading(key, open, count, active, dot, window, cx)
-                    }
-                }));
+            let viewport_height = f32::from(window.viewport_size().height);
+            let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
+            let nav_scroll = self.settings_ui.navigation.scroll.clone();
+            let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
+                .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
+            for block in &blocks {
+                if block.key == "settings_group_machines" {
+                    list = list.child(div().h(px(1.)).mx(px(6.)).my(px(5.)).flex_shrink_0().bg(theme::border()));
+                }
+                let dot = match block.key {
+                    "settings_group_system" if !block.open => status_dot.as_ref().map(|(color, _)| *color)
+                        .or_else(|| (guides && new_count > 0).then(theme::accent)),
+                    "settings_group_integrations" if !block.open && super::whatsapp::show_new_badge() => Some(theme::accent()),
+                    _ => None,
+                };
+                list = list.child(navigation::group_container(block, dot, server_scope.dot, &server_scope.label, |item, cx| nav_item(item, page, cx), window, cx));
+            }
             // Sobre fica fora da rolagem, mas pertence ao mesmo conjunto de abas.
             div().id("settings-tabs").role(Role::TabList).aria_label(tr("settings")).flex().flex_col().flex_1().min_h_0()
                 .child(div().relative().flex_1().min_h_0().child(list)
-                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&navigation.scroll).mode(ScrollbarMode::Always))))
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&nav_scroll).mode(ScrollbarMode::Scrolling))))
                 .child(div().flex_shrink_0().border_t_1().border_color(theme::border()).py(px(4.))
                     .child(nav_item(Page::About, page, cx)))
                 .into_any_element()
         };
-        let server = self.render_server_picker(cx);
-        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
+        let nav = div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
-            .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
+            .child(div().h(px(42.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
             // Setas escolhem o resultado antes do campo andar o cursor; Esc limpa ou fecha.
             .child(div().flex_shrink_0().mb(px(10.))
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_pick(-1, cx)))
@@ -1147,8 +1252,6 @@ impl Hangar {
                 .child(Input::new(&self.settings_ui.search).h(px(32.)).aria_label(tr("settings_search"))
                     .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
                     .suffix(chrome::kbd("Ctrl F"))))
-            .child(div().flex_shrink_0().px(px(8.)).pb(px(8.)).flex().items_center().gap_2()
-                .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr("settings_group_server")).child(server))
             .child(menu)
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
@@ -1214,9 +1317,24 @@ impl Hangar {
         };
         let open_top = matches!(width, PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar } = view;
+        let scope_badge = self.render_page_scope_badge(page, &server_scope);
+        let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
-        let header = header.map(|header| div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header.seal(page.seal(HEADER_SEAL)))));
+        let header = match header {
+            Some(header) => {
+                let header = header.seal(page.seal(HEADER_SEAL))
+                    .when_some(scope_badge, |header, badge| header.badge(badge))
+                    .when_some(server_bar, |header, bar| header.scope_bar(bar));
+                Some(div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                    .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)))
+            }
+            // Páginas de servidor com cabeçalho próprio (Integrações) ganham a faixa de troca só quando há mais de uma máquina.
+            None if page.scope() == PageScope::Server => server_bar.map(|bar| {
+                div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                    .child(motion::fade_quick(column().py(px(10.)), body_in).child(bar))
+            }),
+            None => None,
+        };
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
@@ -1236,8 +1354,8 @@ impl Hangar {
         div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(FLOATING_GAP)).gap(px(FLOATING_GAP))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
-    /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
-    fn render_found(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Resultados da busca no lugar da navegação: "Página › Linha" com ícone e rótulo curto de escopo.
+    fn render_found(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> Stateful<Div> {
         let ui = &self.settings_ui;
         let list = div().id("settings-found").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.));
         if ui.found.is_empty() {
@@ -1245,11 +1363,28 @@ impl Hangar {
         }
         list.children(ui.found.iter().enumerate().map(|(n, found)| {
             let on = n == ui.pick;
+            let icon_color = if on { found.page.area().list_color() } else { theme::faint() };
+            let scope_tag = match found.page.scope() {
+                PageScope::App => Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full()
+                    .bg(theme::inset()).border_1().border_color(theme::border())
+                    .text_size(px(10.5)).text_color(theme::faint()).child(tr("settings_desktop_scope_app_short"))),
+                PageScope::Fleet => Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full()
+                    .bg(theme::inset()).border_1().border_color(theme::border())
+                    .text_size(px(10.5)).text_color(theme::faint()).child(tr("settings_desktop_scope_fleet_short"))),
+                PageScope::Server if !scope.label.is_empty() => Some(div().flex_shrink_0().max_w(px(86.)).flex().items_center().gap(px(4.))
+                    .px(px(6.)).py(px(1.)).rounded_full().bg(theme::inset()).border_1().border_color(theme::border())
+                    .when_some(scope.dot, |el, color| el.child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color)))
+                    .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(theme::muted()).child(scope.label.clone()))),
+                PageScope::Server => None,
+            };
             Button::new(SharedString::from(format!("settings-found-{n}")))
                 .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(32.)).px(px(10.)).py(px(6.)).rounded(px(6.))
-                .child(div().w_full().text_size(px(13.)).whitespace_normal().child(found.label()))
+                .w_full().h_auto().min_h(px(32.)).px(px(8.)).py(px(6.)).rounded(px(7.))
+                .child(div().w_full().flex().items_center().gap(px(8.))
+                    .child(found.page.icon().render(14., icon_color))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).whitespace_normal().child(found.label()))
+                    .children(scope_tag))
                 .on_click(cx.listener(move |this, _, _, cx| this.search_go(Some(n), cx)))
         }))
     }
@@ -1337,6 +1472,24 @@ impl Hangar {
     pub(super) fn row_with(&self, icon: IconName, title: &'static str, description: Div, enabled: bool, control: AnyElement) -> Div {
         self.mark(setting_row(self.settings_ui.live, icon, tr(title), description, enabled, control), title)
     }
+}
+
+/// Contexto de servidor calculado uma vez por quadro para os selos e a barra de troca das Configurações.
+struct ServerScopeContext {
+    current: String,
+    eligible: Vec<ServerEntry>,
+    label: String,
+    dot: Option<Hsla>,
+}
+
+impl ServerScopeContext {
+    fn has_switch_target(&self) -> bool {
+        self.eligible.iter().any(|s| servers::norm(&s.address) != self.current)
+    }
+}
+
+fn server_entry_label(entry: &ServerEntry) -> String {
+    if entry.label.trim().is_empty() { servers::default_label(&entry.address) } else { entry.label.clone() }
 }
 
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
@@ -1500,13 +1653,14 @@ pub(crate) struct PageHeader {
     badges: Vec<AnyElement>,
     lead: Option<AnyElement>,
     actions: Vec<AnyElement>,
+    scope_bar: Option<AnyElement>,
     toolbar: Option<AnyElement>,
     notes: Vec<AnyElement>,
 }
 
 impl PageHeader {
     pub(crate) fn new(title: impl IntoElement) -> Self {
-        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
+        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), scope_bar: None, toolbar: None, notes: Vec::new() }
     }
 
     /// O selo da página, à esquerda do título; quem põe é o `render_settings`, que sabe a página aberta.
@@ -1524,6 +1678,9 @@ impl PageHeader {
     /// Ação da página, à direita do título; várias ficam lado a lado, na ordem em que chegam.
     pub(crate) fn action(mut self, action: impl IntoElement) -> Self { self.actions.push(action.into_any_element()); self }
 
+    /// Faixa de troca de servidor colocada pelo `render_settings` nas páginas ligadas a uma máquina.
+    fn scope_bar(mut self, bar: impl IntoElement) -> Self { self.scope_bar = Some(bar.into_any_element()); self }
+
     /// A faixa de filtros, abas e busca embaixo do título; costuma ser um `settings_toolbar`.
     pub(crate) fn toolbar(mut self, toolbar: impl IntoElement) -> Self { self.toolbar = Some(toolbar.into_any_element()); self }
 
@@ -1533,7 +1690,7 @@ impl PageHeader {
 
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { back, seal, title, badges, lead, actions, toolbar, notes } = self;
+        let Self { back, seal, title, badges, lead, actions, scope_bar, toolbar, notes } = self;
         let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
             .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
         let words = div().flex_1().min_w_0().flex().flex_col().child(heading)
@@ -1544,6 +1701,7 @@ impl RenderOnce for PageHeader {
             .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
             .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
                 .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
+            .children(scope_bar.map(|bar| div().mt(px(12.)).child(bar)))
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
             // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
             .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
@@ -1819,6 +1977,17 @@ mod tests {
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Integrations).expect("Integrações na busca");
         for label in ["integrations_search_row_catalog", "integrations_search_row_custom", "integrations_search_row_configured"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
+        }
+    }
+
+    #[test]
+    fn page_scopes_match_device_and_server_tables() {
+        use super::{Page, PageScope};
+        for page in Page::DEVICE {
+            assert_ne!(page.scope(), PageScope::Server, "{page:?} deveria ser do app ou da frota");
+        }
+        for page in Page::SERVER {
+            assert_eq!(page.scope(), PageScope::Server, "{page:?} deveria ser do servidor");
         }
     }
 }
