@@ -392,10 +392,10 @@ impl ListBridge {
         futures_util::future::join_all(jobs).await.into_iter().flatten().collect()
     }
 
-    /// Os avisos de subagente que o plugin de cada sessão Claude com terminal mandou, lidos da memória.
+    /// Os subagentes que o plugin de cada sessão Claude diz rodando, lidos da memória.
     fn plugin_lives(&self, plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) -> super::subagents_count::PluginLives {
         let Some(store) = self.plugin_runtime.get().and_then(|registry| registry.plugin().ok()) else { return Default::default() };
-        plugins.iter().filter_map(|(name, reading)| Some((name.clone(), store.agent_lives(&reading.as_ref().ok()?.binding).ok()?))).collect()
+        plugins.iter().filter_map(|(name, reading)| Some((name.clone(), store.running_agents(&reading.as_ref().ok()?.binding).ok()?))).collect()
     }
 
     fn project_plugins(&self, rows: &mut [SessionRow], plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) {

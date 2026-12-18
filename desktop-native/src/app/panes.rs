@@ -144,6 +144,8 @@ impl Render for Pane {
 
 impl Hangar {
     fn render_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // A área pode desenhar sem a raiz: a conta dos subagentes acompanha a conversa de agora.
+        self.refresh_open_subagents();
         match area {
             Area::Nav => self.render_nav(window, cx),
             Area::Conversation => self.render_conversation_area(window, cx),
@@ -304,10 +306,9 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O título `text` com o brilho passando, pintado fora da view guardada; na área fica o mesmo texto invisível, que
+    /// `text` com o brilho passando no `style`, pintado fora da view guardada; na área fica o mesmo texto invisível, que
     /// dá a medida e o corte.
-    pub(super) fn shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String) -> AnyElement {
-        let style = super::chrome::ShimmerStyle::default();
+    pub(super) fn styled_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, style: super::chrome::ShimmerStyle) -> AnyElement {
         let text = SharedString::from(text);
         div().relative().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
             .text_color(transparent_black()).child(text.clone())
@@ -315,32 +316,14 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O texto com o brilho de "pensando" (`size`/`weight` do lugar), pintado fora da view guardada.
-    pub(super) fn text_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
-        let style = super::chrome::ShimmerStyle { accent: false, size, weight };
-        let text = SharedString::from(text);
-        div().relative().min_w_0().truncate().text_size(px(size)).font_weight(weight)
-            .text_color(transparent_black()).child(text.clone())
-            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
-            .into_any_element()
+    /// O título com o brilho do grupo que roda.
+    pub(super) fn shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String) -> AnyElement {
+        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::default())
     }
 
-    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity),
-    /// pintado fora da view guardada para não redesenhar a conversa.
-    pub(super) fn accent_shimmer_slot(
-        &self,
-        area: Area,
-        key: impl Into<SharedString>,
-        text: String,
-        size: f32,
-        weight: FontWeight,
-    ) -> AnyElement {
-        let style = super::chrome::ShimmerStyle::accent(size, weight);
-        let text = SharedString::from(text);
-        div().relative().min_w_0().truncate().text_size(px(size)).font_weight(weight)
-            .text_color(transparent_black()).child(text.clone())
-            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
-            .into_any_element()
+    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity).
+    pub(super) fn accent_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
+        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::accent(size, weight))
     }
 
     /// O lugar do cérebro animado na cápsula ao vivo, pintado fora da view guardada para não redesenhar a conversa.

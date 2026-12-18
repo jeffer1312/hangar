@@ -1,7 +1,7 @@
-import { useContext, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Text, View, type StyleProp, type TextStyle } from 'react-native';
-import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming, type SharedValue } from 'react-native-reanimated';
-import { WorkingMarkPaused } from './WorkingMark';
+import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import { useLoop } from './useLoop';
 
 // O brilho do "Pensando" do app de PC (`ThinkingFocus`): uma faixa de 72 pt passa a cada 2,2 s, com o
 // alfa destes pontos (posição na faixa, alfa).
@@ -27,22 +27,9 @@ function bandAlpha(u: number): number {
 export function ShimmerText({ text, style, color, litColor, active }: {
   text: string; style?: StyleProp<TextStyle>; color: string; litColor: string; active: boolean;
 }) {
-  const reduced = useReducedMotion();
-  const paused = useContext(WorkingMarkPaused);
   const [width, setWidth] = useState(0);
+  const { value: x, running, reduced } = useLoop(active && width > 0, PASS_MS, { from: -BAND, to: width });
   const animate = active && !reduced;
-  const running = animate && !paused && width > 0;
-  const x = useSharedValue(-BAND);
-  useEffect(() => {
-    if (!running) {
-      cancelAnimation(x);
-      x.value = -BAND;
-      return;
-    }
-    x.value = -BAND;
-    x.value = withRepeat(withTiming(width, { duration: PASS_MS, easing: Easing.linear }), -1, false);
-    return () => cancelAnimation(x);
-  }, [running, width, x]);
   if (!animate) return <Text style={[style, { color: litColor }]} numberOfLines={1}>{text}</Text>;
   return (
     <View style={{ flexShrink: 1, minWidth: 0 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>

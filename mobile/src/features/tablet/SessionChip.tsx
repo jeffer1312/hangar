@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, subagentsRunning, tagHex, trimGroupPrefix, waitsForUser,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -78,8 +78,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
   const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
-  const subagents = subagentsRunning(session);
-  const subagentsLabel = subagents ? subagentsCountLabel(subagents.count) : null;
+  const subagentsCount = session.subagents_running ?? 0;
+  const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
   for (const child of children) {
@@ -113,19 +113,20 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{shownName}</Text>, join: 'gap' },
   };
   if (session.headless) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
-  const reviewNode = reviewBadge ? (onWorkReview ? (
-    // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
-    <Pressable key="review" testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
-      accessibilityRole="button" accessibilityLabel={reviewBadge.text} style={styles.reviewTarget}>
-      <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>
-    </Pressable>
-  ) : <Text key="review" numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>) : null;
   // Os subagentes vão na peça da revisão, como na lista: robô e quantos, no tom de destaque.
-  const subagentsNode = subagentsLabel ? <View key="subagents" testID="subagents-tag" style={styles.subagents}>
-    <BotMark size={11} color={theme.tokens.accent.base} />
-    <Text numberOfLines={1} style={[styles.review, { color: theme.tokens.accent.base }]}>{subagentsLabel}</Text>
-  </View> : null;
-  if (reviewNode || subagentsNode) parts.review = { node: subagentsNode && reviewNode ? <View style={styles.reviewGroup}>{subagentsNode}{reviewNode}</View> : subagentsNode ?? reviewNode, join: 'gap' };
+  if (subagentsLabel || reviewBadge) parts.review = { node: <View style={styles.reviewGroup}>
+    {subagentsLabel ? <View testID="subagents-tag" style={styles.subagents}>
+      <BotMark size={11} color={theme.tokens.accent.base} />
+      <Text numberOfLines={1} style={[styles.review, { color: theme.tokens.accent.base }]}>{subagentsLabel}</Text>
+    </View> : null}
+    {reviewBadge ? (onWorkReview ? (
+      // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
+      <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
+        accessibilityRole="button" accessibilityLabel={reviewBadge.text} style={styles.reviewTarget}>
+        <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>
+      </Pressable>
+    ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>) : null}
+  </View>, join: 'gap' };
   if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');

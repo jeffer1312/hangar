@@ -121,6 +121,20 @@ fn headless_lives(map: &Value) -> HashMap<String, AgentLife> {
     }).collect()
 }
 
+/// O ciclo que o ator leu (`runtime`, no formato de `headless_lives`) vence o aviso do plugin, id por id. Devolve o
+/// começo que o plugin tinha para cada Running que o ator relê sem começo.
+pub(crate) fn merge_lives(lives: &mut HashMap<String, AgentLife>, runtime: &Value) -> HashMap<String, String> {
+    let mut resumed_at = HashMap::new();
+    for (id, life) in headless_lives(runtime) {
+        if life.state == AgentState::Running && life.since.is_none()
+            && let Some(since) = lives.get(&id).and_then(|previous| previous.since.clone()) {
+            resumed_at.insert(id.clone(), since);
+        }
+        lives.insert(id, life);
+    }
+    resumed_at
+}
+
 /// `state`, `endedAt`, `canMessage` e `messageBlocked` de um item. No Claude com terminal o estado é o
 /// sinal do plugin (null sem sinal); Kimi e Pi dizem sozinhos que acabaram (`finished`).
 fn decorate(a: &mut Map<String, Value>, life: Option<&AgentLife>, blocked: Option<&str>, problem: Option<&str>) {
@@ -236,15 +250,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     if provider == "claude" && let Some(runtime) = st.state.runtime.get() {
         claude_birth = runtime.claude_process_birth(&name).await;
         match runtime.claude_subagents(&name).await {
-            Some(Ok(map)) => {
-                for (id, life) in headless_lives(&map) {
-                    if life.state == AgentState::Running && life.since.is_none()
-                        && let Some(since) = lives.get(&id).and_then(|previous| previous.since.clone()) {
-                        resumed_at.insert(id.clone(), since);
-                    }
-                    lives.insert(id, life);
-                }
-            }
+            Some(Ok(map)) => resumed_at = merge_lives(&mut lives, &map),
             Some(Err(e)) => { warn_once(&name, "runtime_subagents_unavailable"); tracing::debug!(session = %name, ?e, "subagentes do runtime"); problem = Some("runtime_subagents_unavailable".into()); }
             None => {}
         }

@@ -22,7 +22,7 @@ export function subagentsRunning(
 }
 
 export function subagentsCountLabel(count: number): string {
-  return count === 1 ? m.subagents_count_one() : m.subagents_count({ count });
+  return count === 1 ? m.linked_children_count_one() : m.linked_children_count({ count });
 }
 
 export function subagentsBackgroundLabel(count: number): string {

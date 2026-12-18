@@ -47,6 +47,8 @@ pub struct LiveState {
     pub error: Option<(String, String)>,
     /// Modelo e uso de contexto que a linha da lista mostra (`current_model`, `token_usage` da vista do ator).
     pub usage: Value,
+    /// `{id: {"state"}}` de cada subagente da vista do ator: só o que a contagem da lista precisa (`list::subagents_count`).
+    pub subagent_states: Value,
 }
 
 pub type LiveSender = tokio::sync::watch::Sender<Option<std::sync::Arc<LiveState>>>;

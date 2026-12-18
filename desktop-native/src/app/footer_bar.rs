@@ -182,16 +182,17 @@ impl Hangar {
         }
     }
 
-    /// Subagentes rodando na conversa aberta, pelo que ela mesma sabe, e o começo (época) do mais antigo.
-    pub(super) fn open_subagents(&self) -> (usize, Option<f64>) {
+    /// Conta uma vez por desenho (da raiz ou de uma área) os subagentes rodando na conversa aberta e o começo (época)
+    /// do mais antigo; linhas, abas e trilho só leem o resultado.
+    pub(super) fn refresh_open_subagents(&mut self) {
         let mut since: Option<f64> = None;
         let mut count = 0;
         for agent in self.conversation.running_agents().filter(|agent| self.footer_agent_pinned(agent)) {
             count += 1;
-            let run = (!self.in_tab_preview).then(|| self.effective_agent(agent.call)).flatten();
-            if let Some(at) = run.and_then(|r| r.started_at).or(agent.started_at) { since = Some(since.map_or(at, |s| s.min(at))); }
+            let start = if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) };
+            if let Some(at) = start { since = Some(since.map_or(at, |s| s.min(at))); }
         }
-        (count, since)
+        self.open_subagents = (count, since);
     }
 
     /// Subagentes de uma linha: o campo da lista e, na sessão aberta, também o que a conversa sabe; vale o maior,
@@ -199,8 +200,13 @@ impl Hangar {
     pub(super) fn subagents_of(&self, target: &super::sidebar::Target, session: &SessionInfo) -> (usize, Option<f64>) {
         let listed = (session.subagents_running as usize, session.subagents_since);
         if self.selected_target().as_ref() != Some(target) { return listed; }
-        let (open, since) = self.open_subagents();
+        let (open, since) = self.open_subagents;
         (listed.0.max(open), [listed.1, since].into_iter().flatten().reduce(f64::min))
+    }
+
+    /// Subagentes da sessão aberta: a mesma conta para a pílula do cabeçalho e a do rodapé.
+    pub(super) fn selected_subagents(&self) -> (usize, Option<f64>) {
+        self.selected_target().zip(self.selected.as_ref()).map_or((0, None), |(target, session)| self.subagents_of(&target, session))
     }
 
     pub(super) fn open_agents_drawer(&mut self, cx: &mut Context<Self>) { self.set_footer_drawer(FooterDrawer::Agents, cx); }
@@ -317,6 +323,12 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// Texto de 12 px da linha do subagente: com o brilho enquanto ele roda, parado na `color` nos outros casos.
+    fn agent_row_text(&self, live: bool, key: String, text: String, weight: FontWeight, color: Hsla) -> AnyElement {
+        if live { return self.styled_shimmer_slot(panes::Area::Bottom, key, text, chrome::ShimmerStyle::plain(12., weight)); }
+        div().min_w_0().truncate().text_size(px(12.)).font_weight(weight).text_color(color).child(text).into_any_element()
+    }
+
     fn render_agent_drawer_row(
         &self,
         agent: &RunningAgentEntry,
@@ -335,30 +347,11 @@ impl Hangar {
             .items_center()
             .gap(px(8.))
             .child(mark)
-            .child(if live {
-                div().flex_shrink_0().child(self.text_shimmer_slot(panes::Area::Bottom,
-                    format!("footer-agent-name-{}", agent.event_id), agent.name.clone(), 12., FontWeight::SEMIBOLD))
-            } else {
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(agent.name.clone())
-            })
+            .child(div().flex_shrink_0().child(self.agent_row_text(live, format!("footer-agent-name-{}", agent.event_id),
+                agent.name.clone(), FontWeight::SEMIBOLD, theme::text())))
             .when(!agent.description.is_empty(), |el| {
-                el.child(if live {
-                    div().flex_1().min_w_0().child(self.text_shimmer_slot(panes::Area::Bottom,
-                        format!("footer-agent-text-{}", agent.event_id), agent.description.clone(), 12., FontWeight::NORMAL))
-                } else {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme::muted())
-                        .child(agent.description.clone())
-                })
+                el.child(div().flex_1().min_w_0().child(self.agent_row_text(live, format!("footer-agent-text-{}", agent.event_id),
+                    agent.description.clone(), FontWeight::NORMAL, theme::muted())))
             });
 
         let right = div()
@@ -656,8 +649,7 @@ impl Hangar {
         let label = if working { chrome::subagents_label(count) }
             else if count == 1 { tr_shared("subagents_background_one", &[]) }
             else { tr_shared("subagents_background", &[("count", &count.to_string())]) };
-        let oldest = agents.iter().filter(|a| !a.waiting).filter_map(|a| a.elapsed).max()
-            .filter(|_| !self.in_tab_preview).and_then(|elapsed| Instant::now().checked_sub(elapsed));
+        let oldest = (!self.in_tab_preview).then(|| self.selected_subagents().1).flatten().and_then(super::activity::since_wall);
         let toggle_tip = tr("footer_agents_toggle");
         let icon_color = if open {
             theme::accent_text()

@@ -1352,6 +1352,8 @@ pub struct Hangar {
     row_ids: Vec<String>,
     row_signatures: Vec<String>,
     conversation: conversation::incremental::Incremental,
+    /// Subagentes rodando na conversa aberta e o começo do mais antigo (`refresh_open_subagents`).
+    open_subagents: (usize, Option<f64>),
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
@@ -1944,7 +1946,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: (0, None), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: 0, rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -7111,10 +7113,7 @@ impl Hangar {
     /// dois (conversa aberta no meio de um turno sem envio), não há o que contar.
     fn turn_start(&self) -> Option<Instant> {
         let sent = self.chat.events.iter().rev().find(|event| event.kind == "user_msg" && !event.queued()).and_then(|event| event.ts)
-            .and_then(|ts| {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
-                Instant::now().checked_sub(Duration::from_secs_f64((now - ts).max(0.)))
-            });
+            .and_then(activity::since_wall);
         match (sent, self.turn_seen) { (Some(sent), Some(seen)) => Some(sent.max(seen)), (sent, seen) => sent.or(seen) }
     }
 
@@ -10354,10 +10353,8 @@ impl Hangar {
         let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
-        let review = self.work_review_chip_button(&target, false, cx);
-        let subagents_tag = (subagents > 0).then(|| chrome::subagents_tag(format!("row-subagents-{row_key}"), subagents, false));
-        parts.put(ItemKind::Review, (review.is_some() || subagents_tag.is_some())
-            .then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(subagents_tag).children(review)));
+        parts.put(ItemKind::Review, chrome::subagents_and_review(format!("row-subagents-{row_key}"), subagents, false,
+            self.work_review_chip_button(&target, false, cx)));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
         parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
@@ -12395,6 +12392,7 @@ impl Render for Hangar {
         self.sync_a11y_retain(window, cx);
         // Selos e visuais dos grupos refazem a chave uma vez neste quadro (`group_key`).
         self.group_key_stale();
+        self.refresh_open_subagents();
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
@@ -12501,13 +12499,8 @@ impl Render for Hangar {
             .flatten();
         let header_description = self.render_header_description(cx);
         // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
-        let header_subagents = self.selected_target().zip(self.selected.as_ref())
-            .map(|(target, s)| self.subagents_of(&target, s)).filter(|(n, _)| *n > 0 && session_chip)
-            .map(|(n, since)| {
-                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
-                let since = since.and_then(|at| Instant::now().checked_sub(Duration::from_secs_f64((now - at).max(0.))));
-                chrome::subagents_chip(n, since, cx.listener(|this, _, _, cx| this.open_agents_drawer(cx)))
-            });
+        let header_subagents = Some(self.selected_subagents()).filter(|(n, _)| *n > 0 && session_chip)
+            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, _, cx| this.open_agents_drawer(cx))));
         let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()

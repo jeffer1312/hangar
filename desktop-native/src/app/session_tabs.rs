@@ -619,10 +619,8 @@ impl Hangar {
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(badges)));
         // A aba é estreita: os subagentes vão só com o robô e o número.
         let (subagents, _) = self.subagents_of(target, session);
-        let subagents_tag = (subagents > 0).then(|| chrome::subagents_tag(format!("tab-subagents-{id}"), subagents, true));
         let review = (!mother).then(|| self.work_review_chip_button(target, false, cx)).flatten();
-        parts.put(ItemKind::Review, (review.is_some() || subagents_tag.is_some())
-            .then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(subagents_tag).children(review)));
+        parts.put(ItemKind::Review, chrome::subagents_and_review(format!("tab-subagents-{id}"), subagents, true, review));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty() && trim.is_none())
             .map(|t| badge(format!("🤝 {t}"), theme::muted()).max_w(px(120.)).truncate()));

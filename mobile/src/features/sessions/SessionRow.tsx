@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, subagentsRunning, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, rowReviewBadge, subagentsCountLabel, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -127,8 +127,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
-  const subagents = fora ? null : subagentsRunning(s);
-  const subagentsLabel = subagents ? subagentsCountLabel(subagents.count) : null;
+  const subagentsCount = fora ? 0 : s.subagents_running ?? 0;
+  const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const canReview = !!reviewBadge && !!onWorkReview;
   // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
   const visualShown = useVisualStore((st) => {
@@ -309,10 +309,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   ].filter(Boolean);
   if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
   // A etiqueta dos subagentes mora ao lado da revisão, no mesmo formato, e vai junto para onde a peça for.
-  const subagentsChip = subagentsLabel ? <Chip key="subagents" tone="accent" leading={<BotMark size={11} color={theme.tokens.accent.base} />}>{subagentsLabel}</Chip> : null;
-  const reviewChip = reviewBadge ? <WorkReviewChip key="review" badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} /> : null;
-  if (subagentsChip || reviewChip) {
-    parts.review = { node: subagentsChip && reviewChip ? <View style={styles.badges}>{subagentsChip}{reviewChip}</View> : subagentsChip ?? reviewChip, join: 'gap', chip: true };
+  if (subagentsLabel || reviewBadge) {
+    parts.review = { node: <View style={styles.badges}>
+      {subagentsLabel ? <Chip tone="accent" leading={<BotMark size={11} color={theme.tokens.accent.base} />}>{subagentsLabel}</Chip> : null}
+      {reviewBadge ? <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} /> : null}
+    </View>, join: 'gap', chip: true };
   }
   if (s.last_activity) {
     const clock = lookOf(view, 'time') === 'clock';

@@ -1,17 +1,17 @@
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, Pressable, Text, View } from 'react-native';
-import Reanimated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Reanimated, { Easing, useAnimatedStyle } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatElapsed, subagentsAge, subagentsBackgroundLabel, subagentsCountLabel, type AgentRun, type ChatEvent, type CodexCommand } from '@hangar/core';
-import { WorkingMark, WorkingMarkPaused } from '../ui/WorkingMark';
+import { formatElapsed, type AgentRun, type ChatEvent, type CodexCommand } from '@hangar/core';
+import { WorkingMark } from '../ui/WorkingMark';
 import { Icon } from '../ui/Icon';
-import { BotMark } from '../ui/BotMark';
 import { ShimmerText } from '../ui/ShimmerText';
-import { useNow } from '../ui/useNow';
+import { useLoop } from '../ui/useLoop';
 import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { workingLabel } from './liveWork';
+import { SubagentsButton } from './SubagentsButton';
 import { agentIdentities, agentModel, matchAgentSubagent } from '../features/activity/agentModel';
 import { useAgentSubagents, type AgentSubagents } from '../features/activity/useAgentSubagents';
 
@@ -137,49 +137,22 @@ export const SubagentsBar = memo(function SubagentsBar({ count, since, working, 
   count: number; since: number | null; working: boolean; onPress?: () => void;
 }) {
   const { theme } = useUnistyles();
-  const now = useNow(since !== null);
-  const accent = theme.tokens.accent.base;
-  const label = working ? subagentsCountLabel(count) : subagentsBackgroundLabel(count);
-  const age = subagentsAge(since, now);
   return (
     <View style={styles.subagents}>
-      <Pressable
-        onPress={onPress}
-        disabled={!onPress}
-        hitSlop={SUBAGENTS_HIT_SLOP}
-        style={({ pressed }) => [styles.subagentsButton, { backgroundColor: theme.tokens.accent.dim }, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-        accessibilityRole={onPress ? 'button' : undefined}
-        accessibilityLabel={[label, age].filter(Boolean).join(', ')}
-        accessibilityHint={onPress ? m.subagents_open_hint() : undefined}
-      >
-        <BotMark size={14} color={accent} />
-        <Text style={[styles.subagentsLabel, { color: accent }]} numberOfLines={1}>{label}</Text>
-        {age ? <Text style={[styles.subagentsAge, { color: theme.tokens.text.muted }]}>{age}</Text> : null}
-        {onPress ? <Icon name="ChevronRight" size={12} color={accent} /> : null}
-      </Pressable>
-      {working ? null : <RunningLine color={accent} track={theme.tokens.accent.dim} />}
+      <SubagentsButton count={count} since={since} variant="filled" background={!working} onPress={onPress} />
+      {working ? null : <RunningLine color={theme.tokens.accent.base} track={theme.tokens.accent.dim} />}
     </View>
   );
 });
 
+// Fora do componente: um easing novo a cada render reiniciaria o laço.
+const RUNNING_EASING = Easing.inOut(Easing.quad);
+
 // Linha fina indeterminada: um brilho atravessa a base de tempos em tempos; parada com movimento reduzido.
 // As pontas do brilho são a própria cor sem alfa: `transparent` puxa para o preto no meio do degradê do iOS.
 function RunningLine({ color, track }: { color: string; track: string }) {
-  const reduced = useReducedMotion();
-  const paused = useContext(WorkingMarkPaused);
   const [width, setWidth] = useState(0);
-  const running = !reduced && !paused && width > 0;
-  const x = useSharedValue(0);
-  useEffect(() => {
-    if (!running) {
-      cancelAnimation(x);
-      x.value = 0;
-      return;
-    }
-    x.value = 0;
-    x.value = withRepeat(withTiming(1, { duration: 2400, easing: Easing.inOut(Easing.quad) }), -1, false);
-    return () => cancelAnimation(x);
-  }, [running, x]);
+  const { value: x, running } = useLoop(width > 0, 2400, { easing: RUNNING_EASING });
   const glow = width * 0.3;
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: -glow + x.value * (width + glow) }] }));
   return (
@@ -229,8 +202,6 @@ export function AgentCard({ description, tag, model, tempo, waiting = false, onP
 }
 
 const EMPTY_EVENTS: ChatEvent[] = [];
-// O botão mede uns 26 pt: a folga completa os 44 do toque.
-const SUBAGENTS_HIT_SLOP = { top: 9, bottom: 9 };
 // A cauda do pensamento começa na coluna do texto: depois do ícone e do vão da linha.
 const THOUGHT_ICON = 15;
 
@@ -260,12 +231,6 @@ const styles = StyleSheet.create((theme) => ({
   retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   tag: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[1.5], paddingVertical: 1, borderRadius: theme.base.radius.full, overflow: 'hidden' },
   subagents: { gap: theme.base.space[1.5], paddingVertical: theme.base.space[1] },
-  subagentsButton: {
-    flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.base.space[1.5], maxWidth: '100%',
-    minHeight: 26, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm,
-  },
-  subagentsLabel: { flexShrink: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
-  subagentsAge: { flexShrink: 0, fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
   runningLine: { height: 2, borderRadius: 1, overflow: 'hidden' },
   runningGlow: { position: 'absolute', top: 0, bottom: 0, left: 0 },
   fill: { flex: 1 },

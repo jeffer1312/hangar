@@ -196,7 +196,7 @@ fn clock(at: f64) -> Option<String> {
 }
 
 /// O instante local de um horário de parede (segundos desde a época); no futuro, agora.
-fn since_wall(ts: f64) -> Option<Instant> {
+pub(super) fn since_wall(ts: f64) -> Option<Instant> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
     Instant::now().checked_sub(std::time::Duration::from_secs_f64((now - ts).max(0.)))
 }
@@ -1664,6 +1664,11 @@ impl Hangar {
     pub(super) fn agent_card_model(&self, call: usize, asked: Option<String>) -> Option<String> {
         let Some(agent) = self.conversation.activity.agents.iter().find(|a| a.call == call) else { return asked };
         agent_model(&self.act.subs, agent, asked)
+    }
+
+    /// Começo do subagente lido por referência: o da conversa ou, sem ele, o da lista de subagentes.
+    pub(super) fn agent_started_at(&self, agent: &AgentRun) -> Option<f64> {
+        agent.started_at.or_else(|| match_agent(&self.act.subs, agent).and_then(|sub| sub.started))
     }
 
     pub(super) fn effective_agent(&self, call: usize) -> Option<AgentRun> {

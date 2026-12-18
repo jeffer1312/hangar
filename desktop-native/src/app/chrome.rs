@@ -142,11 +142,7 @@ impl Render for BotMarkView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let swinging = motion_allowed(cx);
         let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
-        let size = self.size;
-        div().relative().size(px(size))
-            .child(svg().path(crate::BOT_BODY).absolute().top_0().left_0().size(px(size)).text_color(self.color))
-            .child(svg().path(crate::BOT_ANTENNA).absolute().top_0().left_0().w(px(size)).h(px(size * 16. / 24.))
-                .text_color(self.color).with_transformation(Transformation::rotate(radians(angle.to_radians()))))
+        bot_glyph(self.size, self.color, angle)
     }
 }
 
@@ -488,6 +484,7 @@ impl Default for ShimmerStyle {
 }
 
 impl ShimmerStyle {
+    pub fn plain(size: f32, weight: FontWeight) -> Self { Self { accent: false, size, weight } }
     pub fn accent(size: f32, weight: FontWeight) -> Self { Self { accent: true, size, weight } }
 }
 
@@ -843,7 +840,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
             }
             let d = side - 2.;
             if orbit {
-                let dashes: Vec<_> = (0..ORBIT_DASHES).map(|i| (orbit_turn + i as f32 / ORBIT_DASHES as f32, 0.55 / ORBIT_DASHES as f32, accent)).collect();
+                let dashes: [_; ORBIT_DASHES] = std::array::from_fn(|i| (orbit_turn + i as f32 / ORBIT_DASHES as f32, 0.55 / ORBIT_DASHES as f32, accent));
                 paint_ring_on(bounds, d, 1.6, transparent_black(), &dashes, window);
             } else {
                 window.paint_quad(quad(circle(d), px(d / 2.), transparent_black(), px(1.5), ring, BorderStyle::Solid));
@@ -864,7 +861,7 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
             .bg(accent).flex().items_center().justify_center().child(bot_glyph(badge * 0.7, theme::surface(), antenna))))
 }
 
-/// O robô dos agentes parado num ângulo da antena, para quem já anda no relógio comum (o avatar vivo).
+/// O robô dos agentes com a antena no ângulo dado; quem anima (a `BotMark`, o avatar vivo) decide o ângulo.
 fn bot_glyph(size: f32, color: Hsla, antenna: f32) -> Div {
     div().relative().size(px(size)).flex_shrink_0()
         .child(svg().path(crate::BOT_BODY).absolute().top_0().left_0().size(px(size)).text_color(color))
@@ -1123,11 +1120,11 @@ pub fn beta_state_chip(state: &str, label: String, since: Option<Instant>) -> An
 
 /// Quantos subagentes rodam: "1 subagente", "N subagentes".
 pub fn subagents_label(count: usize) -> String {
-    if count == 1 { crate::i18n::tr_shared("subagents_count_one", &[]) }
-    else { crate::i18n::tr_shared("subagents_count", &[("count", &count.to_string())]) }
+    if count == 1 { crate::i18n::tr_shared("linked_children_count_one", &[]) }
+    else { crate::i18n::tr_shared("linked_children_count", &[("count", &count.to_string())]) }
 }
 
-/// Etiqueta da linha da sessão com subagentes rodando: o robô e quantos, no formato das etiquetas da revisão.
+/// Etiqueta da linha da sessão com subagentes rodando: o robô e quantos, na pílula de destaque do mock.
 /// `short`: só o robô e o número, para o cartão estreito.
 pub fn subagents_tag(id: impl Into<SharedString>, count: usize, short: bool) -> Div {
     let id: SharedString = id.into();
@@ -1136,6 +1133,14 @@ pub fn subagents_tag(id: impl Into<SharedString>, count: usize, short: bool) -> 
         .text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text()).whitespace_nowrap()
         .child(BotMark::new(SharedString::from(format!("{id}-bot")), 11., theme::accent_text()))
         .child(if short { count.to_string() } else { subagents_label(count) })
+}
+
+/// A vaga da revisão na linha ou na aba: a etiqueta dos subagentes antes da revisão; nada quando não há nenhuma.
+/// `short` é a aba, estreita: a etiqueta curta e o espaço menor.
+pub fn subagents_and_review(id: String, subagents: usize, short: bool, review: Option<impl IntoElement>) -> Option<Div> {
+    let tag = (subagents > 0).then(|| subagents_tag(id, subagents, short));
+    (tag.is_some() || review.is_some())
+        .then(|| div().flex_shrink_0().flex().items_center().gap(px(if short { 4. } else { 6. })).children(tag).children(review))
 }
 
 /// Pílula dos subagentes no cabeçalho, ao lado do selo do estado: o robô, quantos e há quanto tempo roda o mais

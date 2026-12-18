@@ -16618,8 +16618,6 @@
   "native_settings_server_sessions_1": "1 session",
   "native_settings_server_sessions": "{n} sessions",
   "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the top.",
-  "subagents_count_one": "1 subagent",
-  "subagents_count": "{count} subagents",
   "subagents_background_one": "1 subagent in the background",
   "subagents_background": "{count} subagents in the background",
   "subagents_open_hint": "Show subagents"

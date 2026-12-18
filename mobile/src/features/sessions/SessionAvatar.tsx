@@ -9,6 +9,7 @@ import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { BotMark } from '../../ui/BotMark';
+import { useLoop } from '../../ui/useLoop';
 import Svg, { Circle } from 'react-native-svg';
 
 type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply' | 'subagents_running'> & { state: AggSession['state'] | null };
@@ -40,9 +41,8 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const paused = useContext(WorkingMarkPaused);
   const pulse = useSharedValue(0);
   const turn = useSharedValue(0);
-  const slowTurn = useSharedValue(0);
   const running = working && !reduced && !paused;
-  const circling = orbiting && !reduced && !paused;
+  const { value: slowTurn } = useLoop(orbiting, 7000, { to: 360 });
   useEffect(() => {
     if (!running) return;
     // A inversão do ciclo usa o valor de partida; retomar no pico apagaria a respiração.
@@ -59,12 +59,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
     transform: [{ scale: reduced ? 1 : 0.9 + pulse.value * 0.18 }],
   }));
   const orbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${reduced ? 0 : turn.value}deg` }] }));
-  useEffect(() => {
-    if (!circling) return;
-    slowTurn.value = withRepeat(withTiming(slowTurn.value + 360, { duration: 7000, easing: Easing.linear }), -1, false);
-    return () => cancelAnimation(slowTurn);
-  }, [circling, slowTurn]);
-  const slowOrbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${reduced ? 0 : slowTurn.value}deg` }] }));
+  const slowOrbit = useAnimatedStyle(() => ({ transform: [{ rotate: `${slowTurn.value}deg` }] }));
   const dashR = size / 2 - 1.75;
   // Nove traços na volta, como no desenho aprovado, em qualquer tamanho de marca.
   const dashStep = (dashR * 2 * Math.PI) / 9;

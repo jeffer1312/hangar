@@ -734,6 +734,12 @@ impl Store {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
         Ok(session(&mut memory, binding)?.agents.clone())
     }
+    /// Só os que rodam, copiados sob a trava: a lista consulta a cada rodada e o histórico da sessão não tem poda.
+    pub fn running_agents(&self, binding: &InteractionBinding) -> Result<HashMap<String, AgentLife>, ServiceError> {
+        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+        Ok(session(&mut memory, binding)?.agents.iter().filter(|(_, life)| life.state == AgentState::Running)
+            .map(|(id, life)| (id.clone(), life.clone())).collect())
+    }
     /// Plugin vivo que declarou saber entregar a subagentes.
     pub fn can_message_agents(&self, binding: &InteractionBinding, now: Instant) -> bool {
         self.alive(binding, now).unwrap_or(false)

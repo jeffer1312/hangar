@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::plugin::{AgentLife, AgentState};
 
-/// Avisos do plugin por nome de sessão.
+/// Subagentes rodando segundo o plugin, por nome de sessão.
 pub(crate) type PluginLives = HashMap<String, HashMap<String, AgentLife>>;
 
 /// `headless`: retrato do runtime por nome (`headless_by_name`).
@@ -20,21 +20,19 @@ pub(crate) fn fill(rows: &mut [SessionRow], headless: Option<&BTreeMap<String, V
     }
 }
 
-fn running(row: &SessionRow, snapshot: Option<&Value>, lives: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
+fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<String, AgentLife>>) -> (u32, Option<f64>) {
     // Sessão morta não tem subagente vivo, mesmo que o fim dele nunca tenha chegado.
     if row.state == "dead" { return (0, None); }
-    let started = |id: &str| lives.and_then(|l| l.get(id)).filter(|l| l.state == AgentState::Running)
-        .and_then(|l| l.since.as_deref()).and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.timestamp_millis() as f64 / 1000.);
-    // O ciclo que o ator leu do agente vence o aviso do plugin, como na rota dos subagentes.
-    let view = snapshot.and_then(|s| s["view"]["subagents"].as_object().or_else(|| s["view"]["public_state"]["codex_subagents"].as_object()));
-    let ids: Vec<&str> = match view {
-        Some(view) => view.iter().filter(|(_, a)| a["state"] == "running").map(|(id, _)| id.as_str()).collect(),
-        None => lives.into_iter().flatten().filter(|(_, l)| l.state == AgentState::Running).map(|(id, _)| id.as_str()).collect(),
-    };
-    let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    let mut lives = plugin.cloned().unwrap_or_default();
+    // A mesma junção da rota `/subagents`. Conta a vista do ator (`subagent_states`), não o `codex_subagents` do
+    // estado público: esse é o recorte que os aparelhos veem, só da conversa atual e sem estado quando não dá para enviar.
+    let resumed_at = snapshot.map(|s| crate::subagents::merge_lives(&mut lives, &s["view"]["subagent_states"])).unwrap_or_default();
+    let running: Vec<_> = lives.iter().filter(|(_, life)| life.state == AgentState::Running).collect();
+    let count = u32::try_from(running.len()).unwrap_or(u32::MAX);
+    let started = |(id, life): &(&String, &AgentLife)| life.since.as_ref().or_else(|| resumed_at.get(*id))
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp_millis() as f64 / 1000.);
     // Sem o começo de algum deles, o mais antigo é desconhecido.
-    let since = ids.iter().map(|id| started(id)).collect::<Option<Vec<f64>>>().and_then(|all| all.into_iter().reduce(f64::min));
+    let since = running.iter().map(started).collect::<Option<Vec<f64>>>().and_then(|all| all.into_iter().reduce(f64::min));
     (count, since)
 }
 
@@ -56,10 +54,14 @@ mod tests {
     }
 
     #[test]
-    fn the_actor_view_wins_and_an_unknown_start_leaves_no_since() {
-        let lives = HashMap::from([("a".to_owned(), life(AgentState::Running, Some("1970-01-01T00:00:20.000Z")))]);
-        let snapshot = json!({"view": {"subagents": {"a": {"state": "completed"}, "x": {"state": "running"}}}});
-        assert_eq!(running(&row("working"), Some(&snapshot), Some(&lives)), (1, None));
+    fn the_actor_wins_id_by_id_and_keeps_the_plugin_start() {
+        let lives = HashMap::from([("a".to_owned(), life(AgentState::Running, Some("1970-01-01T00:00:20.000Z"))),
+            ("b".to_owned(), life(AgentState::Running, Some("1970-01-01T00:00:30.000Z"))),
+            ("p".to_owned(), life(AgentState::Running, Some("1970-01-01T00:00:40.000Z")))]);
+        let snapshot = json!({"view": {"subagent_states": {"a": {"state": "completed"}, "b": {"state": "running"}}}});
+        assert_eq!(running(&row("working"), Some(&snapshot), Some(&lives)), (2, Some(30.)), "b guarda o começo do plugin");
+        let unknown = json!({"view": {"subagent_states": {"x": {"state": "running"}}}});
+        assert_eq!(running(&row("working"), Some(&unknown), None), (1, None), "sem o começo de x");
         let mut rows = vec![row("idle")];
         fill(&mut rows, None, &PluginLives::new());
         assert_eq!((rows[0].subagents_running, rows[0].subagents_since), (0, None));
