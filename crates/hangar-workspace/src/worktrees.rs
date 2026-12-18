@@ -1094,8 +1094,8 @@ fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     (key, locations)
 }
 
-/// Lista incompleta (prazo ou teto estourado) não segura a busca por 10 min. Numa pasta pessoal grande
-/// toda busca para no prazo: com a validade da tela, cada pedido dos fatos refazia a varredura.
+/// Lista incompleta (prazo ou teto estourado) vale menos que a completa. Numa pasta pessoal grande toda
+/// busca para no prazo: com a validade da tela, cada pedido dos fatos refazia a varredura.
 fn fresh_for(scan: &Discovery, fresh: Duration) -> Duration {
     if scan.partial { fresh.min(DISCOVERY_PARTIAL_FRESH) } else { fresh }
 }

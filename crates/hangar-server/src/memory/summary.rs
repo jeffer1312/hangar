@@ -1475,45 +1475,36 @@ static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
     std::sync::LazyLock::new(Mutex::default);
 const RESUME_LIMIT: usize = 4096;
 
-#[derive(Default)]
 struct Reading {
+    prefixes: Vec<String>,
+    since: f64,
+    resumed: u64,
     boundary: bool,
     internal: bool,
     found_at: Option<u64>,
 }
 
 impl Reading {
-    fn observe(
-        &mut self,
-        batch: &mut Capture,
-        prefixes: &[String],
-        since: f64,
-        resumed: u64,
-        ts: f64,
-        event: hangar_api::chat::ChatEvent,
-    ) {
+    fn new(since: f64, resumed: u64) -> Self {
+        let prefixes = crate::search::internal_prefixes();
+        Self { prefixes, since, resumed, boundary: false, internal: false, found_at: None }
+    }
+
+    fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
         if !ts.is_finite() || event.queued_ts.is_some() {
             return;
         }
-        let (waiting, at) = (batch.waiting(), event.offset);
-        self.see(batch, prefixes, since, resumed, ts, &event);
+        let waiting = batch.waiting();
+        self.see(batch, ts, &event);
         if waiting && !batch.waiting() {
-            self.found_at = at;
+            self.found_at = event.offset;
         }
     }
 
-    fn see(
-        &mut self,
-        batch: &mut Capture,
-        prefixes: &[String],
-        since: f64,
-        resumed: u64,
-        ts: f64,
-        event: &hangar_api::chat::ChatEvent,
-    ) {
+    fn see(&mut self, batch: &mut Capture, ts: f64, event: &hangar_api::chat::ChatEvent) {
         // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
         // já resumida; o texto dele não vai ao resumidor.
-        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
+        if ts < self.since || (self.resumed > 0 && ts.floor() <= self.resumed as f64) {
             batch.skip_paused(&event.id);
             return;
         }
@@ -1530,7 +1521,8 @@ impl Reading {
             _ => return,
         };
         if role == Role::User
-            && prefixes
+            && self
+                .prefixes
                 .iter()
                 .any(|prefix| text.trim_start().starts_with(prefix))
         {
@@ -1545,14 +1537,11 @@ fn scan(
     batch: &mut Capture,
     request: &history::HistoryRequest,
     from: u64,
-    prefixes: &[String],
     since: f64,
     resumed: u64,
 ) -> Result<Reading, Error> {
-    let mut reading = Reading::default();
-    history::each_dated_event_from(request, from, |ts, event| {
-        reading.observe(batch, prefixes, since, resumed, ts, event);
-    })?;
+    let mut reading = Reading::new(since, resumed);
+    history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
     Ok(reading)
 }
 
@@ -1568,7 +1557,6 @@ fn read_events(
     let mut info = crate::locate::info_of(row, claude);
     info.provider = row.provider.clone();
     info.history = serde_json::Value::Null;
-    let prefixes = crate::search::internal_prefixes();
     let reading = if row.transfer_id.is_some() {
         let events = crate::speech::history::transfer_history::published_history(
             home,
@@ -1577,38 +1565,30 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
-        let mut reading = Reading::default();
+        let mut reading = Reading::new(since, resumed);
         for event in events {
-            reading.observe(batch, &prefixes, since, resumed, event.ts.unwrap_or(since), event);
+            reading.observe(batch, event.ts.unwrap_or(since), event);
         }
         reading
     } else {
         let request = info.history_request(None).ok_or(Error::UnknownProject)?;
-        let hint = batch
-            .waiting()
-            .then(|| {
-                RESUME_AT
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&request.jsonl)
-                    .copied()
-            })
-            .flatten();
-        let mut reading = scan(batch, &request, hint.unwrap_or(0), &prefixes, since, resumed)?;
+        let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
+        let mut reading = scan(batch, &request, from, since, resumed)?;
         // Transcript regravado: a posição já não está depois do ponto lembrado.
-        if hint.is_some_and(|from| from > 0) && batch.waiting() {
-            reading = scan(batch, &request, 0, &prefixes, since, resumed)?;
+        if from > 0 && batch.waiting() {
+            reading = scan(batch, &request, 0, since, resumed)?;
         }
-        let mut resume = RESUME_AT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if resume.len() >= RESUME_LIMIT {
-            resume.clear();
-        }
+        let mut resume = resume();
         match reading.found_at {
-            Some(at) => resume.insert(request.jsonl.clone(), at),
-            None => resume.remove(&request.jsonl),
-        };
+            Some(at) if resume.len() < RESUME_LIMIT || resume.contains_key(&request.jsonl) => {
+                resume.insert(request.jsonl.clone(), at);
+            }
+            Some(_) => {}
+            None => {
+                resume.remove(&request.jsonl);
+            }
+        }
         reading
     };
     if reading.internal {

@@ -541,21 +541,23 @@ pub(crate) fn antigravity_workspaces(history: &Path) -> std::io::Result<HashMap<
 
 /// O cabeçalho de uma conversa não muda depois de escrito, e a lista de worktrees relia o de cada
 /// rollout a cada pedido.
-static HEADER_CWD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>> =
+/// Vale enquanto o arquivo for o mesmo: um substituído no mesmo caminho nasce em outra data.
+static HEADER_CWD: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (SystemTime, String)>>> =
     std::sync::LazyLock::new(Default::default);
 const HEADER_CWD_LIMIT: usize = 8192;
 
 fn worktree_cwd(path: &Path) -> Option<String> {
-    let cached = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned();
-    if cached.is_some() {
-        return cached;
-    }
-    let cwd = read_worktree_cwd(path)?;
+    let born = std::fs::metadata(path).and_then(|md| md.created()).ok();
     let mut headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if headers.len() >= HEADER_CWD_LIMIT {
-        headers.clear();
+    if let Some((at, cwd)) = headers.get(path) && Some(*at) == born {
+        return Some(cwd.clone());
     }
-    headers.insert(path.to_owned(), cwd.clone());
+    drop(headers);
+    let cwd = read_worktree_cwd(path)?;
+    headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(born) = born && (headers.len() < HEADER_CWD_LIMIT || headers.contains_key(path)) {
+        headers.insert(path.to_owned(), (born, cwd.clone()));
+    }
     Some(cwd)
 }
 
@@ -926,6 +928,11 @@ mod tests {
         assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/a"));
         std::fs::write(&path, meta("/projeto/b")).unwrap();
         assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/a"));
+        // Outro arquivo no mesmo caminho é lido de novo.
+        let replacement = dir.path().join("novo.jsonl");
+        std::fs::write(&replacement, meta("/projeto/d")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/d"));
         let empty = dir.path().join("vazio.jsonl");
         std::fs::write(&empty, "").unwrap();
         assert_eq!(worktree_cwd(&empty), None);
