@@ -32,6 +32,91 @@ pub struct Message {
     /// Na rodada "nada novo": quantas pendências seguiam abertas quando ela terminou.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_pendings: Option<u32>,
+    /// A ação que o Assistente fez (ou tentou) direto, na mensagem `System`: os clientes desenham o cartão dela; o
+    /// cliente antigo segue mostrando `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<DoneAction>,
+}
+
+/// O registro de uma ação direta do Assistente. Os clientes montam o título pelo `kind` no idioma deles; os outros
+/// campos são dados (nomes, pasta, motivo da falha como o servidor escreveu).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoneAction {
+    pub kind: DoneKind,
+    /// O que fica em destaque no título: a sessão, a tarefa, a nota, o destinatário ou a ação na integração.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// O texto que foi junto (recado, mensagem, descrição), cortado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A sessão que abriu ou recebeu o recado (`nome` ou `servidor::nome`), para o "Abrir sessão".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Tarefa agendada: a próxima vez que ela roda (UTC, RFC 3339).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Sessão renomeada: o nome de antes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Integração: o nome dela, o id, o logo e a ferramenta.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<IntegrationLogo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Não deu: o motivo, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Deu, com um porém (a sessão abriu sem a ligação pedida): o aviso, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Saiu sem resposta (o envio pode ter acontecido): o motivo. Nem feita nem falha: confira antes de repetir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
+    /// O endereço do que a ação criou ou mudou fora do Hangar (a PM no Help), para o "Abrir no Help".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneKind {
+    Send,
+    NewSession,
+    CloseSession,
+    RenameSession,
+    DescribeSession,
+    TaskCreate,
+    TaskDelete,
+    TaskChange,
+    TaskRun,
+    TaskEnable,
+    TaskDisable,
+    Memory,
+    /// Mensagem mandada por uma integração (Slack, e-mail).
+    Message,
+    /// Outra escrita numa integração.
+    Integration,
+    /// PM criada no Help (pelo `ppc help-pm`).
+    HelpCreate,
+    /// Comentário numa PM do Help.
+    HelpComment,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 /// Uma pendência: conversa em que a última palavra não é do dono, promessa dele sem entrega, ou sessão do Hangar que

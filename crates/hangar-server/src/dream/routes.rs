@@ -14,7 +14,7 @@ use hangar_dream::config::Config;
 use hangar_dream::memory::{self, WriteError};
 use hangar_dream::project::memory_dir;
 use hangar_dream::render::{self, Header};
-use hangar_dream::state::Mode;
+use hangar_dream::state::{Mode, ProjectState, State};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -35,6 +35,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/api/dream/runs/{id}/calls/{n}", "GET"),
     ("/api/dream/runs/{id}/undo", "POST"),
     ("/api/dream/project", "PUT"),
+    ("/api/dream/projects", "PUT"),
     ("/api/dream/suggestions/dismiss", "POST"),
     ("/api/dream/inventory", "GET"),
     ("/api/dream/transcript", "GET"),
@@ -44,6 +45,8 @@ const ROUTES: &[(&str, &str)] = &[
 ];
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Teto de IDs por pedido em lote: a tela manda no máximo os projetos visíveis.
+const PROJECTS_BATCH_LIMIT: usize = 1000;
 const USER_MEMORY_LIMIT: usize = 64 * 1024;
 
 pub fn matches(_method: &Method, path: &str) -> bool {
@@ -93,6 +96,7 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
         ("POST", "/api/dream/stop") => stop(),
         ("GET", "/api/dream/runs") => runs(&st, &query).await,
         ("PUT", "/api/dream/project") => put_project(&st, &query, req).await,
+        ("PUT", "/api/dream/projects") => put_projects(&st, req).await,
         ("POST", "/api/dream/suggestions/dismiss") => dismiss(&st, req).await,
         ("GET", "/api/dream/inventory") => serve_inventory(&st, &query).await,
         ("GET", "/api/dream/transcript") => serve_transcript(&st, &query).await,
@@ -189,6 +193,8 @@ fn config_json(st: &AppState, config: &Config) -> Value {
         "month_cap_usd": config.month_cap_usd,
         "machine": config.machine,
         "user_memory": config.user_memory,
+        "new_projects_enabled": config.new_projects_enabled,
+        "new_projects_mode": config.new_projects_mode,
         "this_machine": this_machine(st),
     })
 }
@@ -212,6 +218,8 @@ struct ConfigPatch {
     month_cap_usd: Option<Option<f64>>,
     machine: Option<String>,
     user_memory: Option<bool>,
+    new_projects_enabled: Option<bool>,
+    new_projects_mode: Option<Mode>,
 }
 
 mod double_option {
@@ -226,7 +234,9 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let (saved, reconcile_key) = match super::with_config_lock(|| -> Result<(Config, bool), Response> {
+    let app = st.clone();
+    let locked = tokio::task::spawn_blocking(move || super::with_config_lock(|| -> Result<(Config, bool), Response> {
+        let st = &app;
         let mut config = match config_with_key(st) {
             Ok(c) => c,
             Err(e) => return Err(failure(&e)),
@@ -257,16 +267,29 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Some(v) = patch.user_memory {
             config.user_memory = v;
         }
+        let previous = config.new_project();
+        if let Some(v) = patch.new_projects_enabled {
+            config.new_projects_enabled = v;
+        }
+        if let Some(v) = patch.new_projects_mode {
+            config.new_projects_mode = v;
+        }
         if let Err(field) = config.validate() {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
         }
-        if let Err(e) = config.save(&Paths::of(st).config()) {
-            return Err(failure(&format!("dream_io: {e}")));
+        let publish = || config.save(&Paths::of(st).config()).map_err(|e| failure(&format!("dream_io: {e}")));
+        if (config.new_projects_enabled, config.new_projects_mode) != (previous.enabled, previous.mode) {
+            freeze_new_projects(st, &previous, publish)?;
+        } else {
+            publish()?;
         }
         Ok((config, reconcile))
-    }) {
-        Ok(res) => res,
-        Err(resp) => return resp,
+    }))
+    .await;
+    let (saved, reconcile_key) = match locked {
+        Ok(Ok(res)) => res,
+        Ok(Err(resp)) => return resp,
+        Err(_) => return failure("dream_io"),
     };
     if reconcile_key {
         let state = st.clone();
@@ -287,19 +310,57 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
     ok(config_json(st, &saved))
 }
 
+/// Os projetos do acervo sem escolha gravada, pausados inclusive, ficam com a que valia antes da troca
+/// dos projetos novos. `publish` grava a configuração nova sob a mesma trava do estado: quem lê os dois
+/// (rodada, status) vê o padrão novo só junto com o congelamento.
+fn freeze_new_projects(st: &AppState, previous: &ProjectState, publish: impl FnOnce() -> Result<(), Response>) -> Result<(), Response> {
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+    // A escolha só vale no acervo privado: gravada sem ele, valeria para todos ao ligá-lo.
+    if !memory.enabled {
+        return Err(error(409, "dream_memory_changed", "a escolha dos projetos novos vale só na memória privada"));
+    }
+    super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return Err(busy);
+        }
+        let listed = private::all_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?;
+        let mut state = load_state(st).map_err(|e| failure(&e))?;
+        if private::freeze_new(&mut state, previous, &listed) {
+            state.save(&Paths::of(st).state()).map_err(|e| failure(&format!("dream_io: {e}")))?;
+        }
+        publish()
+    })
+}
+
 async fn status(st: &Arc<AppState>) -> Response {
-    let state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
+    // Mesma ordem de travas da troca do padrão: projeto sem escolha nunca aparece com o padrão novo
+    // antes do congelamento.
+    let app = st.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        super::with_config_lock(|| {
+            let config = load_config(&app);
+            super::with_state_lock(|| load_state(&app)).map(|state| (state, config))
+        })
+    })
+    .await;
+    let (state, config) = match snapshot {
+        Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(e)) => return failure(&e),
+        Err(_) => return failure("dream_io"),
     };
     let me = this_machine(st);
     // O teto acompanha o gasto do mês para quem mostra os dois.
-    let cap = load_config(st).ok().and_then(|c| c.month_cap_usd);
+    let cap = config.as_ref().ok().and_then(|c| c.month_cap_usd);
     let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if memory.enabled {
+        // Configuração ilegível não derruba a tela: os projetos sem escolha aparecem pelo padrão.
+        let config = config.unwrap_or_else(|e| {
+            st.diag.record_line(json!({"evento": "dream.status_config_unreadable", "nivel": "aviso", "codigo": super::code_of(&e)}));
+            Config::default()
+        });
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
-            private::status(&dir, memory.generation, &state, &me).map(|projects| (state,projects))
+            private::status(&dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
         }).await {
             Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
             _ => failure("dream_io"),
@@ -344,6 +405,7 @@ async fn status(st: &Arc<AppState>) -> Response {
             json!({
                 "id": id,
                 "name": id.rsplit(['/', ':']).next().unwrap_or(id),
+                "path": Value::Null,
                 "machines": machines.get(id).cloned().unwrap_or_default(),
                 "new_sessions": new_sessions.as_ref().map(|n| n.get(id).copied().unwrap_or(0)),
                 "enabled": p.enabled, "mode": p.mode, "last_dream_at": p.last_dream_at,
@@ -355,7 +417,7 @@ async fn status(st: &Arc<AppState>) -> Response {
     status_response(state,projects,true,cap)
 }
 
-fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
+fn status_response(mut state: State, projects: Vec<Value>, legacy: bool, cap: Option<f64>) -> Response {
     if !legacy { state.suggestions.clear(); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
@@ -467,7 +529,7 @@ async fn start(st: &Arc<AppState>, req: Request) -> Response {
         Err(e) => return failure(&e),
         _ => {}
     }
-    match round::start(st, Options { project: run.project, forced: true }) {
+    match round::start(st, Options { project: run.project, forced: true }).await {
         Ok(run_id) => hangar_core::http::json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
         Err(e) => failure(&e),
     }
@@ -481,43 +543,109 @@ struct ProjectPatch {
 }
 
 async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let Some(id) = query.get("id").cloned() else { return error(422, "erro_corpo_invalido", "falta o id") };
     let patch: ProjectPatch = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let path = Paths::of(st).state();
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
-    let private = private::project_id(&id).is_some();
-    if private != hangar_memory::settings::enabled(&st.hangar_dir) || (private && patch.alias_of.is_some()) {
-        return error(409,"dream_memory_changed","projeto fora do acervo ativo");
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
+        let (mut state, _) = match patch_projects(&app, std::slice::from_ref(&id), patch.enabled, patch.mode, patch.alias_of.is_some()) {
+            Ok(done) => done,
+            Err(r) => return r,
+        };
+        if let Some(target) = patch.alias_of {
+            if target.is_empty() || target == id {
+                state.aliases.remove(&id);
+            } else {
+                state.aliases.insert(id, target);
+            }
+        }
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    }))
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
+}
+
+/// Aplica `enabled`/`mode` a cada ID sobre uma só leitura do estado e devolve quantos mudaram
+/// de fato. ID sem escolha gravada parte do padrão dele: a camada sem `enabled` no pedido segue os projetos.
+fn patch_projects(st: &AppState, ids: &[String], enabled: Option<bool>, mode: Option<Mode>, aliasing: bool) -> Result<(State, usize), Response> {
+    let mut state = load_state(st).map_err(|e| failure(&e))?;
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return Err(failure("dream_io")) };
+    if ids.iter().any(|id| private::project_id(id).is_some() != memory.enabled) || (memory.enabled && aliasing) {
+        return Err(error(409, "dream_memory_changed", "projeto fora do acervo ativo"));
     }
-    let entry = state.projects.entry(id.clone()).or_insert_with(|| hangar_dream::state::ProjectState {
-        enabled: !private, ..Default::default()
-    });
-    if let Some(v) = patch.enabled {
-        entry.enabled = v;
-    }
-    if let Some(v) = patch.mode {
-        entry.mode = v;
-    }
-    if let Some(target) = patch.alias_of {
-        if target.is_empty() || target == id {
-            state.aliases.remove(&id);
-        } else {
-            state.aliases.insert(id, target);
+    let mut fresh: BTreeMap<&str, ProjectState> = BTreeMap::new();
+    if memory.enabled {
+        // Só o formato não basta: um ID fora do acervo viraria uma entrada fantasma no estado.
+        let listed: std::collections::BTreeSet<String> = private::all_ids(&st.hangar_dir, memory.generation).map_err(|e| failure(&e))?.into_iter().collect();
+        if ids.iter().any(|id| private::layer_of(id).is_none() && !listed.contains(id)) {
+            return Err(error(422, "erro_corpo_invalido", "projeto fora do acervo"));
+        }
+        let missing: Vec<&String> = ids.iter().filter(|id| !state.projects.contains_key(*id)).collect();
+        if !missing.is_empty() {
+            let config = load_config(st).map_err(|e| failure(&e))?;
+            fresh = missing.iter().map(|id| (id.as_str(), private::unsaved(&config, id))).collect();
         }
     }
-    match state.save(&path) {
-        Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
+    let mut changed = 0;
+    for id in ids {
+        let entry = state.projects.entry(id.clone()).or_insert_with(|| fresh.remove(id.as_str()).unwrap_or_default());
+        let before = (entry.enabled, entry.mode);
+        if let Some(v) = enabled {
+            entry.enabled = v;
+        }
+        if let Some(v) = mode {
+            entry.mode = v;
+        }
+        if (entry.enabled, entry.mode) != before {
+            changed += 1;
+        }
     }
+    Ok((state, changed))
+}
+
+#[derive(Deserialize)]
+struct ProjectsPatch {
+    ids: Vec<String>,
+    enabled: Option<bool>,
+    mode: Option<Mode>,
+}
+
+/// O "Todos os projetos" da tela: um carregamento e uma gravação para o lote inteiro.
+async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
+    let patch: ProjectsPatch = match body(req).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if patch.ids.is_empty() || patch.ids.len() > PROJECTS_BATCH_LIMIT || (patch.enabled.is_none() && patch.mode.is_none()) {
+        return error(422, "erro_corpo_invalido", "ids (1 a 1000) e enabled ou mode");
+    }
+    let mut ids = patch.ids;
+    ids.sort();
+    ids.dedup();
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
+        let (state, changed) = match patch_projects(&app, &ids, patch.enabled, patch.mode, false) {
+            Ok(done) => done,
+            Err(r) => return r,
+        };
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true, "changed": changed})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    }))
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
 }
 
 #[derive(Deserialize)]
@@ -526,24 +654,29 @@ struct Dismiss {
 }
 
 async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
-    if let Some(busy) = round_running() {
-        return busy;
-    }
     let d: Dismiss = match body(req).await {
         Ok(d) => d,
         Err(r) => return r,
     };
-    let mut state = match load_state(st) {
-        Ok(s) => s,
-        Err(e) => return failure(&e),
-    };
-    if d.index < state.suggestions.len() {
-        state.suggestions.remove(d.index);
-    }
-    match state.save(&Paths::of(st).state()) {
-        Ok(()) => ok(json!({"ok": true})),
-        Err(e) => failure(&format!("dream_io: {e}")),
-    }
+    let app = st.clone();
+    tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+        if let Some(busy) = round_running() {
+            return busy;
+        }
+        let mut state = match load_state(&app) {
+            Ok(s) => s,
+            Err(e) => return failure(&e),
+        };
+        if d.index < state.suggestions.len() {
+            state.suggestions.remove(d.index);
+        }
+        match state.save(&Paths::of(&app).state()) {
+            Ok(()) => ok(json!({"ok": true})),
+            Err(e) => failure(&format!("dream_io: {e}")),
+        }
+    }))
+    .await
+    .unwrap_or_else(|_| failure("dream_io"))
 }
 
 /// As rodadas guardadas desde `since` (segundos Unix; sem ele, todas as que ainda não venceram),
@@ -585,12 +718,19 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
     if let Some(busy) = round_running() {
         return busy;
     }
-    let records = match round::load_records(&Paths::of(st), run_id) {
-        Ok(r) => r,
-        Err(e) => return failure(&e),
+    let (app, id) = (st.clone(), run_id.to_owned());
+    let loaded = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let records = round::load_records(&Paths::of(&app), &id)?;
+        let memory = hangar_memory::settings::read(&app.hangar_dir).map_err(|_| "dream_io".to_owned())?;
+        Ok((records, memory))
+    })
+    .await;
+    let (records, memory) = match loaded {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(e)) => return failure(&e),
+        Err(_) => return failure("dream_io"),
     };
     let me = this_machine(st);
-    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
     if records.iter().any(|record| private::project_id(&record.project).is_some() != memory.enabled) {
         return error(409, "dream_memory_changed", "a rodada pertence a outro acervo");
     }
@@ -599,67 +739,69 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
             Ok(guard) => Some(guard), Err(e) => return failure(&e),
         }
     };
-    let mut results = Vec::new();
-    for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
-        if memory.enabled {
-            // As notas que o Desfazer apagou levam o uso junto.
-            let result = load_state(st)
-                .and_then(|state| private::undo(&st.hangar_dir, memory.generation, record, &state))
-                .map(|removed| {
-                    for (place, ids) in removed {
-                        crate::memory::forget_usage(st, &place, &ids);
+    let (mut results, saved) = if memory.enabled {
+        let (app, wanted, machine) = (st.clone(), project.map(str::to_owned), me.clone());
+        // A rodada se marca sob a trava do estado: conferida aqui, nenhuma começa entre a restauração e
+        // a gravação do estado, nem carrega o estado de antes do Desfazer.
+        let undone = tokio::task::spawn_blocking(move || super::with_state_lock(|| {
+            if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                return Err("dream_running: uma rodada está em andamento".to_owned());
+            }
+            let mut results = Vec::new();
+            for record in records.iter().filter(|r| wanted.as_deref().is_none_or(|p| p == r.project)) {
+                // As notas que o Desfazer apagou levam o uso junto.
+                let result = load_state(&app)
+                    .and_then(|state| private::undo(&app.hangar_dir, memory.generation, record, &state))
+                    .map(|removed| {
+                        for (place, ids) in removed {
+                            crate::memory::forget_usage(&app, &place, &ids);
+                        }
+                    });
+                results.push(json!({"project":record.project, "machine":machine, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
+            }
+            let restored = restored_of(records, &results, wanted.as_deref());
+            let saved = if restored.is_empty() { Ok(()) } else { reread_restored(&app, &restored, true) };
+            Ok((results, saved))
+        }))
+        .await;
+        match undone {
+            Ok(Ok(done)) => done,
+            Ok(Err(e)) => return failure(&e),
+            Err(_) => return failure("dream_io"),
+        }
+    } else {
+        let mut results = Vec::new();
+        for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
+            for place in record.places.iter().filter(|p| p.written) {
+                let expect = memory::digest(&place.after);
+                // Só o código vai na resposta: o erro do peer e o de IO podem trazer caminho ou texto de lá.
+                let result: Result<(), String> = match &place.dir {
+                    Some(dir) => {
+                        let (dir, before) = (PathBuf::from(dir), place.before.clone());
+                        tokio::task::spawn_blocking(move || memory::write(&dir, &before, &expect))
+                            .await
+                            .map_err(|_| "dream_io".to_string())
+                            .and_then(|r| r.map_err(|e| e.code().to_string()))
                     }
-                });
-            results.push(json!({"project":record.project, "machine":me, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
-            continue;
-        }
-        for place in record.places.iter().filter(|p| p.written) {
-            let expect = memory::digest(&place.after);
-            // Só o código vai na resposta: o erro do peer e o de IO podem trazer caminho ou texto de lá.
-            let result: Result<(), String> = match &place.dir {
-                Some(dir) => {
-                    let (dir, before) = (PathBuf::from(dir), place.before.clone());
-                    tokio::task::spawn_blocking(move || memory::write(&dir, &before, &expect))
-                        .await
-                        .map_err(|_| "dream_io".to_string())
-                        .and_then(|r| r.map_err(|e| e.code().to_string()))
-                }
-                None => peers::memory_put(st, &place.machine, &place.root, &place.before, &expect, &me).await.map_err(|e| super::code_of(&e)),
-            };
-            results.push(json!({"project": record.project, "machine": place.machine, "root": place.root, "ok": result.is_ok(), "error": result.err()}));
-        }
-    }
-    // O que a rodada leu volta a ser novo: o próximo sonho relê o que foi desfeito.
-    // Só projeto que voltou em todos os lugares relê as sessões; com um lugar falhando a memória
-    // ficaria meio antes, meio depois.
-    let restored: Vec<&round::RunRecord> = records
-        .iter()
-        .filter(|r| project.map_or(true, |p| p == r.project))
-        .filter(|r| {
-            let mine: Vec<&Value> = results.iter().filter(|x| x["project"] == r.project.as_str()).collect();
-            !mine.is_empty() && mine.iter().all(|x| x["ok"] == true)
-        })
-        .collect();
-    if !restored.is_empty() {
-        let saved = load_state(st).and_then(|mut state| {
-            for (key, before) in restored.iter().flat_map(|r| &r.cursors_before) {
-                match before {
-                    Some(n) => state.cursors.insert(key.clone(), *n),
-                    None => state.cursors.remove(key),
+                    None => peers::memory_put(st, &place.machine, &place.root, &place.before, &expect, &me).await.map_err(|e| super::code_of(&e)),
                 };
+                results.push(json!({"project": record.project, "machine": place.machine, "root": place.root, "ok": result.is_ok(), "error": result.err()}));
             }
-            for record in &restored {
-                let entry = state.projects.entry(record.project.clone()).or_default();
-                if memory.enabled { entry.last_run_id = None; }
-                entry.last_dream_at = record.last_dream_before;
-                entry.deferred = record.deferred_before.clone();
-            }
-            state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))
-        });
-        // A memória já voltou: a resposta diz onde, mesmo sem o estado gravado.
-        if let Err(e) = saved {
-            return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, &super::code_of(&e), &e, json!({"results": results}));
         }
+        let restored = restored_of(records, &results, project);
+        let saved = if restored.is_empty() {
+            Ok(())
+        } else {
+            let app = st.clone();
+            tokio::task::spawn_blocking(move || super::with_state_lock(|| reread_restored(&app, &restored, false)))
+                .await
+                .unwrap_or_else(|_| Err("dream_io".into()))
+        };
+        (results, saved)
+    };
+    // A memória já voltou: a resposta diz onde, mesmo sem o estado gravado.
+    if let Err(e) = saved {
+        return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, &super::code_of(&e), &e, json!({"results": results}));
     }
     if project.is_none() && !memory.enabled {
         results.extend(undo_user_memory(st, run_id, &me).await);
@@ -670,6 +812,38 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
     ok(json!({"results": results}))
 }
 
+/// Só projeto que voltou em todos os lugares relê as sessões; com um lugar falhando a memória
+/// ficaria meio antes, meio depois.
+fn restored_of(records: Vec<round::RunRecord>, results: &[Value], project: Option<&str>) -> Vec<round::RunRecord> {
+    records
+        .into_iter()
+        .filter(|r| project.is_none_or(|p| p == r.project))
+        .filter(|r| {
+            let mine: Vec<&Value> = results.iter().filter(|x| x["project"] == r.project.as_str()).collect();
+            !mine.is_empty() && mine.iter().all(|x| x["ok"] == true)
+        })
+        .collect()
+}
+
+/// O que a rodada leu volta a ser novo: o próximo sonho relê o que foi desfeito. Chamar com a trava
+/// do estado presa.
+fn reread_restored(app: &AppState, restored: &[round::RunRecord], private: bool) -> Result<(), String> {
+    let mut state = load_state(app)?;
+    for (key, before) in restored.iter().flat_map(|r| &r.cursors_before) {
+        match before {
+            Some(n) => state.cursors.insert(key.clone(), *n),
+            None => state.cursors.remove(key),
+        };
+    }
+    for record in restored {
+        let entry = state.projects.entry(record.project.clone()).or_default();
+        if private { entry.last_run_id = None; }
+        entry.last_dream_at = record.last_dream_before;
+        entry.deferred = record.deferred_before.clone();
+    }
+    state.save(&Paths::of(app).state()).map_err(|e| format!("dream_io: {e}"))
+}
+
 /// O arquivo global volta ao de antes da rodada, aqui e depois nos peers, só se ainda for o que ela
 /// gravou. Um resultado por máquina; rodada sem a passada do usuário não devolve nenhum.
 async fn undo_user_memory(st: &Arc<AppState>, run_id: &str, me: &str) -> Vec<Value> {
@@ -678,7 +852,8 @@ async fn undo_user_memory(st: &Arc<AppState>, run_id: &str, me: &str) -> Vec<Val
     };
     let record = round::record_dir(&Paths::of(st), run_id);
     let target = st.accounts.env.claude_base.join(USER_MEMORY_PATH);
-    let (before, after) = match undo_user_local(&record, &target) {
+    let local = tokio::task::spawn_blocking(move || undo_user_local(&record, &target)).await.unwrap_or_else(|_| Err("dream_io".into()));
+    let (before, after) = match local {
         Ok(None) => return Vec::new(),
         Ok(Some(texts)) => texts,
         Err(code) => return vec![result(me, Err(code))],

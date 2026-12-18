@@ -39,6 +39,22 @@ import {
   type IntegrationPreset,
   type IntegrationToolSummary,
   type IntegrationView,
+  type RemoteIntegration,
+  type RemoteMachine,
+  copyIntegration,
+  copyIntegrationHere,
+  copyRecordText,
+  copyResultOk,
+  copyResultText,
+  hasLoginCopy,
+  integrationIsLocalOnly,
+  integrationRotatesToken,
+  listRemoteIntegrations,
+  remoteIntegrationPill,
+  remoteMachineStatusText,
+  setRemoteHidden,
+  shareIncludes,
+  toggleShare,
 } from './integrations';
 import {
   catalogCategories,
@@ -776,5 +792,142 @@ describe('página de integrações', () => {
     expect(youtubeVideoId('https://hangar.dev.br/video.mp4')).toBeNull();
     expect(youtubeVideoId('https://youtu.be/curto')).toBeNull();
     expect(youtubeThumbnailUrl('https://youtu.be/SbOWaGgGjTw')).toBe('https://i.ytimg.com/vi/SbOWaGgGjTw/hqdefault.jpg');
+  });
+});
+
+describe('integrações entre máquinas', () => {
+  const machine = (extra: Partial<RemoteMachine> = {}): RemoteMachine => ({
+    server_id: 'srv-nb',
+    name: 'notebook',
+    online: true,
+    last_seen: null,
+    outdated: false,
+    integrations: [],
+    ...extra,
+  });
+  const remote = (extra: Partial<RemoteIntegration> = {}): RemoteIntegration => ({
+    id: 'gmail',
+    name: 'Gmail',
+    status: 'ready',
+    policy: 'read_free_ask_write',
+    hidden_here: false,
+    ...extra,
+  });
+
+  it('clientes de C7, C3b, C4 e copiar daqui usam as rotas e corpos do contrato', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify([machine({ integrations: [remote()] })])))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ remote_hidden: ['gmail@srv-nb'] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ server_id: 'srv-nb', status: 'queued' }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ server_id: 'srv-me', status: 'copied' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true })));
+
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([machine({ integrations: [remote()] })]);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/integrations/remote');
+
+    await expect(setRemoteHidden(server, 'gmail@srv-nb', true)).resolves.toEqual(['gmail@srv-nb']);
+    expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/integrations/remote/hidden');
+    expect(fetchMock.mock.calls[1][1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ key: 'gmail@srv-nb', hidden: true });
+
+    await expect(copyIntegration(server, 'a/b', ['srv-nb'])).resolves.toEqual([{ server_id: 'srv-nb', status: 'queued' }]);
+    expect(fetchMock.mock.calls[2][0]).toBe('https://a.test/api/integrations/a%2Fb/copy');
+    expect(fetchMock.mock.calls[2][1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ to: ['srv-nb'] });
+
+    await expect(copyIntegrationHere(server, 'srv-nb', 'gmail')).resolves.toEqual([{ server_id: 'srv-me', status: 'copied' }]);
+    expect(fetchMock.mock.calls[3][0]).toBe('https://a.test/api/integrations/remote/copy-here');
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({ server_id: 'srv-nb', id: 'gmail' });
+
+    // Servidor sem a rota nova responde outra forma: a lista fica vazia, sem quebrar a tela.
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
+  });
+
+  it.each([404, 405])('servidor antigo responde %i à lista das outras máquinas: lista vazia', async (status) => {
+    const detail = { detail: { code: 'method_not_allowed', params: {}, msg: 'método não aceito nesta rota' } };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(detail), { status }));
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
+  });
+
+  it('erros das máquinas viram frase', () => {
+    expect(integrationFailureText({ code: 'integration_owner_offline' })).toBe(m.integrations_err_owner_offline());
+    expect(integrationFailureText({ code: 'integration_owner_outdated' })).toBe(m.integrations_err_owner_outdated());
+    expect(integrationFailureText({ code: 'integration_machine_unknown' })).toBe(m.integrations_err_machine_unknown());
+  });
+
+  it('repasse: desligar uma de "todas" vira "só" as outras; religar a última volta a "todas"; esvaziar vira "nenhuma"', () => {
+    const known = ['a', 'b', 'c'];
+    expect(shareIncludes(undefined, 'a')).toBe(true);
+    expect(shareIncludes({ mode: 'none', machines: ['a'] }, 'a')).toBe(false);
+    expect(shareIncludes({ mode: 'only', machines: ['a'] }, 'a')).toBe(true);
+    expect(toggleShare(undefined, 'b', false, known)).toEqual({ mode: 'only', machines: ['a', 'c'] });
+    expect(toggleShare({ mode: 'only', machines: ['a', 'c'] }, 'b', true, known)).toEqual({ mode: 'all', machines: [] });
+    expect(toggleShare({ mode: 'only', machines: ['a'] }, 'a', false, known)).toEqual({ mode: 'none', machines: [] });
+    expect(toggleShare({ mode: 'none', machines: [] }, 'c', true, known)).toEqual({ mode: 'only', machines: ['c'] });
+    // Máquina que saiu da frota continua na lista: só a escolhida muda.
+    expect(toggleShare({ mode: 'only', machines: ['velha', 'a'] }, 'b', true, known)).toEqual({ mode: 'only', machines: ['velha', 'a', 'b'] });
+  });
+
+  it('só local: comando nesta máquina ou endereço de loopback', () => {
+    const local = (transport: IntegrationView['transport']) => integrationIsLocalOnly({ ...sampleView(), transport });
+    expect(local({ kind: 'local_stdio', command: ['npx', 'x'], env_keys: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://localhost:3000/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://api.localhost/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://127.0.0.2:9/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::1]:9/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://0.0.0.0/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://localhost./mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:127.0.0.1]/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:192.168.0.1]/mcp', header_names: [] })).toBe(false);
+    expect(local({ kind: 'remote_http', url: 'https://mcp.notion.com/mcp', header_names: [] })).toBe(false);
+    expect(local({ kind: 'builtin', service: 'slack' })).toBe(false);
+  });
+
+  it('estado da máquina: online, antiga, desligada com e sem visto por último', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-17T12:00:00Z'));
+    expect(remoteMachineStatusText(machine())).toBe(m.integrations_remote_online());
+    expect(remoteMachineStatusText(machine({ outdated: true }))).toBe(m.integrations_remote_outdated());
+    expect(remoteMachineStatusText(machine({ online: false }))).toBe(m.integrations_remote_offline());
+    expect(remoteMachineStatusText(machine({ online: false, last_seen: '2026-12-17T10:00:00Z' })))
+      .toBe(m.integrations_remote_offline_seen({ ago: m.tempo_h_atras({ n: 2 }) }));
+  });
+
+  it('pílula da integração remota: escondida, fora do ar e o estado na dona', () => {
+    expect(remoteIntegrationPill(machine(), remote())).toEqual({ text: m.integrations_remote_available(), tone: 'ok' });
+    expect(remoteIntegrationPill(machine(), remote({ hidden_here: true })).text).toBe(m.integrations_remote_hidden());
+    expect(remoteIntegrationPill(machine({ online: false }), remote()).text).toBe(m.integrations_remote_offline_pill());
+    expect(remoteIntegrationPill(machine(), remote({ status: 'auth_expired' })))
+      .toEqual({ text: m.integrations_remote_needs_login({ machine: 'notebook' }), tone: 'warning' });
+    expect(remoteIntegrationPill(machine(), remote({ status: 'disabled' })).text).toBe(m.integrations_remote_disabled({ machine: 'notebook' }));
+    expect(remoteIntegrationPill(machine(), remote({ status: 'error' })))
+      .toEqual({ text: m.integrations_remote_error({ machine: 'notebook' }), tone: 'danger' });
+  });
+
+  it('resultado e registro da cópia por máquina', () => {
+    expect(copyResultText({ server_id: 'x', status: 'copied' }, 'pc', 'gmail')).toBe(m.integrations_copy_result_copied({ machine: 'pc' }));
+    expect(copyResultText({ server_id: 'x', status: 'conflict' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_conflict({ machine: 'pc', id: 'gmail' }));
+    expect(copyResultText({ server_id: 'x', status: 'failed', message: 'rede' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_failed({ machine: 'pc', message: 'rede' }));
+    expect(copyResultOk({ server_id: 'x', status: 'queued' })).toBe(true);
+    expect(copyResultOk({ server_id: 'x', status: 'old_version' })).toBe(false);
+    expect(copyRecordText({ server_id: 'x', status: 'copied', at: 'z' }, 'pc', 'gmail')).toBeNull();
+    expect(copyRecordText({ server_id: 'x', status: 'queued', at: 'z' }, 'pc', 'gmail')).toBe(m.integrations_copies_queued({ machine: 'pc' }));
+    expect(copyRecordText({ server_id: 'x', status: 'failed', message: 'rede', at: 'z' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copies_failed({ machine: 'pc', message: 'rede' }));
+    expect(copyRecordText({ server_id: 'x', status: 'preset_unavailable', at: 'z' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_preset_unavailable({ machine: 'pc' }));
+  });
+
+  it('a cópia existe quando a máquina está entre os membros do login ou a última cópia para ela deu certo', () => {
+    expect(hasLoginCopy({ ...sampleView(), login_members: ['me', 'srv-nb'] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'copied', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'queued', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(false);
+    expect(hasLoginCopy(sampleView(), 'srv-nb')).toBe(false);
+  });
+
+  it('só o Slack troca o acesso a cada renovação', () => {
+    expect(integrationRotatesToken({ ...sampleView(), transport: { kind: 'builtin', service: 'slack' } })).toBe(true);
+    expect(integrationRotatesToken(sampleView())).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { exitCode } from './desktopLook';
+import { exitCode } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** "Código de saída N" acima da saída aberta, em todo estilo; sem `Exit code N` na saída, nada. */

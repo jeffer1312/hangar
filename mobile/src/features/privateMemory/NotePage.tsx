@@ -10,6 +10,7 @@ import {
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
+import { onMarkdownLinkPress } from '../../chat/openTextLink';
 import { Sheet } from '../../ui/Sheet';
 import { toast } from '../../ui/Toast';
 import { Pagina } from '../config/Pagina';
@@ -23,11 +24,12 @@ type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'
 const conflict = (e: unknown) => (e as { status?: number } | null)?.status === 409 || (e as { code?: string } | null)?.code === 'memory_conflict';
 
 /** A nota aberta: texto, de onde veio, arquivo, para quem vale e uso; corrigir, fixar, histórico, compartilhar e esquecer. */
-export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId; id: string; name: string; dir?: string; team?: boolean }) {
+// `serverId` prende a nota ao servidor de onde ela veio (a folha da ferramenta no chat); sem ele, vale o ativo.
+export function NotePage({ place, id, name, dir, team, serverId }: { place: MemoryPlaceId; id: string; name: string; dir?: string; team?: boolean; serverId?: string }) {
   const router = useRouter();
   const p = usePalette();
   const { theme } = useUnistyles();
-  const server = useMemoryServer();
+  const server = useMemoryServer(serverId);
   const api = useMemo(() => (server ? memoryPlace(server, place) : null), [server, place]);
   const project = place.startsWith('projeto:');
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
@@ -69,7 +71,8 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
   if (load.kind !== 'ok') {
     return <Pagina>
       <Stack.Screen options={{ title: '' }} />
-      {load.kind === 'loading' ? <StateRow text={m.comum_carregando()} />
+      {!server && serverId ? <StateRow error text={m.chat_servidor_removido()} />
+        : load.kind === 'loading' ? <StateRow text={m.comum_carregando()} />
         : <StateRow error text={load.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void read()} />}
     </Pagina>;
   }
@@ -118,7 +121,7 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
           {note.pinned ? <Tag text={m.mobile_memory_pinned()} tone="accent" /> : null}
         </View>
         <Text selectable style={[styles.h2, { color: p.ink }]} accessibilityRole="header">{note.title}</Text>
-        <EnrichedMarkdownText markdown={note.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" />
+        <EnrichedMarkdownText markdown={note.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" onLinkPress={onMarkdownLinkPress} />
       </View>
       <Group>
         <Row title={m.mobile_memory_from()} description={memoryEvidenceText(note.evidence)} />
@@ -222,7 +225,7 @@ function HistorySheet({ open, onGone, load }: { open: boolean; onGone: () => voi
               {[i === 0 ? m.mobile_memory_version_current({ n: n.revision }) : m.mobile_memory_version({ n: n.revision }), noteWhen(n.updated_at)].join(' · ')}
             </Text>
             <Text style={[styles.versionTitle, { color: p.ink }]}>{n.title}</Text>
-            <EnrichedMarkdownText markdown={n.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" />
+            <EnrichedMarkdownText markdown={n.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" onLinkPress={onMarkdownLinkPress} />
           </View>
         )) : null}
       </ScrollView>

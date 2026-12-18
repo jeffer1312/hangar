@@ -185,6 +185,8 @@ impl CachedConversation {
             Prepared::Message { markdown, .. } => 96 + markdown.len(),
             Prepared::Lines(_) => 16,
             Prepared::Detail { fenced, full, .. } => 96 + fenced.len() + full.len(),
+            Prepared::Memory(card) => 96 + card.as_ref().map_or(0, |card| card.bytes()),
+            Prepared::Saved(_) => 16,
         }).sum();
         let tables_bytes: usize = tables.values().map(|(src, _)| 64 + src.len()).sum();
         let plugin_bytes = approx_json_bytes(plugin_band)

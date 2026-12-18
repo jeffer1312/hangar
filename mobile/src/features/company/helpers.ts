@@ -15,6 +15,19 @@ export function isConnectUnlinkedError(error: unknown): boolean {
   return code === 'connect_not_linked' || code === 'connect_not_running' || code === 'connect_unlinked';
 }
 
+/** Códigos em que o servidor recusa convites por falta de vínculo ou autorização da máquina no Connect:
+ *  espelha o nativo (`pauses_connect_poll`) e espaça o poll automático para 10 min. */
+export function pausesConnectInvitesPoll(error: unknown): boolean {
+  const code = errorCode(error);
+  return (
+    code === 'connect_not_linked' ||
+    code === 'connect_unlinked' ||
+    code === 'connect_account_machine_unknown' ||
+    code === 'connect_account_machine_revoked' ||
+    code === 'connect_account_machine_pending'
+  );
+}
+
 export function orgErrorText(error: unknown): string {
   switch (errorCode(error)) {
     case 'erro_org_ja_existe':

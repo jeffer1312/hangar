@@ -53,6 +53,7 @@ mod groups_routes;
 #[cfg(unix)]
 mod groups_support;
 mod groups_sweep;
+mod integrations_remote;
 mod machine_move_groups;
 mod machine_move_incoming;
 mod machine_move_outgoing;

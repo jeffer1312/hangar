@@ -90,6 +90,9 @@ fn stdio_config(
         account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -113,6 +116,9 @@ fn http_config(
         account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 

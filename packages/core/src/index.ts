@@ -33,6 +33,7 @@ export * from './loopGuide';
 export * from './messageKeys';
 export * from './toolGroups';
 export * from './htmlPage';
+export * from './toolSheet';
 export * from './pensamento';
 export * from './arquivosCitados';
 export * from './conversationMedia';
@@ -104,6 +105,7 @@ export * from './plugins';
 
 export * from './scheduledTasks';
 export * from './dream';
+export * from './dreamProjects';
 export * from './assistant';
 export * from './assistantPending';
 export * from './assistantSuggestion';

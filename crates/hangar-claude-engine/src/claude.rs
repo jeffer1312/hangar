@@ -471,6 +471,20 @@ impl ClaudeEngine {
         effects
     }
 
+    fn finish_active_input(&mut self, effects: &mut Vec<Effect>) {
+        let Some(id) = self.active_input.take() else { return };
+        if let Some(wire) = self.wires.get_mut(&id) {
+            if wire.final_result {
+                // Operação já fechada no diário pelo WriteAck: marca apenas consumo se ainda não confirmou,
+                // sem disparar um segundo Action::Finish (que falharia se a fila já tiver podado a operação).
+                effects.push(Effect::InputConsumed { operation_id: id });
+                return;
+            }
+            wire.final_result = true;
+        }
+        effects.push(Effect::Reply { operation_id: id, disposition: Disposition::Accepted, payload: json!({"consumed": true}) });
+    }
+
     /// O transcript provou o fim do turno que o cano não repassou (`result` perdido): o turno sai da vista, sem
     /// resposta inventada (a CLI já a gravou), e daqui em diante o fim de cada turno desta vida vem do transcript.
     pub fn transcript_turn_end(&mut self) -> Vec<Effect> {
@@ -479,10 +493,7 @@ impl ClaudeEngine {
         self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.clear_activity();
         self.end_turn_notices(&mut effects);
         self.pending.clear(); self.question = None;
-        if let Some(id) = self.active_input.take() {
-            if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-            effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-        }
+        self.finish_active_input(&mut effects);
         self.clear_streams(&mut effects);
         self.changed(&mut effects,false);
         // Como no `result`: o esforço preparado sai antes da fila.
@@ -1503,10 +1514,7 @@ impl ClaudeEngine {
                 self.tasks.retain(|(key,_)|background.contains_key(key));
                 self.label = self.tasks_label();
                 self.pending.clear(); self.question = None; self.restore_plan = None;
-                if let Some(id) = self.active_input.take() {
-                    if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-                    effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-                }
+                self.finish_active_input(effects);
                 let subtype = event["subtype"].as_str().unwrap_or("");
                 let turn_error = self.turn_error.take();
                 if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
@@ -1801,10 +1809,7 @@ impl ClaudeEngine {
                     self.tasks.retain(|(key,_)|background.contains_key(key));
                     self.label = self.tasks_label();
                     self.restore_plan = None;
-                    if let Some(id) = self.active_input.take() {
-                        if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-                        effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-                    }
+                    self.finish_active_input(effects);
                     // Sem `result`, o erro e o limite do turno saem aqui; senão o próximo `result` os herdaria.
                     let turn_error = self.turn_error.take();
                     let mut auth_failed = false;

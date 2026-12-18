@@ -76,7 +76,7 @@ pub(super) fn what_can(lines: Vec<String>) -> Div {
 }
 
 /// A caixa de confirmação entra deslizando e acendendo, como no desenho.
-pub(super) fn entering(key: SharedString, el: Div, window: &mut Window, cx: &App) -> Div {
+pub(in crate::app) fn entering(key: SharedString, el: Div, window: &mut Window, cx: &App) -> Div {
     let t = motion::enter(key, motion::PAGE_TOGGLE, window, cx);
     let still = cx.reduce_motion();
     div().relative().opacity(t).when(!still, |d| d.top(px(-4. * (1. - t)))).child(el)
@@ -102,7 +102,7 @@ impl Hangar {
             return pane.child(self.render_memory_team_detail(window, cx));
         }
         let ex = &self.settings_ui.memory_page.explorer;
-        let Some((listed, read)) = ex.current() else { return pane.child(empty_detail()) };
+        let Some((listed, read)) = ex.current() else { return pane.child(ex.failure.clone().map_or_else(empty_detail, failed_detail)) };
         let note = read.map_or(&listed.note, |r| &r.note).clone();
         let reads = listed.uses.reads.max(read.map_or(0, |r| r.uses.uses.reads));
         let (last_at, provider) = read.map_or((listed.uses.last_at, listed.uses.last_provider.clone()), |r| (r.uses.uses.last_at, r.uses.uses.last_provider.clone()));
@@ -160,7 +160,10 @@ impl Hangar {
                 div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::page_backdrop()).shadow(focus_ring(focused)).text_size(px(13.5))
                     .child(Textarea::new(input).appearance(false).aria_label(tr("memory_page_fix_label")))
             }
-            None => div().text_size(px(13.5)).line_height(relative(1.6)).text_color(theme::body_text()).whitespace_normal().child(note.body.clone()),
+            // Nota é markdown: sai formatada, selecionável, com os links abrindo no navegador.
+            None => div().min_w_0().text_size(px(13.5)).line_height(relative(1.6)).text_color(theme::body_text())
+                .child(gpui_kit::base::TextView::markdown(SharedString::from(format!("memory-note-body-{}", note.id)), note.body.clone())
+                    .selectable(true).scrollable(false).style(theme::conversation_markdown(cx))),
         };
         let editing = editor.is_some();
         let fix = small("memory-detail-fix", if editing { Look::Primary } else { Look::Plain }).disabled(busy.is_some())
@@ -356,6 +359,12 @@ fn history_line(revision: u64, notes: &[Note]) -> String {
         text.push_str(&tr("memory_page_history_previous").replace("{n}", &previous.revision.to_string()).replace("{data}", &date));
     }
     text
+}
+
+/// A nota pedida pela conversa não abriu (esquecida, de outro projeto, erro do servidor): o motivo no lugar dela.
+fn failed_detail(error: String) -> Div {
+    div().flex_1().min_h(px(240.)).p(px(30.)).flex().items_center().justify_center()
+        .child(div().max_w(px(360.)).text_size(px(13.)).text_color(theme::danger_text()).text_center().whitespace_normal().child(error))
 }
 
 /// Nenhuma nota escolhida (o lugar vazio, ou a nota acabou de ser esquecida).

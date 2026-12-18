@@ -73,14 +73,17 @@ export function Button({ label, onPress, kind = 'plain', disabled, busy, icon, h
  * O interruptor do mock: o polegar estica ao apertar e o trilho acende ligado. `large` é o 51×31 da página Memória,
  * com sombra no polegar e sem o brilho em volta.
  */
-export function Toggle({ value, onChange, label, disabled, large }: {
+export function Toggle({ value, onChange, label, disabled, large, mixed }: {
   value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; large?: boolean;
+  /** Parte ligada: o polegar fica no meio e o trilho meio aceso. */
+  mixed?: boolean;
 }) {
   const p = usePalette();
   const reduced = useReducedMotion();
-  const on = useSharedValue(value ? 1 : 0);
+  const target = mixed ? 0.5 : value ? 1 : 0;
+  const on = useSharedValue(target);
   const press = useSharedValue(0);
-  useEffect(() => { on.value = withTiming(value ? 1 : 0, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [value, reduced, on]);
+  useEffect(() => { on.value = withTiming(target, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [target, reduced, on]);
   const off = p.line2;
   const lit = p.acc;
   const { thumb: size, stretch, travel } = large ? TOGGLE_LARGE : TOGGLE;
@@ -88,7 +91,7 @@ export function Toggle({ value, onChange, label, disabled, large }: {
   const thumb = useAnimatedStyle(() => ({ width: size + stretch * press.value, transform: [{ translateX: on.value * (travel - stretch * press.value) }] }));
   const glow = useAnimatedStyle(() => ({ opacity: on.value }));
   return (
-    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled: !!disabled }} disabled={disabled}
+    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: mixed ? 'mixed' : value, disabled: !!disabled }} disabled={disabled}
       hitSlop={large ? 8 : 10} onPress={() => { haptic.selection(); onChange(!value); }}
       onPressIn={() => { if (!reduced) press.value = withTiming(1, { duration: 160, easing: EASE_OUT }); }}
       onPressOut={() => { press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT }); }}>
@@ -181,18 +184,25 @@ export function Collapse({ open, children, style }: { open: boolean; children: R
   );
 }
 
+/** Seta de abrir: aponta para a direita e gira para baixo quando aberto. */
+export function DisclosureChevron({ open, size = 13, color }: { open: boolean; size?: number; color?: string }) {
+  const p = usePalette();
+  const reduced = useReducedMotion();
+  const turn = useSharedValue(open ? 1 : 0);
+  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: reduced ? 0 : 150 }); }, [open, reduced, turn]);
+  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
+  return <Animated.View style={arrow}><Icon name="ChevronRight" size={size} color={color ?? p.sub} /></Animated.View>;
+}
+
 /** O `details` do mock: a seta gira e o conteúdo aparece embaixo. */
 export function Disclosure({ title, initial = false, children }: { title: string; initial?: boolean; children: ReactNode }) {
   const p = usePalette();
   const [open, setOpen] = useState(initial);
-  const turn = useSharedValue(initial ? 1 : 0);
-  useEffect(() => { turn.value = withTiming(open ? 1 : 0, { duration: 150 }); }, [open, turn]);
-  const arrow = useAnimatedStyle(() => ({ transform: [{ rotate: `${90 * turn.value}deg` }] }));
   return (
     <View style={[styles.details, { borderTopColor: p.line }]}>
       <Pressable onPress={() => { haptic.selection(); setOpen((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: open }}
         accessibilityLabel={title} hitSlop={8} style={styles.summary}>
-        <Animated.View style={arrow}><Icon name="ChevronRight" size={13} color={p.sub} /></Animated.View>
+        <DisclosureChevron open={open} />
         <Text style={[styles.summaryText, { color: p.sub }]}>{title}</Text>
       </Pressable>
       {open ? <Animated.View>{children}</Animated.View> : null}

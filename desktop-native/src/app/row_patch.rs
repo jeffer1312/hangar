@@ -100,7 +100,11 @@ impl RowAssets {
         for tool in tools {
             assets.prepared.push(format!("{}:input", events[tool.call].id));
             assets.prepared.push(format!("{}:result", events[tool.call].id));
-            if let Some(result) = tool.result { assets.prepared.push(format!("{}:lines", events[result].id)); }
+            assets.prepared.push(super::memory_card::memory_key(&events[tool.call].id));
+            if let Some(result) = tool.result {
+                assets.prepared.push(format!("{}:lines", events[result].id));
+                assets.prepared.push(super::memory_card::saved_key(&events[result].id));
+            }
         }
         assets
     }
@@ -155,12 +159,12 @@ mod tests {
         state.update(&events, 0, view);
         let old = super::RowAssets::of(&state.items[1], &events, &state.paired);
         assert_eq!(old.parts, vec!["think", "call"]);
-        assert_eq!(old.prepared, vec!["call:input", "call:result"]);
+        assert_eq!(old.prepared, vec!["call:input", "call:result", "call:memory"]);
         events.push(serde_json::from_value(json!({"id":"out","kind":"tool_result","tool_use_id":"tool","result":"Saída"})).unwrap());
         let delta = state.update(&events, 3, view);
         assert_eq!(delta.from, 1);
         let new = super::RowAssets::of(&state.items[1], &events, &state.paired);
-        assert_eq!(new.prepared, vec!["call:input", "call:result", "out:lines"]);
+        assert_eq!(new.prepared, vec!["call:input", "call:result", "call:memory", "out:lines", "out:saved"]);
     }
 
     #[test]

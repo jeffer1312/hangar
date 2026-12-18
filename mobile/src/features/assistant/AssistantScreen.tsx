@@ -511,11 +511,11 @@ export function Chat({ server, status, onDisabled, onStatus }: {
     } catch (e) { haptic.error(); setNotice(m.assistant_pending_action_failed({ erro: errorText(e) })); }
     finally { markBusy(key, false); }
   }, [server, markBusy]);
-  const editCard = useCallback(async (card: AssistantCard, text: string): Promise<boolean> => {
+  const editCard = useCallback(async (card: AssistantCard, text: string, title?: string): Promise<boolean> => {
     if (inFlight.current.has(card.id)) return false;
     markBusy(card.id, true); setNotice('');
     try {
-      const next = await editAssistantCard(server, card.id, text);
+      const next = await editAssistantCard(server, card.id, text, title);
       setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
       haptic.success();
       return true;
@@ -643,6 +643,7 @@ export function Chat({ server, status, onDisabled, onStatus }: {
     suggestion,
     // "servidor::nome" é de outra máquina; o nome sozinho, da dona desta conversa.
     onOpenSession: (card) => { if (card.session) openRef(card.session); },
+    onOpenRef: openRef,
     pending: {
       onAction: (p, action) => void pendingAction(p, action),
       onEditCard: editCard,

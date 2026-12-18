@@ -498,7 +498,7 @@ pub fn suggest_id(name: &str, taken: &[String]) -> String {
     let base: String = base.chars().take(MAX_ID_BYTES).collect::<String>().trim_end_matches('-').to_owned();
     let base = if base.is_empty() { "mcp".to_owned() } else { base };
     let free = |candidate: &str| {
-        valid_slug(candidate, MAX_ID_BYTES) && !RESERVED_IDS.contains(&candidate) && !taken.iter().any(|t| t == candidate)
+        valid_slug(candidate, MAX_ID_BYTES) && !RESERVED_IDS.contains(&candidate) && !crate::model::ROUTE_WORDS.contains(&candidate) && !taken.iter().any(|t| t == candidate)
     };
     if free(&base) {
         return base;

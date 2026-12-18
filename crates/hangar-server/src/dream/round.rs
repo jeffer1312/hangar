@@ -87,16 +87,22 @@ impl Drop for Running {
     }
 }
 
-fn begin() -> Result<(String, Running), String> {
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if running.is_some() {
-        return Err("dream_running".into());
-    }
-    progress::STOP.send_replace(false);
-    let suffix: u16 = rand_u16();
-    let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
-    *running = Some(run_id.clone());
-    Ok((run_id, Running))
+async fn begin() -> Result<(String, Running), String> {
+    // A rota que já conferiu "sem rodada" termina de gravar o estado antes desta marcar. A trava fica
+    // presa durante a gravação dela: a espera não pode ocupar a thread do runtime.
+    tokio::task::spawn_blocking(|| super::with_state_lock(|| {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Err("dream_running".into());
+        }
+        progress::STOP.send_replace(false);
+        let suffix: u16 = rand_u16();
+        let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
+        *running = Some(run_id.clone());
+        Ok((run_id, Running))
+    }))
+    .await
+    .map_err(|_| "dream_io".to_string())?
 }
 
 fn rand_u16() -> u16 {
@@ -105,8 +111,8 @@ fn rand_u16() -> u16 {
 }
 
 /// "Sonhar agora": marca a rodada e a roda em segundo plano.
-pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, guard) = begin()?;
+pub(crate) async fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
+    let (run_id, guard) = begin().await?;
     let st = st.clone();
     let id = run_id.clone();
     tokio::spawn(async move {
@@ -119,19 +125,28 @@ pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String>
 }
 
 pub(crate) async fn run(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, _guard) = begin()?;
+    let (run_id, _guard) = begin().await?;
     execute(st, &opts, &run_id).await?;
     Ok(run_id)
 }
 
 async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(), String> {
     let me = this_machine(st);
-    let config = load_config(st)?;
+    // Configuração e estado lidos juntos, na ordem da troca do padrão dos projetos novos: o padrão novo
+    // só chega com os projetos de antes já congelados.
+    let app = st.clone();
+    let (config, state) = tokio::task::spawn_blocking(move || {
+        super::with_config_lock(|| {
+            load_config(&app).map(|config| (config, super::with_state_lock(|| load_state(&app))))
+        })
+    })
+    .await
+    .map_err(|_| "dream_io".to_string())??;
     if config.machine != me {
         return Err("dream_not_dreamer".into());
     }
     let paths = Paths::of(st);
-    let mut state = load_state(st)?;
+    let mut state = state?;
     let now = Utc::now();
     // "Sonhar agora" é quem confere a chave recarregada sem esperar os dias da marca.
     if opts.forced {

@@ -704,7 +704,8 @@ pub fn scan(root: &str, path: Option<&str>, roots: &[String]) -> Result<Value> {
             .unwrap_or(0.)
             .total_cmp(&a["mtime"].as_f64().unwrap_or(0.))
     });
-    Ok(json!({"entries":list,"error":null}))
+    // A pasta como a máquina a resolveu (o `~` aberto): quem digitou um caminho grava este.
+    Ok(json!({"entries":list,"error":null,"path":target.to_string_lossy()}))
 }
 /// Caminho que o cliente manda, antes de juntar à pasta da sessão.
 fn path_syntax(path: &str) -> Result<()> {

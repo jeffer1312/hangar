@@ -174,6 +174,9 @@ pub fn bench_clean(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta
 /// Sessão da bancada sem memória de conversas antigas (`clean` ou `user_no_memory`).
 fn bench_memory_off(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta).is_some_and(crate::session_open::BenchEnv::memory_off) }
 
+/// Os hooks de lembrança da memória do Hangar: fora de toda sessão da bancada, que a memória recusa.
+fn hangar_memory_hooks(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta).is_none() }
+
 /// As `-c` que desligam a memória do Codex.
 const MEMORY_OFF:[&str;2] = ["features.memories=false","features.external_agent_memory_import=false"];
 
@@ -272,9 +275,9 @@ pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
         map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
         map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
-        // A bancada limpa e a sem memória não levam os hooks da memória; a limpa nem o MCP `hangar`, desligado nela.
+        // Nenhuma sessão da bancada leva os hooks da memória do Hangar, que as recusa; a limpa nem o MCP `hangar`.
         let clean = bench_clean(meta);
-        if !bench_memory_off(meta) { map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value)))); }
+        if hangar_memory_hooks(meta) { map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value)))); }
         // O `env_http_headers` lê o ambiente do app-server, e o do pool não tem a chave de nenhuma sessão.
         if !clean && meta["codex_home"].as_str().is_some_and(|home|hangar_mcp_registered(Path::new(home))) {
             map.insert("mcp_servers.hangar.http_headers.X-Hangar-Key".into(),json!(key));
@@ -628,6 +631,17 @@ mod tests {
         assert!(shared_pool("codex",&json!({}),true));
         assert!(!shared_pool("codex",&json!({}),false),"pool desligado");
         assert!(!shared_pool("claude",&json!({}),true));
+    }
+
+    /// A memória do Hangar recusa toda sessão da bancada: nenhuma leva os hooks dela. A do Codex e o pool seguem
+    /// pelo ambiente escolhido.
+    #[test]
+    fn no_bench_session_carries_the_hangar_memory_hooks() {
+        assert!(hangar_memory_hooks(&json!({})));
+        for bench in ["clean","user","user_no_memory"] {
+            assert!(!hangar_memory_hooks(&json!({"bench_env":bench})),"{bench}");
+        }
+        assert!(!bench_memory_off(&json!({"bench_env":"user"})),"o `user` mantém a memória do Codex");
     }
 
     #[test]

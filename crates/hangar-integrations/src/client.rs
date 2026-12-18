@@ -36,8 +36,8 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::builtin::{
-    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, UserinfoFailure, builtin_account, save_account_label,
-    serve_builtin,
+    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, SlackFile, SlackFileError, SlackFileMeta, UserinfoFailure,
+    builtin_account, save_account_label, serve_builtin, slack_file,
 };
 use crate::model::{AuthConfig, BuiltinService, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
@@ -342,6 +342,26 @@ impl McpClientManager {
         let (account, used) = builtin_account(service, &self.inner.builtin, auth).await?;
         save_account_label(self.inner.registry.clone(), &self.inner.secrets, &config.id, used, account.label()).await;
         Ok(account)
+    }
+
+    /// Um anexo do Slack de uma integração pelo app do Hangar, com o token do cofre (renovado uma vez se o Slack o
+    /// recusar), até o teto que `cap` dá ao tipo dele (`None` recusa o tipo).
+    ///
+    /// # Errors
+    ///
+    /// [`SlackFileError::Login`] sem token ou com o login caído; as outras variantes dizem o que o Slack ou o teto recusou.
+    pub async fn slack_file(
+        &self,
+        config: &IntegrationConfig,
+        file_id: &str,
+        cap: impl FnOnce(&SlackFileMeta) -> Option<u64>,
+    ) -> Result<SlackFile, SlackFileError> {
+        if !matches!(config.transport, Transport::Builtin { service: BuiltinService::Slack }) {
+            return Err(SlackFileError::Failed(format!("a integração '{}' não é o Slack do app do Hangar", config.id)));
+        }
+        let secrets = self.inner.secrets.get(&config.id).await.map_err(|error| SlackFileError::Failed(ClientError::from(error).to_string()))?.unwrap_or_default();
+        let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone()).map_err(SlackFileError::Login)?;
+        slack_file(&self.inner.builtin, auth, file_id, cap).await
     }
 
     /// E-mail da conta Google de uma integração pelo app do Hangar, lido no userinfo com o token do cofre e gravado se
@@ -2280,6 +2300,9 @@ mod tests {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         }
     }
 

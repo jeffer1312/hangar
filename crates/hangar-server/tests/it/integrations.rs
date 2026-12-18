@@ -1324,6 +1324,9 @@ async fn secrets_store_errors_are_surfaced_without_masking() {
             account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         })
         .unwrap();
     let seed_secrets =
@@ -2191,6 +2194,9 @@ async fn connect_port_allows_oauth_callback_with_state_and_rejects_without_state
                 account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
+                share: Default::default(),
+                login_group: None,
+                login_members: Vec::new(),
             })
             .unwrap();
 

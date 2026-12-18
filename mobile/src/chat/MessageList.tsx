@@ -80,7 +80,7 @@ interface Props {
   preview: string;
   previewMd?: boolean; // prévia do agente = markdown (default true = comportamento antigo)
   previewFull?: boolean;
-  session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
+  session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers' | 'cwd'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
   onLoadOlder: () => void;
@@ -634,7 +634,7 @@ export function MessageList({
       ) : null}
       </View>
     ) : null}
-    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} />
+    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
     {visualOpen && sessionName && serverId ? (
       <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
         onIndex={stepVisual} onClose={closeVisual} />

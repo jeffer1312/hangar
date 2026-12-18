@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod dispatcher;
+mod done;
 mod error;
 pub mod media;
 mod overview;
@@ -14,12 +15,13 @@ mod tools;
 use chrono::{DateTime, SecondsFormat, Utc};
 
 pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture};
+pub use done::{done_action, done_text, opened_without_link, proposal_preview};
 pub use error::Error;
 pub use schedule::{Next, next_round};
 pub use overview::overview;
 pub use steps::{reading_source, round_steps};
 pub use store::{Change, RoundOutcome, Store, Track, store_path, validate_card};
-pub use tools::{HangarToolKind, hangar_tool_kind, mentions, order_words, owner_asked};
+pub use tools::{HangarToolKind, hangar_tool_kind, help_order_quoted, mentions, order_words, owner_asked};
 
 /// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.
 #[must_use]
