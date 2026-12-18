@@ -22,9 +22,10 @@ const ICON_INFO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 pub(super) struct DreamUi {
     /// "Projetos que sonham" recolhido pela pessoa; começa aberto, como no desenho.
     projects_closed: bool,
-    /// O filtro da lista e a rolagem dela, com a barra sempre à vista.
+    /// O filtro da lista e a rolagem dela, com a barra sempre à vista. Busca ou filtro novos voltam ao topo.
     filter: DreamFilter,
     list_scroll: ScrollHandle,
+    list_seen: (String, DreamFilter),
     /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.
     seen: Option<(String, f64, Option<f64>, String)>,
 }
@@ -243,7 +244,12 @@ impl Hangar {
         if !open { return head; }
         let search = dream.read(cx).search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
-        let (filter, scroll) = (self.settings_ui.memory_page.dream.filter, self.settings_ui.memory_page.dream.list_scroll.clone());
+        let ui = &mut self.settings_ui.memory_page.dream;
+        if ui.list_seen != (query.clone(), ui.filter) {
+            ui.list_seen = (query.clone(), ui.filter);
+            ui.list_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        let (filter, scroll) = (ui.filter, ui.list_scroll.clone());
         let visible = visible_projects(&status.projects, &query, filter);
         let filtered = !query.is_empty() || filter != DreamFilter::All;
         let bulk_busy = busy.contains("projects");
