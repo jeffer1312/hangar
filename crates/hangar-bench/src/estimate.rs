@@ -24,6 +24,10 @@ pub(crate) struct Past {
     pub graded: bool,
     /// `[input, cache_read, cache_write, output]`.
     pub tokens: Option<[i64; 4]>,
+    pub run_id: String,
+    pub agent_s: Option<u64>,
+    /// O id da lista de cotas da conta que a sessão usou.
+    pub account: Option<String>,
 }
 
 /// De onde saiu o valor de uma execução.
@@ -60,9 +64,12 @@ pub(crate) struct Estimate {
 }
 
 impl Past {
-    fn of(exec: Exec) -> Self {
+    fn of(exec: Exec, run_id: String) -> Self {
         Self {
             graded: graded(&exec.status),
+            run_id,
+            agent_s: exec.agent_s,
+            account: exec.account,
             case: exec.case,
             competitor: exec.competitor.id,
             model: exec.competitor.model,
@@ -86,7 +93,7 @@ pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
             let Ok(text) = std::fs::read_to_string(exec.path().join("record.json")) else { continue };
             let Ok(record) = serde_json::from_str::<Value>(&text) else { continue };
             if let Some(exec) = report::parse_record(&record) {
-                out.push(Past::of(exec));
+                out.push(Past::of(exec, run.file_name().to_string_lossy().into_owned()));
             }
         }
     }
@@ -132,6 +139,18 @@ fn line(case: &str, competitor: &Competitor, history: &[Past], pricing: &Pricing
         Some(usd) => make(Some(usd), Basis::SameModel { count: tokens.len() }),
         None => make(None, Basis::None),
     }
+}
+
+/// Segundos de agente previstos para uma execução: a média das execuções com nota do mesmo competidor no caso; sem
+/// elas, as do mesmo modelo no caso.
+#[allow(clippy::cast_precision_loss, reason = "segundos de agente")]
+pub(crate) fn agent_time(case: &str, competitor: &Competitor, history: &[Past]) -> Option<f64> {
+    let times = |same: &dyn Fn(&Past) -> bool| -> Vec<f64> {
+        history.iter().filter(|past| past.graded && past.case == case && same(past)).filter_map(|past| past.agent_s).map(|s| s as f64).collect()
+    };
+    let own = times(&|past| past.competitor == competitor.id);
+    let pool = if own.is_empty() { times(&|past| past.model == competitor.model) } else { own };
+    (!pool.is_empty()).then(|| mean(&pool))
 }
 
 #[allow(clippy::cast_precision_loss, reason = "poucas execuções")]
@@ -206,7 +225,7 @@ mod tests {
     }
 
     fn past(case: &str, competitor: &str, model: &str, usd: Option<f64>, tokens: Option<[i64; 4]>) -> Past {
-        Past { case: case.into(), competitor: competitor.into(), model: model.into(), usd, graded: true, tokens }
+        Past { case: case.into(), competitor: competitor.into(), model: model.into(), usd, graded: true, tokens, run_id: String::new(), agent_s: None, account: None }
     }
 
     fn pricing() -> (tempfile::TempDir, Pricing) {
@@ -290,6 +309,7 @@ mod tests {
         write("atual", "A__cc", json!({"case": "A", "competitor": {"id": "cc", "model": "m"}, "cost": {"usd": 99.0}}));
         let mut history = load_history(dir.path(), Some("atual"));
         history.sort_by(|a, b| a.case.cmp(&b.case));
-        assert_eq!(history, [past("A", "cc", "m", Some(1.58), Some([1, 2, 3, 4])), Past { graded: false, ..past("B", "cc", "m", None, None) }]);
+        let of_pilot = |past: Past| Past { run_id: "piloto2".into(), ..past };
+        assert_eq!(history, [of_pilot(past("A", "cc", "m", Some(1.58), Some([1, 2, 3, 4]))), of_pilot(Past { graded: false, ..past("B", "cc", "m", None, None) })]);
     }
 }

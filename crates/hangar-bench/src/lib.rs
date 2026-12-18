@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod draft;
 mod copy;
 pub mod demo;
 mod driver;
@@ -12,9 +13,11 @@ mod error;
 mod estimate;
 mod generate;
 mod grade;
+mod holdout;
 pub mod http;
 mod junit;
 mod leak;
+mod newrun;
 mod quota;
 mod record;
 mod report;
@@ -27,5 +30,7 @@ mod verdict;
 mod view;
 
 pub use cli::cli;
+pub use draft::DraftUpdate;
+pub use newrun::EstimateRequest;
 pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;

@@ -513,6 +513,9 @@ pub(crate) struct RunFile {
     /// O envelope de leitura da máquina (`bwrap`, `sandbox-exec`) ou `none`, com o motivo.
     pub isolation: String,
     pub isolation_reason: Option<String>,
+    /// A prova final escondida (`holdout::to_json`); ausente sem ela.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

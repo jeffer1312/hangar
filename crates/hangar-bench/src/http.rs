@@ -11,6 +11,8 @@ use hangar_core::edge::Edge;
 use hangar_core::http::{detail, json_response};
 use serde_json::{Value, json};
 
+use crate::draft::DraftUpdate;
+use crate::newrun::EstimateRequest;
 use crate::service::{Service, ServiceError, StartRequest};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -54,6 +56,13 @@ fn error(failure: &ServiceError) -> Response {
         ServiceError::NotFound => detail(StatusCode::NOT_FOUND, "bench_run_not_found", "rodada ou execução desconhecida", json!({})),
         ServiceError::NotActive => detail(StatusCode::CONFLICT, "bench_run_not_active", "a rodada não está em andamento", json!({})),
         ServiceError::Finished => detail(StatusCode::CONFLICT, "bench_run_finished", "a rodada já tem todas as execuções registradas", json!({})),
+        ServiceError::Conflict(draft) => {
+            detail(StatusCode::CONFLICT, "bench_draft_conflict", "o rascunho mudou noutro aparelho; releia antes de gravar", json!({"draft": draft}))
+        }
+        ServiceError::TooLarge => detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "rascunho acima de 32 KiB", json!({})),
+        ServiceError::Hidden => {
+            detail(StatusCode::FORBIDDEN, "bench_holdout_hidden", "este caso é da prova final escondida: só a nota total aparece", json!({}))
+        }
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
 }
@@ -66,6 +75,23 @@ async fn read(service: &Arc<Service>, job: impl FnOnce(&Service) -> Result<Value
         Ok(Err(failure)) => error(&failure),
         Err(join) => error(&ServiceError::Io(join.to_string())),
     }
+}
+
+/// O corpo JSON do pedido, ou a resposta de erro.
+async fn body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, Response> {
+    let Ok(bytes) = to_bytes(request.into_body(), MAX_BODY).await else {
+        return Err(detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "corpo acima de 64 KiB", json!({})));
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|failure| detail(StatusCode::BAD_REQUEST, "bench_invalid_request", &format!("corpo inválido: {failure}"), json!({})))
+}
+
+/// Um parâmetro da query, decodificado.
+fn query_param(query: Option<&str>, name: &str) -> Option<String> {
+    query?.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| {
+        percent_encoding::percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned()
+    })
+    .filter(|value| !value.is_empty())
 }
 
 async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Response {
@@ -93,13 +119,33 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             let (run_id, exec_id) = ((*run_id).to_owned(), (*exec_id).to_owned());
             read(service, move |service| service.exec(&run_id, &exec_id)).await
         }
-        (Method::POST, ["api", "bench", "runs"]) => {
-            let Ok(bytes) = to_bytes(request.into_body(), MAX_BODY).await else {
-                return detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "corpo acima de 64 KiB", json!({}));
-            };
-            let body: StartRequest = match serde_json::from_slice(&bytes) {
+        (Method::GET, ["api", "bench", "competitors"]) => {
+            let query = request.uri().query();
+            let (suite, file) = (query_param(query, "suite"), query_param(query, "file"));
+            read(service, move |service| Ok(service.competitors(suite.as_deref().map(std::path::Path::new), file.as_deref().map(std::path::Path::new)))).await
+        }
+        (Method::POST, ["api", "bench", "estimate"]) => {
+            let body: EstimateRequest = match body(request).await {
                 Ok(body) => body,
-                Err(failure) => return detail(StatusCode::BAD_REQUEST, "bench_invalid_request", &format!("corpo inválido: {failure}"), json!({})),
+                Err(response) => return response,
+            };
+            match service.estimate(body).await {
+                Ok(value) => json_response(StatusCode::OK, value),
+                Err(failure) => error(&failure),
+            }
+        }
+        (Method::GET, ["api", "bench", "draft"]) => read(service, Service::draft).await,
+        (Method::PUT, ["api", "bench", "draft"]) => {
+            let update: DraftUpdate = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            read(service, move |service| service.put_draft(update)).await
+        }
+        (Method::POST, ["api", "bench", "runs"]) => {
+            let body: StartRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
             };
             match service.start(body).await {
                 Ok(run_id) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
@@ -114,7 +160,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
             Err(failure) => error(&failure),
         },
-        (_, ["api", "bench", "overview"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
+        (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
         | (_, ["api", "bench", "runs", _, "stop" | "continue"]) => {
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))
         }

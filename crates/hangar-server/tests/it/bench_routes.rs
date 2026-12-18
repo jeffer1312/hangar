@@ -112,3 +112,50 @@ async fn one_run_at_a_time_and_the_same_request_is_the_same_run() {
     let (_, overview) = f.call(Method::GET, "/api/bench/overview", true, None).await;
     assert_eq!((&overview["active"], &overview["runs"][0]["state"]), (&Value::Null, &json!("stopped")));
 }
+
+/// R3 e R7 pelas rotas: o rascunho guarda as escolhas com versão (409 com o de agora), o `request_id` dele começa uma
+/// rodada só e gira depois; competidores e estimativa respondem sobre a suíte da demonstração.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_draft_holds_the_choices_and_its_request_id_starts_one_run() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let (status, draft) = f.call(Method::GET, "/api/bench/draft", true, None).await;
+    assert_eq!(status, 200, "{draft}");
+    let request_id = draft["request_id"].as_str().unwrap().to_owned();
+    let choice = json!({"suite": f.body["suite"], "competitors": f.body["competitors"], "env": "clean", "repeat": 1});
+    let (status, saved) = f.call(Method::PUT, "/api/bench/draft", true, Some(&json!({"expected_revision": draft["revision"], "new_run": choice}))).await;
+    assert_eq!((status, &saved["new_run"], &saved["request_id"]), (200, &choice, &json!(request_id)));
+    let (status, conflict) = f.call(Method::PUT, "/api/bench/draft", true, Some(&json!({"expected_revision": draft["revision"], "new_run": {}}))).await;
+    assert_eq!((status, code(&conflict), &conflict["detail"]["params"]["draft"]), (409, &json!("bench_draft_conflict"), &saved));
+    assert_eq!(f.call(Method::PUT, "/api/bench/draft", false, Some(&json!({"expected_revision": 1}))).await.0 / 100, 4, "só o dono");
+
+    let file = f.body["competitors_file"].as_str().unwrap();
+    let suite = f.body["suite"].as_str().unwrap();
+    let path = format!("/api/bench/competitors?suite={}&file={}", percent(suite), percent(file));
+    let (status, listed) = f.call(Method::GET, &path, true, None).await;
+    assert_eq!((status, &listed["competitors"][0]["id"], &listed["competitors"][0]["ran_suite"]), (200, &json!("demo-a"), &json!(false)), "{listed}");
+    let mut estimate = f.body.clone();
+    for key in ["request_id", "competitors_file"] {
+        estimate.as_object_mut().unwrap().remove(key);
+    }
+    estimate["competitors_file"] = json!(file);
+    let (status, forecast) = f.call(Method::POST, "/api/bench/estimate", true, Some(&estimate)).await;
+    assert_eq!((status, &forecast["unestimated"], &forecast["time_s"]), (200, &json!(6 * 2), &Value::Null), "{forecast}");
+    assert!(forecast["max_usd"].as_f64().is_some());
+
+    let mut start = f.body.clone();
+    start["request_id"] = json!(request_id);
+    let (status, first) = f.call(Method::POST, "/api/bench/runs", true, Some(&start)).await;
+    assert_eq!(status, 202, "{first}");
+    assert_eq!(f.call(Method::POST, "/api/bench/runs", true, Some(&start)).await, (202, first.clone()), "o segundo clique");
+    let (_, next) = f.call(Method::GET, "/api/bench/draft", true, None).await;
+    assert_ne!(next["request_id"], json!(request_id));
+    assert_eq!(next["new_run"], choice);
+    let run_id = first["run_id"].as_str().unwrap();
+    assert_eq!(f.call(Method::POST, &format!("/api/bench/runs/{run_id}/stop"), true, None).await.0, 202);
+    f.stopped(run_id).await;
+}
+
+fn percent(text: &str) -> String {
+    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
+}

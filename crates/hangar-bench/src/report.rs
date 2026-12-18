@@ -429,7 +429,7 @@ pub(crate) struct QuotaRead {
 }
 
 /// Mesma conta: o caminho do Claude pela regra do servidor (barra final, link, Windows); os outros ids sem a barra final.
-fn same_account(a: &str, b: &str) -> bool {
+pub(crate) fn same_account(a: &str, b: &str) -> bool {
     match (a.strip_prefix("claude:"), b.strip_prefix("claude:")) {
         (Some(a), Some(b)) => known_config_dir([a], b).is_some(),
         _ => a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']),

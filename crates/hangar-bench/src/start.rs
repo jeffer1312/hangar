@@ -29,6 +29,8 @@ pub(crate) struct NewRun {
     pub max_usd: Option<f64>,
     pub allow_unestimated: bool,
     pub keep_copies: bool,
+    /// Um terço dos casos vira a prova final escondida.
+    pub holdout: bool,
 }
 
 /// Suíte, casos, competidores e clones conferidos, antes de qualquer cópia.
@@ -163,6 +165,7 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
         estimate: estimate::to_json(estimate, run.max_usd),
         isolation: "none".to_owned(),
         isolation_reason: None,
+        holdout: run.holdout.then(|| crate::holdout::to_json(crate::holdout::new_seed(), &selection.cases.iter().map(|case| case.id.clone()).collect::<Vec<_>>())),
     };
     run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
     Ok(Allocated { paths, lock, run_file })

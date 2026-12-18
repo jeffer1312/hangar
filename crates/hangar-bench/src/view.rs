@@ -35,6 +35,7 @@ pub(crate) struct RunSummary {
     pub run_id: String,
     pub created_ts: f64,
     pub suite_name: String,
+    pub suite_path: String,
     pub state: Phase,
     pub total: usize,
     pub done: usize,
@@ -182,7 +183,11 @@ pub(crate) struct Loaded {
     pub planned: Vec<Planned>,
     pub events: BTreeMap<String, ExecEvents>,
     pub records: BTreeMap<String, report::Exec>,
+    /// O placar sem os casos da prova final escondida.
     pub report: report::Report,
+    pub hidden: BTreeSet<String>,
+    /// `{cases, competitors: [{id, name, mean_pct, graded, executions}]}` da prova final; nulo sem ela.
+    pub holdout: Value,
 }
 
 /// # Errors
@@ -191,8 +196,20 @@ pub(crate) struct Loaded {
 pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Live, pricing: &Pricing) -> Result<Loaded, String> {
     let dir = run_dir(root, run_id);
     let (run, execs, unreadable) = report::load(&dir)?;
-    let board = report::build(run_id, &run, &execs, unreadable, pricing);
-    let records = records(&run, execs);
+    let hidden = crate::holdout::hidden(&run);
+    let (secret, open): (Vec<report::Exec>, Vec<report::Exec>) = execs.into_iter().partition(|exec| hidden.contains(&exec.case));
+    let board = report::build(run_id, &crate::holdout::side(&run, &hidden, false), &open, unreadable, pricing);
+    let hidden_board = (!hidden.is_empty()).then(|| report::build(run_id, &crate::holdout::side(&run, &hidden, true), &secret, Vec::new(), pricing));
+    let holdout = hidden_board.as_ref().map_or(Value::Null, |board| {
+        let rows: Vec<Value> = board
+            .competitors
+            .iter()
+            .map(|row| json!({"id": row.info.id, "name": row.info.name, "mean_pct": row.mean_pct, "graded": row.graded, "executions": row.executions}))
+            .collect();
+        json!({"cases": hidden.len(), "competitors": rows})
+    });
+    let hidden_cost: f64 = hidden_board.as_ref().map_or(0.0, |board| board.competitors.iter().map(|row| row.cost.total_usd).sum());
+    let records = records(&run, open.into_iter().chain(secret).collect());
     let planned = planned(&run);
     let events = read_exec_events(&dir.join("events.jsonl"));
     let recorded = |id: &str| records.contains_key(id) || events.get(id).is_some_and(|e| e.recorded);
@@ -218,11 +235,12 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
     let lost: f64 = saved.map_or(0.0, |saved| saved.lost.iter().filter_map(|lost| lost.usd).sum());
-    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + lost;
+    let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
         run_id: run_id.to_owned(),
         created_ts: run["created_ts"].as_f64().unwrap_or(0.0),
         suite_name: suite_name(&run),
+        suite_path: run["suite"]["path"].as_str().unwrap_or_default().to_owned(),
         state,
         total: planned.len(),
         done,
@@ -235,7 +253,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         env: run["env"].as_str().unwrap_or_default().to_owned(),
         error,
     };
-    Ok(Loaded { run, summary, planned, events, records, report: board })
+    Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
 }
 
 /// As rodadas em disco, a mais nova primeiro.
@@ -287,13 +305,14 @@ fn title(prompt: &str) -> Option<String> {
     })
 }
 
-fn case_rows(run: &Value, records: &BTreeMap<String, report::Exec>) -> Vec<Value> {
+fn case_rows(run: &Value, records: &BTreeMap<String, report::Exec>, hidden: &BTreeSet<String>) -> Vec<Value> {
     let suite = PathBuf::from(run["suite"]["path"].as_str().unwrap_or_default());
     run["cases"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .filter(|case| !hidden.contains(*case))
         .map(|case| {
             let dir = suite.join("cases").join(case);
             let toml: Option<toml::Value> = std::fs::read_to_string(dir.join("case.toml")).ok().and_then(|text| toml::from_str(&text).ok());
@@ -325,9 +344,11 @@ fn raw_record(root: &Path, run_id: &str, exec_id: &str) -> Option<Value> {
 /// `GET runs/{id}`.
 pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
     let run_id = &loaded.summary.run_id;
+    // A prova final escondida não aparece caso a caso: só a nota total, em `holdout`.
     let execs: Vec<Value> = loaded
         .planned
         .iter()
+        .filter(|exec| !loaded.hidden.contains(&exec.case))
         .map(|exec| {
             let events = loaded.events.get(&exec.id);
             let record = loaded.records.get(&exec.id);
@@ -359,7 +380,8 @@ pub(crate) fn detail(root: &Path, loaded: &Loaded, pricing: &Pricing) -> Value {
         "report": loaded.report,
         "verdict": verdicts,
         "execs": execs,
-        "cases": case_rows(&loaded.run, &loaded.records),
+        "cases": case_rows(&loaded.run, &loaded.records, &loaded.hidden),
+        "holdout": loaded.holdout,
     })
 }
 

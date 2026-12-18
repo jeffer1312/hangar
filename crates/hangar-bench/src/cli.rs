@@ -505,6 +505,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         max_usd: parsed.max_usd,
         allow_unestimated: parsed.allow_unestimated,
         keep_copies: parsed.keep_copies,
+        holdout: false,
     };
     if parsed.suite.is_none() {
         return fail("falta --suite <dir>");

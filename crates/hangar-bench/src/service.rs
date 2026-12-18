@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::draft::{self, DraftUpdate, Drafts, PutError};
 use crate::driver::{self, Driver, HttpDriver};
 use crate::estimate;
+use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
 use crate::runner::{self, Plan, Summary, Timing};
@@ -27,6 +29,9 @@ use crate::view::{self, Live};
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 const STATE_FILE: &str = "service.json";
+/// A leitura das cotas força o servidor a perguntar aos provedores: a estimativa que muda a cada escolha reusa a
+/// leitura recente.
+const QUOTA_FRESH: Duration = Duration::from_secs(120);
 const ACTIVE_FILE: &str = "active.json";
 
 /// Estado de uma rodada (`state` do contrato).
@@ -128,6 +133,7 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
 pub(crate) trait Launch: Send + Sync + 'static {
     fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>) -> Fut<std::io::Result<Summary>>;
     fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>>;
+    fn quotas(&self) -> Fut<Result<Value, String>>;
 }
 
 struct Launcher<D>(Arc<D>);
@@ -141,6 +147,11 @@ impl<D: Driver> Launch for Launcher<D> {
     fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>> {
         let driver = self.0.clone();
         Box::pin(async move { start::resume(driver.as_ref(), &setup, &run_id, &[], None).await })
+    }
+
+    fn quotas(&self) -> Fut<Result<Value, String>> {
+        let driver = self.0.clone();
+        Box::pin(async move { driver.quotas().await.map_err(|error| error.to_string()) })
     }
 }
 
@@ -185,6 +196,9 @@ pub struct StartRequest {
     pub competitors_file: Option<PathBuf>,
     #[serde(default)]
     pub allow_unestimated: bool,
+    /// Um terço dos casos vira a prova final escondida.
+    #[serde(default)]
+    pub holdout: bool,
 }
 
 const fn one() -> u32 {
@@ -204,6 +218,11 @@ pub enum ServiceError {
     NotActive,
     /// Continuar uma rodada que já tem tudo registrado.
     Finished,
+    /// O rascunho mudou noutro aparelho: o de agora vai junto.
+    Conflict(Value),
+    TooLarge,
+    /// Execução da prova final escondida: só a nota total aparece.
+    Hidden,
     Io(String),
 }
 
@@ -234,6 +253,8 @@ pub struct Service {
     active: Mutex<Option<Active>>,
     booted: AtomicBool,
     feed: watch::Sender<Feed>,
+    drafts: Drafts,
+    quotas: Mutex<Option<(std::time::Instant, Value)>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -259,6 +280,8 @@ impl Service {
 
     pub(crate) fn build(root: PathBuf, work_root: Option<PathBuf>, timing: Timing, probe: bool, pricing_dir: Option<PathBuf>, progress_every: Duration) -> Self {
         Self {
+            drafts: Drafts::new(&root),
+            quotas: Mutex::new(None),
             root,
             work_root,
             timing,
@@ -396,6 +419,7 @@ impl Service {
             max_usd: request.max_usd,
             allow_unestimated: request.allow_unestimated,
             keep_copies: false,
+            holdout: request.holdout,
         })
     }
 
@@ -412,6 +436,7 @@ impl Service {
         let request_id = request.request_id.clone();
         let _gate = self.gate.lock().await;
         if let Some(run_id) = self.find_request(&request_id) {
+            self.drafts.rotate(&request_id);
             return Ok(run_id);
         }
         if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
@@ -421,6 +446,9 @@ impl Service {
         let me = self.clone();
         let reserved = tokio::task::spawn_blocking(move || {
             let selection = start::select(&me.root, &run).map_err(ServiceError::Invalid)?;
+            if run.holdout && selection.cases.len() < crate::holdout::MIN_CASES {
+                return Err(ServiceError::Invalid(format!("a prova final escondida precisa de ao menos {} casos", crate::holdout::MIN_CASES)));
+            }
             let estimate = start::estimate_of(&me.root, &selection, run.repeat, &me.pricing());
             if let Some(reason) = estimate::refusal(&estimate, run.max_usd, run.allow_unestimated) {
                 return Err(ServiceError::Refused(reason));
@@ -428,8 +456,9 @@ impl Service {
             let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
             let allocated = start::allocate(&me.root, &work_root, &run, &selection, &estimate).map_err(ServiceError::Io)?;
             let run_id = allocated.paths.run_id.clone();
-            write_state(&me.root, &run_id, &RunState { request_id: Some(request_id), ..RunState::default() }).map_err(ServiceError::Io)?;
+            write_state(&me.root, &run_id, &RunState { request_id: Some(request_id.clone()), ..RunState::default() }).map_err(ServiceError::Io)?;
             write_active(&me.root, &run_id).map_err(ServiceError::Io)?;
+            me.drafts.rotate(&request_id);
             Ok((allocated, selection, run))
         })
         .await
@@ -727,7 +756,69 @@ impl Service {
             return Err(ServiceError::NotFound);
         }
         let run = view::read_run(&self.root, run_id).map_err(|_| ServiceError::NotFound)?;
+        let hidden = crate::holdout::hidden(&run);
+        if view::planned(&run).iter().any(|exec| exec.id == exec_id && hidden.contains(&exec.case)) {
+            return Err(ServiceError::Hidden);
+        }
         view::exec_detail(&self.root, &run, run_id, exec_id, &self.pricing()).ok_or(ServiceError::NotFound)
+    }
+
+    /// `GET competitors`.
+    #[must_use]
+    pub fn competitors(&self, suite: Option<&Path>, file: Option<&Path>) -> Value {
+        newrun::competitors(&self.root, file, suite)
+    }
+
+    /// A lista de cotas de agora, reusada por [`QUOTA_FRESH`].
+    async fn quotas(&self) -> Result<Value, String> {
+        if let Some((at, value)) = locked(&self.quotas).as_ref()
+            && at.elapsed() < QUOTA_FRESH
+        {
+            return Ok(value.clone());
+        }
+        let launcher = self.launcher.get().cloned().ok_or("o servidor ainda não lê as cotas")?;
+        let read = launcher.quotas().await?;
+        *locked(&self.quotas) = Some((std::time::Instant::now(), read.clone()));
+        Ok(read)
+    }
+
+    /// `POST estimate`: custo, tempo e semana de cada assinatura antes de começar.
+    ///
+    /// # Errors
+    ///
+    /// Pedido inválido.
+    pub async fn estimate(self: &Arc<Self>, request: EstimateRequest) -> Result<Value, ServiceError> {
+        let quotas = self.quotas().await;
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || newrun::estimate(&me.root, &request, &me.pricing(), quotas))
+            .await
+            .map_err(|error| ServiceError::Io(error.to_string()))?
+            .map_err(ServiceError::Invalid)
+    }
+
+    /// `GET draft`.
+    ///
+    /// # Errors
+    ///
+    /// Rascunho que não grava.
+    pub fn draft(&self) -> Result<Value, ServiceError> {
+        let draft = self.drafts.get().map_err(ServiceError::Io)?;
+        serde_json::to_value(draft).map_err(|error| ServiceError::Io(error.to_string()))
+    }
+
+    /// `PUT draft`: grava só sobre a versão que quem pede leu.
+    ///
+    /// # Errors
+    ///
+    /// Versão velha (com o rascunho de agora), parte grande demais ou rascunho que não grava.
+    pub fn put_draft(&self, update: DraftUpdate) -> Result<Value, ServiceError> {
+        let as_value = |draft: draft::Draft| serde_json::to_value(draft).unwrap_or_default();
+        match self.drafts.put(update) {
+            Ok(draft) => Ok(as_value(draft)),
+            Err(PutError::Conflict(now)) => Err(ServiceError::Conflict(as_value(now))),
+            Err(PutError::TooLarge) => Err(ServiceError::TooLarge),
+            Err(PutError::Io(message)) => Err(ServiceError::Io(message)),
+        }
     }
 }
 
@@ -848,6 +939,7 @@ mod tests {
                 repos: BTreeMap::from([("toy".to_owned(), self.toy.clone.clone())]),
                 competitors_file: None,
                 allow_unestimated: false,
+                holdout: false,
             }
         }
 
@@ -938,6 +1030,35 @@ mod tests {
         finished(&service, &run_id, Phase::Stopped).await;
         assert_eq!(service.start(bed.request(&winner, &["a"])).await, Ok(run_id.clone()));
         assert_eq!(view::run_ids(&bed.root()).len(), 1);
+    }
+
+    /// R3 e R7: o `request_id` mora no rascunho do servidor. Dois cliques (ou dois aparelhos) mandam o dele e ganham a
+    /// mesma rodada; só depois que ela começa o rascunho gira para o da próxima, e quem gravava sobre a versão velha
+    /// recebe o conflito com a de agora.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_draft_request_id_starts_one_run_and_only_then_changes() {
+        let bed = bed(&[("a", "hang")]);
+        let service = bed.service();
+        let draft = service.draft().unwrap();
+        let request_id = draft["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(bed.service().draft().unwrap(), draft, "o outro aparelho lê o mesmo id");
+        let saved = service.put_draft(serde_json::from_value(json!({"expected_revision": draft["revision"], "new_run": {"competitors": ["a"]}})).unwrap()).unwrap();
+        assert_eq!(saved["request_id"], request_id.as_str(), "mudar a escolha não troca o id");
+        let (first, second) = tokio::join!(service.start(bed.request(&request_id, &["a"])), service.start(bed.request(&request_id, &["a"])));
+        let run_id = first.unwrap();
+        assert_eq!(second.unwrap(), run_id);
+        assert_eq!(view::run_ids(&bed.root()), [run_id.clone()]);
+        let next = service.draft().unwrap();
+        assert_ne!(next["request_id"], request_id.as_str(), "a rodada começou: a próxima ganha outro id");
+        assert_eq!(next["new_run"]["competitors"], json!(["a"]), "as escolhas ficam");
+        let stale = json!({"expected_revision": saved["revision"], "new_run": {"competitors": []}});
+        let Err(ServiceError::Conflict(now)) = service.put_draft(serde_json::from_value(stale).unwrap()) else { panic!("sem conflito") };
+        assert_eq!(now, next);
+        assert_eq!(service.start(bed.request(&request_id, &["a"])).await, Ok(run_id.clone()), "o clique atrasado com o id velho");
+        assert_eq!(service.draft().unwrap(), next);
+        bed.hang_opened().await;
+        service.stop(&run_id).await.unwrap();
+        finished(&service, &run_id, Phase::Stopped).await;
     }
 
     /// R5: o servidor cai no meio; o próximo retoma na subida pelo caminho do `--resume`, termina, e o gasto da
