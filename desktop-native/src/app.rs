@@ -43,6 +43,7 @@ mod edits;
 mod terminal_look;
 mod desktop_look;
 mod capsule_look;
+mod memory_card;
 mod footer_bar;
 mod git;
 mod grouping;
@@ -1114,6 +1115,11 @@ enum Prepared {
     Message { markdown: String, blank: bool, card: Option<cards::Card>, map: std::rc::Rc<source_map::SourceMap>, refs: Option<std::rc::Rc<quotes::RefMessage>> },
     Lines(usize),
     Detail { fenced: String, total: usize, clipped: bool, full: SharedString },
+    /// O cartão de uma ferramenta de memória aberta; `None` quando o resultado não se lê e fica a vista crua.
+    Memory(Option<std::rc::Rc<memory_card::MemoryCard>>),
+    /// A revisão que o `memory_save` gravou (`None`: não gravou): o resumo do grupo conta e a linha mostra atualizar
+    /// sem reler o resultado.
+    Saved(Option<u64>),
 }
 /// O que um quadro do SSE mudou: nada (ping), só a tela (estatísticas, aviso), as linhas da conversa, ou só as linhas
 /// do fim dela (prévia, pensamento e ferramenta ao vivo), que ninguém fora da conversa lê.
@@ -7257,8 +7263,14 @@ impl Hangar {
     }
 
     pub(super) fn tool_body_inner(&mut self, tool: Tool, row: &str, refs_shown_outside: bool, cx: &mut Context<Self>) -> Div {
+        let key = self.chat.events[tool.call].id.clone();
+        // Ferramenta de memória que se lê vira cartão; a vista crua fica a um clique, com a volta para o cartão.
+        let back_to_card = match self.memory_reading(tool) {
+            Some(card) if !self.expanded.contains(&memory_card::raw_key(row, &key)) => return self.render_memory_card(tool, row, card, cx),
+            Some(_) => Some(self.memory_card_link(row, &key, cx)),
+            None => None,
+        };
         let call = &self.chat.events[tool.call];
-        let key = call.id.clone();
         let error = tool.result.is_some_and(|i| self.chat.events[i].is_error == Some(true));
         let input_key = format!("{key}:input");
         let input = self.prepared_detail(&input_key, || conversation::pretty_input(call.tool_input.as_ref()));
@@ -7266,7 +7278,7 @@ impl Hangar {
         let result = tool.result.map(|i| &self.chat.events[i]);
         let diff = edits::card(call, result, cx);
         let has_diff = diff.is_some();
-        let mut body = div().flex().flex_col().gap_2().pt_1().pb_2();
+        let mut body = div().flex().flex_col().gap_2().pt_1().pb_2().children(back_to_card);
         // O arquivo que a ferramenta leu ou mandou: omite aqui quando o bloco pai já o mostrou fora do corpo.
         let refs = if refs_shown_outside { Vec::new() } else { tool_file_refs(call) };
         let look = appearance::get().tool_look;
@@ -7329,13 +7341,21 @@ impl Hangar {
         }
         for tool in tools {
             let call = &events[tool.call];
+            let memory = memory_card::memory_action(call.tool_name.as_deref());
             if let Some(result) = tool.result.map(|i| &events[i]) {
                 prepared.entry(format!("{}:lines", result.id)).or_insert_with(|| Prepared::Lines(count_lines(result)));
+                if memory == Some(memory_card::MemoryAction::Save) {
+                    prepared.entry(memory_card::saved_key(&result.id)).or_insert_with(|| Prepared::Saved(memory_card::saved_revision(call, Some(result))));
+                }
             }
             if !expanded.contains(&call.id) { continue; }
             prepared.entry(format!("{}:input", call.id)).or_insert_with(|| prepare_detail(conversation::pretty_input(call.tool_input.as_ref())));
             if let Some(result) = tool.result.map(|i| &events[i]) {
                 prepared.entry(format!("{}:result", call.id)).or_insert_with(|| prepare_detail(result.result.clone().unwrap_or_default()));
+                if memory.is_some() {
+                    prepared.entry(memory_card::memory_key(&call.id))
+                        .or_insert_with(|| Prepared::Memory(memory_card::MemoryCard::read(call, result).map(std::rc::Rc::new)));
+                }
             }
         }
         for i in orphans {
@@ -10854,6 +10874,7 @@ fn toggle_detail(expanded: &mut HashSet<String>, prepared: &mut HashMap<String, 
     if expanded.remove(key) {
         prepared.remove(&format!("{key}:input"));
         prepared.remove(&format!("{key}:result"));
+        prepared.remove(&memory_card::memory_key(key));
     } else { expanded.insert(key.to_owned()); }
 }
 

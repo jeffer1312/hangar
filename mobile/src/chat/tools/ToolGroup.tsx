@@ -8,7 +8,7 @@ import { ToolCard } from './ToolCard';
 import { TerminalToolGroup } from './TerminalToolGroup';
 import { DesktopToolGroup } from './DesktopToolGroup';
 import { ThinkingBlock } from '../ThinkingBlock';
-import { appendFoldSummary, failedLabel, summaryTitle, type FoldSummary } from './fold';
+import { appendFoldSummary, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
 import type { Ferramentas } from '../../stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -49,6 +49,7 @@ export const ToolGroup = memo(function ToolGroup({
   const aberto = (chips && calls <= CHIPS_ABERTO_ATE) !== virado;
   const [tudo, setTudo] = useState(false);
   const falhas = failedLabel(folded.failures);
+  const memorias = memoriesLabel(folded.memories);
   // No Claude Desktop só pensamento e Agent passam por aqui (as chamadas viram a linha de resumo),
   // e os dois se desenham como na Árvore.
   const cardLook: Ferramentas = look === 'claudeDesktop' ? 'tree' : look;
@@ -85,13 +86,14 @@ export const ToolGroup = memo(function ToolGroup({
         hitSlop={6}
         style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}
         accessibilityRole="button"
-        accessibilityLabel={[titulo + chamadas, falhas].filter(Boolean).join(', ')}
+        accessibilityLabel={[titulo + chamadas, memorias, falhas].filter(Boolean).join(', ')}
         accessibilityState={{ expanded: aberto }}
       >
         <Icon name={aberto ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} />
         <Text style={styles.titulo} numberOfLines={1}>
           <Text style={{ color: chips ? theme.tokens.text.primary : theme.tokens.text.muted }}>{titulo}</Text>
           {chamadas ? <Text style={{ color: theme.tokens.text.muted }}>{chamadas}</Text> : null}
+          {memorias ? <Text style={{ color: theme.tokens.accent.base }}>{` · ${memorias}`}</Text> : null}
           {falhas ? <Text style={{ color: theme.tokens.status.warning }}>{` · ${falhas}`}</Text> : null}
         </Text>
         {folded.live.size ? <WorkingMark size={12} color={theme.tokens.accent.base} /> : null}

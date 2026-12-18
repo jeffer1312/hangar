@@ -2,11 +2,12 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  extractEdits, extractEditPaths, extractFilePath, hexParaRgb, numberedDiff,
+  extractEdits, extractEditPaths, extractFilePath, numberedDiff,
   summarizeToolInput, summarizeToolResult, terminalFileTool, terminalToolName, toolPhase,
   type ChatEvent, type NumberedDiff, type NumberedLine,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { withAlpha } from '../../features/config/colors';
 import { useSelectableToggle } from './useSelectableToggle';
 import { ExitCodeLine } from './ExitCodeLine';
 
@@ -18,10 +19,6 @@ export function headLines(text: string, max = MAX_LINES): { text: string; hidden
   return lines.length <= max ? { text, hidden: 0 } : { text: lines.slice(0, max).join('\n'), hidden: lines.length - max };
 }
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
-const tint = (color: string, alpha: number) => {
-  const rgb = hexParaRgb(color);
-  return rgb ? `rgba(${rgb.join(',')},${alpha})` : color;
-};
 
 function editSummary(diff: NumberedDiff, created: boolean, file: string): string {
   const { add, del } = diff;
@@ -38,7 +35,7 @@ function MarkedLine({ line, color }: { line: NumberedLine; color: string }) {
   const pieces = line.spans.flatMap(([start, end]) => {
     const prefix = line.text.slice(from, start);
     from = end;
-    return [prefix, <Text key={start} style={{ backgroundColor: tint(color, 0.3) }}>{line.text.slice(start, end)}</Text>];
+    return [prefix, <Text key={start} style={{ backgroundColor: withAlpha(color, 0.3) }}>{line.text.slice(start, end)}</Text>];
   });
   return <>{pieces}{line.text.slice(from)}</>;
 }
@@ -101,7 +98,7 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
               {index > 0 ? <Text style={styles.muted}>{separator}</Text> : null}
               {shown.map((line, i) => {
                 const color = line.op === 'add' ? theme.tokens.status.success : line.op === 'del' ? theme.tokens.status.error : theme.tokens.text.muted;
-                return <Text key={i} selectable style={[styles.mono, line.op !== 'ctx' && { backgroundColor: tint(color, 0.14) }]}>
+                return <Text key={i} selectable style={[styles.mono, line.op !== 'ctx' && { backgroundColor: withAlpha(color, 0.14) }]}>
                   <Text style={{ color }}>{`${line.newNum ?? line.oldNum ?? ''} ${line.op === 'add' ? '+' : line.op === 'del' ? '-' : ' '} `}</Text>
                   <MarkedLine line={line} color={color} />
                 </Text>;

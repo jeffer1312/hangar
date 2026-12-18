@@ -186,7 +186,7 @@ export function projectConversation(before: ConversationProjection | null, input
           const summary: FoldSummary = {
             lines: [...left.lines, ...right.lines], counts: left.counts.map((count, i) => count + right.counts[i]),
             calls: left.calls + right.calls, thoughts: left.thoughts + right.thoughts,
-            failures: left.failures + right.failures, live: new Set([...left.live, ...right.live]),
+            failures: left.failures + right.failures, memories: left.memories + right.memories, live: new Set([...left.live, ...right.live]),
           };
           const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`, source: 'group',
             parts: [...first.parts, ...second.parts, ev],

@@ -24,11 +24,12 @@ type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'
 const conflict = (e: unknown) => (e as { status?: number } | null)?.status === 409 || (e as { code?: string } | null)?.code === 'memory_conflict';
 
 /** A nota aberta: texto, de onde veio, arquivo, para quem vale e uso; corrigir, fixar, histórico, compartilhar e esquecer. */
-export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId; id: string; name: string; dir?: string; team?: boolean }) {
+// `serverId` prende a nota ao servidor de onde ela veio (a folha da ferramenta no chat); sem ele, vale o ativo.
+export function NotePage({ place, id, name, dir, team, serverId }: { place: MemoryPlaceId; id: string; name: string; dir?: string; team?: boolean; serverId?: string }) {
   const router = useRouter();
   const p = usePalette();
   const { theme } = useUnistyles();
-  const server = useMemoryServer();
+  const server = useMemoryServer(serverId);
   const api = useMemo(() => (server ? memoryPlace(server, place) : null), [server, place]);
   const project = place.startsWith('projeto:');
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
@@ -70,7 +71,8 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
   if (load.kind !== 'ok') {
     return <Pagina>
       <Stack.Screen options={{ title: '' }} />
-      {load.kind === 'loading' ? <StateRow text={m.comum_carregando()} />
+      {!server && serverId ? <StateRow error text={m.chat_servidor_removido()} />
+        : load.kind === 'loading' ? <StateRow text={m.comum_carregando()} />
         : <StateRow error text={load.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void read()} />}
     </Pagina>;
   }

@@ -7,6 +7,7 @@ use super::pending::since;
 use super::super::controls::effort_label;
 use super::super::create::{self, CodexAccount, ConfigDir};
 use super::super::create::choices::{CLAUDE_EFFORTS, ModelOption, QuotaLine, catalog_models, fixed_levels, quota_of};
+use super::super::folder_picker::{folder_key, root_of};
 use super::super::grouping::identity_of;
 use crate::composer::basename;
 use gpui_kit::base::Button as Press;
@@ -235,21 +236,6 @@ fn typed_folder(query: &str) -> Option<String> {
     let b = q.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
     (q == "~" || q.starts_with("~/") || q.starts_with('/') || q.starts_with("\\\\") || drive).then(|| q.to_owned())
-}
-
-/// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra do disco ou `\\servidor`) passa a barras de
-/// Unix e a minúsculas, que lá não distinguem; no Unix a `\` é letra do nome e fica.
-fn folder_key(path: &str) -> String {
-    let b = path.as_bytes();
-    let windows = (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':') || path.starts_with("\\\\");
-    if windows { path.replace('\\', "/").trim_end_matches('/').to_lowercase() } else { path.trim_end_matches('/').to_owned() }
-}
-
-/// A raiz liberada que contém `path` (a mais funda): a criação de sessão só aceita pasta dentro de uma.
-fn root_of<'a>(path: &str, roots: &'a [String]) -> Option<&'a String> {
-    let path = folder_key(path);
-    roots.iter().filter(|root| { let root = folder_key(root); path == root || path.starts_with(&format!("{root}/")) })
-        .max_by_key(|root| root.len())
 }
 
 /// A resposta do `GET /api/fs/scan` para o caminho digitado: a pasta que a máquina resolveu, ou o motivo de não servir.

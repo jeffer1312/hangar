@@ -94,6 +94,11 @@ describe('htmlPage', () => {
     const onlyText = JSON.stringify({ content: [{ type: 'text', text: text.slice(0, 7) }, { type: 'text', text: text.slice(7) }] });
     expect(htmlPageFromResult('hangar.html_render', onlyText)?.id).toBe('a1');
     expect(htmlPageFromResult('mcp__hangar__html_render', JSON.stringify({ content: [{ type: 'text', text: 'erro' }], isError: true }))).toBeNull();
+    // Estruturado sem a página não esconde a do texto; página já no topo não é desembrulhada.
+    const emptyStructured = JSON.stringify({ content: [{ type: 'text', text }], structuredContent: {} });
+    expect(htmlPageFromResult('mcp__hangar__html_render', emptyStructured)?.id).toBe('a1');
+    const topLevel = JSON.stringify({ hangar_page: { ...ref, id: 'top' }, content: [{ type: 'text', text }] });
+    expect(htmlPageFromResult('mcp__hangar__html_render', topLevel)?.id).toBe('top');
   });
 
   it('reserva a altura da largura medida mais próxima', () => {
