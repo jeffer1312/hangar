@@ -1100,10 +1100,8 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
     setSettings((s) => (s ? { ...s, engines: next } : s));
     void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(),
       revert: () => setSettings((s) => (s ? { ...s, engines: confirmedEngines.current } : s)) })
-      .then((ok) => {
-        enginesInFlight.current -= 1;
-        if (ok) confirmedEngines.current = next;
-      });
+      .then((ok) => { if (ok) confirmedEngines.current = next; })
+      .finally(() => { enginesInFlight.current -= 1; });
   };
   const seg = (
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>

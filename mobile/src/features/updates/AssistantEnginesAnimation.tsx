@@ -48,7 +48,7 @@ export function AssistantEnginesAnimation({ width }: { width: number }) {
     { provider: 'codex', model: m.assistant_engines_model_default(), chip: t >= DONE ? { text: m.news_engines_ran(), color: p.ok } : null },
     { provider: 'antigravity', model: m.assistant_engines_model_default(), chip: { text: m.assistant_engines_cards(), color: p.acc2 } },
   ];
-  return <View ref={stage} style={{ width, gap: SPACE[2] }} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+  return <View ref={stage} collapsable={false} style={{ width, gap: SPACE[2] }} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     {rows.slice(0, width < 320 ? 2 : 3).map((row, i) =>
       <View key={row.provider} style={{ opacity: i === 0 && t >= REFUSED ? 0.7 : 1 }}>
         <EngineRowView index={i} provider={row.provider} account={standard} model={<ModelPill text={row.model} />} chip={row.chip}
