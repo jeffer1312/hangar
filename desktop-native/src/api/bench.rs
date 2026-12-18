@@ -360,6 +360,24 @@ pub struct NewRunChoice {
     #[serde(deserialize_with = "truthy")] pub holdout: bool,
 }
 
+/// O Escrever caso, como fica no rascunho do servidor.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct CaseForm {
+    #[serde(deserialize_with = "lenient")] pub suite: String,
+    #[serde(deserialize_with = "lenient")] pub repo: String,
+    /// Clone local do repositório; vazio, o da última rodada da suíte.
+    #[serde(deserialize_with = "lenient")] pub clone: String,
+    #[serde(deserialize_with = "lenient")] pub base_commit: String,
+    /// `back`, `front` ou vazio.
+    #[serde(deserialize_with = "lenient")] pub category: String,
+    #[serde(deserialize_with = "lenient")] pub prompt: String,
+    /// Arquivos de teste, um por linha.
+    #[serde(deserialize_with = "lenient")] pub tests: String,
+    #[serde(deserialize_with = "lenient")] pub solution_commit: String,
+    #[serde(deserialize_with = "lenient")] pub id: String,
+}
+
 /// `GET|PUT draft`: o rascunho único do servidor; o `request_id` é o da próxima rodada.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -367,6 +385,131 @@ pub struct Draft {
     #[serde(deserialize_with = "lenient")] pub revision: u64,
     #[serde(deserialize_with = "lenient")] pub request_id: String,
     #[serde(deserialize_with = "lenient")] pub new_run: Option<NewRunChoice>,
+    #[serde(deserialize_with = "lenient")] pub case: Option<CaseForm>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SuiteRef {
+    #[serde(deserialize_with = "lenient")] pub path: String,
+    #[serde(deserialize_with = "lenient")] pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunRef {
+    #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub created_ts: f64,
+}
+
+/// Um caso da suíte: aprovado (`approved`) ou rascunho do gerador (`draft`), com a nota de cada competidor na última
+/// rodada.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SuiteCase {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub title: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub repo: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub category: Option<String>,
+    #[serde(deserialize_with = "count")] pub new_tests: u32,
+    #[serde(deserialize_with = "lenient")] pub state: String,
+    #[serde(deserialize_with = "lenient")] pub scores: std::collections::BTreeMap<String, Option<f64>>,
+    #[serde(deserialize_with = "truthy")] pub hidden: bool,
+}
+
+/// Um teste que todos os competidores erraram na última rodada.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReviewItem {
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub test: String,
+    #[serde(deserialize_with = "lenient")] pub title: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub repo: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub category: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub failed_by: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub run_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GeneratorNote {
+    #[serde(deserialize_with = "lenient")] pub case: String,
+    #[serde(deserialize_with = "lenient")] pub warnings: Vec<String>,
+}
+
+/// `GET suites/cases`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SuiteCases {
+    #[serde(deserialize_with = "lenient")] pub suite: SuiteRef,
+    #[serde(deserialize_with = "lenient")] pub repos: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub clones: std::collections::BTreeMap<String, String>,
+    #[serde(deserialize_with = "lenient")] pub run: Option<RunRef>,
+    #[serde(deserialize_with = "list")] pub competitors: Vec<Competitor>,
+    #[serde(deserialize_with = "list")] pub cases: Vec<SuiteCase>,
+    #[serde(deserialize_with = "list")] pub review: Vec<ReviewItem>,
+    #[serde(deserialize_with = "list")] pub generator: Vec<GeneratorNote>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HiddenFile {
+    #[serde(deserialize_with = "lenient")] pub path: String,
+    #[serde(deserialize_with = "lenient")] pub text: String,
+    #[serde(deserialize_with = "truthy")] pub truncated: bool,
+}
+
+/// `GET suites/case`: o pedido e os testes escondidos, para "Ver teste e pedido".
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CaseDetail {
+    #[serde(deserialize_with = "lenient")] pub id: String,
+    #[serde(deserialize_with = "lenient")] pub prompt: String,
+    #[serde(deserialize_with = "lenient")] pub interface: Option<String>,
+    #[serde(deserialize_with = "list")] pub hidden: Vec<HiddenFile>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckPhase { Running, Passed, Failed, Interrupted, Saved, #[default] #[serde(other)] Unknown }
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CheckResult {
+    #[serde(deserialize_with = "lenient")] pub new: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub passing: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub broken_with_solution: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub warnings: Vec<String>,
+}
+
+/// O que a conferência recebeu; a tela compara com o formulário para saber se o resultado ainda vale.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CheckRequest {
+    #[serde(deserialize_with = "lenient")] pub suite: String,
+    #[serde(deserialize_with = "lenient")] pub repo: String,
+    #[serde(deserialize_with = "lenient")] pub clone: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub base_commit: String,
+    #[serde(deserialize_with = "lenient")] pub category: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub prompt: String,
+    #[serde(deserialize_with = "lenient")] pub tests: Vec<String>,
+    #[serde(deserialize_with = "lenient")] pub solution_commit: String,
+    #[serde(deserialize_with = "lenient")] pub id: Option<String>,
+}
+
+/// `GET cases/check[/{id}]`: a conferência do caso escrito, que mora no servidor.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CaseCheck {
+    #[serde(deserialize_with = "lenient")] pub check_id: String,
+    #[serde(deserialize_with = "lenient")] pub state: CheckPhase,
+    #[serde(deserialize_with = "lenient")] pub request: CheckRequest,
+    #[serde(deserialize_with = "lenient")] pub case_id: String,
+    #[serde(deserialize_with = "lenient")] pub grade_command: String,
+    #[serde(deserialize_with = "lenient")] pub base_sha: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub result: Option<CheckResult>,
+    #[serde(deserialize_with = "text_or_json")] pub error: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub saved_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

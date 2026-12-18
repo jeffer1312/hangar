@@ -2,6 +2,7 @@
 //! execução) e o andamento da rodada ativa. A rodada é do servidor, nunca da página: abrir ou sair só relê o que o
 //! servidor diz, e parar passa por confirmação. O evento `bench` da lista ao vivo mantém a pílula da barra de cima e
 //! avisa no sistema quando a rodada termina.
+mod cases;
 mod detail;
 mod live;
 mod new_run;
@@ -48,6 +49,7 @@ pub(in crate::app) struct PageUi {
     action: Remote<()>,
     toast: Toast,
     new_run: new_run::NewRunUi,
+    cases: cases::CasesUi,
 }
 
 /// O que o evento `bench` mudou.
@@ -59,7 +61,11 @@ impl PageUi {
     pub(super) fn opened(&mut self) {
         (self.run_for, self.exec_for, self.pending_stop) = (None, None, None);
         self.new_run.opened();
+        self.cases.opened();
     }
+
+    /// O número da aba Casos: testes que esperam revisão na suíte mostrada.
+    pub(super) fn cases_badge(&self) -> Option<usize> { Some(self.cases.review_count()).filter(|n| *n > 0) }
 
     /// A aba Resultado com a rodada ativa: depois do Começar ou quando ela já existia.
     pub(super) fn show_live(&mut self) {
@@ -73,6 +79,9 @@ impl PageUi {
         self.run.reset();
         self.exec.reset();
         self.new_run = new_run::NewRunUi::default();
+        // Os campos de texto ficam; o formulário se enche com o rascunho do outro servidor.
+        let inputs = std::mem::take(&mut self.cases).into_inputs();
+        self.cases.keep_inputs(inputs);
     }
 
     fn set_live(&mut self, server: &str, active: Option<RunSummary>) -> bool {
@@ -259,12 +268,14 @@ impl Hangar {
         let server = self.active_key();
         let tab = self.settings_ui.bench.tab;
         let running = self.settings_ui.bench.pill(&server).is_some();
+        self.bench_cases_ensure_list(cx);
+        let badge = self.settings_ui.bench.cases_badge();
         let head = page_head(Page::Bench.seal(HERO_SEAL), tr("settings_page_bench"),
             vec![div().mt(px(4.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_subtitle")).into_any_element()], Vec::new());
         let tabs = div().mt(px(18.)).flex().items_center().gap(px(4.)).border_b_1().border_color(theme::border())
-            .child(self.bench_tab("bench-tab-result", Tab::Result, tr("bench_tab_result"), running, cx))
-            .child(self.bench_tab("bench-tab-new", Tab::NewRun, tr("bench_tab_new"), false, cx))
-            .child(self.bench_tab("bench-tab-cases", Tab::Cases, tr("bench_tab_cases"), false, cx));
+            .child(self.bench_tab("bench-tab-result", Tab::Result, tr("bench_tab_result"), running, None, cx))
+            .child(self.bench_tab("bench-tab-new", Tab::NewRun, tr("bench_tab_new"), false, None, cx))
+            .child(self.bench_tab("bench-tab-cases", Tab::Cases, tr("bench_tab_cases"), false, badge, cx));
         let mut aside = None;
         let body = match tab {
             Tab::Result => {
@@ -277,7 +288,7 @@ impl Hangar {
                 aside = panel;
                 body
             }
-            Tab::Cases => div().mt(px(24.)).child(settings_alert_banner(theme::Alert::Info, tr("bench_next_delivery"))).into_any_element(),
+            Tab::Cases => self.render_bench_cases(window, cx),
         };
         let page = div().relative().w_full().flex().flex_col().child(head).child(tabs).child(body)
             .children(self.settings_ui.bench.toast.render(window, cx));
@@ -285,7 +296,7 @@ impl Hangar {
         match aside { Some(panel) => page.aside(panel), None => page }
     }
 
-    fn bench_tab(&self, id: &'static str, tab: Tab, label: String, pulse: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn bench_tab(&self, id: &'static str, tab: Tab, label: String, pulse: bool, badge: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.settings_ui.bench.tab == tab;
         Press::new(id).selected(on).flex().items_center().gap(px(7.)).px(px(12.)).py(px(9.)).mb(px(-1.)).border_b_2()
             .border_color(if on { theme::accent() } else { transparent_black() })
@@ -294,6 +305,7 @@ impl Hangar {
             .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.border_color(theme::accent_focus()))
             .when(pulse, |el| el.child(div().size(px(7.)).rounded_full().bg(theme::accent())))
             .child(label)
+            .children(badge.map(cases::badge))
             .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.tab = tab; cx.notify(); }))
     }
 
@@ -303,6 +315,7 @@ impl Hangar {
             let page = &mut this.settings_ui.bench;
             (page.overview_for, page.run_for, page.exec_for) = (None, None, None);
             page.new_run.opened();
+            page.cases.opened();
             this.load_bench_overview(cx);
         }))
     }

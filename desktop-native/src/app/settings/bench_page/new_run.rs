@@ -119,6 +119,9 @@ impl NewRunUi {
         if seq == self.save_seq { self.dirty = false; }
     }
 
+    /// O Escrever caso gravou o mesmo rascunho: a versão nova vale aqui também, sem mexer na escolha.
+    pub(super) fn draft_moved(&mut self, draft: Draft) { self.draft.set(Ok(draft)); }
+
     /// O corpo do `POST runs`: o `request_id` é sempre o do rascunho, o mesmo a cada clique até a rodada começar.
     pub(super) fn start_body(&self, choice: &NewRunChoice) -> Option<Value> {
         let mut body = estimate_body(choice)?;
@@ -255,7 +258,7 @@ fn week_meter(now: Option<f64>, after: Option<f64>, warn: bool) -> Div {
 }
 
 impl Hangar {
-    fn bench_overview(&self) -> Option<&Overview> { self.settings_ui.bench.overview.ok() }
+    pub(super) fn bench_overview(&self) -> Option<&Overview> { self.settings_ui.bench.overview.ok() }
 
     fn load_bench_draft(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
@@ -285,8 +288,10 @@ impl Hangar {
             match result {
                 Ok(value) => match serde_json::from_value::<Draft>(value) {
                     Ok(draft) => {
-                        page.saved(seq, draft);
-                        if page.dirty { this.save_bench_draft(cx); }
+                        page.saved(seq, draft.clone());
+                        let again = page.dirty;
+                        this.settings_ui.bench.cases.draft_moved(draft);
+                        if again { this.save_bench_draft(cx); }
                     }
                     Err(_) => page.save_error = Some(tr("invalid_response")),
                 },
@@ -298,7 +303,7 @@ impl Hangar {
         });
     }
 
-    fn edit_bench_choice(&mut self, change: impl FnOnce(&mut NewRunChoice), cx: &mut Context<Self>) {
+    pub(super) fn edit_bench_choice(&mut self, change: impl FnOnce(&mut NewRunChoice), cx: &mut Context<Self>) {
         let overview = self.settings_ui.bench.overview.ok().cloned();
         let Some(seq) = self.settings_ui.bench.new_run.edit(overview.as_ref(), change) else { return };
         cx.spawn(async move |this, cx| {
@@ -582,7 +587,7 @@ mod tests {
         Overview { active: None, runs: vec![run], suites: vec![Suite { path: "/s/loja".into(), name: "loja".into(), cases: 6, front: 3, back: 3 }] }
     }
 
-    fn draft(revision: u64, request_id: &str, new_run: Option<NewRunChoice>) -> Draft { Draft { revision, request_id: request_id.into(), new_run } }
+    fn draft(revision: u64, request_id: &str, new_run: Option<NewRunChoice>) -> Draft { Draft { revision, request_id: request_id.into(), new_run, case: None } }
 
     fn estimate() -> Estimate {
         Estimate { max_usd: Some(45.), unestimated: 1, ..Default::default() }
