@@ -6608,7 +6608,6 @@
   "native_memory_page_dream_filter_all": "All",
   "native_memory_page_dream_filter_on": "On",
   "native_memory_page_dream_filter_off": "Off",
-  "native_memory_page_dream_more": "Show {n} more",
   "native_memory_page_dream_empty": "No project with that name",
   "native_memory_page_dream_next_night": "dreams next night",
   "native_memory_page_dream_done_all_on": "{n} projects dream",
