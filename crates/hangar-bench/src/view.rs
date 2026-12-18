@@ -298,7 +298,7 @@ pub(crate) fn suites(runs: &[Value]) -> Vec<Value> {
 }
 
 /// O primeiro título markdown do enunciado.
-fn title(prompt: &str) -> Option<String> {
+pub(crate) fn title(prompt: &str) -> Option<String> {
     prompt.lines().find_map(|line| {
         let text = line.trim_start().strip_prefix('#')?.trim_start_matches('#').trim();
         (!text.is_empty()).then(|| text.to_owned())

@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::cases::{self, ReviewError, ReviewRequest, Reviews};
 use crate::draft::{self, DraftUpdate, Drafts, PutError};
+use crate::generate::write::{self as authoring, CaseRequest, CheckPhase, SaveError};
 use crate::driver::{self, Driver, HttpDriver};
 use crate::estimate;
 use crate::newrun::{self, EstimateRequest};
@@ -223,7 +225,36 @@ pub enum ServiceError {
     TooLarge,
     /// Execução da prova final escondida: só a nota total aparece.
     Hidden,
+    /// Já há uma conferência de caso rodando neste servidor.
+    CheckActive { check_id: String },
+    /// O caso já existe na suíte.
+    CaseExists(String),
+    /// Gravar um caso sem a conferência ter passado.
+    NotChecked(String),
+    /// Suíte, caso ou teste que não existe, com o motivo.
+    Missing(String),
+    /// Tirar o teste deixaria o caso sem nota.
+    LastTest,
     Io(String),
+}
+
+impl From<ReviewError> for ServiceError {
+    fn from(error: ReviewError) -> Self {
+        match error {
+            ReviewError::Missing(message) => Self::Missing(message),
+            ReviewError::LastTest => Self::LastTest,
+            ReviewError::Io(message) => Self::Io(message),
+        }
+    }
+}
+
+/// Solta a vaga da conferência quando a tarefa termina, até se ela cair.
+struct CheckSlot(Arc<Service>);
+
+impl Drop for CheckSlot {
+    fn drop(&mut self) {
+        *locked(&self.0.checking) = None;
+    }
 }
 
 struct Active {
@@ -255,6 +286,11 @@ pub struct Service {
     feed: watch::Sender<Feed>,
     drafts: Drafts,
     quotas: Mutex<Option<(std::time::Instant, Value)>>,
+    reviews: Reviews,
+    /// A conferência de caso que roda numa tarefa deste servidor.
+    checking: Mutex<Option<String>>,
+    /// A última conferência que terminou aqui.
+    check_ended: watch::Sender<Option<String>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -282,6 +318,9 @@ impl Service {
         Self {
             drafts: Drafts::new(&root),
             quotas: Mutex::new(None),
+            reviews: Reviews::new(&root),
+            checking: Mutex::new(None),
+            check_ended: watch::channel(None).0,
             root,
             work_root,
             timing,
@@ -560,6 +599,17 @@ impl Service {
                 _ => clear_active(&self.root),
             }
         }
+        // Conferência de caso marcada rodando é de um servidor que caiu.
+        for mut check in authoring::all_states(&self.root).into_iter().filter(|check| check.state == CheckPhase::Running) {
+            if locked(&self.checking).as_deref() == Some(check.check_id.as_str()) {
+                continue;
+            }
+            check.state = CheckPhase::Interrupted;
+            check.error = Some("o servidor parou no meio da conferência; confira de novo".to_owned());
+            if let Err(error) = authoring::write_state(&self.root, &check) {
+                eprintln!("hangar-server bench: {error}");
+            }
+        }
         self.booted.store(true, Ordering::Release);
         self.publish(None);
     }
@@ -819,6 +869,152 @@ impl Service {
             Err(PutError::TooLarge) => Err(ServiceError::TooLarge),
             Err(PutError::Io(message)) => Err(ServiceError::Io(message)),
         }
+    }
+}
+
+impl Service {
+    fn suite_at(path: &Path) -> Result<crate::suite::Suite, ServiceError> {
+        crate::generate::config_suite_at(path).map_err(ServiceError::Missing)
+    }
+
+    /// A rodada mais nova da suíte, lida como a tela a vê.
+    fn latest_of(&self, suite: &crate::suite::Suite) -> Option<view::Loaded> {
+        let wanted = suite.dir.to_string_lossy();
+        let run_id = view::run_ids(&self.root).into_iter().find(|run_id| {
+            view::read_run(&self.root, run_id).is_ok_and(|run| run["suite"]["path"].as_str().is_some_and(|path| start_canonical(Path::new(path)).is_some_and(|path| path.to_string_lossy() == wanted)))
+        })?;
+        let saved = read_state(&self.root, &run_id);
+        view::load(&self.root, &run_id, saved.as_ref(), self.live(&run_id), &self.pricing()).ok()
+    }
+
+    /// `GET suites/cases`.
+    ///
+    /// # Errors
+    ///
+    /// Suíte que não lê.
+    pub fn suite_cases(&self, suite: &Path) -> Result<Value, ServiceError> {
+        let suite = Self::suite_at(suite)?;
+        let latest = self.latest_of(&suite);
+        Ok(cases::listing(&suite, latest.as_ref(), &self.reviews, &self.remembered_repos(&suite.dir)))
+    }
+
+    /// `GET suites/case`: pedido e testes escondidos de um caso.
+    ///
+    /// # Errors
+    ///
+    /// Suíte ou caso que não existe.
+    pub fn suite_case(&self, suite: &Path, case: &str) -> Result<Value, ServiceError> {
+        Ok(cases::case_detail(&Self::suite_at(suite)?, case)?)
+    }
+
+    /// Manter: o teste que todos erraram sai da revisão; a suíte não muda.
+    ///
+    /// # Errors
+    ///
+    /// Suíte que não lê ou revisão que não grava.
+    pub fn keep_test(&self, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
+        let suite = Self::suite_at(&request.suite)?;
+        self.reviews.keep(&suite, &request.case, &request.test, now)?;
+        Ok(json!({"case": request.case, "test": request.test, "kept": true}))
+    }
+
+    /// Tirar este teste: sai do `case.toml` da suíte, com cópia do original e linha no registro do caso.
+    ///
+    /// # Errors
+    ///
+    /// Caso ou teste que não existe, último teste novo do caso ou arquivo que não grava.
+    pub fn drop_test(&self, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
+        let suite = Self::suite_at(&request.suite)?;
+        let reason = match request.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
+            Some(reason) => reason.to_owned(),
+            None => match self.latest_of(&suite) {
+                Some(loaded) => format!("todos os competidores erraram este teste na rodada {}", loaded.summary.run_id),
+                None => "tirado na revisão dos casos".to_owned(),
+            },
+        };
+        Ok(self.reviews.drop_test(&suite, &request.case, &request.test, &reason, now)?)
+    }
+
+    /// `POST cases/check`: confere o caso escrito numa tarefa do servidor e volta já, com o id; uma por vez.
+    ///
+    /// # Errors
+    ///
+    /// Outra conferência rodando ou pedido inválido.
+    pub async fn start_check(self: &Arc<Self>, request: CaseRequest) -> Result<String, ServiceError> {
+        let check_id = authoring::new_check_id();
+        {
+            let mut slot = locked(&self.checking);
+            if let Some(running) = slot.as_ref() {
+                return Err(ServiceError::CheckActive { check_id: running.clone() });
+            }
+            *slot = Some(check_id.clone());
+        }
+        let slot = CheckSlot(self.clone());
+        let me = self.clone();
+        let id = check_id.clone();
+        let planned = tokio::task::spawn_blocking(move || {
+            let remembered = me.remembered_repos(&request.suite).remove(&request.repo);
+            let state = authoring::plan(id, request, remembered).map_err(ServiceError::Invalid)?;
+            let work_root = me.work_root.clone().map_or_else(|| record::work_root(&me.root), Ok).map_err(ServiceError::Io)?;
+            authoring::write_state(&me.root, &state).map_err(ServiceError::Io)?;
+            Ok::<_, ServiceError>((state, work_root))
+        })
+        .await
+        .map_err(|error| ServiceError::Io(error.to_string()))??;
+        let (state, work_root) = planned;
+        let root = self.root.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let work = work_root.join(format!("check-{}", state.check_id));
+            let end = authoring::run(&root, state, &work).await;
+            if let Err(error) = authoring::write_state(&root, &end) {
+                eprintln!("hangar-server bench: {error}");
+            }
+            let me = _slot.0.clone();
+            drop(_slot);
+            me.check_ended.send_replace(Some(end.check_id));
+        });
+        Ok(check_id)
+    }
+
+/// O id de cada conferência de caso que termina neste servidor.
+    #[must_use]
+    pub fn check_ended(&self) -> watch::Receiver<Option<String>> {
+        self.check_ended.subscribe()
+    }
+
+    /// `GET cases/check[/{id}]`: a conferência pedida ou a mais nova; `null` sem nenhuma.
+    ///
+    /// # Errors
+    ///
+    /// Conferência desconhecida.
+    pub fn check(&self, check_id: Option<&str>) -> Result<Value, ServiceError> {
+        let state = match check_id {
+            Some(id) => Some(authoring::read_state(&self.root, id).ok_or_else(|| ServiceError::Missing(format!("conferência {id} desconhecida")))?),
+            None => authoring::all_states(&self.root).into_iter().next(),
+        };
+        let Some(mut state) = state else { return Ok(Value::Null) };
+        let here = locked(&self.checking).as_deref() == Some(state.check_id.as_str());
+        if state.state == CheckPhase::Running && !here && self.booted.load(Ordering::Acquire) {
+            state.state = CheckPhase::Interrupted;
+            state.error = Some("o servidor parou no meio da conferência; confira de novo".to_owned());
+        }
+        serde_json::to_value(state).map_err(|error| ServiceError::Io(error.to_string()))
+    }
+
+    /// `POST cases`: grava na suíte o caso que passou na conferência.
+    ///
+    /// # Errors
+    ///
+    /// Conferência desconhecida ou que não passou, caso que já existe na suíte ou arquivo que não grava.
+    pub fn save_case(&self, check_id: &str) -> Result<Value, ServiceError> {
+        let state = authoring::save(&self.root, check_id).map_err(|error| match error {
+            SaveError::Missing => ServiceError::Missing(format!("conferência {check_id} desconhecida")),
+            SaveError::NotChecked(message) => ServiceError::NotChecked(message),
+            SaveError::Exists(path) => ServiceError::CaseExists(format!("{} já existe", path.display())),
+            SaveError::Io(message) => ServiceError::Io(message),
+        })?;
+        serde_json::to_value(state).map_err(|error| ServiceError::Io(error.to_string()))
     }
 }
 

@@ -4,6 +4,7 @@
 //! servidor: endereço e senha vêm de quem chama.
 #![forbid(unsafe_code)]
 
+mod cases;
 mod cli;
 mod draft;
 mod copy;
@@ -30,7 +31,9 @@ mod verdict;
 mod view;
 
 pub use cli::cli;
+pub use cases::ReviewRequest;
 pub use draft::DraftUpdate;
+pub use generate::write::CaseRequest;
 pub use newrun::EstimateRequest;
 pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;

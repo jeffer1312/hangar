@@ -293,26 +293,18 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         let case = &case;
         async move {
             let clone = clone_for(case, repos)?;
-            let (start, solution) = grade::validate(&clone, case, &work).await?;
-            let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, &work).await;
-            Ok((start, scored_start, solution, warnings))
+            discover(&clone, case, &work, unstable).await
         }
     });
-    let (start, scored_start, solution, warnings) = match outcome {
-        Ok(results) => results,
+    let Discovered { start, solution, lists, warnings } = match outcome {
+        Ok(found) => found,
         Err(failure) => {
             eprintln!("hangar-server bench: {}: {}", failure.status, failure.message);
             return ExitCode::from(failure.exit);
         }
     };
-    let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
-    let rule = grade::FamilyRule { known, name_pattern: None };
     for warning in &warnings {
         println!("aviso: {warning}");
-    }
-    let mut lists = grade::group_families(&scored_start, &solution, &rule);
-    for list in [&mut lists.new, &mut lists.passing] {
-        list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
     }
     print!("{}", validation_text(&start, &solution, &lists));
     if lists.new.is_empty() {
@@ -340,6 +332,28 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         print!("listas gravadas diferem (--write grava as descobertas):\n{differences}");
         ExitCode::from(1)
     }
+}
+
+/// O que a conferência descobre: as notas da partida e da solução e as listas que saem delas.
+pub(crate) struct Discovered {
+    pub start: Results,
+    pub solution: Results,
+    pub lists: Lists,
+    pub warnings: Vec<String>,
+}
+
+/// A conferência do `case check --validate`: nota na partida e com o `solution.patch`, sob `work`. `unstable` fica fora
+/// das listas.
+pub(crate) async fn discover(clone: &Path, case: &Case, work: &Path, unstable: &[String]) -> Result<Discovered, ExecError> {
+    let (start, solution) = grade::validate(clone, case, work).await?;
+    let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, work).await;
+    let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
+    let rule = grade::FamilyRule { known, name_pattern: None };
+    let mut lists = grade::group_families(&scored_start, &solution, &rule);
+    for list in [&mut lists.new, &mut lists.passing] {
+        list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
+    }
+    Ok(Discovered { start, solution, lists, warnings })
 }
 
 /// Falha de nota pronta para imprimir: o status do registro e a mensagem, com onde ficaram os arquivos.

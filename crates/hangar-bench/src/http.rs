@@ -11,7 +11,9 @@ use hangar_core::edge::Edge;
 use hangar_core::http::{detail, json_response};
 use serde_json::{Value, json};
 
+use crate::cases::ReviewRequest;
 use crate::draft::DraftUpdate;
+use crate::generate::write::CaseRequest;
 use crate::newrun::EstimateRequest;
 use crate::service::{Service, ServiceError, StartRequest};
 
@@ -62,6 +64,15 @@ fn error(failure: &ServiceError) -> Response {
         ServiceError::TooLarge => detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "rascunho acima de 32 KiB", json!({})),
         ServiceError::Hidden => {
             detail(StatusCode::FORBIDDEN, "bench_holdout_hidden", "este caso é da prova final escondida: só a nota total aparece", json!({}))
+        }
+        ServiceError::CheckActive { check_id } => {
+            detail(StatusCode::CONFLICT, "bench_case_check_active", "já há uma conferência de caso rodando neste servidor", json!({"check_id": check_id}))
+        }
+        ServiceError::CaseExists(message) => detail(StatusCode::CONFLICT, "bench_case_exists", message, json!({})),
+        ServiceError::NotChecked(message) => detail(StatusCode::CONFLICT, "bench_case_not_checked", message, json!({})),
+        ServiceError::Missing(message) => detail(StatusCode::NOT_FOUND, "bench_not_found", message, json!({})),
+        ServiceError::LastTest => {
+            detail(StatusCode::CONFLICT, "bench_case_last_test", "é o último teste que dá nota no caso; sem ele o caso não tem nota", json!({}))
         }
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
@@ -142,6 +153,62 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             };
             read(service, move |service| service.put_draft(update)).await
         }
+        (Method::GET, ["api", "bench", "suites", "cases"]) => {
+            let Some(suite) = query_param(request.uri().query(), "suite") else { return error(&ServiceError::Invalid("falta ?suite=".to_owned())) };
+            read(service, move |service| service.suite_cases(std::path::Path::new(&suite))).await
+        }
+        (Method::GET, ["api", "bench", "suites", "case"]) => {
+            let query = request.uri().query();
+            let (Some(suite), Some(case)) = (query_param(query, "suite"), query_param(query, "case")) else {
+                return error(&ServiceError::Invalid("falta ?suite= e ?case=".to_owned()));
+            };
+            read(service, move |service| service.suite_case(std::path::Path::new(&suite), &case)).await
+        }
+        (Method::POST, ["api", "bench", "suites", "cases", action @ ("keep" | "drop-test")]) => {
+            let keep = *action == "keep";
+            let body: ReviewRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let now = chrono::Utc::now();
+            read(service, move |service| if keep { service.keep_test(&body, now) } else { service.drop_test(&body, now) }).await
+        }
+        (Method::POST, ["api", "bench", "cases", "check"]) => {
+            let body: CaseRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            match service.start_check(body).await {
+                Ok(check_id) => json_response(StatusCode::ACCEPTED, json!({"check_id": check_id})),
+                Err(failure) => error(&failure),
+            }
+        }
+        (Method::GET, ["api", "bench", "cases", "check"]) => read(service, |service| service.check(None)).await,
+        (Method::GET, ["api", "bench", "cases", "check", check_id]) => {
+            let check_id = (*check_id).to_owned();
+            read(service, move |service| service.check(Some(&check_id))).await
+        }
+        (Method::POST, ["api", "bench", "cases"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Save {
+                check_id: String,
+            }
+            let save: Save = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            match tokio::task::spawn_blocking({
+                let service = service.clone();
+                move || service.save_case(&save.check_id)
+            })
+            .await
+            {
+                Ok(Ok(value)) => json_response(StatusCode::CREATED, value),
+                Ok(Err(failure)) => error(&failure),
+                Err(join) => error(&ServiceError::Io(join.to_string())),
+            }
+        }
         (Method::POST, ["api", "bench", "runs"]) => {
             let body: StartRequest = match body(request).await {
                 Ok(body) => body,
@@ -160,8 +227,10 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
             Err(failure) => error(&failure),
         },
-        (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
-        | (_, ["api", "bench", "runs", _, "stop" | "continue"]) => {
+        (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
+        | (_, ["api", "bench", "runs", _, "stop" | "continue"])
+        | (_, ["api", "bench", "suites", "cases" | "case"] | ["api", "bench", "suites", "cases", "keep" | "drop-test"])
+        | (_, ["api", "bench", "cases", "check"] | ["api", "bench", "cases", "check", _]) => {
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))
         }
         _ => detail(StatusCode::NOT_FOUND, "not_found", "rota desconhecida", json!({})),

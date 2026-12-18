@@ -8,6 +8,9 @@ mod scan;
 mod statement;
 #[cfg(all(test, unix))]
 mod toy_tests;
+pub(crate) mod write;
+
+pub(crate) use config::suite_at as config_suite_at;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

@@ -156,6 +156,83 @@ async fn the_draft_holds_the_choices_and_its_request_id_starts_one_run() {
     f.stopped(run_id).await;
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+const SOMA_TEST: &str = r#"{
+  echo '<testsuites><testsuite name="t">'
+  if [ "$(cat soma.txt)" = certo ]; then echo '<testcase classname="loja.soma" name="t1"/>'; else echo '<testcase classname="loja.soma" name="t1"><failure message="x"/></testcase>'; fi
+  echo '</testsuite></testsuites>'
+} > "$1"
+"#;
+
+/// A aba Casos pelas rotas: a lista da suíte, Manter, Tirar teste e "Ver teste e pedido"; o caso escrito na tela é
+/// conferido numa tarefa do servidor (202 e estado relido) e só então gravado na suíte. Nenhum agente roda.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cases_routes_list_review_check_and_save_a_written_case() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let suite = std::path::PathBuf::from(f.body["suite"].as_str().unwrap());
+    let query = format!("suite={}", percent(&suite.to_string_lossy()));
+    let (status, listing) = f.call(Method::GET, &format!("/api/bench/suites/cases?{query}"), true, None).await;
+    assert_eq!((status, listing["cases"].as_array().map(Vec::len), &listing["run"], &listing["review"]), (200, Some(6), &Value::Null, &json!([])), "{listing}");
+    assert_eq!(f.call(Method::GET, &format!("/api/bench/suites/cases?{query}"), false, None).await.0 / 100, 4, "só o dono");
+    assert_eq!(f.call(Method::GET, "/api/bench/suites/cases", true, None).await.0, 400);
+    let item = |test: &str| json!({"suite": suite, "case": "DEMO-1", "test": test});
+    let (status, kept) = f.call(Method::POST, "/api/bench/suites/cases/keep", true, Some(&item("loja.demo_1::t1"))).await;
+    assert_eq!((status, &kept["kept"]), (200, &json!(true)));
+    let (status, dropped) = f.call(Method::POST, "/api/bench/suites/cases/drop-test", true, Some(&item("loja.demo_1::t2"))).await;
+    assert_eq!((status, &dropped["removed"]), (200, &json!(["loja.demo_1::t2"])), "{dropped}");
+    assert!(std::fs::read_to_string(suite.join("cases").join("DEMO-1").join("review.log")).unwrap().contains("tirado loja.demo_1::t2"));
+    let (status, missing) = f.call(Method::POST, "/api/bench/suites/cases/drop-test", true, Some(&item("loja.demo_1::t2"))).await;
+    assert_eq!((status, code(&missing)), (404, &json!("bench_not_found")));
+    let (status, detail) = f.call(Method::GET, &format!("/api/bench/suites/case?{query}&case=DEMO-1"), true, None).await;
+    assert_eq!((status, &detail["hidden"][0]["path"]), (200, &json!("tests/check.sh")));
+
+    let clone = std::path::PathBuf::from(f.body["repos"]["loja"].as_str().unwrap());
+    let base = git(&clone, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(clone.join("tests")).unwrap();
+    std::fs::write(clone.join("tests").join("soma.sh"), SOMA_TEST).unwrap();
+    std::fs::write(clone.join("soma.txt"), "certo\n").unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "solucao"]);
+    std::fs::write(suite.join("generator.toml"), "format = 1\n[repos.loja]\n[[repos.loja.grade]]\ntests = [\"tests/*.sh\"]\ncommand = \"sh {tests} {junit}\"\n").unwrap();
+    let written = json!({"suite": suite, "repo": "loja", "clone": clone, "base_commit": base, "category": "back", "prompt": "# Soma\n\nGrave certo em soma.txt.",
+        "tests": ["tests/soma.sh"], "solution_commit": "HEAD", "id": "ESCRITO-1"});
+    let mut ended = f.service.check_ended();
+    let (status, started) = f.call(Method::POST, "/api/bench/cases/check", true, Some(&written)).await;
+    assert_eq!(status, 202, "{started}");
+    let check_id = started["check_id"].as_str().unwrap().to_owned();
+    tokio::time::timeout(Duration::from_secs(120), ended.wait_for(|id| id.as_deref() == Some(check_id.as_str()))).await.expect("a conferência terminou").unwrap();
+    let (status, check) = f.call(Method::GET, "/api/bench/cases/check", true, None).await;
+    assert_eq!((status, &check["check_id"], &check["state"], &check["result"]["new"]), (200, &json!(check_id), &json!("passed"), &json!(["loja.soma::t1"])), "{check}");
+    assert_eq!(f.call(Method::GET, &format!("/api/bench/cases/check/{check_id}"), true, None).await, (200, check));
+    let save = json!({"check_id": check_id});
+    let (status, saved) = f.call(Method::POST, "/api/bench/cases", true, Some(&save)).await;
+    assert_eq!((status, &saved["state"]), (201, &json!("saved")), "{saved}");
+    assert_eq!(f.call(Method::POST, "/api/bench/cases", true, Some(&save)).await, (201, saved), "o segundo clique");
+    let (_, listing) = f.call(Method::GET, &format!("/api/bench/suites/cases?{query}"), true, None).await;
+    assert!(listing["cases"].as_array().unwrap().iter().any(|case| case["id"] == "ESCRITO-1" && case["state"] == "approved"), "{listing}");
+    let (status, unknown) = f.call(Method::POST, "/api/bench/cases", true, Some(&json!({"check_id": "chk-nada"}))).await;
+    assert_eq!((status, code(&unknown)), (404, &json!("bench_not_found")));
+    let (status, invalid) = f.call(Method::POST, "/api/bench/cases/check", true, Some(&json!({"suite": suite, "repo": "loja", "base_commit": "x", "prompt": "", "tests": [], "solution_commit": "y"}))).await;
+    assert_eq!((status, code(&invalid)), (400, &json!("bench_invalid_request")));
+}
+
 fn percent(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }

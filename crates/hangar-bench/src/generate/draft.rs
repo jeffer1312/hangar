@@ -107,28 +107,14 @@ async fn assemble(
     let io = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     std::fs::create_dir_all(case_dir).map_err(|error| io(case_dir, error))?;
     std::fs::write(case_dir.join("prompt.md"), prompt).map_err(|error| io(case_dir, error))?;
-    std::fs::write(case_dir.join("case.toml"), case_toml(repo_name, grade_config, candidate, id)).map_err(|error| io(case_dir, error))?;
+    let toml = case_toml(repo_name, grade_config, &candidate.tests, (&candidate.start, &candidate.commit), candidate.category, id);
+    std::fs::write(case_dir.join("case.toml"), toml).map_err(|error| io(case_dir, error))?;
     for (folder, files) in [("hidden", &candidate.tests), ("helpers", &candidate.helpers)] {
         for file in files {
             write_blob(clone, &candidate.commit, file, &case_dir.join(folder).join(file)).await?;
         }
     }
-    let mut args: Vec<String> = [
-        "diff",
-        "--binary",
-        "--full-index",
-        "--no-renames",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-    ]
-    .map(str::to_owned)
-    .into();
-    args.extend([candidate.start.clone(), candidate.commit.clone(), "--".to_owned(), ".".to_owned()]);
-    args.extend(candidate.tests.iter().chain(&candidate.helpers).map(|path| format!(":(exclude,literal){path}")));
-    let patch = copy::git(clone, &args).await.map_err(|error| error.to_string())?;
+    let patch = solution_diff(clone, &candidate.start, &candidate.commit, candidate.tests.iter().chain(&candidate.helpers)).await?;
     std::fs::write(case_dir.join("solution.patch"), &patch).map_err(|error| io(case_dir, error))?;
     let case = Case::load_unvalidated(case_dir, suite).map_err(|error| error.to_string())?;
     let (start, first, second) = run_three(clone, &case, &patch, work).await?;
@@ -161,6 +147,26 @@ async fn assemble(
     Ok(info)
 }
 
+/// O diff da partida até a solução, sem os testes e auxiliares (que vão para `hidden/` e `helpers/`).
+pub(crate) async fn solution_diff<'a>(clone: &Path, start: &str, commit: &str, excluded: impl Iterator<Item = &'a String>) -> Result<Vec<u8>, String> {
+    let mut args: Vec<String> = [
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]
+    .map(str::to_owned)
+    .into();
+    args.extend([start.to_owned(), commit.to_owned(), "--".to_owned(), ".".to_owned()]);
+    args.extend(excluded.map(|path| format!(":(exclude,literal){path}")));
+    copy::git(clone, &args).await.map_err(|error| error.to_string())
+}
+
 pub(crate) fn write_info(case_dir: &Path, info: &DraftInfo) -> Result<(), String> {
     let file = case_dir.join(DRAFT_FILE);
     let text = toml::to_string(info).map_err(|error| format!("{}: {error}", file.display()))?;
@@ -177,10 +183,11 @@ pub(crate) fn read_info(case_dir: &Path) -> Result<DraftInfo, String> {
     Ok(info)
 }
 
-fn case_toml(repo_name: &str, grade: &super::config::GradeConfig, candidate: &Candidate, id: &str) -> String {
+/// O `case.toml` sem `[tests]`; `commits` = (partida, solução).
+pub(crate) fn case_toml(repo_name: &str, grade: &super::config::GradeConfig, tests: &[String], commits: (&str, &str), category: Option<crate::suite::Category>, id: &str) -> String {
     let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
     let prefix = grade.test_prefix();
-    let tests: Vec<&str> = candidate.tests.iter().map(|test| test.strip_prefix(&prefix).unwrap_or(test)).collect();
+    let tests: Vec<&str> = tests.iter().map(|test| test.strip_prefix(&prefix).unwrap_or(test)).collect();
     let mut command = grade.command.replace("{tests}", &tests.join(" "));
     if !grade.cwd.is_empty() {
         command = format!("cd {} && {command}", grade.cwd);
@@ -189,9 +196,9 @@ fn case_toml(repo_name: &str, grade: &super::config::GradeConfig, candidate: &Ca
     let _ = writeln!(out, "format = {}", crate::suite::FORMAT);
     let _ = writeln!(out, "id = {}", quote(id));
     let _ = writeln!(out, "repo = {}", quote(repo_name));
-    let _ = writeln!(out, "commit = {}", quote(&candidate.start));
-    let _ = writeln!(out, "solution_commit = {}", quote(&candidate.commit));
-    if let Some(category) = candidate.category {
+    let _ = writeln!(out, "commit = {}", quote(commits.0));
+    let _ = writeln!(out, "solution_commit = {}", quote(commits.1));
+    if let Some(category) = category {
         let _ = writeln!(out, "category = {}", quote(category.as_str()));
     }
     let setup: Vec<toml::Value> = grade.setup.iter().map(|line| toml::Value::String(line.clone())).collect();
@@ -207,7 +214,7 @@ fn case_toml(repo_name: &str, grade: &super::config::GradeConfig, candidate: &Ca
 }
 
 /// O arquivo como está no commit, com o bit de executável.
-async fn write_blob(clone: &Path, commit: &str, path: &str, dest: &Path) -> Result<(), String> {
+pub(crate) async fn write_blob(clone: &Path, commit: &str, path: &str, dest: &Path) -> Result<(), String> {
     let spec = format!("{commit}:{path}");
     let bytes = copy::git(clone, ["cat-file", "blob", spec.as_str()]).await.map_err(|error| error.to_string())?;
     if let Some(parent) = dest.parent() {
