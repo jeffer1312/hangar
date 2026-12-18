@@ -605,11 +605,7 @@ impl Hangar {
         };
 
         let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
-            summary.first_ts.and_then(|start| {
-                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
-                let secs = (now - start).max(0.);
-                Instant::now().checked_sub(Duration::from_secs_f64(secs))
-            }).map(|since| {
+            summary.first_ts.and_then(super::activity::since_wall).map(|since| {
                 div().h(px(16.)).flex().items_center()
                     .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
                     .into_any_element()

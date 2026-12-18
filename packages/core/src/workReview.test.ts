@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   decisionsPayload, firstPendingIndex, frameZoom, initialReason, parseWorkReviewDecideResponse, parseWorkReviewResponse, parseWorkReviewsEvent,
-  pendingCount, readyToSend, stateTone, stepStatus, waitingHeadlineText, type WorkReview, type WorkReviewChoices,
+  pendingCount, readyToSend, rowReviewBadge, stateTone, stepStatus, waitingHeadlineText, type WorkReview, type WorkReviewChoices,
 } from './workReview';
+
+describe('rowReviewBadge', () => {
+  it('a revisão decidida sai da linha; as outras continuam', () => {
+    const badge = { text: 'storyboard: aprovado', tone: 'success' as const };
+    expect(rowReviewBadge({ state: 'done', badge })).toBeNull();
+    expect(rowReviewBadge({ state: 'applying', badge })).toBeNull();
+    expect(rowReviewBadge({ state: 'waiting', badge: { text: 'mock: 2 para você', tone: 'warning' } })).toEqual({ text: 'mock: 2 para você', tone: 'warning' });
+    expect(rowReviewBadge({ state: 'running', badge: null })).toBeNull();
+    expect(rowReviewBadge(null)).toBeNull();
+  });
+});
 
 // Revisão do desenho aprovado: comparação com o mock, esperando duas decisões.
 const waitingRaw = () => ({

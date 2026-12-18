@@ -8452,8 +8452,6 @@
   "native_tasks_completed": "done",
   "native_tasks_skipped": "skipped",
   "native_tasks_failed": "failed",
-  "native_footer_agents_pill_1": "1 agent",
-  "native_footer_agents_pill": "{n} agents",
   "native_footer_agents_running_1": "1 subagent running",
   "native_footer_agents_running": "{n} subagents running",
   "native_footer_steps_toggle": "Show or hide steps",
@@ -16618,5 +16616,8 @@
   "native_settings_server_sheet_title": "Active server",
   "native_settings_server_sessions_1": "1 session",
   "native_settings_server_sessions": "{n} sessions",
-  "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the top."
+  "mobile_tour_tip_settings_groups_body": "Tap a group to open its settings, or use the search bar at the top.",
+  "subagents_background_one": "1 subagent in the background",
+  "subagents_background": "{count} subagents in the background",
+  "subagents_open_hint": "Show subagents"
 }

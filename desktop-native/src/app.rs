@@ -1353,6 +1353,9 @@ pub struct Hangar {
     row_ids: Vec<String>,
     row_signatures: Vec<String>,
     conversation: conversation::incremental::Incremental,
+    /// Agentes da gaveta na conversa aberta e o começo do mais antigo (`refresh_open_subagents`); `None` com a conversa
+    /// ainda carregando.
+    open_subagents: Option<(usize, Option<f64>)>,
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
@@ -1945,7 +1948,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: None, row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: 0, rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -6397,6 +6400,7 @@ impl Hangar {
         api::open_trace(|| format!("sync_rows prepared {} rows", self.row_ids.len()));
         self.check_cites(delta.stable_events, cx);
         if self.sync_transcript_question() { self.question_changed(cx); }
+        self.sync_open_subagents(cx);
     }
 
     /// Devolve se a pergunta mudou.
@@ -7112,10 +7116,7 @@ impl Hangar {
     /// dois (conversa aberta no meio de um turno sem envio), não há o que contar.
     fn turn_start(&self) -> Option<Instant> {
         let sent = self.chat.events.iter().rev().find(|event| event.kind == "user_msg" && !event.queued()).and_then(|event| event.ts)
-            .and_then(|ts| {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
-                Instant::now().checked_sub(Duration::from_secs_f64((now - ts).max(0.)))
-            });
+            .and_then(activity::since_wall);
         match (sent, self.turn_seen) { (Some(sent), Some(seen)) => Some(sent.max(seen)), (sent, seen) => sent.or(seen) }
     }
 
@@ -10148,7 +10149,7 @@ impl Hangar {
             .children(session.last_activity.map(side::since));
         // Id da marca com a máquina: a de mesmo nome em outra máquina não divide a animação.
         let row_key = if remote.is_some() { target.id() } else { name.clone() };
-        let mut look = sidebar::session_look(&session);
+        let mut look = sidebar::session_look(&session).subagents(self.subagents_of(&target, &session).0 > 0);
         // O que só esta linha conta (envio recusado, problema, fila) continua no anel; o resto o avatar já mostra.
         if !matches!(state, "working" | "input" | "idle" | "limited" | "dead" | "unknown") { look = look.ring(theme::conversation_status(state)); }
         let status = self.nav_avatar(format!("conversation-mark-{row_key}"), look, 18.);
@@ -10273,8 +10274,9 @@ impl Hangar {
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let mark_size = layout.mark.side(30., 22.);
+        let (subagents, _) = self.subagents_of(&target, &session);
         let avatar = mark_size.map(|size| {
-            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
+            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session).subagents(subagents > 0), size);
             if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
         });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
@@ -10354,7 +10356,8 @@ impl Hangar {
         let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
-        parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
+        parts.put(ItemKind::Review, chrome::subagents_and_review(subagents, false,
+            self.work_review_chip_button(&target, false, cx)));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
         parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
@@ -10415,6 +10418,7 @@ impl Hangar {
         if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
+        if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
         session_row_frame(SharedString::from(row_id), selected)
             .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
@@ -12391,6 +12395,7 @@ impl Render for Hangar {
         self.sync_a11y_retain(window, cx);
         // Selos e visuais dos grupos refazem a chave uma vez neste quadro (`group_key`).
         self.group_key_stale();
+        self.refresh_open_subagents();
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
@@ -12496,6 +12501,9 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
+        // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
+        let header_subagents = Some(self.selected_subagents()).filter(|(n, _)| *n > 0 && session_chip)
+            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, window, cx| this.open_agents_drawer(window, cx))));
         let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
@@ -12531,6 +12539,7 @@ impl Render for Hangar {
                     .child(div().min_w_0().truncate().child(self.session_label(cx))))))
                     .children(header_description))
                 .children(pair_chips)
+                .children(header_subagents)
                 // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
                 .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
                         // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.

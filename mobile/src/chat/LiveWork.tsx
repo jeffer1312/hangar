@@ -1,12 +1,17 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, Pressable, Text, View } from 'react-native';
+import Reanimated, { Easing, useAnimatedStyle } from 'react-native-reanimated';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatElapsed, type AgentRun, type ChatEvent, type CodexCommand } from '@hangar/core';
 import { WorkingMark } from '../ui/WorkingMark';
 import { Icon } from '../ui/Icon';
+import { ShimmerText } from '../ui/ShimmerText';
+import { useLoop } from '../ui/useLoop';
 import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { workingLabel } from './liveWork';
+import { SubagentsButton } from './SubagentsButton';
 import { agentIdentities, agentModel, matchAgentSubagent } from '../features/activity/agentModel';
 import { useAgentSubagents, type AgentSubagents } from '../features/activity/useAgentSubagents';
 
@@ -126,6 +131,42 @@ export const AgentesRodando = memo(function AgentesRodando({ agentes, inicio, on
   );
 });
 
+/** Subagentes rodando, em cima dos cartões deles: com a sessão parada diz que seguem em segundo plano e
+ *  corre uma linha na base, porque a sessão parece pronta; trabalhando, fica curto e sem a linha. */
+export const SubagentsBar = memo(function SubagentsBar({ count, since, working, onPress }: {
+  count: number; since: number | null; working: boolean; onPress?: () => void;
+}) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.subagents}>
+      <SubagentsButton count={count} since={since} variant="filled" background={!working} onPress={onPress} />
+      {working ? null : <RunningLine color={theme.tokens.accent.base} track={theme.tokens.accent.dim} />}
+    </View>
+  );
+});
+
+// Fora do componente: um easing novo a cada render reiniciaria o laço.
+const RUNNING_EASING = Easing.inOut(Easing.quad);
+
+// Linha fina indeterminada: um brilho atravessa a base de tempos em tempos; parada com movimento reduzido.
+// As pontas do brilho são a própria cor sem alfa: `transparent` puxa para o preto no meio do degradê do iOS.
+function RunningLine({ color, track }: { color: string; track: string }) {
+  const [width, setWidth] = useState(0);
+  const { value: x, running } = useLoop(width > 0, 2400, { easing: RUNNING_EASING });
+  const glow = width * 0.3;
+  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: -glow + x.value * (width + glow) }] }));
+  return (
+    <View testID="subagents-running-line" style={[styles.runningLine, { backgroundColor: track }]} pointerEvents="none"
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {running ? (
+        <Reanimated.View style={[styles.runningGlow, { width: glow }, slide]}>
+          <LinearGradient colors={[`${color}00`, color, `${color}00`]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.fill} />
+        </Reanimated.View>
+      ) : null}
+    </View>
+  );
+}
+
 /** Cartão de um subagente rodando, sem estado: a conversa e a animação da novidade desenham com ele. */
 export function AgentCard({ description, tag, model, tempo, waiting = false, onPress }: {
   description?: string | null; tag?: string | null; model?: string | null; tempo: string; waiting?: boolean; onPress?: () => void;
@@ -143,9 +184,9 @@ export function AgentCard({ description, tag, model, tempo, waiting = false, onP
       {waiting ? <Icon name="Hourglass" size={16} color={theme.tokens.text.muted} /> : <ActivityIndicator size="small" color={theme.tokens.accent.base} />}
       <View style={styles.agenteCorpo}>
         <View style={styles.agenteCab}>
-          <Text style={[styles.agenteDesc, { color: theme.tokens.text.primary }]} numberOfLines={1}>
-            {description || m.atividade_subagente()}
-          </Text>
+          {/* Rodando, o brilho passa pelas letras; esperando o próprio trabalho de fundo, texto normal. */}
+          <ShimmerText text={description || m.atividade_subagente()} style={styles.agenteDesc}
+            color={theme.tokens.text.muted} litColor={theme.tokens.text.primary} active={!waiting} />
           {tag ? (
             <Text style={[styles.tag, { color: theme.tokens.text.secondary, backgroundColor: superficie(theme, 0.8) }]} numberOfLines={1}>
               {tag}
@@ -189,4 +230,8 @@ const styles = StyleSheet.create((theme) => ({
   model: { ...theme.type.caption, fontFamily: theme.base.fontMono },
   retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   tag: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[1.5], paddingVertical: 1, borderRadius: theme.base.radius.full, overflow: 'hidden' },
+  subagents: { gap: theme.base.space[1.5], paddingVertical: theme.base.space[1] },
+  runningLine: { height: 2, borderRadius: 1, overflow: 'hidden' },
+  runningGlow: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+  fill: { flex: 1 },
 }));

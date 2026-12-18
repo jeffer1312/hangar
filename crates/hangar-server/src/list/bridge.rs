@@ -392,6 +392,30 @@ impl ListBridge {
         futures_util::future::join_all(jobs).await.into_iter().flatten().collect()
     }
 
+    /// Os subagentes que o plugin de cada sessão Claude diz rodando, lidos da memória.
+    /// Falha conta 0 e vai ao aviso; plugin ainda não registrado (`erro_interacao_desatualizada`) ou desligado
+    /// (`plugin_store_unavailable`) é o normal e fica calado.
+    fn plugin_lives(&self, plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) -> super::subagents_count::PluginLives {
+        let note = |name: Option<&str>, code: &str| {
+            let expected = matches!(code, "erro_interacao_desatualizada" | "plugin_store_unavailable");
+            if !expected && crate::warn_limit::allow(name, &format!("subagents_count:{code}")) {
+                tracing::warn!(session = name.unwrap_or("-"), code, "lista: subagentes do plugin não lidos; a linha conta 0");
+            }
+        };
+        let Some(registry) = self.plugin_runtime.get() else { return Default::default() };
+        let store = match registry.plugin() {
+            Ok(store) => store,
+            Err(error) => { note(None, &error.code); return Default::default() }
+        };
+        let now = Instant::now();
+        plugins.iter().filter_map(|(name, reading)| {
+            let reading = reading.as_ref().map_err(|code| note(Some(name), code)).ok()?;
+            let lives = store.running_agents(&reading.binding, now)
+                .map_err(|error| note(Some(name), error.0)).ok()?;
+            Some((name.clone(), lives))
+        }).collect()
+    }
+
     fn project_plugins(&self, rows: &mut [SessionRow], plugins: &BTreeMap<String, Result<crate::state::facts::PluginReading, String>>) {
         let mut previous = lock(&self.plugin_projection);
         for row in rows.iter_mut().filter(|row| row.provider == "claude") {
@@ -699,6 +723,7 @@ impl ListBridge {
         if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
+        super::subagents_count::fill_partial(&mut changed, &snap.rows, &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut changed);
         super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
@@ -886,6 +911,7 @@ impl ListBridge {
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut rows).await; }
         self.project_plugins(&mut rows, &plugins);
+        super::subagents_count::fill(&mut rows, inputs.headless.as_ref(), &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
         rows.extend(aside);
@@ -1255,9 +1281,14 @@ fn claude_problems(rows: &[SessionRow], headless: &BTreeMap<String, String>, ter
     problems
 }
 
+/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex (o app-server também é do ator com terminal).
+pub(super) fn from_runtime(row: &SessionRow) -> bool {
+    row.provider == "codex" || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
+}
+
 fn headless_by_name(rows: &[SessionRow], by_key: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let mut by_key = by_key;
-    rows.iter().filter(|r| r.provider == "codex" || (r.headless && matches!(r.provider.as_str(), "claude" | "antigravity"))).filter_map(|r| {
+    rows.iter().filter(|r| from_runtime(r)).filter_map(|r| {
         let key = r.lifecycle_id.as_deref()?.strip_prefix("k:")?;
         Some((r.name.clone(), by_key.remove(key)?))
     }).collect()

@@ -122,6 +122,18 @@ mod tests {
     }
 
     #[test]
+    fn the_list_count_sees_only_current_children_with_the_raw_state() {
+        let mut engine = engine();
+        child(&mut engine, false);
+        notify(&mut engine, "thread/started", json!({"thread":{"id":"grandchild","parentThreadId":"child","status":{"type":"active"}}}));
+        for id in ["child", "grandchild"] { engine.subagents.get_mut(id).unwrap().state = Some("running".into()); }
+        engine.alive = false;
+        assert_eq!(engine.control_view()["subagent_states"], json!({"child": {"state": "running"}}), "neta fora, estado mesmo sem envio");
+        notify(&mut engine, "thread/started", json!({"thread":{"id":"new-root","source":"cli","cwd":"/work","path":"/work/new.jsonl"}}));
+        assert_eq!(engine.control_view()["subagent_states"], json!({}), "a troca de conversa poda o mapa");
+    }
+
+    #[test]
     fn child_tool_events_advance_the_published_activity_revision() {
         let mut engine = engine();
         child(&mut engine, false);
@@ -410,9 +422,20 @@ impl Engine {
         json!(self.subagents.iter().map(|(id,agent)|(id,agent.view(available))).collect::<std::collections::BTreeMap<_,_>>())
     }
 
+    /// Filhas da conversa principal atual: o mapa também guarda as netas, que entram para seguir a família.
+    fn current_children(&self) -> impl Iterator<Item = (&String, &Agent)> {
+        self.subagents.iter().filter(|(_, agent)| agent.parent == self.thread_id)
+    }
+
+    /// `{id: {"state"}}` das filhas atuais com o estado cru, mesmo com a TUI sem aceitar envio: a contagem da lista
+    /// (`list::subagents_count::actor_states`) zeraria a cada religação com o corte de `published_subagents`.
+    pub(super) fn subagent_states(&self) -> Value {
+        json!(self.current_children().map(|(id, agent)| (id, json!({"state": agent.state}))).collect::<std::collections::BTreeMap<_, _>>())
+    }
+
     pub(super) fn published_subagents(&self) -> std::collections::BTreeMap<String, hangar_api::state::CodexSubagent> {
         let available = self.alive && self.sendable();
-        self.subagents.iter().filter(|(_, agent)| agent.parent == self.thread_id).map(|(id, agent)| {
+        self.current_children().map(|(id, agent)| {
             let state = available.then_some(agent.state.as_deref()).flatten().and_then(|state| match state {
                 "running" => Some("running"),
                 "completed" | "finished" => Some("finished"),

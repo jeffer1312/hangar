@@ -1481,6 +1481,19 @@ mod tests {
         assert!(serde_json::to_value(&rows[0]).unwrap().get("ports").is_none());
     }
 
+    /// Os subagentes rodando são atividade da sessão que o convidado já vê, como o estado: o convite e o par recebem.
+    #[test]
+    fn a_guest_row_keeps_the_running_subagents() {
+        let share: crate::share::store::Share = serde_json::from_value(json!({"id": "1", "session": "s", "life": null,
+            "created_at": 0.0, "code_expires_at": 0.0, "code_hash": "h"})).unwrap();
+        let row: SessionRow = serde_json::from_value(json!({"name": "s", "subagents_running": 2, "subagents_since": 5.0})).unwrap();
+        for invite in [true, false] {
+            let guest = Guest { token_hash: "t".into(), records: vec![share.clone()], invite };
+            let seen = &guest_rows([&row], &guest, &HashMap::new())[0];
+            assert_eq!((seen.subagents_running, seen.subagents_since), (2, Some(5.0)), "invite={invite}");
+        }
+    }
+
     /// A sugestão nunca chega ao convidado; a descrição só ao par, como a tarefa do grupo.
     #[test]
     fn a_guest_row_gets_the_description_only_as_a_pair_and_never_the_suggestion() {

@@ -2602,6 +2602,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                         state.binding=view["conversation"].as_str().filter(|conversation|!conversation.is_empty()).map(|conversation|crate::interactions::InteractionBinding {key:target.key.clone(),generation:target.generation,conversation:conversation.into()});
                                         state.public_state = view["public_state"].clone();
                                         state.usage = json!({"current_model": view["current_model"], "token_usage": view["token_usage"]});
+                                        state.subagent_states = crate::list::subagents_count::actor_states(&view);
                                     });
                                     // Só o uso de contexto mudou: a lista lê da vista, e o estado igual não redesenha os aparelhos.
                                     let state_changed = view["public_state"] != durable_view["public_state"];
@@ -2631,7 +2632,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 state_version+=1;
                                 save_view(&queue,target.generation,clock(start),&state_gate,state_version,&engine.view(),false).await?;
                                 durable_view=engine.view();
-                                live.update(|state| {state.binding=Some(crate::interactions::InteractionBinding {key:target.key.clone(),conversation:target.metadata["session_id"].as_str().unwrap_or("").into(),generation:target.generation});state.public_state=durable_view["public_state"].clone();});
+                                // A conversa nova começa sem os subagentes da anterior, e a próxima vista igual a esta não republica.
+                                live.update(|state| {state.binding=Some(crate::interactions::InteractionBinding {key:target.key.clone(),conversation:target.metadata["session_id"].as_str().unwrap_or("").into(),generation:target.generation});state.public_state=durable_view["public_state"].clone();state.subagent_states=crate::list::subagents_count::actor_states(&durable_view);});
                                 publish(&events,&target,&mut revision,"reset",json!({"conversation":target.metadata["session_id"],"generation":target.generation}));
                                 drain_requested=true;
                             },
