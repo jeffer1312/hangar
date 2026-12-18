@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::super::{denied, failure, identity};
-use super::{AppState, Book, LIMIT, Link, approved, encode, locked, with_book};
+use super::{AppState, Book, LIMIT, Link, approved, encode, locked, locked_unchecked};
 
 /// Cartão de um escopo oferecido por outra máquina da frota, com o nome legível do projeto.
 #[derive(Serialize, Deserialize)]
@@ -155,7 +155,7 @@ pub(super) async fn receive(
     let machine = st.current_server_id();
     let channel = envelope.channel.clone();
     let generation = state.generation;
-    let pair = with_book(st, generation, Book::read_all, move |root, book| {
+    let pair = locked_unchecked(st, generation, move |root, book| {
         let link = book
             .links
             .iter()
@@ -225,7 +225,7 @@ impl Link {
         let peers = st.peers.enabled_ids();
         let machine = st.current_server_id();
         let pair = self.clone();
-        with_book(st, generation, Book::read_all, move |root, book: &mut Book| {
+        locked_unchecked(st, generation, move |root, book: &mut Book| {
             let live = book
                 .links
                 .iter_mut()

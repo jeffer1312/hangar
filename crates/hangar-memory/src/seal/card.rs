@@ -78,8 +78,8 @@ impl Card {
         decode(&self.binding.exchange)
     }
 
-    /// A replicação confere os mesmos cartões em cada vínculo a cada volta: o cartão idêntico a um
-    /// já conferido não repete a assinatura.
+    /// O mesmo cartão é conferido a cada uso do vínculo: idêntico a um já conferido, não repete a
+    /// assinatura.
     fn verify(&self) -> Result<(), Error> {
         if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).contains(self) {
             return Ok(());

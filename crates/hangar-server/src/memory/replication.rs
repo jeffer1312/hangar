@@ -185,7 +185,6 @@ impl Book {
         Ok(book)
     }
 
-    /// Sem conferir as autorizações: quem usa um só vínculo confere a dele, não a de todos.
     fn read_all(root: &Path, generation: u64) -> Result<Self, Error> {
         let path = root.join("sync.json");
         if path.is_symlink() {
@@ -327,19 +326,23 @@ async fn locked<T: Send + 'static>(
     generation: u64,
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    with_book(st, generation, Book::read, work).await
+    locked_unchecked(st, generation, move |root, book| {
+        book.drop_unapproved(root)?;
+        work(root, book)
+    })
+    .await
 }
 
-async fn with_book<T: Send + 'static>(
+/// O livro sem conferir as autorizações: quem o usa confere a do vínculo que tocar.
+async fn locked_unchecked<T: Send + 'static>(
     st: &AppState,
     generation: u64,
-    read: fn(&Path, u64) -> Result<Book, Error>,
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let dir = st.hangar_dir.clone();
     tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, generation, |root| {
-            work(root, &mut read(root, generation)?)
+            work(root, &mut Book::read_all(root, generation)?)
         })
     })
     .await
