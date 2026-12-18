@@ -298,7 +298,8 @@ fn case_rows(run: &Value, records: &BTreeMap<String, report::Exec>) -> Vec<Value
             let dir = suite.join("cases").join(case);
             let toml: Option<toml::Value> = std::fs::read_to_string(dir.join("case.toml")).ok().and_then(|text| toml::from_str(&text).ok());
             let field = |key: &str| toml.as_ref().and_then(|value| value.get(key)).and_then(|value| value.as_str().map(str::to_owned));
-            let category = field("category").or_else(|| records.values().find(|exec| exec.case == case).and_then(|exec| exec.category.clone()));
+            // O registro da rodada vence o case.toml: é ele que o placar usa, e é onde a revisão grava a categoria nova.
+            let category = records.values().find(|exec| exec.case == case).and_then(|exec| exec.category.clone()).or_else(|| field("category"));
             let title = std::fs::read_to_string(dir.join("prompt.md")).ok().as_deref().and_then(title);
             json!({"case": case, "title": title, "repo": field("repo"), "category": category})
         })
