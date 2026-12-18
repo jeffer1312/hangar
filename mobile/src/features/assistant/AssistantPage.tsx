@@ -1068,8 +1068,8 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   // Servidor antigo não manda o teto: vale o padrão dele.
   const ceiling = settings.quota_ceiling_pct ?? 90;
   const [draft, setDraft] = useState({ owner, text: String(ceiling) });
-  const enginesInFlight = useRef(0);
-  const confirmedEngines = useRef<AssistantEngineSlot[]>([]);
+  // Por máquina: a resposta pendente de uma não mexe na lista confirmada da outra.
+  const enginesSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEngineSlot[] }>>({});
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
   if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
   const quota = draft.owner === owner ? draft.text : String(ceiling);
@@ -1095,13 +1095,14 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   };
   const saveEngines = (next: AssistantEngineSlot[]) => {
     // Sem gravação na fila, a lista da tela é a gravada; a falha volta à última que a máquina confirmou.
-    if (enginesInFlight.current === 0) confirmedEngines.current = settings.engines ?? [];
-    enginesInFlight.current += 1;
+    const at = (enginesSaves.current[owner] ??= { inFlight: 0, confirmed: [] });
+    if (at.inFlight === 0) at.confirmed = settings.engines ?? [];
+    at.inFlight += 1;
     setSettings((s) => (s ? { ...s, engines: next } : s));
     void persist({ engines: next }, 'model', { ok: m.assistant_page_saved(),
-      revert: () => setSettings((s) => (s ? { ...s, engines: confirmedEngines.current } : s)) })
-      .then((ok) => { if (ok) confirmedEngines.current = next; })
-      .finally(() => { enginesInFlight.current -= 1; });
+      revert: () => setSettings((s) => (s ? { ...s, engines: at.confirmed } : s)) })
+      .then((ok) => { if (ok) at.confirmed = next; })
+      .finally(() => { at.inFlight -= 1; });
   };
   const seg = (
       <View style={[styles.seg, { backgroundColor: p.canvas, borderColor: p.line }]}>

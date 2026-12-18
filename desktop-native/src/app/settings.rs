@@ -481,6 +481,7 @@ pub(super) struct SettingsUi {
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
     memory_epoch: u64,
     pub(super) memory_news: Option<crate::tour::Note>,
+    pub(super) engines_news: Option<crate::tour::Note>,
     /// O estado vivo da página Memória.
     memory_page: memory_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
@@ -644,7 +645,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -683,6 +684,7 @@ impl Hangar {
         self.plugins_page = None;
         self.settings_ui.live = false;
         self.settings_ui.memory_news = None;
+        self.settings_ui.engines_news = None;
         self.settings_ui.hit = None;
         // Toda página abre do topo; a rolagem é uma só para todas as páginas.
         self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));

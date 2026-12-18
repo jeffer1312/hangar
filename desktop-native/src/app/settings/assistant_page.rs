@@ -1112,9 +1112,23 @@ impl Hangar {
         // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
         let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
             else { column().child(first).child(second) };
+        let engines_card = self.page_machine().and_then(|m| m.api_level).map(|level| level >= ENGINES_API);
+        // A máquina dona anterior ao cartão não o mostra: a novidade dele sai em vez de ficar pendente.
+        if engines_card == Some(false) { self.settings_ui.engines_news = None; }
+        if engines_card == Some(true) && let Some(note) = self.settings_ui.engines_news.take() {
+            let owner = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if popup::anchor_peek(&note.anchor).is_some() {
+                        app.tour.show_news(note);
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let right = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_when(status, cx))
-            .child(if self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= ENGINES_API) {
+            .child(if engines_card == Some(true) {
                 self.render_page_engines(key, status, window, cx)
             } else {
                 self.render_page_model(status, cx)

@@ -12116,7 +12116,12 @@ impl Hangar {
             return;
         }
         if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.show_settings_groups(window, cx); }
-        if note.anchor == crate::tour::anchors::ASSISTANT_ENGINES { self.open_settings(settings::Page::Assistant, window, cx); }
+        // O cartão dos motores só existe com a máquina dona na API dele: a página mostra a novidade quando ele aparece.
+        if note.anchor == crate::tour::anchors::ASSISTANT_ENGINES {
+            self.open_settings(settings::Page::Assistant, window, cx);
+            self.settings_ui.engines_news = Some(note);
+            return;
+        }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
