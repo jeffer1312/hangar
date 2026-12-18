@@ -197,16 +197,17 @@ fn finalize_orphaned_state(
 
 /// O fim que o arquivo do agente mostrou por cima de um Running do plugin (`.meta.json` de agente lançado por script, que
 /// não avisa o fim): estado e instante em ms, para gravar no plugin. A lista conta pela memória e não relê arquivo.
-fn file_end(id: &str, life: Option<&AgentLife>, shown: &Map<String, Value>) -> Option<(String, AgentState, Option<i64>)> {
+/// Lido logo depois do `decorate`: o fim deduzido por `finalize_orphaned_state` não é prova e não vai ao plugin.
+fn file_end(id: &str, life: Option<&AgentLife>, shown: &Map<String, Value>) -> Option<(String, AgentState, i64)> {
     if life.is_none_or(|life| life.state != AgentState::Running) { return None; }
     let state = match shown.get("state").and_then(Value::as_str)? {
         "finished" => AgentState::Finished,
         "failed" => AgentState::Failed,
         _ => return None,
     };
-    // Sem o instante, vale "agora", que o plugin nunca põe antes do último aviso gravado.
-    let at = shown.get("endedAt").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-    Some((id.to_owned(), state, at.map(|t| t.timestamp_millis())))
+    // Sem o instante não grava: "agora" passaria por cima de uma retomada que o plugin acabou de registrar.
+    let at = shown.get("endedAt").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())?;
+    Some((id.to_owned(), state, at.timestamp_millis()))
 }
 
 async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Option<&str>, headers: &HeaderMap) -> Response {
@@ -333,10 +334,10 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
                     .map(|(life, since)| AgentLife { since: Some(since.clone()), ..life.clone() })
             } else { None };
             decorate(&mut a, resumed.as_ref().or(life), blocked, problem);
-            finalize_orphaned_state(&mut a, &provider, parent_dead, claude_birth, resumed.as_ref().or(life));
             if let Some(end) = a.get("agentId").and_then(Value::as_str).filter(|id| watched.contains(*id)).and_then(|id| file_end(id, life, &a)) {
                 ended.push(end);
             }
+            finalize_orphaned_state(&mut a, &provider, parent_dead, claude_birth, resumed.as_ref().or(life));
             if provider == "codex" {
                 let status = a.get("agentId").and_then(Value::as_str).map(|id| &codex_status[id]);
                 let can_message = status.is_some_and(|status| status["can_message"] == true);
@@ -361,8 +362,14 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let done = done.map(|(shown, ended)| {
         if let Some((binding, _)) = &plugin_running {
             for (id, state, at_ms) in ended {
-                if let Err(error) = st.plugin.record_agent(binding, &id, state, at_ms) {
-                    tracing::debug!(session = %name, agent = %id, code = error.0, "fim do subagente lido do arquivo não gravado no plugin");
+                match st.plugin.record_agent(binding, &id, state, Some(at_ms)) {
+                    Ok(()) => {}
+                    // A conversa trocou de vínculo entre a leitura e a gravação: nada a gravar.
+                    Err(error) if error.0 == "erro_interacao_desatualizada" =>
+                        tracing::debug!(session = %name, agent = %id, code = error.0, "fim do subagente lido do arquivo não gravado no plugin"),
+                    Err(error) => if crate::warn_limit::allow(Some(&name), error.0) {
+                        tracing::warn!(session = %name, agent = %id, code = error.0, "fim do subagente lido do arquivo não gravado no plugin");
+                    }
                 }
             }
         }
@@ -1802,12 +1809,27 @@ mod tests {
         let running = AgentLife { state: AgentState::Running, ended_at: None, since: Some("2027-01-15T08:00:00.000Z".into()) };
         let shown = |state: &str, ended: Value| json!({"state": state, "endedAt": ended}).as_object().unwrap().clone();
         assert_eq!(file_end("a1", Some(&running), &shown("finished", json!("2027-01-15T08:00:01.000Z"))),
-            Some(("a1".to_owned(), AgentState::Finished, Some(1_800_000_001_000))));
-        assert_eq!(file_end("a1", Some(&running), &shown("failed", Value::Null)), Some(("a1".to_owned(), AgentState::Failed, None)));
+            Some(("a1".to_owned(), AgentState::Finished, 1_800_000_001_000)));
+        assert_eq!(file_end("a1", Some(&running), &shown("failed", json!("2027-01-15T08:00:02.000Z"))),
+            Some(("a1".to_owned(), AgentState::Failed, 1_800_000_002_000)));
+        // Sem o instante o "agora" apagaria uma retomada gravada no meio.
+        assert_eq!(file_end("a1", Some(&running), &shown("failed", Value::Null)), None);
         assert_eq!(file_end("a1", Some(&running), &shown("running", Value::Null)), None);
         let finished = AgentLife { state: AgentState::Finished, ended_at: Some("2027-01-15T08:00:01.000Z".into()), since: None };
         assert_eq!(file_end("a1", Some(&finished), &shown("finished", json!("2027-01-15T08:00:01.000Z"))), None);
         assert_eq!(file_end("a1", None, &shown("finished", json!("2027-01-15T08:00:01.000Z"))), None);
+    }
+
+    /// A falha deduzida do pai morto aparece na lista, mas não é fim lido do arquivo: lida na ordem do `serve`, não vai ao plugin.
+    #[test]
+    fn an_inferred_end_does_not_go_back_to_the_plugin() {
+        let running = AgentLife { state: AgentState::Running, ended_at: None, since: Some("2027-01-15T08:00:00.000Z".into()) };
+        let mut a = json!({"agentId": "a1", "state": null, "updatedAt": "2027-01-15T08:05:00.000Z", "mtime": 1_800_000_300.0})
+            .as_object().unwrap().clone();
+        decorate(&mut a, Some(&running), None, None);
+        assert_eq!(file_end("a1", Some(&running), &a), None);
+        finalize_orphaned_state(&mut a, "claude", true, None, Some(&running));
+        assert_eq!(a["state"], "failed", "a lista mostra a falha deduzida");
     }
 
     /// O Claude Code regrava o `.meta.json` com `finished` no fim de cada execução; agente lançado de dentro de

@@ -41,8 +41,9 @@ import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
-import { agentIdentities, runningSubsApart, subagentParents, subagentStatus } from '../features/activity/agentModel';
+import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
+import { useNow } from '../ui/useNow';
 import { createEventProjection } from './eventProjection';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
@@ -364,23 +365,26 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && agentMatches.get(agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentMatches, stateEvent?.codex_subagents, agentIds]);
+  // O mesmo relógio da gaveta: o subagente que parou de escrever vira silencioso e sai da conta junto com ela.
+  // Só corre com algum subagente que o tempo ainda pode virar (sem sinal de fim, horário de "infinito" o mostra silencioso).
+  const subagentClock = useNow(agentSubagents.loaded
+    && agentSubagents.subs.some((run) => subagentStatus(run, null, Number.POSITIVE_INFINITY) === 'silent'), SUBAGENT_CLOCK_MS);
   // Os subagentes que a gaveta lista à parte: rodando no disco e sem agente rodando que já os represente.
   const subsApart = useMemo(() => {
     if (!agentSubagents.loaded) return NO_SUBAGENTS;
     const parents = subagentParents(activity.agents, (agent) => agentMatches.get(agent));
-    const now = Date.now();
+    const now = subagentClock;
     const rows = agentSubagents.subs.map((run) => ({ run, status: subagentStatus(run, parents.get(run.agentId) ?? null, now) }));
     const shown = new Set(agentesRodando.map((agent) => agentMatches.get(agent)?.agentId));
     const apart = runningSubsApart(rows, shown);
     return apart.length ? apart.map((row) => row.run) : NO_SUBAGENTS;
-  }, [activity, agentSubagents.loaded, agentSubagents.subs, agentMatches, agentesRodando]);
+  }, [activity, agentSubagents.loaded, agentSubagents.subs, agentMatches, agentesRodando, subagentClock]);
   // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
   const localSubagentsSince = useMemo(() => {
     const starts = [...agentesRodando.map((agent) => agent.ts), ...subsApart.map((run) => Date.parse(run.startedAt) / 1000)];
     return starts.length && starts.every((ts): ts is number => !!ts) ? Math.min(...starts) : null;
   }, [agentesRodando, subsApart]);
-  const subagentsCount = agentesRodando.length + subsApart.length;
-  // Com a busca ligada, a conversa só vale depois dos subagentes lidos: antes disso o indicador seguiria a lista.
+  const subagentsCount = agentesRodando.length + subsApart.length;  // Com a busca ligada, a conversa só vale depois dos subagentes lidos: antes disso o indicador seguiria a lista.
   const conversationLoaded = !loading && !error && (!subagentsFetch || agentSubagents.loaded);
   const sessionState = stateEvent?.state ?? listSession?.state;
   // Só valores estáveis nas dependências: evento novo não troca o objeto e não redesenha o cabeçalho.
@@ -388,10 +392,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince }),
   [listSubagents, sessionState, conversationLoaded, subagentsCount, localSubagentsSince]);
   // A linha, a aba e a marca desta sessão seguem a mesma conta enquanto a conversa está aberta.
+  const [subagentsOwner] = useState(() => ({}));
   useEffect(() => {
-    publishOpenSubagents({ serverId, name }, { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince });
-  }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince]);
-  useEffect(() => () => publishOpenSubagents({ serverId, name }, null), [serverId, name]);
+    publishOpenSubagents({ serverId, name }, { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince }, subagentsOwner);
+  }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince, subagentsOwner]);
+  useEffect(() => () => publishOpenSubagents({ serverId, name }, null, subagentsOwner), [serverId, name, subagentsOwner]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],

@@ -8,6 +8,9 @@ export function agentModel(agent: AgentRun, sub: SubagentRun | undefined): strin
   return sub ? sub.model : agent.model;
 }
 
+/** Relógio da gaveta e do indicador: basta para o "há N" e para a virada a silencioso, sem redesenhar a cada segundo. */
+export const SUBAGENT_CLOCK_MS = 20_000;
+
 export function subagentStatus(detail: SubagentRun, parentRunning: boolean | null, nowMs: number): SubagentStatus {
   if (detail.state === 'running' || detail.state === 'finished' || detail.state === 'failed') return detail.state;
   if (detail.failed) return 'failed';

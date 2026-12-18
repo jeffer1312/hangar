@@ -13,7 +13,8 @@ import { TaskRows } from './TaskRows';
 import { WorkflowList } from './WorkflowList';
 import { WorkflowDetailView } from './WorkflowDetailView';
 import { AgentDetailView } from './AgentDetailView';
-import { agentIdentities, agentModel, matchAgentSubagent, runningSubsApart, subagentParents, subagentStatus } from './agentModel';
+import { agentIdentities, agentModel, matchAgentSubagent, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from './agentModel';
+import { useNow } from '../../ui/useNow';
 import { SubagentLive, subagentProblemText } from './SubagentLive';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
@@ -56,12 +57,7 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
   const transcriptActivity = useActivity(events, eventsRevision);
   const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
   // Relógio do "há N" dos shells enquanto o painel está visível.
-  const [agora, setAgora] = useState(Date.now() / 1000);
-  useEffect(() => {
-    if (!focused) return;
-    const t = setInterval(() => setAgora(Date.now() / 1000), 20_000);
-    return () => clearInterval(t);
-  }, [focused]);
+  const agora = useNow(focused, SUBAGENT_CLOCK_MS) / 1000;
 
   const server = useServers((s: any) => s.servers.find((x: any) => x.id === serverId) ?? null);
 
