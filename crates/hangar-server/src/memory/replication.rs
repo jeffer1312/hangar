@@ -39,6 +39,8 @@ pub(crate) struct Service {
     /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
     /// chega de outra máquina não se cruzam.
     pub(super) choices: tokio::sync::Mutex<()>,
+    /// Tamanho da lista de esquecidos já limpa aqui: a volta só varre quando ela cresce ou a última falhou.
+    pub(super) forgotten_clean: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }
@@ -294,8 +296,9 @@ impl Book {
         Ok(local)
     }
 
-    /// Tira os vínculos do escopo esquecido e as aprovações deles; devolve os que deixaram lote num depósito.
-    fn forget(&mut self, root: &Path, scope: &str) -> Result<Vec<Link>, Error> {
+    /// Tira os vínculos do escopo esquecido e as aprovações deles; os que deixaram lote num depósito
+    /// saem por [Book::take_retired].
+    fn forget(&mut self, root: &Path, scope: &str) -> Result<(), Error> {
         let (gone, kept): (Vec<Link>, Vec<Link>) = std::mem::take(&mut self.links)
             .into_iter()
             .partition(|link| link.local.scope() == scope);
@@ -306,10 +309,8 @@ impl Book {
                 _ => {}
             }
         }
-        Ok(gone
-            .into_iter()
-            .filter(|old| old.remote.is_some() && old.relay.is_some())
-            .collect())
+        self.retired.extend(gone);
+        Ok(())
     }
 
     fn find(&mut self, scope: &str, peer: &str, card: &str) -> Result<&mut Link, Error> {
@@ -345,9 +346,9 @@ async fn locked<T: Send + 'static>(
 }
 
 /// Apaga nesta máquina as pastas, o registro, os vínculos e as aprovações dos projetos esquecidos que
-/// ainda deixaram algo aqui; devolve quantos limpou. Os lotes de um depósito saem depois, fora da trava.
+/// ainda deixaram algo aqui; devolve quantos falharam. Os lotes de um depósito saem depois, fora da trava.
 pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize, Error> {
-    let (cleaned, retired) = locked(st, generation, move |root, book| {
+    let (failed, retired) = locked(st, generation, move |root, book| {
         let listed = hangar_memory::forget::read(root)?.ids;
         let mut ids: std::collections::BTreeSet<String> =
             hangar_memory::forget::leftovers(root)?.into_iter().collect();
@@ -359,33 +360,27 @@ pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize,
                 .map(str::to_owned),
         );
         // Cada id por si: um que falha sempre (link simbólico, registro torto) não segura os outros.
-        let (mut retired, mut cleaned, mut failed) = (Vec::new(), 0, 0);
+        let mut failed = 0;
         for id in &ids {
             let local = hangar_memory::forget::forget_local(root, id);
-            match book.forget(root, id) {
-                Ok(old) => retired.extend(old),
-                Err(_) => failed += 1,
-            }
-            if local.is_ok() {
-                cleaned += 1;
-            } else {
+            let links = book.forget(root, id);
+            if local.is_err() || links.is_err() {
                 failed += 1;
             }
         }
         if !ids.is_empty() {
             book.save(root)?;
         }
-        Ok(((cleaned, failed), retired))
+        Ok((failed, book.take_retired()))
     })
     .await?;
-    let (cleaned, failed) = cleaned;
     if failed > 0 {
         tracing::warn!(code = "memory_forget_failed", failed, "Projeto esquecido ainda não saiu desta máquina");
     }
     for old in retired {
         worker::purge(st.clone(), old);
     }
-    Ok(cleaned)
+    Ok(failed)
 }
 
 fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Result<(), Error> {

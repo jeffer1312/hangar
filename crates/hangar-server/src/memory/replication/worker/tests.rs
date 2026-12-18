@@ -992,7 +992,7 @@ async fn forgetting_removes_the_links_and_their_approvals() {
     a.save();
     assert!(approvals(&a) > 0);
     hangar_memory::forget::add(&a.root(), &[a.scope.clone()]).unwrap();
-    assert_eq!(super::super::forget(&a.st, a.generation()).await.unwrap(), 1);
+    assert_eq!(super::super::forget(&a.st, a.generation()).await.unwrap(), 0, "nenhum id falhou");
     let book = Book::read(&a.root(), a.generation()).unwrap();
     assert!(!book.links.iter().any(|link| link.local.scope() == a.scope));
     assert_eq!(approvals(&a), 0);
@@ -1023,8 +1023,10 @@ async fn forgetting_on_one_machine_reaches_and_cleans_the_other() {
     a.tick().await.unwrap();
     assert!(listed(&b, &b.scope));
     crate::memory::forget::learn(&a.st, vec![a.scope.clone()]).await.unwrap();
+    crate::memory::forget::sweep(&a.st, a.generation()).await.unwrap();
     assert!(!listed(&a, &a.scope));
     crate::memory::forget::push(&a.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
     assert!(!listed(&b, &b.scope), "a outra máquina apagou a pasta");
     assert!(hangar_memory::forget::forgotten(&b.root(), &b.scope).unwrap());
     let book = Book::read(&b.root(), b.generation()).unwrap();
@@ -1046,6 +1048,7 @@ async fn a_machine_that_was_offline_gets_the_list_on_a_later_round() {
     assert!(!hangar_memory::forget::read(&a.root()).unwrap().pushed.contains_key("notebook"));
     a.connect(&b);
     crate::memory::forget::push(&a.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
     assert!(!listed(&b, &id));
 }
 
@@ -1074,18 +1077,22 @@ async fn with_memory_off_the_list_is_kept_and_cleaned_when_it_turns_on() {
     assert!(hangar_memory::forget::forgotten(&b.root(), &id).unwrap());
     assert!(listed(&b, &id), "desligada, a memória não mexe nas notas");
     settings::set(&b.st.hangar_dir, true).unwrap();
-    crate::memory::forget::sweep(&b.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
     assert!(!listed(&b, &id));
 }
 
 #[tokio::test]
-async fn a_leftover_that_comes_back_is_cleaned_on_the_next_round() {
+async fn a_forgotten_project_cannot_be_reopened_and_a_leftover_folder_is_cleaned() {
     let b = Machine::new("notebook").await;
     let id = hangar_core::ids::sha256_hex(b"rodada-1");
     crate::memory::forget::learn(&b.st, vec![id.clone()]).await.unwrap();
-    agent_project(&b, "rodada-1");
+    assert!(matches!(project::open_store_with_label(&b.root(), &id, Some("agent")), Err(Error::Disabled)));
+    // A pasta que uma remoção anterior não conseguiu tirar continua sendo limpa.
+    let leftover = b.root().join("private").join(&id).join(".hangar");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("project.json"), json!({"id": id}).to_string()).unwrap();
     assert!(listed(&b, &id));
-    crate::memory::forget::sweep(&b.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
     assert!(!listed(&b, &id));
 }
 
@@ -1099,6 +1106,6 @@ async fn a_project_that_cannot_be_removed_does_not_hold_back_the_others() {
     registry[&stuck]["dir"] = json!("fora/do/lugar");
     fs::write(&path, registry.to_string()).unwrap();
     crate::memory::forget::learn(&b.st, vec![stuck.clone(), fine.clone()]).await.unwrap();
-    crate::memory::forget::sweep(&b.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
     assert!(!listed(&b, &fine), "o projeto que dá para apagar sai mesmo com o outro falhando");
 }

@@ -72,9 +72,6 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if let Err(error) = crate::memory::forget::push(&st).await {
                 tracing::debug!(?error, "Projetos esquecidos ainda não entregues");
             }
-            if let Err(error) = crate::memory::forget::sweep(&st).await {
-                tracing::debug!(?error, "Limpeza de projeto esquecido adiada");
-            }
             let Ok(state) = settings::read(&st.hangar_dir) else {
                 continue;
             };
@@ -83,6 +80,9 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             let generation = state.generation;
+            if let Err(error) = crate::memory::forget::sweep(&st, generation).await {
+                tracing::debug!(?error, "Limpeza de projeto esquecido adiada");
+            }
             if let Err(error) = link_fleet(&st, generation).await {
                 tracing::debug!(?error, "Vínculo automático da memória adiado");
             }
@@ -184,8 +184,9 @@ pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<()
             .map(|link| (link.local.scope(), link.local.peer()))
             .collect();
         let mut missing = Vec::new();
+        let forgotten = hangar_memory::forget::read(root)?.ids;
         for project in hangar_memory::project::list_projects(root)? {
-            if settings::paused(root, &project.id) || hangar_memory::forget::forgotten(root, &project.id)? {
+            if settings::paused(root, &project.id) || forgotten.contains(&project.id) {
                 continue;
             }
             for peer in &wanted {

@@ -261,6 +261,7 @@ pub fn open_store(
     project_id: &str,
     hint_cwd: Option<&Path>,
 ) -> Result<Store, Error> {
+    refuse_forgotten(memory_root, project_id)?;
     let private = crate::settings::private_root(memory_root)?;
     let (hint_label, hint_path) = hint_cwd.map(hint_from_cwd).unzip();
     let (dir, label) = resolve_project_location(
@@ -282,9 +283,18 @@ pub fn open_store_with_label(
     project_id: &str,
     hint_label: Option<&str>,
 ) -> Result<Store, Error> {
+    refuse_forgotten(memory_root, project_id)?;
     let private = crate::settings::private_root(memory_root)?;
     let (dir, label) = resolve_project_location(&private, project_id, hint_label, None)?;
     Ok(Store::with_project(&dir, project_id.to_owned(), label))
+}
+
+// Toda pasta de projeto nasce ao abrir: barrar aqui vale para a sincronização, as sessões e a importação.
+fn refuse_forgotten(memory_root: &Path, project_id: &str) -> Result<(), Error> {
+    if crate::forget::forgotten(memory_root, project_id)? {
+        return Err(Error::Disabled);
+    }
+    Ok(())
 }
 
 /// Resolve o caminho no disco da pasta de um projeto (legível quando conhecido, com fallback
@@ -388,7 +398,7 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
     Ok(out)
 }
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -498,17 +508,14 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
         && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
 }
 
-// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
-fn bundle_by_meta(
-    private: &Path,
-    project_id: &str,
-) -> Result<Option<(String, Option<String>)>, Error> {
+/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas.
+fn dirs_of(private: &Path, project_id: &str) -> Result<Vec<(String, Option<String>)>, Error> {
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
     };
-    let mut found = None;
+    let mut found = Vec::new();
     for entry in entries {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -518,19 +525,28 @@ fn bundle_by_meta(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name.starts_with('.') || name == project_id {
+        if name.starts_with('.') {
             continue;
         }
         if let Some((id, label)) = read_dir_project_meta(&entry.path())?
             && id == project_id
         {
-            if found.is_some() {
-                return Ok(None);
-            }
-            found = Some((name, label.filter(|l| !is_hex64(l))));
+            found.push((name, label));
         }
     }
     Ok(found)
+}
+
+// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
+fn bundle_by_meta(
+    private: &Path,
+    project_id: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let mut found = dirs_of(private, project_id)?.into_iter().filter(|(name, _)| name != project_id);
+    Ok(match (found.next(), found.next()) {
+        (Some((name, label)), None) => Some((name, label.filter(|l| !is_hex64(l)))),
+        _ => None,
+    })
 }
 
 fn resolve_project_location(
@@ -656,28 +672,12 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     let mut registry = read_registry(private)?;
     let mut dirs = vec![project_id.to_owned()];
     if let Some(record) = registry.get(project_id) {
-        let mut parts = Path::new(&record.dir).components();
-        if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) {
+        if !crate::portable::valid_folder_name(&record.dir) {
             return Err(Error::Invalid);
         }
         dirs.push(record.dir.clone());
     }
-    match fs::read_dir(private) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry?;
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-                if name.starts_with('.') || entry.file_type()?.is_symlink() || !entry.file_type()?.is_dir() {
-                    continue;
-                }
-                if read_dir_project_meta(&entry.path())?.is_some_and(|(id, _)| id == project_id) {
-                    dirs.push(name);
-                }
-            }
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
+    dirs.extend(dirs_of(private, project_id)?.into_iter().map(|(name, _)| name));
     dirs.sort();
     dirs.dedup();
     for name in &dirs {

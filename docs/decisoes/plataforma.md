@@ -911,7 +911,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (só do aparelho do dono) grava o id em `memory/forgotten.json`, lista que só cresce e vai às outras
   máquinas pelo laço da sincronização (`POST /api/memory/forget/peer`); quem recebe repassa. Cada
   máquina apaga as pastas, o registro, os vínculos, as aprovações e o que o Sonho guarda do projeto, e
-  passa a recusar oferta, lote e acesso desse id. Camada Pessoal ou Conhecimento nunca entra na lista.
+  `open_store` recusa o id, então nenhum caminho (sincronização, sessão, importação) recria a pasta.
+  Camada Pessoal ou Conhecimento nunca entra na lista.
   [Motivo](#esquecer-projeto-da-memória-em-toda-a-frota-18122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
@@ -1232,9 +1233,10 @@ bastava: cada vínculo de `sync.json` reabre o projeto pelo id (`Link::access`) 
 pasta, sem nome, em poucos segundos. Não havia como desfazer um vínculo nem tirar um projeto do estado do Sonho.
 
 A lista de esquecidos só cresce: juntar duas é a união, sem carimbo, e a versão entregue a cada máquina é o tamanho
-dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. A limpeza roda
-a cada volta do laço só para os ids que ainda deixaram pasta, registro ou vínculo, então a remoção que falhou (arquivo
-aberto no Windows) é refeita. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
+dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. O id esquecido é
+recusado no `open_store`, por onde toda pasta de projeto nasce: barrar só na sincronização deixava a sessão e a
+importação recriarem a pasta. A limpeza varre quando a lista cresce ou a última falhou (arquivo aberto no Windows),
+cada id por si, para um que falha sempre não segurar os outros. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
 ordem inversa) e espera a rodada acabar, porque ela grava o estado inteiro que leu no começo. Quem recebe a lista
 repassa às máquinas dele, como as escolhas da memória: a máquina que a origem não alcança recebe por outra.
 

@@ -26,18 +26,14 @@ pub struct Forgotten {
 /// Id de projeto que pode ser esquecido. As camadas também têm 64 hex e nunca entram: esquecer uma
 /// apagaria as notas pessoais ou de conhecimento em toda a frota.
 pub fn valid(id: &str) -> bool {
-    id.len() == 64
-        && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        && Layer::from_id(id).is_none()
+    crate::project::is_hex64(id) && Layer::from_id(id).is_none()
 }
 
 /// # Errors
 /// Arquivo ilegível é [Error::Unavailable], nunca uma lista vazia que deixaria tudo voltar.
 pub fn read(memory_root: &Path) -> Result<Forgotten, Error> {
     let path = memory_root.join(FILE);
-    if path.is_symlink() {
-        return Err(Error::Unavailable);
-    }
+    crate::store::reject_symlink(&path)?;
     match read_replaced(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Forgotten::default()),

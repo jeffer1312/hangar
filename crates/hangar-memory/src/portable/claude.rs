@@ -933,7 +933,7 @@ fn derive_short_label(label: &str) -> String {
     trimmed.to_owned()
 }
 
-fn valid_folder_name(folder: &str) -> bool {
+pub(crate) fn valid_folder_name(folder: &str) -> bool {
     if folder.is_empty() || folder.len() > 255 || folder.contains(['/', '\\', '\0', ':']) {
         return false;
     }

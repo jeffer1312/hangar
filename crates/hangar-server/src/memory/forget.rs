@@ -1,7 +1,7 @@
 //! Esquecer projetos da memória em todas as máquinas do dono. O dono pede numa máquina; a lista vai
 //! às outras pelo laço da sincronização, e cada máquina que a recebe repassa e limpa o que é dela.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use axum::{
     extract::{Request, State},
@@ -9,7 +9,7 @@ use axum::{
     response::Response,
 };
 use hangar_core::http::json_response;
-use hangar_memory::{Error, forget, settings};
+use hangar_memory::{Error, forget};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -18,16 +18,7 @@ use super::{AppState, denied, failure, replication};
 pub(super) const OWNER: &str = "/api/memory/forget";
 pub(super) const PEER: &str = "/api/memory/forget/peer";
 
-/// O Sonho ainda pode guardar projetos esquecidos: começa ligado para a primeira volta depois de
-/// subir conferir, e volta a ligar a cada id novo ou quando a rodada adiou a limpeza.
-static DREAM_PENDING: AtomicBool = AtomicBool::new(true);
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OwnerInput {
-    projects: Vec<String>,
-}
-
+/// Corpo das duas rotas: os ids que o dono esqueceu.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct List {
@@ -39,73 +30,59 @@ pub(super) async fn owner_route(State(st): State<Arc<AppState>>, req: Request) -
     if !replication::owner_device(&st, &parts) {
         return denied();
     }
-    let input = match replication::parse::<OwnerInput>(Request::from_parts(parts, body)).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    answer(learn(&st, input.projects).await)
+    receive(&st, Request::from_parts(parts, body)).await
 }
 
 pub(super) async fn peer_route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    receive(&st, req).await
+}
+
+async fn receive(st: &Arc<AppState>, req: Request) -> Response {
     let list = match replication::parse::<List>(req).await {
         Ok(value) => value,
         Err(response) => return response,
     };
-    answer(learn(&st, list.ids).await)
-}
-
-fn answer(result: Result<(), Error>) -> Response {
-    match result {
+    match learn(st, list.ids).await {
         Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
         Err(error) => failure(error),
     }
 }
 
-/// Junta os ids à lista, limpa o que já dá e acorda o laço para entregar às outras máquinas.
+/// Junta os ids à lista e acorda o laço, que limpa esta máquina e entrega às outras.
 pub(super) async fn learn(st: &Arc<AppState>, ids: Vec<String>) -> Result<(), Error> {
     let root = st.hangar_dir.join("memory");
     tokio::task::spawn_blocking(move || forget::add(&root, &ids))
         .await
         .map_err(|_| Error::Unavailable)??;
-    DREAM_PENDING.store(true, Ordering::Relaxed);
-    if let Err(error) = sweep(st).await {
-        tracing::debug!(?error, "Limpeza de projeto esquecido adiada");
-    }
     st.memory_sync.wake.notify_one();
     Ok(())
 }
 
-/// Limpa nesta máquina o que os projetos esquecidos ainda deixaram. Com a memória desligada, a lista
-/// fica guardada e a limpeza espera ela ligar.
-pub(super) async fn sweep(st: &Arc<AppState>) -> Result<(), Error> {
-    let state = settings::read(&st.hangar_dir)?;
+/// Limpa nesta máquina o que os projetos esquecidos ainda deixaram, inclusive no Sonho. Só varre
+/// quando a lista cresceu desde a última limpeza completa ou quando ela falhou.
+pub(super) async fn sweep(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
     let root = st.hangar_dir.join("memory");
-    // Lista vazia é o caso de toda máquina: sem ela, a volta não pega a trava da sincronização.
-    if !state.enabled || forget::read(&root)?.ids.is_empty() {
+    let ids: Vec<String> = tokio::task::spawn_blocking(move || forget::read(&root))
+        .await
+        .map_err(|_| Error::Unavailable)??
+        .ids
+        .into_iter()
+        .collect();
+    let clean = &st.memory_sync.forgotten_clean;
+    if ids.is_empty() || clean.load(Ordering::Relaxed) == ids.len() {
         return Ok(());
     }
-    if replication::forget(st, state.generation).await? > 0 {
-        DREAM_PENDING.store(true, Ordering::Relaxed);
+    let failed = replication::forget(st, generation).await?;
+    let (app, total) = (st.clone(), ids.len());
+    let dream = tokio::task::spawn_blocking(move || crate::dream::forget::forget_projects(&app, &ids))
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    if let Err(code) = &dream {
+        tracing::warn!(code = "dream_forget_failed", detail = %code, "O Sonho ainda guarda projeto esquecido");
     }
-    if !DREAM_PENDING.swap(false, Ordering::Relaxed) {
-        return Ok(());
-    }
-    let app = st.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        let ids: Vec<String> = forget::read(&root)
-            .map_err(|_| "memory_unavailable".to_owned())?
-            .ids
-            .into_iter()
-            .collect();
-        crate::dream::forget::forget_projects(&app, &ids)
-    })
-    .await
-    .map_err(|_| Error::Unavailable)?;
-    if !matches!(outcome, Ok(true)) {
-        DREAM_PENDING.store(true, Ordering::Relaxed);
-        if let Err(code) = outcome {
-            tracing::warn!(code = "dream_forget_failed", detail = %code, "O Sonho ainda guarda projeto esquecido");
-        }
+    // Rodada do Sonho em andamento (`Ok(false)`) ou falha: a próxima volta tenta de novo.
+    if failed == 0 && dream == Ok(true) {
+        clean.store(total, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -135,12 +112,16 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         }
     }
     if !delivered.is_empty() {
-        forget::update(&root, |list| {
-            for peer in delivered {
-                let sent = list.pushed.entry(peer).or_default();
-                *sent = (*sent).max(total);
-            }
-        })?;
+        tokio::task::spawn_blocking(move || {
+            forget::update(&root, |list| {
+                for peer in delivered {
+                    let sent = list.pushed.entry(peer).or_default();
+                    *sent = (*sent).max(total);
+                }
+            })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
     }
     Ok(())
 }

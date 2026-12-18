@@ -1,7 +1,7 @@
 //! O Sonho esquece os projetos que a memória esqueceu: a escolha e os cursores deles saem do estado.
-use super::{Paths, RUNNING, with_state_lock};
+use super::round::private::PREFIX;
+use super::{Paths, RUNNING, load_state, with_state_lock};
 use crate::routes::AppState;
-use hangar_dream::state::State;
 
 /// `Ok(false)` com rodada em andamento: ela grava o estado inteiro que leu no começo e desfaria a
 /// limpeza, então quem chama tenta de novo na volta seguinte.
@@ -10,17 +10,16 @@ pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, Str
         if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Ok(false);
         }
-        let path = Paths::of(st).state();
-        let mut state = State::load(&path).map_err(|e| format!("dream_state_unreadable: {e}"))?;
+        let mut state = load_state(st)?;
         let before = state.clone();
         for id in ids {
-            let key = format!("memory:{id}");
+            let key = format!("{PREFIX}{id}");
             let cursor = format!("{key}/");
             state.projects.remove(&key);
             state.cursors.retain(|name, _| !name.starts_with(&cursor));
         }
         if state != before {
-            state.save(&path).map_err(|e| format!("dream_io: {e}"))?;
+            state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))?;
         }
         Ok(true)
     })
@@ -30,6 +29,7 @@ pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, Str
 mod tests {
     use super::super::tests::{TESTS, state};
     use super::*;
+    use hangar_dream::state::State;
 
     #[tokio::test]
     async fn forgetting_drops_the_project_and_its_cursors_but_waits_for_the_round() {
