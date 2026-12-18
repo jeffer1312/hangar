@@ -2,7 +2,16 @@
 use super::{array, text};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::{Path, PathBuf}, time::Duration};
+
+/// Pastas de planos, na ordem de preferência: a do Hangar e a padrão do plugin Superpowers, que
+/// muitos repositórios ainda usam. Nome repetido vale o da primeira.
+pub const PLAN_DIRS: [&str; 2] = ["docs/planos", "docs/superpowers/plans"];
+
+/// As pastas de `PLAN_DIRS` dentro de `repo`, com o separador do sistema.
+pub fn plan_dirs(repo: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    PLAN_DIRS.iter().map(move |d| d.split('/').fold(repo.to_path_buf(), |p, c| p.join(c)))
+}
 pub fn section(text: &str, name: &str) -> Vec<String> {
     let mut inside = false;
     let mut result = Vec::new();
@@ -67,7 +76,7 @@ mod windows_readers_tests {
 
     #[test]
     fn plans_in_either_ignored_plan_folder_are_found() {
-        for dir in ["docs/planos", "docs/superpowers/plans"] {
+        for dir in PLAN_DIRS {
             let directory = tempfile::tempdir().unwrap();
             let repo = directory.path();
             assert!(std::process::Command::new("git").args(["init", "-q"])
@@ -148,8 +157,8 @@ pub fn find(repo: &Path) -> Value {
             Err(e) => problems.push(format!("git {}: {e}", args[2])),
         }
     }
-    for dir in [&["docs", "planos"][..], &["docs", "superpowers", "plans"]] {
-        let Ok(entries) = fs::read_dir(dir.iter().fold(repo.to_path_buf(), |p, c| p.join(c))) else { continue };
+    for dir in plan_dirs(repo) {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
         let mut kept: Vec<_> = entries
             .flatten()
             .map(|e| e.path())

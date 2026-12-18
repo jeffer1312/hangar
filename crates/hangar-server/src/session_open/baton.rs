@@ -244,8 +244,8 @@ fn cited_plan(rows: &[String]) -> Option<String> {
 fn plan_path(escaped: &str) -> Option<String> {
     let path = serde_json::from_str::<String>(&format!("\"{escaped}\"")).unwrap_or_else(|_| escaped.to_owned());
     let slashes = path.replace('\\', "/");
-    ["docs/planos/", "docs/superpowers/plans/"].iter()
-        .find_map(|dir| slashes.split_once(dir))
+    hangar_orq::plan::PLAN_DIRS.iter()
+        .find_map(|dir| slashes.split_once(&format!("{dir}/")))
         .is_some_and(|(_, rest)| rest.len() > ".md".len() && rest.ends_with(".md"))
         .then_some(path)
 }
