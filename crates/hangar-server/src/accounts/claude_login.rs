@@ -444,6 +444,7 @@ impl AccountService {
     async fn expire_abandoned(mut self, (attempts, attempt): (Weak<AsyncMutex<HashMap<AccountKey, Arc<Attempt>>>>, Weak<Attempt>),
         client: WindowClient, limit: Duration) {
         tokio::time::sleep(limit).await;
+        let mut failures = 0;
         loop {
             let (Some(map), Some(attempt)) = (attempts.upgrade(), attempt.upgrade()) else { return };
             self.claude_logins.attempts = map;
@@ -452,11 +453,30 @@ impl AccountService {
                 let _gate = gate.lock().await;
                 if !self.current_attempt(&attempt).await { return; }
                 if !attempt.confirming.load(Ordering::Acquire) {
-                    tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
-                    if self.close_attempt(&attempt, &client).await.is_err() {
-                        tracing::warn!(code = "claude_login_abandoned_close_failed", "a tentativa vencida não fechou");
+                    // O token pode ter chegado sem ninguém ler o passo: aí o login conclui (boas-vindas, cache) em vez de fechar.
+                    let outcome = match self.observe_attempt(&attempt, &client, false).await {
+                        Ok(Some(_)) => return,
+                        Ok(None) => {
+                            tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
+                            self.close_attempt(&attempt, &client).await
+                        }
+                        Err(error) => {
+                            tracing::warn!(code = "claude_login_abandoned_unreadable", reason = error.code, "tentativa vencida sem leitura da conta; fechando");
+                            self.close_attempt(&attempt, &client).await
+                        }
+                    };
+                    match outcome {
+                        Ok(()) => return,
+                        // A máquina do login pode estar fora: tenta de novo, sem prender a conta para sempre nem insistir sem fim.
+                        Err(error) if failures < 12 => {
+                            failures += 1;
+                            tracing::warn!(code = "claude_login_abandoned_close_failed", reason = error.code, "a tentativa vencida não fechou; tentando de novo");
+                        }
+                        Err(error) => {
+                            tracing::warn!(code = "claude_login_abandoned_close_gave_up", reason = error.code, "a tentativa vencida não fechou");
+                            return;
+                        }
                     }
-                    return;
                 }
             }
             self.claude_logins.attempts = Arc::default();
