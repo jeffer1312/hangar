@@ -168,14 +168,8 @@ pub async fn triage(
             });
         }
     };
-    // Nunca autoriza silêncio depois de descartar parte do pedido ou da resposta: evita até alocar o JSON do Jev.
-    if task_prompt.chars().count() > PROMPT_MAX_CHARS || reply.chars().count() > REPLY_TAIL_CHARS {
-        note_verdict(st, session, "text_too_long", None);
-        return Some(Triage::Notify {
-            reason: crate::push::watch::summary(Some(reply)),
-            failed: false,
-        });
-    }
+    // Pedido ou resposta longos não revelam por si: o Jev julga o começo do pedido e o fim da resposta, avisado
+    // pelo `truncated` (o playbook do vigia do homelab, com ~3.600 caracteres, revelava até um `OK`).
     let (state, questions, _) = build_request(task_name, task_prompt, reply);
     let result = tokio::time::timeout(JEV_TIMEOUT, jev::ask_with_timeout(&cfg, &state.to_string(), &questions, JEV_TIMEOUT)).await;
     match result {

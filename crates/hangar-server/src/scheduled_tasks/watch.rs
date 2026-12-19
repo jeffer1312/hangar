@@ -710,23 +710,21 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
             tail_window: TAIL_WINDOW,
         };
         // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
-        return turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?);
+        return Ok(turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?));
     }
     Ok(row.last_reply.clone().filter(|t| !t.trim().is_empty()))
 }
 
-/// O texto do assistente depois do último pedido. Sem o pedido na janela, o começo do turno pode ter
-/// ficado de fora (e um alerta com ele): a leitura não serve para autorizar silêncio.
-fn turn_reply(events: &[ChatEvent]) -> io::Result<Option<String>> {
-    let Some(after_user) = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map(|idx| idx + 1) else {
-        return Err(io::Error::other("o começo do turno não está na janela do histórico"));
-    };
+/// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
+/// sem o pedido nela: vale o fim, que é todo do turno atual, como o Jev já recebe o fim de resposta longa.
+fn turn_reply(events: &[ChatEvent]) -> Option<String> {
+    let after_user = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map_or(0, |idx| idx + 1);
     let texts: Vec<&str> = events[after_user..]
         .iter()
         .filter(|ev| ev.kind == ChatKind::AssistantMsg)
         .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
         .collect();
-    Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
 fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
@@ -1185,13 +1183,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn turn_reply_needs_the_prompt_in_the_window_and_ignores_older_turns() {
+    fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {
         let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
-        assert!(turn_reply(&[]).is_err());
-        assert!(turn_reply(&[ev(ChatKind::AssistantMsg, "tudo certo")]).is_err());
+        assert_eq!(turn_reply(&[]), None);
+        // Pedido fora da janela: tudo nela é do turno atual, e o fim é a resposta.
+        let long = [ev(ChatKind::ToolUse, "passo"), ev(ChatKind::Thinking, "pensando"), ev(ChatKind::AssistantMsg, SILENT_REPLY)];
+        assert_eq!(turn_reply(&long).as_deref(), Some(SILENT_REPLY));
         let old = ev(ChatKind::AssistantMsg, "turno anterior");
-        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]).unwrap(), None);
-        let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]).unwrap();
+        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), None);
+        let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
         assert_eq!(reply.as_deref(), Some("feito"));
     }
 
