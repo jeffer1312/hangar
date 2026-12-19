@@ -716,12 +716,19 @@ async fn finish_settled_run(
             Ok(Some(fresh)) => {
                 let fresh_key =
                     crate::dictation::rename_suggestion::key_of(st, &live_name, fresh.lifecycle_id.as_deref()).await;
-                let same_life = fresh_key.as_deref() == Some(run.session_key.as_str());
-                if !same_life {
+                match fresh_key.as_deref() {
+                    // Chave não lida (ex.: tmux sem resposta) não prova que o nome mudou de dono.
+                    None => {
+                        retry_close_or_reveal(st, home, run, row, close_retries, "session_key_unreadable").await;
+                        return;
+                    }
                     // O nome agora pertence a outra sessão; nunca fecha uma conversa fora desta execução.
-                    close_retries.remove(&run.run_id);
-                    tracker.remove(home, &run.run_id).await;
-                    return;
+                    Some(key) if key != run.session_key => {
+                        close_retries.remove(&run.run_id);
+                        tracker.remove(home, &run.run_id).await;
+                        return;
+                    }
+                    Some(_) => {}
                 }
                 if fresh.state != "idle"
                     || fresh.queue_waiting > 0
@@ -738,7 +745,10 @@ async fn finish_settled_run(
                 tracker.remove(home, &run.run_id).await;
                 return;
             }
-            Err(_) => return,
+            Err(_) => {
+                retry_close_or_reveal(st, home, run, row, close_retries, "list_unavailable").await;
+                return;
+            }
         }
         // Reconfirma imediatamente antes de encerrar que a sessão continua acompanhada e oculta no disco.
         if !tracker.contains(&run.run_id) {
@@ -750,9 +760,13 @@ async fn finish_settled_run(
             Ok(Ok(hidden)) => hidden,
             Ok(Err(error)) => {
                 tracing::warn!(code = "scheduled_hidden_store_unreadable", session = %live_name, %error, "falha ao conferir visibilidade antes de fechar tarefa oculta");
+                retry_close_or_reveal(st, home, run, row, close_retries, "visibility_unreadable").await;
                 return;
             }
-            Err(_) => return,
+            Err(_) => {
+                retry_close_or_reveal(st, home, run, row, close_retries, "visibility_unreadable").await;
+                return;
+            }
         };
         if !still_hidden {
             close_retries.remove(&run.run_id);
@@ -773,43 +787,61 @@ async fn finish_settled_run(
             }
             Err(error) => {
                 crate::push::watch::clear_suppressed_dead(&live_name);
-                let prev_attempts = close_retries.get(&run.run_id).map_or(0, |r| r.attempts);
-                let next_attempts = prev_attempts + 1;
-                if let Some(&delay_secs) = CLOSE_RETRY_BACKOFF_SECS.get(prev_attempts as usize) {
-                    if prev_attempts == 0 {
-                        tracing::warn!(
-                            code = "scheduled_hidden_close_failed",
-                            session = %live_name,
-                            reason = %error.code,
-                            "sessão oculta silenciosa não fechou automaticamente; tentará novamente com backoff"
-                        );
-                        st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa não fechou automaticamente");
-                    }
-                    close_retries.insert(
-                        run.run_id.clone(),
-                        CloseRetry {
-                            reply_at: row.last_reply_at,
-                            attempts: next_attempts,
-                            next_at: Instant::now() + Duration::from_secs(delay_secs),
-                        },
-                    );
-                } else {
-                    tracing::warn!(
-                        code = "scheduled_hidden_close_failed",
-                        session = %live_name,
-                        reason = %error.code,
-                        attempts = next_attempts,
-                        "sessão oculta silenciosa esgotou tentativas de fechamento automático"
-                    );
-                    st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa esgotou tentativas de fechamento automático");
-                    close_retries.remove(&run.run_id);
-                    tracker.remove(home, &run.run_id).await;
-                }
+                retry_close_or_reveal(st, home, run, row, close_retries, &error.code).await;
             }
         }
     } else {
         close_retries.remove(&run.run_id);
         tracker.remove(home, &run.run_id).await;
+    }
+}
+
+/// Falha passageira no fechamento silencioso: guarda a autorização (o Jev não roda de novo) e tenta outra
+/// vez com backoff; esgotadas as tentativas, revela a conversa em vez de deixá-la oculta e aberta.
+async fn retry_close_or_reveal(
+    st: &Arc<AppState>,
+    home: &Path,
+    run: &TrackedRun,
+    row: &SessionRow,
+    close_retries: &mut HashMap<String, CloseRetry>,
+    reason: &str,
+) {
+    let live_name = row.name.as_str();
+    let prev_attempts = close_retries.get(&run.run_id).map_or(0, |r| r.attempts);
+    if let Some(&delay_secs) = CLOSE_RETRY_BACKOFF_SECS.get(prev_attempts as usize) {
+        if prev_attempts == 0 {
+            tracing::warn!(
+                code = "scheduled_hidden_close_failed",
+                session = %live_name,
+                reason = %reason,
+                "sessão oculta silenciosa não fechou automaticamente; tentará novamente com backoff"
+            );
+            st.diag.report("rust.scheduled_tasks", live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa não fechou automaticamente");
+        }
+        close_retries.insert(
+            run.run_id.clone(),
+            CloseRetry {
+                reply_at: row.last_reply_at,
+                attempts: prev_attempts + 1,
+                next_at: Instant::now() + Duration::from_secs(delay_secs),
+            },
+        );
+        return;
+    }
+    tracing::warn!(
+        code = "scheduled_hidden_close_failed",
+        session = %live_name,
+        reason = %reason,
+        attempts = prev_attempts + 1,
+        "sessão oculta silenciosa esgotou tentativas de fechamento automático; revelando"
+    );
+    st.diag.report("rust.scheduled_tasks", live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa esgotou tentativas de fechamento automático; revelada");
+    close_retries.remove(&run.run_id);
+    let send_push = run.visibility == Visibility::HiddenNotify;
+    let why = Some("a tarefa oculta terminou, mas a conversa não fechou sozinha".to_owned());
+    // Disco sem gravar: o push (se pedido) já saiu na revelação; larga o acompanhamento para não repetir.
+    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() {
+        st.scheduled_tasks.tracker.remove(home, &run.run_id).await;
     }
 }
 
