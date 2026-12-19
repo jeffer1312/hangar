@@ -16,7 +16,7 @@ estendidos com a máquina; os clientes nativo e Expo têm menu, janela com prév
 `hangar-group-store`, `hangar-server`, `hangar-send`, `hangar-telemetry`), GPUI
 (`desktop-native/`), Expo (`mobile/`), `packages/core`, `messages/*.json`.
 
-**Spec:** `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`. Decisões do dono
+**Spec:** `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`. Decisões do dono
 (06/12): **1A** conversa inteira onde dá, resumo no resto; **2A** a worktree do Hangar na origem sai
 depois da confirmação, a branch fica; **3A** grupo, pai e filhas ligadas vão junto; **4A** a worktree sai
 mesmo com ignorados dentro, listados na prévia.
@@ -76,7 +76,7 @@ sessões descartáveis, nada do trabalho dele.
 
 **Files:**
 - Modify: `docs/decisoes/harnesses.md` (entrada nova "Conversa levada para outra máquina", com a medição)
-- Modify: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md` (tabela por harness, se mudar)
+- Modify: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md` (tabela por harness, se mudar)
 
 - [x] **Step 1: Claude, cwd diferente (verificação manual)** — conversa curta com palavra-chave e uma
   ferramenta; copiar `<sid>.jsonl` + `<sid>/` + `file-history/<sid>/` para outra conta da outra

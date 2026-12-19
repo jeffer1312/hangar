@@ -1697,7 +1697,7 @@ também sai no campo `cdp_local` do sidecar da sessão.
 
 ## Página da conversa no Windows: WebView2 fora da tela (14/10/2026)
 
-Prova da Task 9 de `docs/superpowers/plans/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
+Prova da Task 9 de `docs/planos/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
 (Windows Server 2025, VM sem GPU, WebView2 155.0.4283.45), pelo navegador da sessão do app nativo
 e pelo `/cdp` da tela remota (os mesmos `Page.startScreencast`/`screencastFrameAck` e
 `Input.dispatchMouseEvent` que o modo página usaria):

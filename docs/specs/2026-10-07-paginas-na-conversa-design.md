@@ -5,7 +5,7 @@ chamada da ferramenta, logo acima do texto final da resposta. É a versão do Ha
 replies" do T3 Code (`~/Projetos/t3code`): gráfico, tabela, diagrama, mock de tela, comparação
 visual — coisa que em texto fica pior.
 
-Plano: [`docs/superpowers/plans/2026-10-07-paginas-na-conversa.md`](../plans/2026-10-07-paginas-na-conversa.md).
+Plano: [`docs/planos/2026-10-07-paginas-na-conversa.md`](../planos/2026-10-07-paginas-na-conversa.md).
 
 ## Decidido com o Jefferson
 

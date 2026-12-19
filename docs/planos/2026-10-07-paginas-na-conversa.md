@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (axum, tokio, tokio-tungstenite, ring, base64), Python 3.14 (MCP `hangar`), Svelte 5 + Paraglide, TypeScript (`packages/core`), GPUI Kit (`desktop-native/`), Expo + `react-native-webview`.
 
-**Spec:** [`docs/superpowers/specs/2026-10-07-paginas-na-conversa-design.md`](../specs/2026-10-07-paginas-na-conversa-design.md) — ler inteira antes de qualquer Task.
+**Spec:** [`docs/specs/2026-10-07-paginas-na-conversa-design.md`](../specs/2026-10-07-paginas-na-conversa-design.md) — ler inteira antes de qualquer Task.
 
 ## Global Constraints
 

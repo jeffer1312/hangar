@@ -27,6 +27,8 @@ backend/projects.json.*.tmp
 
 # Generated plan/spec HTML (created by local hook)
 docs/superpowers/**/*.html
+docs/specs/**/*.html
+docs/planos/**/*.html
 
 # SDD progress ledger (scratch)
 .superpowers/
@@ -62,6 +64,8 @@ analysis-checkpoints.md
 
 # Planos/handoffs internos de desenvolvimento (rascunho local, fora do repo publico)
 docs/superpowers/
+docs/specs/
+docs/planos/
 docs/handoffs/
 
 # Certificados TLS locais (Tailscale) — chave privada NUNCA no repo

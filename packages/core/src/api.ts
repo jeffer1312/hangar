@@ -3377,7 +3377,7 @@ export function setPlanStep(name: string, stem: string, idx: number, done: boole
   });
 }
 
-// Encerra o plano: move o .md (e o .html irmão) pra docs/superpowers/plans/feitos/.
+// Encerra o plano: move o .md (e o .html irmão) pra feitos/ da pasta de planos.
 export function archivePlan(name: string, stem: string, server?: Server | null): Promise<{ moved: string[] }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-archive`, {
     method: 'POST', body: JSON.stringify({ stem }),

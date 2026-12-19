@@ -2,7 +2,28 @@
 use super::{array, text};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::{Path, PathBuf}, time::Duration};
+
+/// Pastas de planos, na ordem de preferência: a do Hangar e a padrão do plugin Superpowers, que
+/// muitos repositórios ainda usam. Nome repetido vale o da primeira.
+pub const PLAN_DIRS: [&str; 2] = ["docs/planos", "docs/superpowers/plans"];
+
+/// As pastas de `PLAN_DIRS` dentro de `repo`, com o separador do sistema.
+pub fn plan_dirs(repo: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    PLAN_DIRS.iter().map(move |d| d.split('/').fold(repo.to_path_buf(), |p, c| p.join(c)))
+}
+
+/// Plano direto numa pasta de `PLAN_DIRS` cujo nome já existe numa pasta anterior: vale o de lá.
+fn shadowed(repo: &Path, rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let Some((i, name)) = PLAN_DIRS.iter().enumerate().find_map(|(i, d)| {
+        rel.strip_prefix(&format!("{d}/")).filter(|n| !n.contains('/')).map(|n| (i, n.to_owned()))
+    }) else {
+        return false;
+    };
+    // Só pasta que se lê esconde a outra: ilegível, o plano dela não entra na lista.
+    plan_dirs(repo).take(i).any(|d| fs::read_dir(&d).is_ok() && d.join(&name).is_file())
+}
 pub fn section(text: &str, name: &str) -> Vec<String> {
     let mut inside = false;
     let mut result = Vec::new();
@@ -63,6 +84,36 @@ mod windows_readers_tests {
         }
         // A normalização pertence à leitura do arquivo; o hash de uma string continua literal.
         assert_ne!(sha(body), sha(&body.replace('\n', "\r\n")));
+    }
+
+    #[test]
+    fn plans_in_either_ignored_plan_folder_are_found() {
+        for dir in PLAN_DIRS {
+            let directory = tempfile::tempdir().unwrap();
+            let repo = directory.path();
+            assert!(std::process::Command::new("git").args(["init", "-q"])
+                .arg(repo).status().unwrap().success());
+            fs::write(repo.join(".gitignore"), "docs/planos/\ndocs/superpowers/\n").unwrap();
+            fs::create_dir_all(repo.join(dir)).unwrap();
+            fs::write(repo.join(dir).join("p.md"), "### Task 1: x\n- [ ] **Step 1: y**\n").unwrap();
+            let found = find(repo);
+            assert!(Path::new(found["path"].as_str().unwrap()).ends_with(format!("{dir}/p.md")), "{dir}: {found}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_plan_name_resolves_to_the_first_plan_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        assert!(std::process::Command::new("git").args(["init", "-q"])
+            .arg(repo).status().unwrap().success());
+        let task = "### Task 1: x\n- [ ] **Step 1: y**\n";
+        for (dir, body) in [(PLAN_DIRS[0], task.to_owned()), (PLAN_DIRS[1], format!("Preparado: ontem · sha 000000000000\n{task}"))] {
+            fs::create_dir_all(repo.join(dir)).unwrap();
+            fs::write(repo.join(dir).join("p.md"), body).unwrap();
+        }
+        let found = find(repo);
+        assert!(Path::new(found["path"].as_str().unwrap()).ends_with(format!("{}/p.md", PLAN_DIRS[0])), "{found}");
     }
 }
 fn without_fences(text: &str) -> String {
@@ -133,7 +184,8 @@ pub fn find(repo: &Path) -> Value {
             Err(e) => problems.push(format!("git {}: {e}", args[2])),
         }
     }
-    if let Ok(entries) = fs::read_dir(repo.join("docs").join("superpowers").join("plans")) {
+    for dir in plan_dirs(repo) {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
         let mut kept: Vec<_> = entries
             .flatten()
             .map(|e| e.path())
@@ -154,7 +206,7 @@ pub fn find(repo: &Path) -> Value {
     let mut found = Vec::new();
     let mut finished = Vec::new();
     for rel in paths {
-        if !seen.insert(rel.clone()) {
+        if !seen.insert(rel.clone()) || shadowed(repo, &rel) {
             continue;
         }
         let path = repo.join(&rel);

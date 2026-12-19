@@ -729,7 +729,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
     max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     padding: 1px 8px; border-radius: var(--radius-full);
   }
-  /* Progresso do plano do superpowers (Task 3): só as cores — o resto vem do .bc-chip. */
+  /* Progresso do plano (Task 3): só as cores — o resto vem do .bc-chip. */
   .plan-chip { background: var(--accent-dim); color: var(--accent); }
   .plan-chip--done { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
   /* Provider da sessão (Codex/Pi): rótulo neutro, mesma caixa do engine-chip sem a tinta accent. */
