@@ -396,6 +396,13 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
         "total": super::state::STEPS.len(), "texto": "Começando", "voltou": null, "no_ar": null, "reiniciar_manual": false, "avisos": [], "log": []}));
     // Rodada que não é de pacote zera a `origem` da anterior: o servidor conta só a atualização de pacote.
     fresh["origem"] = match &args.task { Task::Update { origin, .. } => origin.as_str().into(), _ => serde_json::Value::Null };
+    // As falhas passageiras seguidas (WMI, download) se contam pelo desfecho da rodada anterior, que o `codigo` nulo apagaria.
+    // Rodada que terminou bem encerra a sequência; a que não chegou ao `run` (lançamento que falhou) deixa o `codigo`
+    // nulo e não apaga o que já estava guardado.
+    let last = state.read();
+    fresh["codigo_anterior"] = if last.get("ok") == Some(&serde_json::Value::Bool(true)) { serde_json::Value::Null } else {
+        last.get("codigo").filter(|c| !c.is_null()).or(last.get("codigo_anterior")).cloned().unwrap_or(serde_json::Value::Null)
+    };
     fresh["codigo"] = serde_json::Value::Null;
     fresh["duracoes"] = serde_json::Value::Null;
     fresh["canal"] = serde_json::Value::Null;
@@ -807,6 +814,27 @@ mod tests {
         StateFile::new(&super::super::state_dir(&claude)).write(json!({"fase": "pronto", "ok": true}));
         let _held = UpdateLock::try_acquire(&Layout::new(home)).unwrap();
         assert_eq!(start(home, &claude, &args, &spawner, PACKAGED, false), Err(StartError::Busy));
+    }
+
+    /// O `codigo` nulo da rodada nova não apaga o desfecho da anterior: o executor conta por ele as falhas passageiras seguidas.
+    /// Lançamento que falhou no meio também não; rodada que terminou bem, sim.
+    #[test]
+    fn update_start_keeps_the_previous_code_for_the_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path(), dir.path().join(".claude"));
+        let state = StateFile::new(&super::super::state_dir(&claude));
+        state.write(json!({"fase": "pronto", "ok": false, "codigo": "update_download_unreachable", "quedas_download": 2}));
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Auto }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        assert!(start(home, &claude, &args, &FakeSpawner { fail: true, ..FakeSpawner::default() }, PACKAGED, false).is_err());
+        start(home, &claude, &args, &FakeSpawner::default(), PACKAGED, false).unwrap();
+        let read = state.read();
+        assert_eq!((read["codigo"].clone(), read["codigo_anterior"].clone(), read["quedas_download"].clone()),
+            (json!(null), json!("update_download_unreachable"), json!(2)));
+
+        // Rodada que terminou bem (modo desenvolvedor, migração) encerra a sequência.
+        state.write(json!({"fase": "pronto", "ok": true, "codigo": null}));
+        start(home, &claude, &args, &FakeSpawner::default(), PACKAGED, false).unwrap();
+        assert_eq!(state.read()["codigo_anterior"], json!(null));
     }
 
     #[test]
