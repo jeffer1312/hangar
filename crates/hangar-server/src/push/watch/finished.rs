@@ -11,7 +11,7 @@ pub(super) trait FinishSources: Sources {
     fn row<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, String>>;
     fn kimi_working(&self, row: &SessionRow) -> bool;
     fn settings(&self) -> Result<(Value, Value), String>;
-    fn notify_finished(&self, name: &str);
+    fn notify_finished(&self, name: &str, started: f64);
     fn failure(&self, sid: &str, code: &str);
 }
 
@@ -87,7 +87,7 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
     });
     match allowed {
         Ok(true) => match source.row(sid).await {
-            Ok(Some(row)) if !row.hidden_from_list => source.notify_finished(&row.name),
+            Ok(Some(row)) if !row.hidden_from_list => source.notify_finished(&row.name, started),
             Ok(Some(_) | None) => {},
             Err(code) => source.failure(sid, &code),
         },
@@ -121,8 +121,8 @@ impl FinishSources for super::Watch {
     fn settings(&self) -> Result<(Value, Value), String> {
         Ok((self.config.get("notify_finished"), self.config.get("finish_min_seconds")))
     }
-    fn notify_finished(&self, name: &str) {
-        if self.st.scheduled_tasks.is_silencing_finished(name) || super::take_suppressed_finished(name) {
+    fn notify_finished(&self, name: &str, started: f64) {
+        if self.st.scheduled_tasks.is_silencing_finished(name) || super::take_suppressed_finished(name, started) {
             return;
         }
         self.sender.notify(name, super::Notice::Finished(None));
@@ -162,7 +162,7 @@ mod tests {
         })}
         fn kimi_working(&self,_:&SessionRow)->bool {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count()<self.rechecks}
         fn settings(&self)->Result<(Value,Value),String> {Ok((json!(self.scenario!="disabled"),json!(45)))}
-        fn notify_finished(&self,name:&str){self.notices.lock().unwrap().push(json!([name]));}
+        fn notify_finished(&self,name:&str,_started:f64){self.notices.lock().unwrap().push(json!([name]));}
         fn failure(&self,_:&str,code:&str){self.failures.lock().unwrap().push(code.into());}
     }
     #[tokio::test]

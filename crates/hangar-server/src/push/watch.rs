@@ -39,15 +39,16 @@ fn turns() -> &'static broadcast::Sender<TurnEvent> {
 pub fn subscribe() -> broadcast::Receiver<TurnEvent> { turns().subscribe() }
 
 const SUPPRESS_DEAD_TTL: Duration = Duration::from_secs(120);
-const SUPPRESS_FINISHED_TTL: Duration = Duration::from_secs(60);
 
 fn suppressed_dead() -> &'static Mutex<HashMap<String, std::time::Instant>> {
     static MAP: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
     MAP.get_or_init(Mutex::default)
 }
 
-fn suppressed_finished() -> &'static Mutex<HashMap<String, std::time::Instant>> {
-    static MAP: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+/// Instante (`wall_now`) em que a sessão recebeu `Notice::Scheduled`; suprime "Terminou" da série
+/// iniciada antes desse instante (mesmo que o turno leve horas), e libera assim que começar uma série nova.
+fn suppressed_finished() -> &'static Mutex<HashMap<String, f64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
     MAP.get_or_init(Mutex::default)
 }
 
@@ -72,15 +73,21 @@ fn take_suppressed_dead(name: &str) -> bool {
 
 /// Sessão já notificada como tarefa agendada oculta (`Notice::Scheduled`) não envia "Terminou" duplicado no mesmo turno.
 pub(crate) fn suppress_finished(name: &str) {
-    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, at| at.elapsed() < SUPPRESS_FINISHED_TTL);
-    map.insert(name.to_owned(), std::time::Instant::now());
+    let now = crate::state::monitor::wall_now();
+    suppressed_finished()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_owned(), now);
 }
 
-pub(super) fn take_suppressed_finished(name: &str) -> bool {
+/// `true` quando o aviso `Scheduled` aconteceu durante ou após o início desta série (`started`),
+/// consumindo a marca; se a série atual começou depois do aviso, descarta a marca antiga e devolve `false`.
+pub(super) fn take_suppressed_finished(name: &str, started: f64) -> bool {
     let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, at| at.elapsed() < SUPPRESS_FINISHED_TTL);
-    map.remove(name).is_some()
+    let Some(marked_at) = map.remove(name) else {
+        return false;
+    };
+    marked_at >= started
 }
 
 /// Uma linha da varredura: (nome, chave, travada, limite com o horário de volta).
@@ -498,7 +505,7 @@ impl Watch {
         }
         if row.hidden_from_list
             || self.st.scheduled_tasks.is_silencing_finished(&row.name)
-            || take_suppressed_finished(&row.name)
+            || take_suppressed_finished(&row.name, started)
         {
             return;
         }
@@ -593,11 +600,11 @@ impl Watch {
             }
             self.sender.notify(&name, notice);
         }
-        // Sessão vista viva nesta varredura descarta qualquer supressão antiga de fechamento anterior.
-        {
-            let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
-            map.retain(|name, at| at.elapsed() < SUPPRESS_DEAD_TTL && !rows.iter().any(|r| r.0 == *name));
-        }
+        // Só descarta entradas vencidas pelo TTL; preserva supressão ativa enquanto `close_session` ainda está em andamento.
+        suppressed_dead()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, at| at.elapsed() < SUPPRESS_DEAD_TTL);
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
         true

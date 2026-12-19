@@ -69,16 +69,21 @@ pub(crate) async fn config(st: &AppState) -> Result<Option<jev::Config>, &'stati
     .map_err(|_| "jev_config_task_failed")?
 }
 
-pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value, Value) {
+/// Retorna `(state, questions, truncated)`: `truncated == true` quando `task_prompt` ou `reply` excederam o teto.
+pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value, Value, bool) {
+    let prompt_truncated = task_prompt.chars().count() > PROMPT_MAX_CHARS;
     let prompt: String = task_prompt.chars().take(PROMPT_MAX_CHARS).collect();
     let reply_chars: Vec<char> = reply.chars().collect();
+    let reply_truncated = reply_chars.len() > REPLY_TAIL_CHARS;
     let reply_tail: String = reply_chars[reply_chars.len().saturating_sub(REPLY_TAIL_CHARS)..]
         .iter()
         .collect();
+    let truncated = prompt_truncated || reply_truncated;
     let state = json!({
         "task_name": task_name.chars().take(120).collect::<String>(),
         "task_prompt": prompt,
         "agent_reply": reply_tail,
+        "truncated": truncated,
     });
     let questions = json!({
         "action": {
@@ -103,7 +108,7 @@ pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value,
             }
         }
     });
-    (state, questions)
+    (state, questions, truncated)
 }
 
 /// `Ok(true)` = manter silenciosa; `Ok(false)` = revelar e avisar; `Err` = resposta incompleta.
@@ -139,7 +144,14 @@ pub async fn triage(
             });
         }
     };
-    let (state, questions) = build_request(task_name, task_prompt, reply);
+    let (state, questions, truncated) = build_request(task_name, task_prompt, reply);
+    // Nunca autoriza silêncio depois de descartar parte do pedido ou da resposta: um alerta no trecho cortado se perderia.
+    if truncated {
+        return Some(Triage::Notify {
+            reason: crate::push::watch::summary(Some(reply)),
+            failed: false,
+        });
+    }
     let result = tokio::time::timeout(JEV_TIMEOUT, jev::ask_with_timeout(&cfg, &state.to_string(), &questions, JEV_TIMEOUT)).await;
     match result {
         Ok(Ok(answers)) => match decide(&answers) {
@@ -202,10 +214,14 @@ mod tests {
     #[test]
     fn request_keeps_the_tail_of_long_replies() {
         let reply = format!("{}FINAL-ERROR-LINE", "x".repeat(REPLY_TAIL_CHARS + 500));
-        let (state, questions) = build_request("Backup", "Verifique o backup", &reply);
+        let (state, questions, truncated) = build_request("Backup", "Verifique o backup", &reply);
+        assert!(truncated);
+        assert_eq!(state["truncated"], true);
         assert!(state["agent_reply"].as_str().unwrap().ends_with("FINAL-ERROR-LINE"));
         assert_eq!(state["agent_reply"].as_str().unwrap().chars().count(), REPLY_TAIL_CHARS);
         assert!(questions["action"]["criteria"]["silent"].is_string());
         assert!(questions["problem"]["criteria"]["yes"].is_string());
+        let (_, _, short_truncated) = build_request("Backup", "Verifique o backup", "Tudo ok.");
+        assert!(!short_truncated);
     }
 }

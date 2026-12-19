@@ -34,6 +34,9 @@ pub enum Visibility {
     HiddenNotify,
 }
 impl Visibility {
+    pub fn is_visible(&self) -> bool {
+        matches!(self, Self::Visible)
+    }
     pub fn is_hidden(self) -> bool {
         !matches!(self, Self::Visible)
     }
@@ -47,7 +50,7 @@ pub struct TaskInput {
     pub enabled: bool,
     pub schedule: Schedule,
     pub target: Target,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Visibility::is_visible")]
     pub visibility: Visibility,
 }
 
