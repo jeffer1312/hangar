@@ -30,6 +30,10 @@ interface PluginsStore {
   error: string;
   /** Uma mudança por vez: o servidor recusa a segunda (409 `plugins_busy`). */
   busy: string | null;
+  /** Falha da última mudança ou conferência: fica na página até a próxima, mesmo que a falha chegue com ela fechada. */
+  actionError: string;
+  /** A mudança que falhou (`<plugin>:<ação>`, `mkt:…`, `check`): o detalhe de outro plugin não mostra a falha dela. */
+  actionErrorKey: string | null;
   available: AvailablePlugin[] | null;
   availableLoading: boolean;
   availableError: string;
@@ -51,12 +55,19 @@ export const usePlugins = create<PluginsStore>((set, get) => {
   // Leitura que volta depois de uma mudança ou conferência traria o disco de antes: só vale a mais recente.
   let stateSeq = 0;
   let availableSeq = 0;
+  const failed = (e: unknown, key: string) => {
+    const text = pluginsErrorText(e);
+    set({ actionError: text, actionErrorKey: key });
+    toast.erro(text);
+  };
   return {
     serverKey: '',
     state: null,
     loading: false,
     error: '',
     busy: null,
+    actionError: '',
+    actionErrorKey: null,
     available: null,
     availableLoading: false,
     availableError: '',
@@ -65,7 +76,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     refused: [],
     reset: (s) => {
       if (same(s)) return;
-      set({ serverKey: keyOf(s), state: null, loading: false, error: '', busy: null, available: null,
+      set({ serverKey: keyOf(s), state: null, loading: false, error: '', busy: null, actionError: '', actionErrorKey: null, available: null,
         availableLoading: false, availableError: '', changed: null, reopening: false, refused: [] });
     },
     load: async (s) => {
@@ -100,12 +111,12 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       if (get().busy) return;
       stateSeq++;
       availableSeq++;
-      set({ busy: 'check', loading: false });
+      set({ busy: 'check', loading: false, actionError: '', actionErrorKey: null });
       try {
         const state = await checkPluginsForServer(s);
         if (same(s)) set({ state, available: null, availableLoading: false, availableError: '' });
       } catch (e) {
-        if (same(s)) toast.erro(pluginsErrorText(e));
+        if (same(s)) failed(e, 'check');
       } finally {
         if (same(s)) set({ busy: null });
       }
@@ -116,7 +127,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       const mkt = busy.startsWith('mkt:') && !busy.endsWith(':auto');
       stateSeq++;
       if (mkt) availableSeq++;
-      set({ busy, loading: false });
+      set({ busy, loading: false, actionError: '', actionErrorKey: null });
       try {
         const { result, ...state } = await run();
         if (!same(s)) return false;
@@ -130,7 +141,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
         } else if (text && !note) toast.ok(text);
         return true;
       } catch (e) {
-        if (same(s)) toast.erro(pluginsErrorText(e));
+        if (same(s)) failed(e, busy);
         return false;
       } finally {
         if (same(s)) set({ busy: null });

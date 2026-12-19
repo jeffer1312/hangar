@@ -32,13 +32,16 @@ fn most_common<T: Copy + PartialEq>(values: &[T]) -> Option<T> {
     best.map(|(v, _)| v)
 }
 
-/// Uma máquina da pessoa: a leitura (`None` esperando) e o resultado da última gravação.
-struct Machine { key: String, label: String, read: Option<Result<AutoHide, String>>, wrote: Option<Result<(), String>> }
+/// Uma máquina da pessoa: a leitura (`None` esperando), o resultado da última gravação e o pedido de onde veio a leitura.
+#[derive(Clone)]
+struct Machine { key: String, label: String, read: Option<Result<AutoHide, String>>, wrote: Option<Result<(), String>>, shown: u64 }
 
 #[derive(Default)]
 pub(super) struct AutoHidePage {
     generation: u64,
     connection: u64,
+    /// Ordem dos pedidos: cada abertura relê, e a resposta de um pedido mais antigo que a mostrada não volta a valer.
+    requests: u64,
     machines: Vec<Machine>,
     /// O que a tela mostra; segue a referência até a pessoa mexer.
     draft: Option<AutoHide>,
@@ -51,7 +54,7 @@ pub(super) struct AutoHidePage {
     sleep_hours: Option<(Entity<InputState>, Subscription)>,
 }
 
-pub(super) struct AutoHideReply { generation: u64, key: String, write: bool, result: Result<Value, Failure> }
+pub(super) struct AutoHideReply { generation: u64, seq: u64, key: String, write: bool, result: Result<Value, Failure> }
 
 impl AutoHidePage {
     fn reads(&self) -> impl Iterator<Item = AutoHide> + '_ { self.machines.iter().filter_map(|m| m.read.as_ref()?.as_ref().ok().copied()) }
@@ -88,6 +91,43 @@ impl AutoHidePage {
     }
 
     fn dirty(&self) -> bool { self.value().is_some_and(|v| Some(v) != self.reference()) }
+
+    /// Resposta de uma máquina; `false` quando ela já saiu da lista. A gravação dela conta mesmo assim, senão a página
+    /// fica ocupada para sempre.
+    fn record(&mut self, key: &str, write: bool, seq: u64, parsed: Result<AutoHide, String>) -> bool {
+        if write { self.saving = self.saving.saturating_sub(1); }
+        let Some(machine) = self.machines.iter_mut().find(|m| m.key == key) else { return false };
+        // Resposta de pedido mais antigo que a mostrada (leitura de outra abertura, ou que saiu antes da gravação aceita)
+        // não desfaz o que a mais nova trouxe.
+        let newer = seq > machine.shown;
+        match (write, parsed) {
+            (true, Ok(value)) => {
+                machine.wrote = Some(Ok(()));
+                if newer { (machine.read, machine.shown) = (Some(Ok(value)), seq); }
+            }
+            (true, Err(error)) => machine.wrote = Some(Err(error)),
+            (false, parsed) => if newer { (machine.read, machine.shown) = (Some(parsed), seq); },
+        }
+        true
+    }
+
+    fn next_request(&mut self) -> u64 {
+        self.requests += 1;
+        self.requests
+    }
+
+    /// A página abriu: na mesma conexão ficam o que foi digitado e o resultado de "Salvar em todas", e a gravação em voo
+    /// ainda acha a máquina; outra conexão começa do zero. As máquinas seguem a lista de agora.
+    fn reopen(&mut self, connection: u64, machines: impl IntoIterator<Item = (String, String)>) {
+        if self.connection != connection || self.machines.is_empty() {
+            *self = AutoHidePage { generation: self.generation + 1, connection, ..Default::default() };
+        }
+        let old = std::mem::take(&mut self.machines);
+        self.machines = machines.into_iter().map(|(key, label)| match old.iter().position(|m| m.key == key) {
+            Some(at) => Machine { label, ..old[at].clone() },
+            None => Machine { key, label, read: None, wrote: None, shown: 0 },
+        }).collect();
+    }
 }
 
 impl Hangar {
@@ -108,24 +148,20 @@ impl Hangar {
     /// Página aberta: relê todas as máquinas, para o aviso de diferença valer o que está gravado agora.
     pub(super) fn auto_hide_opened(&mut self, cx: &mut Context<Self>) {
         let machines = self.auto_hide_machines(cx);
-        let generation = self.auto_hide.generation + 1;
-        self.auto_hide = AutoHidePage { generation, connection: self.connection, ..Default::default() };
-        for (key, label, api) in machines {
-            self.auto_hide.machines.push(Machine { key: key.clone(), label, read: None, wrote: None });
-            self.request_auto_hide(key, api, None);
-        }
+        self.auto_hide.reopen(self.connection, machines.iter().map(|(key, label, _)| (key.clone(), label.clone())));
+        for (key, _, api) in machines { self.request_auto_hide(key, api, None); }
         cx.notify();
     }
 
-    fn request_auto_hide(&self, key: String, api: Result<Api, Failure>, value: Option<AutoHide>) {
-        let (tell, generation) = (self.sidebar_tell(), self.auto_hide.generation);
+    fn request_auto_hide(&mut self, key: String, api: Result<Api, Failure>, value: Option<AutoHide>) {
+        let (tell, generation, seq) = (self.sidebar_tell(), self.auto_hide.generation, self.auto_hide.next_request());
         self.runtime.spawn(async move {
             let result = match (api, value) {
                 (Err(error), _) => Err(error),
                 (Ok(api), None) => api.server_read(&["session-auto-hide"], &[], 15).await,
                 (Ok(api), Some(value)) => api.server_send(reqwest::Method::PUT, &["session-auto-hide"], Some(json!(value)), 15).await,
             };
-            tell.send(sidebar::SidebarReply::AutoHide(AutoHideReply { generation, key, write: value.is_some(), result })).await;
+            tell.send(sidebar::SidebarReply::AutoHide(AutoHideReply { generation, seq, key, write: value.is_some(), result })).await;
         });
     }
 
@@ -146,21 +182,12 @@ impl Hangar {
     }
 
     pub(super) fn receive_auto_hide(&mut self, reply: AutoHideReply, window: &mut Window, cx: &mut Context<Self>) {
-        let AutoHideReply { generation, key, write, result } = reply;
+        let AutoHideReply { generation, seq, key, write, result } = reply;
         if generation != self.auto_hide.generation { return; }
         let parsed = result.map_err(|error| Self::visibility_failure(&error))
             .and_then(|value| serde_json::from_value::<AutoHide>(value).map_err(|_| tr("invalid_response")));
         let page = &mut self.auto_hide;
-        let Some(machine) = page.machines.iter_mut().find(|m| m.key == key) else { return };
-        if write {
-            page.saving = page.saving.saturating_sub(1);
-            match parsed {
-                Ok(value) => { machine.read = Some(Ok(value)); machine.wrote = Some(Ok(())); }
-                Err(error) => machine.wrote = Some(Err(error)),
-            }
-        } else {
-            machine.read = Some(parsed);
-        }
+        if !page.record(&key, write, seq, parsed) { cx.notify(); return; }
         if !page.edited && let Some(reference) = page.reference() {
             page.draft = Some(reference);
             page.hours_text = hours(reference.after_minutes).to_string();
@@ -311,7 +338,7 @@ mod tests {
     use super::{AutoHide, AutoHidePage, Machine, Sleep};
 
     fn machine(label: &str, read: Option<Result<AutoHide, String>>) -> Machine {
-        Machine { key: label.into(), label: label.into(), read, wrote: None }
+        Machine { key: label.into(), label: label.into(), read, wrote: None, shown: 0 }
     }
 
     #[test]
@@ -324,6 +351,47 @@ mod tests {
         page.machines.push(machine("lin", Some(Ok(on))));
         assert_eq!(page.reference(), Some(on), "a mais comum vence a primeira");
         assert_eq!(page.differs(), ["vps"]);
+    }
+
+    #[test]
+    fn auto_hide_coming_back_keeps_the_typed_hours_and_each_machine_result() {
+        let on = AutoHide { enabled: true, after_minutes: 180, sleep: None };
+        let failed = Machine { wrote: Some(Err("vps fora".into())), ..machine("vps", Some(Ok(on))) };
+        let mut page = AutoHidePage { generation: 3, connection: 7, machines: vec![failed, machine("nb", Some(Ok(on)))], draft: Some(on),
+            edited: true, hours_text: "12".into(), saving: 1, ..Default::default() };
+        page.reopen(7, [("nb".to_owned(), "nb".to_owned()), ("vps".to_owned(), "vps".to_owned())]);
+        assert_eq!(page.generation, 3, "a gravação em voo ainda acha a página");
+        assert_eq!((page.edited, page.hours_text.as_str(), page.saving), (true, "12", 1));
+        assert_eq!(page.machines.iter().find(|m| m.key == "vps").and_then(|m| m.wrote.clone()), Some(Err("vps fora".into())));
+        page.reopen(8, [("nb".to_owned(), "nb".to_owned())]);
+        assert_ne!(page.generation, 3, "outra conexão descarta as respostas da anterior");
+        assert!(!page.edited && page.hours_text.is_empty() && page.machines.iter().all(|m| m.wrote.is_none()));
+    }
+
+    #[test]
+    fn auto_hide_write_reply_of_a_machine_gone_from_the_list_still_frees_the_page() {
+        let on = AutoHide { enabled: true, after_minutes: 180, sleep: None };
+        let mut page = AutoHidePage { generation: 3, connection: 7, machines: vec![machine("nb", Some(Ok(on))), machine("vps", Some(Ok(on)))],
+            saving: 2, ..Default::default() };
+        page.reopen(7, [("nb".to_owned(), "nb".to_owned())]);
+        assert!(!page.record("vps", true, 1, Ok(on)), "a máquina desligada não volta para a lista");
+        assert_eq!(page.saving, 1, "a resposta dela ainda conta");
+        assert!(page.record("nb", true, 2, Err("nb fora".into())));
+        assert_eq!((page.saving, page.machines[0].wrote.clone()), (0, Some(Err("nb fora".into()))));
+    }
+
+    #[test]
+    fn auto_hide_an_older_reply_does_not_undo_a_newer_one() {
+        let (three, twelve) = (AutoHide { enabled: true, after_minutes: 180, sleep: None }, AutoHide { enabled: true, after_minutes: 720, sleep: None });
+        let mut page = AutoHidePage { machines: vec![machine("nb", None)], ..Default::default() };
+        let (first, second) = (page.next_request(), page.next_request());
+        assert!(page.record("nb", false, second, Ok(twelve)));
+        page.record("nb", false, first, Ok(three));
+        assert_eq!(page.reference(), Some(twelve), "a leitura da abertura anterior chegou depois da releitura");
+        let (read, write) = (page.next_request(), page.next_request());
+        page.record("nb", true, write, Ok(three));
+        page.record("nb", false, read, Ok(twelve));
+        assert_eq!(page.reference(), Some(three), "a leitura que saiu antes da gravação aceita");
     }
 
     #[test]

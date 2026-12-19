@@ -767,6 +767,16 @@ impl IntegrationsPage {
         cx.notify();
     }
 
+    /// Volta à página: relê as listas por baixo do que está na tela. O retorno de testar, conectar e salvar fica até a
+    /// próxima ação; a resposta de uma em voo ainda chega aqui.
+    pub(super) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.items.is_none() { return; }
+        // A política pode ter mudado fora daqui: as ferramentas guardadas mostrariam o acesso antigo.
+        self.reload_items(true, window, cx);
+        self.load_found(false, window, cx);
+        self.load_remote(false, window, cx);
+    }
+
     /// Relê os MCPs dos agentes. `reset` volta ao "carregando" (Atualizar, Tentar de novo); depois de salvar, a lista
     /// antiga fica na tela até a nova chegar.
     fn load_found(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {

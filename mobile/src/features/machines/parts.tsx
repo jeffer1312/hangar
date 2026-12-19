@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
+import { keptGet, keptTurn, useKept } from '../config/keptState';
 import { ensureActive, reason, type Directions } from './api';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -67,32 +68,42 @@ export function DirectionsNotice({ value }: { value: Directions }) {
   })}</View>;
 }
 
+const IDLE = { busy: false, error: '', message: '' };
+
 // Cada abertura tem seu sinal: resposta antiga não pode salvar nem pintar a máquina seguinte.
-export function useMachineAction() {
+// Com `keep` (chave do keptState, já com o servidor), a ação segue com a tela fechada e o andamento, o erro e
+// o resultado continuam ali ao voltar; a chave separa as máquinas no lugar do sinal.
+export function useMachineAction(keep?: string) {
   const controller = useRef(new AbortController());
   const locked = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [local, setLocal] = useState(IDLE);
+  const [kept, setKept] = useKept(keep ?? '', IDLE);
+  const { busy, error, message } = keep ? kept : local;
+  const set = keep ? setKept : setLocal;
   useEffect(() => {
+    if (keep) return;
     if (controller.current.signal.aborted) {
       controller.current = new AbortController();
       locked.current = false;
     }
     const current = controller.current;
     return () => current.abort();
-  }, []);
-  const run = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>, commit: (value: T) => void, done: string | ((value: T) => string) = '') => {
-    const signal = controller.current.signal;
-    if (locked.current || signal.aborted) return;
-    locked.current = true; setBusy(true); setError(''); setMessage('');
+  }, [keep]);
+  // `live` para o trabalho: com `keep`, a troca de servidor não aborta o sinal, e o efeito fora da tela confere a vez antes.
+  const run = useCallback(async <T,>(work: (signal: AbortSignal, live: () => boolean) => Promise<T>, commit: (value: T) => void, done: string | ((value: T) => string) = '') => {
+    const signal = keep ? new AbortController().signal : controller.current.signal;
+    if (keep ? keptGet(keep, IDLE).busy : locked.current || signal.aborted) return;
+    // Com `keep`, a vez da execução: a de antes de trocar de escopo (mesmo voltando a ele) não mexe na de agora.
+    const live = keep ? keptTurn(`${keep}:run`) : () => !signal.aborted;
+    locked.current = true; set({ busy: true, error: '', message: '' });
     try {
-      const value = await work(signal);
+      const value = await work(signal, live);
       ensureActive(signal);
-      commit(value); setMessage(typeof done === 'function' ? done(value) : done);
-    } catch (e) { if (!signal.aborted) setError(reason(e)); }
-    finally { if (!signal.aborted) { locked.current = false; setBusy(false); } }
-  }, []);
+      if (!live()) return;
+      commit(value); set((s) => ({ ...s, message: typeof done === 'function' ? done(value) : done }));
+    } catch (e) { if (live()) set((s) => ({ ...s, error: reason(e) })); }
+    finally { if (live()) { locked.current = false; set((s) => ({ ...s, busy: false })); } }
+  }, [keep, set]);
   return { busy, error, message, run };
 }
 export const styles = StyleSheet.create((theme) => ({

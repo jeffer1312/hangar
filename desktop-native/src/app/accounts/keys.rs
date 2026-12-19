@@ -249,6 +249,19 @@ pub(super) struct CookieForm {
     _subscriptions: Vec<Subscription>,
 }
 
+impl Hangar {
+    /// Saída da página: o formulário e a gravação em voo ficam; a chave, a senha do proxy e o cookie digitados não.
+    pub(super) fn keys_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.accounts.form { secrets.extend([form.key.clone(), form.mgmt.clone()]); }
+        if let Some(cookie) = &self.accounts.cookie { secrets.push(cookie.cookie.clone()); }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+        // `set_value` não avisa a mudança: sem refazer aqui, Salvar seguiria liberado e mandaria o segredo vazio.
+        if let Some(cookie) = self.accounts.cookie.as_mut() { cookie.ready = false; }
+        self.refresh_engine_form(cx);
+    }
+}
+
 pub(in crate::app) enum KeysReply {
     Tested(u64, Result<Value, Failure>),
     Saved(u64, String, Result<Value, Failure>),
@@ -654,7 +667,7 @@ impl Hangar {
                 let Some(c) = self.accounts.cookie.as_mut().filter(|c| c.seq == seq && c.saving) else { return };
                 c.saving = false;
                 match result {
-                    Ok(_) => { self.accounts.cookie = None; self.root_focus.focus(window, cx); }
+                    Ok(_) => { self.accounts.cookie = None; if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); } }
                     Err(error) => c.error = Some(if error.uncertain { tr("accounts_cookie_uncertain") } else { Self::failure(&error) }),
                 }
             }

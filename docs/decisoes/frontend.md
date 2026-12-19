@@ -22,6 +22,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
+  resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
+  numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
+  `features/plugins/store.ts`. Abrir relê do servidor por baixo do que está na tela, sem apagar o resultado da última
+  ação; sair apaga só senha, código, chave e cookie digitados e a senha revelada; trocar de servidor zera. Ação que não
+  pode seguir sem a tela avisa antes de sair.
+  [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
 - **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
   chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
   desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
@@ -273,6 +280,26 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Configurações: começou, continua; saiu e voltou, a tela mostra (17/12/2026)
+
+Issue #1076. No nativo, Plugins, Integrações e Cofre eram descartados a cada troca de página e renasciam vazios, e as
+outras páginas zeravam o próprio estado ao abrir ou ao sair. Reproduzido num app e num servidor isolados: instalar um
+plugin, ir a Geral e voltar trazia "Carregando plugins…", sem sinal da instalação, com a aba e o filtro perdidos. O
+servidor terminava o trabalho; a resposta chegava a uma página que não existia mais. No Integrações, o "Conectar" criava
+o item e o login não abria, porque o segundo passo dependia da resposta do primeiro na página descartada.
+
+O que mudou: as três páginas ficam vivas pela conexão e, ao voltar, relêem por baixo do que está na tela, sem apagar
+resultado e erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
+deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha revelada do Cofre.
+
+Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em
+10 min no servidor. O Claude segura uma trava exclusiva da conta e uma janela escondida do CLI, sem prazo; ganhou o mesmo
+prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), que espera a confirmação de um código já enviado. Fecha
+pela leitura do passo, quando alguém lê, e por um relógio no servidor, porque o celular para de ler ao sair da tela. O
+relógio guarda só referências fracas: a primeira versão guardava uma cópia do serviço e prendia a tentativa (e a trava
+da conta) depois de o serviço acabar.
+Trocar de servidor continua cancelando.
 
 ## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
 

@@ -608,6 +608,8 @@ struct EmailStep {
     email: Entity<InputState>, password: Entity<InputState>, code: Entity<InputState>,
     sent: Option<(String, String)>,
     busy: bool,
+    /// A pessoa saiu da página com o envio em voo: a senha que a resposta devolve não fica, mesmo que ela já tenha voltado.
+    left_while_busy: bool,
     error: Option<String>,
     _subscriptions: [Subscription; 3],
 }
@@ -623,7 +625,7 @@ impl EmailStep {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }));
-        Self { account, email, password, code, sent, busy: false, error: None, _subscriptions }
+        Self { account, email, password, code, sent, busy: false, left_while_busy: false, error: None, _subscriptions }
     }
 }
 
@@ -852,14 +854,25 @@ impl Hangar {
         }
     }
 
-    // Senha digitada e não enviada não fica no campo fora da página.
-    pub(super) fn connect_page_left(&mut self) { (self.connect.form, self.connect.email_step) = (None, None); }
+    /// Senha e código digitados não ficam fora da página, nem a senha guardada para o Reenviar; o resto do formulário e o
+    /// passo do e-mail voltam.
+    pub(super) fn connect_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.connect.form { secrets.push(form.password.clone()); }
+        if let Some(step) = self.connect.email_step.as_mut() {
+            secrets.extend([step.password.clone(), step.code.clone()]);
+            if let Some((_, password)) = step.sent.as_mut() { password.clear(); }
+            if step.busy { step.left_while_busy = true; }
+        }
+        // Criar conta em voo: a etapa do código nasceria com a senha para o Reenviar.
+        if let Some((_, _, password)) = self.connect.signup.as_mut() { password.clear(); }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
     pub(super) fn connect_reset(&mut self) { self.connect = Connect::default(); }
 
     pub(super) fn connect_opened(&mut self, cx: &mut Context<Self>) {
-        (self.connect.error, self.connect.device_error, self.connect.local_error, self.connect.remove_error) = (None, None, None, None);
         self.load_connect(cx);
         self.load_connect_devices(cx);
         self.load_local_devices(cx);
@@ -898,7 +911,14 @@ impl Hangar {
         let Some(step) = &mut self.connect.email_step else { return };
         if step.busy { return; }
         let (email, password) = match step.sent.clone() {
-            Some(sent) => sent,
+            Some((email, password)) if !password.is_empty() => (email, password),
+            // A senha saiu com a página: o Reenviar volta ao formulário, com o e-mail, para pedi-la de novo.
+            Some((email, _)) => {
+                step.email.update(cx, |input, cx| input.set_value(email, window, cx));
+                step.sent = None;
+                cx.notify();
+                return;
+            }
             None => {
                 let email = step.email.read(cx).value().trim().to_owned();
                 if !looks_like_email(&email) {
@@ -912,7 +932,7 @@ impl Hangar {
             }
         };
         let account = step.account.clone();
-        (step.busy, step.error) = (true, None);
+        (step.busy, step.left_while_busy, step.error) = (true, false, None);
         self.runtime.spawn(async move {
             let result = match super::sign_in::new_client() {
                 Err(error) => Err(error),
@@ -1328,7 +1348,9 @@ impl Hangar {
                 if let Some(step) = &mut self.connect.email_step {
                     step.busy = false;
                     match result {
-                        Ok(sent) => {
+                        Ok(mut sent) => {
+                            // A pessoa saiu durante o pedido (ou ainda está fora): a senha não fica para o Reenviar, que a pede de novo.
+                            if std::mem::take(&mut step.left_while_busy) || self.settings != Some(Page::Connect) { sent.1.clear(); }
                             (step.sent, step.error) = (Some(sent), None);
                             step.code.update(cx, |input, cx| input.set_value("", window, cx));
                         }

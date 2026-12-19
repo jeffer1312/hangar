@@ -24,6 +24,7 @@ import {
   type Server,
 } from '@hangar/core';
 import { MachineSheet, Notice } from '../machines/parts';
+import { keptGet, keptSet, keptSince, useKept } from '../config/keptState';
 import { InfoNotice } from '../config/InfoNotice';
 import { Segmented } from '../config/Segmented';
 import { Disclosure, Toggle, usePalette } from '../assistant/AssistantPageParts';
@@ -66,6 +67,7 @@ function googleHint(view: IntegrationView, presetGroup: string | null | undefine
 /** Folha de detalhes em cartões: estado e login (no aparelho ou repassado ao computador), política, ferramentas, onde vale,
  * fixar, outras máquinas, teste, edição e remoção. */
 export function IntegrationDetailSheet({
+  keep,
   server,
   integration,
   presetGroup,
@@ -78,6 +80,8 @@ export function IntegrationDetailSheet({
   onRetryMachines,
   onCopyTo,
 }: {
+  /** Prefixo do keptState desta abertura: teste, login e erro continuam com a tela fechada e aparecem ao voltar. */
+  keep: string;
   server: Server;
   integration: IntegrationView;
   /** Família do preset no catálogo (`google`): escolhe o aviso do login. */
@@ -96,19 +100,17 @@ export function IntegrationDetailSheet({
   const [tools, setTools] = useState<IntegrationToolSummary[]>([]);
   const [toolsLoading, setToolsLoading] = useState(true);
   const [toolsError, setToolsError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [oauthOpening, setOauthOpening] = useState(false);
-  const [oauthStarted, setOauthStarted] = useState(false);
-  const [handoff, setHandoff] = useState<OAuthStartResult | null>(null);
-  const [desktopOpened, setDesktopOpened] = useState(false);
-  const [testSummary, setTestSummary] = useState('');
-  const [error, setError] = useState('');
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
+  const [testing, setTesting] = useKept(`${keep}:testing`, false);
+  const [oauthOpening, setOauthOpening] = useKept(`${keep}:oauthOpening`, false);
+  const [oauthStarted, setOauthStarted] = useKept(`${keep}:oauthStarted`, false);
+  const [handoff, setHandoff] = useKept<OAuthStartResult | null>(`${keep}:handoff`, null);
+  const [desktopOpened, setDesktopOpened] = useKept(`${keep}:desktopOpened`, false);
+  const [testSummary, setTestSummary] = useKept(`${keep}:testSummary`, '');
+  const [error, setError] = useKept(`${keep}:error`, '');
+  // Ferramentas do último teste: a abertura que estiver na tela quando ele terminar é que as mostra.
+  const [tested, setTested] = useKept<{ n: number; tools: IntegrationToolSummary[] } | null>(`${keep}:tested`, null);
   const [allTools, setAllTools] = useState(false);
-  const [someProjects, setSomeProjects] = useState(integration.projects.length > 0);
-  const [projectsText, setProjectsText] = useState(integration.projects.join('\n'));
-  const alive = useRef(true);
-  const autoStartedFor = useRef<string | null>(null);
   const toolsVersionRef = useRef(0);
   const view = localIntegration.id === integration.id ? localIntegration : integration;
   const p = usePalette();
@@ -120,11 +122,19 @@ export function IntegrationDetailSheet({
     setLocalIntegration(integration);
   }, [integration]);
 
-  // Projetos gravados (ou trocados no servidor) voltam a ser o texto do editor.
+  // Rascunho dos projetos, guardado com a folha; `null` segue o que está gravado.
   const savedProjects = view.projects.join('\n');
+  const [projectsDraft, setProjectsDraft] = useKept<{ some: boolean; text: string } | null>(`${keep}:projects`, null);
+  const someProjects = projectsDraft?.some ?? savedProjects !== '';
+  const projectsText = projectsDraft?.text ?? savedProjects;
+  const setSomeProjects = (some: boolean) => setProjectsDraft({ some, text: projectsText });
+  const setProjectsText = (text: string) => setProjectsDraft({ some: someProjects, text });
+  // Projetos gravados (ou trocados no servidor) voltam a ser o texto do editor; reabrir a folha não apaga o rascunho.
+  const shownProjects = useRef(savedProjects);
   useEffect(() => {
-    setProjectsText(savedProjects);
-    setSomeProjects(savedProjects !== '');
+    if (shownProjects.current === savedProjects) return;
+    shownProjects.current = savedProjects;
+    setProjectsDraft(null);
   }, [savedProjects]);
 
   useEffect(() => {
@@ -137,13 +147,8 @@ export function IntegrationDetailSheet({
 
   const isSameTarget = (snap: { serverId: string; baseUrl: string; id: string }) => {
     const cur = currentTargetRef.current;
-    return alive.current && cur.serverId === snap.serverId && cur.baseUrl === snap.baseUrl && cur.id === snap.id;
+    return cur.serverId === snap.serverId && cur.baseUrl === snap.baseUrl && cur.id === snap.id;
   };
-
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
 
   const refreshTools = useCallback(async () => {
     const version = ++toolsVersionRef.current;
@@ -177,19 +182,29 @@ export function IntegrationDetailSheet({
     }
   }, [server, integration.id]);
 
+  // Teste, login e erro desta abertura ficam: voltar à tela não os apaga.
+  // As ferramentas do teste que terminou com a folha fechada ficam à vista até a releitura (e se ela falhar).
+  const testedRef = useRef(tested);
+  testedRef.current = tested;
   useEffect(() => {
     toolsVersionRef.current += 1;
-    setTools([]);
+    setTools(testedRef.current?.tools ?? []);
     setToolsLoading(true);
     setToolsError('');
-    setError('');
-    setTestSummary('');
-    setOauthStarted(false);
-    setHandoff(null);
-    setDesktopOpened(false);
     void refreshTools();
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
+
+  // Teste que terminou com esta abertura na tela, mesmo começado em outra: as ferramentas dele valem sobre leituras antigas.
+  const shownTest = useRef(tested?.n);
+  useEffect(() => {
+    if (!tested || tested.n === shownTest.current) return;
+    shownTest.current = tested.n;
+    toolsVersionRef.current += 1;
+    setTools(tested.tools);
+    setToolsLoading(false);
+    setToolsError('');
+  }, [tested]);
 
   const hangarApp = view.auth.kind === 'oauth_hangar_app';
   const googleNotice = googleHint(view, presetGroup);
@@ -199,6 +214,8 @@ export function IntegrationDetailSheet({
   const startOAuth = useCallback(async () => {
     if (busy || !supportsOAuth) return;
     const snap = { serverId: server.id, baseUrl: server.baseUrl, id: view.id };
+    // A folha antiga guarda o servidor dela: só a troca de servidor de verdade barra o navegador; sair da tela, não.
+    const sameScope = keptSince(`${keep}:oauth`);
     setBusy(true);
     setOauthOpening(true);
     setOauthStarted(false);
@@ -210,7 +227,7 @@ export function IntegrationDetailSheet({
         origin_client: 'mobile',
         public_base_url: resolveMobilePublicBaseUrl(server),
       });
-      if (!isSameTarget(snap)) return;
+      if (!isSameTarget(snap) || !sameScope()) return;
       if (result.mode === 'open_url') {
         const parsed = new URL(result.authorize_url);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -240,12 +257,13 @@ export function IntegrationDetailSheet({
         setBusy(false);
       }
     }
-  }, [busy, supportsOAuth, server, view.id, view.status]);
+  }, [busy, supportsOAuth, server, view.id, view.status, keep]);
 
   useEffect(() => {
     if (!autoStartOAuth || !supportsOAuth) return;
-    if (autoStartedFor.current === view.id) return;
-    autoStartedFor.current = view.id;
+    // Guardado: voltar à tela não abre o navegador de novo.
+    if (keptGet(`${keep}:autoStarted`, null) === view.id) return;
+    keptSet(`${keep}:autoStarted`, view.id);
     void startOAuth();
   }, [autoStartOAuth, supportsOAuth, view.id, startOAuth]);
 
@@ -285,6 +303,7 @@ export function IntegrationDetailSheet({
         setTools(res.tools);
         setToolsLoading(false);
         setToolsError('');
+        setTested((prev) => ({ n: (prev?.n ?? 0) + 1, tools: res.tools }));
         setOauthStarted(false);
         setHandoff(null);
         setDesktopOpened(false);
@@ -532,7 +551,7 @@ export function IntegrationDetailSheet({
           onChange={(next) => {
             haptic.selection();
             // Voltar para "todos" só muda a escolha depois que o servidor apagou a lista.
-            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] }).then((ok) => { if (ok) setSomeProjects(false); });
+            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] }).then((ok) => { if (ok) setProjectsDraft(null); });
             else setSomeProjects(next === 'some');
           }}
         />

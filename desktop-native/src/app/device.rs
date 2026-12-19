@@ -359,23 +359,15 @@ impl Hangar {
     }
 
     /// Página aberta: pede o que ela mostra do servidor.
-    pub(super) fn settings_opened(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn settings_opened(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if page != Page::Manual { self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY); }
-        // Outra página: a tentativa de login perde a tela (a navegação e a busca passam por aqui).
-        if page != Page::Accounts { self.accounts_page_left(); }
-        if page != Page::Sync { self.sync_page_left(); }
-        if page != Page::Guests { self.guests_page_left(); }
-        if page != Page::Connect { self.connect_page_left(); }
-        if page != Page::Webhooks { self.webhooks_page_left(); }
-        if page != Page::Status { self.status_left(); }
-        if page != Page::WhatsApp { self.whatsapp_page_left(); }
+        // A navegação e a busca passam por aqui: as outras páginas foram deixadas.
+        self.settings_pages_left(Some(page), window, cx);
+        self.kept_page_reopened(page, window, cx);
         match page {
             Page::General if !self.device.rate.loading && self.device.rate_value().is_none() => self.load_rate(cx),
-            Page::Diary => {
-                // Voltar à página começa um relatório novo; o envio em curso continua na tela.
-                if !matches!(self.device.report, Some(Report::Sending)) { self.device.report = None; }
-                self.load_diary(cx)
-            }
+            // O relatório enviado, com o código para passar ao suporte, fica até a pessoa começar outro.
+            Page::Diary => self.load_diary(cx),
             Page::About => {
                 if !self.device.about.loading { self.load_about(false, cx); }
                 if !self.device.channel.request.loading && !self.device.channel.is_dirty() { self.load_channel(cx); }
@@ -1077,8 +1069,12 @@ impl Hangar {
                             }))))
                     .when(!diary_sent, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("settings_diary_report_diary_failed"))))
                     .child(missed_notes(missed, ids.len()))
-                    // Envio expirado vira envio novo: repetir nele não adianta.
-                    .when(next != Next::Nothing, |el| el.child(div().child(button("diary-report-retry", label))))
+                    // Envio expirado vira envio novo: repetir nele não adianta. Novo relatório tira o código da tela e devolve a
+                    // escolha das máquinas, para mandar outro aos mesmos destinos.
+                    .child(div().flex().items_center().gap(px(8.))
+                        .when(next != Next::Nothing, |el| el.child(button("diary-report-retry", label)))
+                        .child(Button::new("diary-report-new").outline().small().label(tr("settings_diary_report_new"))
+                            .on_click(cx.listener(|this, _, _, cx| { this.device.report = None; cx.notify(); }))))
             }
             Some(Report::Done { code: None, missed, ids, .. }) => div().flex().flex_col().gap(px(8.))
                 .child(missed_notes(missed, ids.len()))

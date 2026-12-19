@@ -4,6 +4,7 @@ import { esquecerRota, mergeImportedMachines, reconcilePairEntries, registrarDia
 import type { ExternalPair, InviteRedeemResult, LanInfo, PairAttach, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { readIdentifier } from '../features/machines/api';
+import { keptServerLeft, keptServerSwitched } from '../features/config/keptState';
 
 const KEY = 'cp_servers_v1';
 
@@ -189,9 +190,17 @@ export const useServers = create<ServersState>((set, get) => {
     return current;
   }
 
+  // Toda troca efetiva do ativo (adicionar, remover, convite) encerra o login deixado no anterior; `setActive` também
+  // zera as páginas, e aí não sobra nada a encerrar aqui.
+  function leftActive(before: string | null) {
+    if (before !== null && get().activeId !== before) keptServerLeft();
+  }
+
   function change(update: (p: Persisted) => Persisted, userAction = true) {
+    const before = get().activeId;
     if (!get().vaultReadable) pending.push({ update, userAction });
     set(update(get()));
+    leftActive(before);
     if (get().vaultReadable) void persistir(userAction);
     else if (reading) readingUserAction ||= userAction;
     else if (!retriedBeforeWrite) {
@@ -389,7 +398,10 @@ export const useServers = create<ServersState>((set, get) => {
     }));
   },
   setActive(id) {
-    change((p) => ({ ...p, activeId: resolveId(id) }));
+    const next = resolveId(id);
+    // A troca pela pessoa zera as páginas de Configurações, também as fechadas, e encerra o que ficou de pé no anterior.
+    if (get().activeId !== null && get().activeId !== next) keptServerSwitched();
+    change((p) => ({ ...p, activeId: next }));
   },
   active() {
     return get().servers.find((s) => s.id === get().activeId) ?? null;
@@ -428,15 +440,20 @@ export const useServers = create<ServersState>((set, get) => {
   },
   applyPairs(pairs) {
     const { servers, attach } = reconcilePairEntries(get().servers, pairs, () => `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
-    const activeId = servers.some((s) => s.id === get().activeId) ? get().activeId : lastOwnActive;
+    const before = get().activeId;
+    const activeId = servers.some((s) => s.id === before) ? before : lastOwnActive;
     set({ servers, activeId });
+    leftActive(before);
     return attach;
   },
   ensureOwnActive() {
     const list = get().servers;
     if (!list.find((s) => s.id === get().activeId)?.invite) return;
     const own = list.find((s) => s.id === lastOwnActive && !s.invite) ?? list.find((s) => !s.invite);
-    if (own) set({ activeId: own.id });
+    if (!own) return;
+    const before = get().activeId;
+    set({ activeId: own.id });
+    leftActive(before);
   },
   markEnded(id) {
     set({ servers: get().servers.map((s) => (s.id === id && s.invite ? { ...s, inviteEnded: true } : s)) });

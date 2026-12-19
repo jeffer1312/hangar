@@ -2347,7 +2347,7 @@ impl Hangar {
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
             self.server_config.reconnected(format!("{}\n{}", self.server.as_deref().unwrap_or(""), self.token.read(cx).value()));
             // Página do servidor aberta na troca: relê do servidor novo.
-            if let Some(page) = self.settings { self.settings_opened(page, cx); }
+            if let Some(page) = self.settings { self.settings_opened(page, window, cx); }
         }
         self.post_connect.arm(connection);
         self.refresh_desktop_palette(cx);
@@ -2401,7 +2401,8 @@ impl Hangar {
         // O diálogo aberto pelo botão segura a entidade: esvaziada, ele não segue com o cartão e a Api antigos.
         let key = self.active_key();
         integration_requests::drop_requests(&mut self.integrations, &key, cx);
-        self.integrations_page = None;
+        (self.integrations_page, self.plugins_page, self.vault_page) = (None, None, None);
+        self.memory_page_connection_dropped();
         whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         self.close_terminal(false, window, cx);
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
