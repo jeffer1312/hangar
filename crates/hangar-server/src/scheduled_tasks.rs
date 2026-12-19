@@ -392,32 +392,37 @@ impl Host for SessionHost {
                             .and_then(|row| row.last_reply_at)
                             .or(Some(started_at));
                         let (home_mark, key_mark, now) = (list_home.clone(), current_key.clone(), started_at);
-                        let marked = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+                        // `None`: a sessão não tem registro e não pode ser ocultada.
+                        let marked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<bool>> {
                             if !crate::session_visibility::registered(&home_mark, &key_mark)? {
-                                return Ok(false);
+                                return Ok(None);
                             }
                             let was_hidden = crate::session_visibility::store::read(&home_mark)?
                                 .get(&key_mark)
                                 .is_some_and(|mark| mark.hidden);
                             crate::session_visibility::store::set_hidden(&home_mark, &key_mark, true, now)?;
-                            Ok(!was_hidden)
+                            Ok(Some(!was_hidden))
                         })
                         .await;
-                        let hid_by_us = match marked {
-                            Ok(Ok(changed)) => changed || resumed_from_archive,
-                            Ok(Err(error)) => {
-                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, %error, "falha ao ocultar sessão antes do envio agendado");
-                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "falha ao ocultar sessão antes do envio agendado");
-                                resumed_from_archive
-                            }
-                            Err(_) => {
-                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, "tarefa de ocultação falhou antes do envio agendado");
-                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "tarefa de ocultação falhou antes do envio agendado");
-                                resumed_from_archive
-                            }
-                        };
                         crate::session_visibility::fill::forget(name);
                         state.list.invalidate();
+                        let hid_by_us = match marked {
+                            Ok(Ok(Some(changed))) => changed || resumed_from_archive,
+                            other => {
+                                let reason = match &other {
+                                    Ok(Ok(_)) => "sessão sem registro".to_owned(),
+                                    Ok(Err(error)) => error.to_string(),
+                                    Err(_) => "tarefa interrompida".to_owned(),
+                                };
+                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, %reason, "sessão não ocultada; envio agendado oculto cancelado");
+                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "sessão não ocultada; envio agendado oculto cancelado");
+                                // A retomada do Arquivo já a ocultou: volta visível, como em qualquer falha antes do envio.
+                                if resumed_from_archive {
+                                    let _ = watch::reveal_session(&state, name, Some(current_key.clone()), None, false).await;
+                                }
+                                return failed("Não foi possível ocultar a sessão de destino; nada foi enviado.", false, Some(name.clone()));
+                            }
+                        };
                         (baseline, hid_by_us)
                     } else {
                         (None, false)
@@ -456,6 +461,7 @@ impl Host for SessionHost {
                                         started_at,
                                         baseline_reply_at,
                                         saw_working: false,
+                                        reveal_pending: false,
                                     },
                                 )
                                 .await;
@@ -605,6 +611,7 @@ impl Host for SessionHost {
                                                 started_at,
                                                 baseline_reply_at: None,
                                                 saw_working: false,
+                                                reveal_pending: false,
                                             },
                                         )
                                         .await;
@@ -659,6 +666,10 @@ fn failed(message: &str, uncertain: bool, session: Option<String>) -> Outcome {
 }
 /// A abertura recusada; o terminal que talvez tenha ficado de pé leva o nome, para a pessoa conferir.
 fn refused(error: &crate::session_open::OpenError) -> Outcome {
+    // A marca falhou antes de existir sidecar ou pane: nada foi lançado, então pode repetir.
+    if error.code == Some("scheduled_hidden_mark_failed") {
+        return failed(&error.msg, false, None);
+    }
     if error.params["cleanup"] == false
         && let Some(name) = error.params["session"].as_str()
     {

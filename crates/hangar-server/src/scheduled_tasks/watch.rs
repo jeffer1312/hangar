@@ -53,6 +53,9 @@ pub struct TrackedRun {
     pub baseline_reply_at: Option<f64>,
     #[serde(default)]
     pub saw_working: bool,
+    /// Revelação pedida e ainda não gravada: o vigia repete só ela, nunca fecha em silêncio.
+    #[serde(default)]
+    pub reveal_pending: bool,
 }
 
 const PENDING_REVEAL_TTL_SECS: f64 = 60.0;
@@ -105,7 +108,12 @@ impl Tracker {
     pub fn check_or_note_pending_reveal(&self, session_name: &str) -> bool {
         let now = wall_now();
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.runs.values().any(|run| run.session_name == session_name) {
+        let mut tracked = false;
+        for run in guard.runs.values_mut().filter(|run| run.session_name == session_name) {
+            run.reveal_pending = true;
+            tracked = true;
+        }
+        if tracked {
             return true;
         }
         guard
@@ -161,7 +169,7 @@ impl Tracker {
 
     /// Registra o acompanhamento atomicamente e devolve `true` se já havia pedido de revelação
     /// recebido durante este despacho (`marked_at >= run.started_at`).
-    pub async fn register(&self, home: &Path, run: TrackedRun) -> bool {
+    pub async fn register(&self, home: &Path, mut run: TrackedRun) -> bool {
         let now = wall_now();
         let pending = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,6 +191,7 @@ impl Tracker {
                 guard.runs.remove(&old_id);
                 guard.push_sent.remove(&old_id);
             }
+            run.reveal_pending |= pending;
             guard.runs.insert(run.run_id.clone(), run);
             pending
         };
@@ -202,6 +211,32 @@ impl Tracker {
 
     pub fn contains(&self, run_id: &str) -> bool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.contains_key(run_id)
+    }
+
+    /// Acompanhada e sem revelação pendente: só assim o fechamento silencioso pode seguir.
+    fn closable(&self, run_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .runs
+            .get(run_id)
+            .is_some_and(|run| !run.reveal_pending)
+    }
+
+    async fn mark_reveal_pending(&self, home: &Path, run_id: &str) {
+        let changed = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.runs.get_mut(run_id) {
+                Some(run) if !run.reveal_pending => {
+                    run.reveal_pending = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.persist(home).await;
+        }
     }
 
     pub fn session_key_of(&self, session_name: &str) -> Option<String> {
@@ -582,10 +617,12 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
             tail_window: TAIL_WINDOW,
         };
         let events = merged_history_capped(&req, MAX_HISTORY_BYTES)?;
-        let after_user = events
-            .iter()
-            .rposition(|ev| ev.kind == ChatKind::UserMsg)
-            .map_or(0, |idx| idx + 1);
+        // Sem o pedido na janela, o começo do turno pode ter ficado de fora (e um alerta com ele).
+        let after_user = match events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg) {
+            Some(idx) => idx + 1,
+            None if events.is_empty() => 0,
+            None => return Err(io::Error::other("o começo do turno ficou fora da janela do histórico")),
+        };
         let texts: Vec<&str> = events[after_user..]
             .iter()
             .filter(|ev| ev.kind == ChatKind::AssistantMsg)
@@ -773,8 +810,10 @@ async fn finish_settled_run(
             tracker.remove(home, &run.run_id).await;
             return;
         }
-        crate::push::watch::suppress_dead(&live_name);
-        match crate::session_write::bridge::close_session(st, &live_name, true, None).await {
+        crate::push::watch::suppress_finished(&live_name);
+        crate::push::watch::suppress_dead(&live_name, row.jsonl.as_deref().map(crate::locate::session_key));
+        let guard = close_guard(st, &live_name, &run.session_key, home, &run.run_id);
+        match crate::session_write::bridge::close_session_guarded(st, &live_name, true, None, Some(&guard)).await {
             Ok(_) => {
                 crate::push::watch::finish_suppressed_dead(&live_name);
                 close_retries.remove(&run.run_id);
@@ -791,6 +830,8 @@ async fn finish_settled_run(
             }
         }
     } else {
+        // Segue oculta e aberta: o "Terminou" deste turno sairia depois que o acompanhamento some.
+        crate::push::watch::suppress_finished(&live_name);
         close_retries.remove(&run.run_id);
         tracker.remove(home, &run.run_id).await;
     }
@@ -837,12 +878,54 @@ async fn retry_close_or_reveal(
     );
     st.diag.report("rust.scheduled_tasks", live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa esgotou tentativas de fechamento automático; revelada");
     close_retries.remove(&run.run_id);
+    st.scheduled_tasks.tracker.mark_reveal_pending(home, &run.run_id).await;
     let send_push = run.visibility == Visibility::HiddenNotify;
     let why = Some("a tarefa oculta terminou, mas a conversa não fechou sozinha".to_owned());
-    // Disco sem gravar: no modo com aviso o push já saiu e o acompanhamento sai para não repetir o Jev;
-    // no modo sem aviso ele fica e tenta de novo até expirar, já que ninguém foi avisado.
-    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() && send_push {
-        st.scheduled_tasks.tracker.remove(home, &run.run_id).await;
+    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() {
+        schedule_reveal_retry(close_retries, run, row);
+    }
+}
+
+/// Revelação que não gravou: tenta de novo com o mesmo backoff, sem fechar nem chamar o Jev.
+fn schedule_reveal_retry(close_retries: &mut HashMap<String, CloseRetry>, run: &TrackedRun, row: &SessionRow) {
+    let attempts = close_retries.get(&run.run_id).map_or(0, |r| r.attempts);
+    let last = CLOSE_RETRY_BACKOFF_SECS.len() - 1;
+    let delay_secs = CLOSE_RETRY_BACKOFF_SECS[(attempts as usize).min(last)];
+    close_retries.insert(
+        run.run_id.clone(),
+        CloseRetry {
+            reply_at: row.last_reply_at,
+            attempts: attempts + 1,
+            next_at: Instant::now() + Duration::from_secs(delay_secs),
+        },
+    );
+}
+
+/// Revalida, também com o nome reservado pelo fechamento, que a vida é a da execução, que ela segue
+/// acompanhada sem revelação pendente (o Mostrar tira o acompanhamento) e que continua oculta no disco.
+fn close_guard(
+    st: &Arc<AppState>,
+    name: &str,
+    key: &str,
+    home: &Path,
+    run_id: &str,
+) -> impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + use<> {
+    let (st, name, key, home, run_id) = (st.clone(), name.to_owned(), key.to_owned(), home.to_owned(), run_id.to_owned());
+    move || {
+        let (st, name, key, home, run_id) = (st.clone(), name.clone(), key.clone(), home.clone(), run_id.clone());
+        Box::pin(async move {
+            if !st.scheduled_tasks.tracker.closable(&run_id) {
+                return false;
+            }
+            let life = match st.list.find_row(&name).await {
+                Ok(Some(row)) => row.lifecycle_id,
+                _ => return false,
+            };
+            if crate::dictation::rename_suggestion::key_of(&st, &name, life.as_deref()).await.as_deref() != Some(key.as_str()) {
+                return false;
+            }
+            matches!(tokio::task::spawn_blocking(move || is_still_hidden(&home, &key)).await, Ok(Ok(true)))
+        })
     }
 }
 
@@ -886,6 +969,17 @@ async fn step_run(
         return;
     };
     let live_name = row.name.clone();
+    if run.reveal_pending {
+        idle_since.remove(&run.run_id);
+        if close_retries.get(&run.run_id).is_some_and(|retry| Instant::now() < retry.next_at) {
+            return;
+        }
+        let send_push = run.visibility == Visibility::HiddenNotify;
+        if reveal_session(st, &live_name, Some(run.session_key.clone()), None, send_push).await.is_err() {
+            schedule_reveal_retry(close_retries, run, row);
+        }
+        return;
+    }
     // Sinais de interação e falha (ex.: `stalled`, que só ocorre em `working`) prevalecem sobre trabalho normal.
     if needs_direct_interaction(row) {
         idle_since.remove(&run.run_id);
@@ -998,6 +1092,7 @@ mod tests {
             started_at: 100.0,
             baseline_reply_at: None,
             saw_working: false,
+            reveal_pending: false,
         };
         tracker.register(dir.path(), first.clone()).await;
         assert!(tracker.is_silencing_finished("backup"));
@@ -1024,6 +1119,7 @@ mod tests {
             started_at: 100.0,
             baseline_reply_at: Some(90.0),
             saw_working: false,
+            reveal_pending: false,
         };
         let mut row: SessionRow = serde_json::from_value(json!({
             "name": "backup", "state": "idle", "last_reply_at": 90.0, "last_reply": "antiga"

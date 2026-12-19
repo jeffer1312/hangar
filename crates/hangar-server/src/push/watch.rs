@@ -41,11 +41,11 @@ pub fn subscribe() -> broadcast::Receiver<TurnEvent> { turns().subscribe() }
 const SUPPRESS_DEAD_TTL: Duration = Duration::from_secs(120);
 const SUPPRESS_FINISHED_MAX_AGE_SECS: f64 = 24.0 * 3600.0;
 
-/// `(closing_in_flight, Instant)`: enquanto `close_session` ainda roda, `sweep_once` preserva a marca mesmo
-/// vendo a sessão viva; depois que `close_session` conclui (`finish_suppressed_dead`), ver a sessão viva
-/// novamente significa nova vida com o mesmo nome e descarta a supressão antiga.
-fn suppressed_dead() -> &'static Mutex<HashMap<String, (bool, std::time::Instant)>> {
-    static MAP: OnceLock<Mutex<HashMap<String, (bool, std::time::Instant)>>> = OnceLock::new();
+/// `(closing_in_flight, Instant, sid)`: enquanto `close_session` roda, a marca fica mesmo com a sessão viva;
+/// depois, só uma vida diferente com o mesmo nome (outro `sid`) a descarta: a lista atrasada ainda mostra a
+/// vida fechada e não pode liberar o "Caiu" dela.
+fn suppressed_dead() -> &'static Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>> {
+    static MAP: OnceLock<Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>>> = OnceLock::new();
     MAP.get_or_init(Mutex::default)
 }
 
@@ -58,17 +58,17 @@ fn suppressed_finished() -> &'static Mutex<HashMap<String, f64>> {
 
 /// Sessão encerrada de propósito pelo servidor (ex.: tarefa agendada oculta silenciosa) não gera push "Caiu".
 /// Expira após `SUPPRESS_DEAD_TTL` para nunca engolir quedas futuras de outra execução com o mesmo nome.
-pub(crate) fn suppress_dead(name: &str) {
+pub(crate) fn suppress_dead(name: &str, sid: Option<String>) {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, (_, at)| at.elapsed() < SUPPRESS_DEAD_TTL);
-    map.insert(name.to_owned(), (true, std::time::Instant::now()));
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.insert(name.to_owned(), (true, std::time::Instant::now(), sid));
 }
 
 /// Sinaliza que `close_session` concluiu; a marca segue ativa até o `Notice::Dead` ser consumido ou
 /// outra vida com o mesmo nome aparecer viva em `sweep_once`.
 pub(crate) fn finish_suppressed_dead(name: &str) {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((in_flight, at)) = map.get_mut(name) {
+    if let Some((in_flight, at, _)) = map.get_mut(name) {
         *in_flight = false;
         *at = std::time::Instant::now();
     }
@@ -81,7 +81,7 @@ pub(crate) fn clear_suppressed_dead(name: &str) {
 
 fn take_suppressed_dead(name: &str) -> bool {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, (_, at)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
     map.remove(name).is_some()
 }
 
@@ -516,8 +516,7 @@ impl Watch {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
         }
-        if row.hidden_from_list
-            || self.st.scheduled_tasks.is_silencing_finished(&row.name)
+        if self.st.scheduled_tasks.is_silencing_finished(&row.name)
             || take_suppressed_finished(&row.name, started)
         {
             return;
@@ -613,13 +612,13 @@ impl Watch {
             }
             self.sender.notify(&name, notice);
         }
-        // Preserva supressão enquanto `close_session` ainda roda; depois que o fechamento terminou,
-        // ver o mesmo nome vivo em `rows` significa nova vida e descarta a supressão antiga.
+        // Sem `sid` conhecido, só a presença do nome resta para reconhecer a vida nova.
         suppressed_dead()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|name, (in_flight, at)| {
-                at.elapsed() < SUPPRESS_DEAD_TTL && (*in_flight || !rows.iter().any(|r| r.0 == *name))
+            .retain(|name, (in_flight, at, sid)| {
+                at.elapsed() < SUPPRESS_DEAD_TTL
+                    && (*in_flight || !rows.iter().any(|r| r.0 == *name && (sid.is_none() || r.1 != *sid)))
             });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));

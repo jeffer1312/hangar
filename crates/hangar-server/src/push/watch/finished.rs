@@ -87,8 +87,8 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
     });
     match allowed {
         Ok(true) => match source.row(sid).await {
-            Ok(Some(row)) if !row.hidden_from_list => source.notify_finished(&row.name, started),
-            Ok(Some(_) | None) => {},
+            Ok(Some(row)) => source.notify_finished(&row.name, started),
+            Ok(None) => {},
             Err(code) => source.failure(sid, &code),
         },
         Ok(false) => {},
