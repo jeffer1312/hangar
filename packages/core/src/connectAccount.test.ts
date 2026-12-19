@@ -587,9 +587,22 @@ describe('signInAnywhere', () => {
 
   it('conta entra pelo login da conta', async () => {
     const calls = network((url) => (url.pathname === '/v1/lookup' ? json({ kind: 'account' }) : json({ token: 'account-token' }, 201)));
-    expect(await signInAnywhere('ACME', 'senha', deps)).toEqual({ kind: 'account', account: session });
+    expect(await signInAnywhere('ACME', 'senha', deps)).toEqual({ kind: 'account', account: session, name: 'acme' });
     expect(calls.map((call) => call.url.pathname)).toEqual(['/v1/lookup', '/v1/sessions']);
     expect(calls[1].body).toEqual({ name: 'acme', password: 'senha' });
+  });
+
+  it('entrar por e-mail devolve o nome canônico vindo do serviço', async () => {
+    const calls = network((url) => (url.pathname === '/v1/lookup'
+      ? json({ kind: 'account' })
+      : json({ token: 'account-token', name: 'acme' })));
+    expect(await signInAnywhere(' Ana@Exemplo.com ', 'senha', deps)).toEqual({
+      kind: 'account',
+      account: { ...session, name: 'acme' },
+      name: 'acme',
+    });
+    expect(calls[0].body).toEqual({ name: 'ana@exemplo.com' });
+    expect(calls[1].body).toEqual({ name: 'ana@exemplo.com', password: 'senha' });
   });
 
   it('senha da conta recusada vira "não confere"', async () => {

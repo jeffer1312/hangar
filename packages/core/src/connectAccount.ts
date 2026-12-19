@@ -21,7 +21,8 @@ const APPROVAL_WINDOW_MS = 10 * 60_000;
 
 /** Credencial deste aparelho na conta (`POST /v1/devices`); vai ao serviço, nunca à máquina. */
 export interface AccountDeviceKey { id: string; secret: string }
-export interface AccountSession { serviceUrl: string; token: string; device?: AccountDeviceKey }
+/** `name`: nome canônico devolvido por `POST /v1/sessions` (serviço antigo não manda). */
+export interface AccountSession { serviceUrl: string; token: string; name?: string; device?: AccountDeviceKey }
 /** `last_seen` (segundos) e `city`: serviço antigo não manda. */
 export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null }
 export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
@@ -129,16 +130,17 @@ export async function removeAccountMachine(session: AccountSession, machineId: s
 }
 
 async function accountSession(serviceUrl: string, path: string, body: Record<string, string>): Promise<AccountSession> {
-  const { token } = record(await post(serviceUrl, path, body));
+  const { token, name } = record(await post(serviceUrl, path, body));
   if (!filled(token)) throw fail('connect_response_invalid');
-  return { serviceUrl, token };
+  return { serviceUrl, token, ...(filled(name) ? { name } : {}) };
 }
 
-/** Com `email`, ele nasce pendente e o serviço manda o código; 422 `connect_email_invalid`. */
+/** Com `email`, ele nasce pendente e o serviço manda o código; 422 `connect_email_invalid`, 409 `connect_email_taken`. */
 export function signUp(serviceUrl: string, name: string, password: string, email?: string): Promise<AccountSession> {
   return accountSession(serviceUrl, '/v1/accounts', { name, password, ...(email ? { email } : {}) });
 }
 
+/** `name`: nome da conta ou e-mail confirmado. */
 export function signIn(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
   return accountSession(serviceUrl, '/v1/sessions', { name, password });
 }
@@ -193,7 +195,7 @@ export async function confirmPasswordReset(serviceUrl: string, login: string, co
 }
 
 export type NameLookup = { kind: 'account' } | { kind: 'guest'; hosts: string[] } | { kind: 'none' };
-export type SignInResult = { kind: 'account'; account: AccountSession } | { kind: 'guest'; host: string; servers: Server[] };
+export type SignInResult = { kind: 'account'; account: AccountSession; name: string } | { kind: 'guest'; host: string; servers: Server[] };
 export interface SignInDeps { crypto: SyncCrypto; serviceUrl?: string }
 
 const CONNECT_HOST_SUFFIX = '.hangar.dev.br';
@@ -228,8 +230,8 @@ export async function lookupName(name: string, serviceUrl = CONNECT_SERVICE_URL)
 }
 
 /**
- * Entrada pelo campo único "conta ou usuário". A senha da convidada nunca vai ao serviço: ele só recebe o nome, e o
- * login dela roda numa máquina de cada vez, parando na primeira que aceita.
+ * Entrada pelo campo único "conta, e-mail ou usuário". A senha da convidada nunca vai ao serviço: ele só recebe o nome,
+ * e o login dela roda numa máquina de cada vez, parando na primeira que aceita.
  * Erros com `code`: `credentials_mismatch` (nome desconhecido ou senha recusada em todas), `network_failed`,
  * `connect_too_many_attempts`/`sync_too_many_attempts` e os demais de `signIn`/`syncSignIn`.
  */
@@ -240,7 +242,8 @@ export async function signInAnywhere(name: string, password: string, deps: SignI
   if (found.kind === 'none') throw fail('credentials_mismatch');
   if (found.kind === 'account') {
     try {
-      return { kind: 'account', account: await overNetwork(() => signIn(serviceUrl, user, password)) };
+      const account = await overNetwork(() => signIn(serviceUrl, user, password));
+      return { kind: 'account', account, name: account.name ?? user };
     } catch (error) {
       if ((error as { status?: number }).status === 401) throw fail('credentials_mismatch', 401);
       throw error;

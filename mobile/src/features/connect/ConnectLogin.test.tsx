@@ -83,7 +83,7 @@ describe('entrar pela tela do Connect', () => {
     useConnect.setState({ signIn, signInAnywhere });
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    await type(m.connect_account_name(), 'ana@casa');
+    await type(m.login_account_or_user(), 'ana@casa');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     expect(signInAnywhere).toHaveBeenCalledWith('ana@casa', 'fixture-right');
@@ -119,14 +119,14 @@ describe('sair e voltar', () => {
     }) } as never);
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    await type(m.connect_account_name(), 'ana');
+    await type(m.login_account_or_user(), 'ana');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     await act(async () => root.unmount());
     root = createRoot(el);
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    expect((el.querySelector(`input[aria-label="${m.connect_account_name()}"]`) as HTMLInputElement).value).toBe('');
+    expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('');
   });
 
   it('a conta aberta que termina de entrar depois de sair dela não apaga o próximo formulário', async () => {
@@ -139,7 +139,7 @@ describe('sair e voltar', () => {
     }) } as never);
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    await type(m.connect_account_name(), 'ana');
+    await type(m.login_account_or_user(), 'ana');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     await act(async () => root.unmount());
@@ -149,9 +149,9 @@ describe('sair e voltar', () => {
     root = createRoot(el);
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    await type(m.connect_account_name(), 'bia');
+    await type(m.login_account_or_user(), 'bia');
     await act(async () => devicesRead());
-    expect((el.querySelector(`input[aria-label="${m.connect_account_name()}"]`) as HTMLInputElement).value).toBe('bia');
+    expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('bia');
   });
 });
 

@@ -443,9 +443,11 @@ export const useConnect = create<ConnectState>((set, get) => {
   }
 
   async function accountSession(step: Step, rawName: string, login: (name: string) => Promise<AccountSession>): Promise<ConnectAccount> {
-    const name = normalizeGuestUser(rawName);
-    try { return { ...await login(name), name }; }
-    catch (error) { throw new Error(failure(error, step)); }
+    const typed = normalizeGuestUser(rawName);
+    try {
+      const session = await login(typed);
+      return { ...session, name: session.name ?? typed };
+    } catch (error) { throw new Error(failure(error, step)); }
   }
 
   async function adopt(session: AccountSession, name: string) {
@@ -541,7 +543,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       try { found = await signInByName(name, password, { crypto: syncCrypto, serviceUrl: CONNECT_SERVICE_URL }); }
       catch (error) { throw new Error(failure(error, 'signin')); }
       if (found.kind === 'guest') return { kind: 'guest', host: found.host, servers: found.servers };
-      await adopt(found.account, name);
+      await adopt(found.account, found.name);
       return { kind: 'account' };
     },
     async signOut() {
