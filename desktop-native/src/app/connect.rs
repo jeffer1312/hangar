@@ -843,10 +843,13 @@ impl LinkForm {
 /// Os campos de criar conta ou de entrar, com a prévia do endereço; quem mostra põe em volta o título e os botões.
 pub(super) fn link_form_fields(form: &LinkForm, create: bool, saving: bool, cx: &App) -> Div {
     let hint = |text: String| div().text_xs().text_color(theme::muted()).whitespace_normal().child(text);
-    let preview = address_preview(&form.machine.read(cx).value().to_string(), &form.account.read(cx).value().to_string());
+    let account_value = form.account.read(cx).value().to_string();
+    let show_preview = create || !account_value.contains('@');
+    let preview = address_preview(&form.machine.read(cx).value().to_string(), &account_value);
+    let account_label = tr_shared(if create { "connect_account_name" } else { "connect_reset_login" }, &[]);
     div().flex().flex_col().gap_3()
-        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr_shared("connect_account_name", &[]), &form.account, saving))
-            .child(hint(tr("connect_address_preview").replace("{address}", &preview))))
+        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(account_label, &form.account, saving))
+            .when(show_preview, |el| el.child(hint(tr("connect_address_preview").replace("{address}", &preview)))))
         .when(create, |el| el.child(super::sync::sync_field(tr_shared("connect_email", &[]), &form.email, saving)))
         .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_password"), &form.password, saving))
             .when(create, |el| el.child(hint(tr("connect_password_hint")))))

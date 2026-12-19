@@ -150,6 +150,20 @@ describe('conta do Connect', () => {
     await expect(connect().signIn('acme', 'wrong-password')).rejects.toThrow(m.connect_error_login());
     network({ route: () => json({}, 409) });
     await expect(connect().signUp('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_error_name_taken());
+    network({ route: () => json({ error: 'x', reason: 'email_taken' }, 409) });
+    await expect(connect().signUp('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_email_taken());
+  });
+
+  it('entrar por e-mail guarda o nome canônico devolvido pelo serviço', async () => {
+    network({
+      route: ({ url }) => {
+        if (url.pathname === '/v1/lookup') return json({ kind: 'account' });
+        if (url.pathname === '/v1/sessions') return json({ token: 'account-token', name: 'acme' });
+        return undefined;
+      },
+    });
+    expect(await connect().signInAnywhere('Ana@Example.com', 'long-password')).toEqual({ kind: 'account' });
+    expect(connect().account?.name).toBe('acme');
   });
 
   it('volta ao login quando a sessão da conta acabou', async () => {
