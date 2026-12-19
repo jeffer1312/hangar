@@ -255,7 +255,9 @@ impl Link {
             let store = hangar_memory::project::open_store(root, scope, None)?;
             let result = work(&store, live)?;
             if before != encode(live)? {
-                book.drop_unapproved(root)?;
+                // Aprovação ilegível de outro vínculo não desfaz o lote que a outra máquina já aplicou:
+                // ao gravar sai só o vínculo revogado de fato.
+                book.links.retain(|link| approved(root, link).unwrap_or(true));
                 book.save(root)?
             }
             Ok(result)

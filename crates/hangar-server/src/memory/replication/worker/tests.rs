@@ -600,6 +600,40 @@ async fn fleet_machines_link_every_scope_without_approval() {
 }
 
 #[tokio::test]
+async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "Resposta direta".into(),
+            body: "Responder primeiro o que foi perguntado.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let links: Vec<Link> = Book::read(&a.root(), a.generation())
+        .unwrap()
+        .links
+        .into_iter()
+        .filter(|link| link.remote.is_some() && link.local.peer() == "notebook")
+        .collect();
+    let project = links.iter().find(|link| link.local.scope() == a.scope).unwrap();
+    let other = links.iter().find(|link| link.local.scope() != a.scope).unwrap();
+    let approval = crate::memory::replication::authorization(&a.root(), other).unwrap();
+    fs::remove_file(&approval).unwrap();
+    fs::create_dir(&approval).unwrap();
+    run(&a.st, a.generation(), a.key(), project).await.unwrap();
+    let book = Book::read_all(&a.root(), a.generation()).unwrap();
+    let live = book.links.iter().find(|link| link.local == project.local).unwrap();
+    assert!(live.confirmed.seq > project.confirmed.seq);
+    assert!(book.links.iter().any(|link| link.local == other.local));
+}
+
+#[tokio::test]
 async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
