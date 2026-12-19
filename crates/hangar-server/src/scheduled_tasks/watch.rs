@@ -485,25 +485,27 @@ pub(crate) async fn reveal_session(
             Ok(Err(error)) => {
                 tracing::warn!(code = "session_hidden_store_failed", session = session_name, %error, "falha ao revelar sessão oculta");
                 st.diag.report("rust.scheduled_tasks", session_name, "session_hidden_store_failed", "falha ao revelar sessão oculta");
-                if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
+                let pushed = send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref());
+                if pushed {
                     send_scheduled_push(st, session_name, reason);
                 }
                 // Guarda a revelação pendente, marcada só em memória, para sobreviver a um reinício.
                 st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref(), send_push);
                 st.scheduled_tasks.tracker.persist(&home).await;
-                note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(send_push)}));
+                note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(pushed)}));
                 return Err("session_hidden_store_failed");
             }
             Err(_) => {
                 tracing::warn!(code = "session_hidden_store_failed", session = session_name, "tarefa de revelação da sessão oculta falhou");
                 st.diag.report("rust.scheduled_tasks", session_name, "session_hidden_store_failed", "tarefa de revelação da sessão oculta falhou");
-                if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
+                let pushed = send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref());
+                if pushed {
                     send_scheduled_push(st, session_name, reason);
                 }
                 // Guarda a revelação pendente, marcada só em memória, para sobreviver a um reinício.
                 st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref(), send_push);
                 st.scheduled_tasks.tracker.persist(&home).await;
-                note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(send_push)}));
+                note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(pushed)}));
                 return Err("session_hidden_store_failed");
             }
         }
