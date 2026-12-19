@@ -1,3 +1,5 @@
+import { reconcileSessionMentions } from './sessionMentions';
+
 // Bloco de referência dentro do texto da mensagem: citação de uma resposta do assistente, elemento
 // escolhido no navegador da sessão ou linhas de um arquivo marcadas no leitor de arquivos. O bloco vai
 // inteiro no texto enviado, então o transcript é a única fonte: a volta (bolha, fila, prévia) relê daqui.
@@ -164,9 +166,15 @@ export function composeWithContextRefs(refs: readonly ContextRef[], typed: strin
   return t ? `${blocks}\n\n${t}` : blocks;
 }
 
-/** Citações que acompanham o texto digitado: nenhuma quando ele (aparado) é comando de barra. */
+/** Citações que acompanham o texto digitado: nenhuma em comando de barra, e menções de sessão só se o `@token` completo continuar no texto. */
 export function refsForMessage<T extends ContextRef>(refs: readonly T[], typed: string): T[] {
-  return typed.trim().startsWith('/') ? [] : [...refs];
+  if (typed.trim().startsWith('/')) return [];
+  const sessionMentions = refs
+    .filter((r): r is T & SessionRef => r.kind === 'session' && Boolean(r.token))
+    .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
+  if (!sessionMentions.length) return [...refs];
+  const presentTargets = new Set(reconcileSessionMentions(typed, sessionMentions).map((m) => m.target));
+  return refs.filter((r) => r.kind !== 'session' || !r.token || presentTargets.has(r.target));
 }
 
 // ── Leitura ───────────────────────────────────────────────────────────────
