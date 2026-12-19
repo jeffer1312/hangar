@@ -9460,7 +9460,8 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   Jev cortados (o começo do pedido, o fim da resposta, com `truncated`), em vez de revelar sem perguntar. Turno com mais
   eventos que a janela de leitura (execução com muitas ferramentas) fica sem o pedido nela; vale o fim da janela, que é
   todo do turno atual; um alerta escrito antes da janela e não repetido no fim não é visto (decisão do dono: basta o
-  fim da conversa). Motivo: o playbook do vigia do homelab (~3.600 caracteres) revelava até uma resposta
+  fim da conversa). Sem Jev configurado ninguém julga esse fim, e só o turno longo revela (`long_turn_unjudged`); o resto
+  segue valendo pelas camadas 1 e 2. Motivo: o playbook do vigia do homelab (~3.600 caracteres) revelava até uma resposta
   `OK — nada a reportar`, e uma remediação com muitos passos revelava como `transcript_unreadable`.
 
 ## Assistente abre Antigravity sem terminal, honra padrão salvo com owner_request e usa janela de 10 mensagens / 1 hora (19/12/2026)

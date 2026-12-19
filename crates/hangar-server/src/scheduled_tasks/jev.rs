@@ -169,8 +169,7 @@ pub async fn triage(
             });
         }
     };
-    // Pedido ou resposta longos não revelam por si: o Jev julga o começo do pedido e o fim da resposta, e as
-    // instruções explicam o `truncated` (um pedido de ~3.600 caracteres revelava até um `OK — nada a reportar`).
+    // Texto longo não revela por si: o Jev julga a parte visível, e as instruções explicam o `truncated`.
     let (state, questions, _) = build_request(task_name, task_prompt, reply);
     let result = tokio::time::timeout(JEV_TIMEOUT, jev::ask_with_timeout(&cfg, &state.to_string(), &questions, JEV_TIMEOUT)).await;
     match result {

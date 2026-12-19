@@ -698,7 +698,8 @@ fn has_new_reply(run: &TrackedRun, row: &SessionRow) -> bool {
     run.saw_working && row.last_reply.is_some()
 }
 
-fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
+/// A resposta do último turno e se o pedido dele foi visto na leitura.
+fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool)> {
     let jsonl = row.jsonl.as_deref().filter(|p| !p.is_empty());
     let provider = Provider::parse(&row.provider);
     if let (Some(jsonl), Some(provider)) = (jsonl, provider) {
@@ -712,19 +713,29 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
         // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
         return Ok(turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?));
     }
-    Ok(row.last_reply.clone().filter(|t| !t.trim().is_empty()))
+    Ok((row.last_reply.clone().filter(|t| !t.trim().is_empty()), true))
 }
 
 /// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
-/// sem o pedido nela: vale o fim, que é todo do turno atual, como o Jev já recebe o fim de resposta longa.
-fn turn_reply(events: &[ChatEvent]) -> Option<String> {
-    let after_user = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map_or(0, |idx| idx + 1);
-    let texts: Vec<&str> = events[after_user..]
+/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
+fn turn_reply(events: &[ChatEvent]) -> (Option<String>, bool) {
+    let prompt_at = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg);
+    let texts: Vec<&str> = events[prompt_at.map_or(0, |idx| idx + 1)..]
         .iter()
         .filter(|ev| ev.kind == ChatKind::AssistantMsg)
         .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
         .collect();
-    (!texts.is_empty()).then(|| texts.join("\n\n"))
+    ((!texts.is_empty()).then(|| texts.join("\n\n")), prompt_at.is_some())
+}
+
+/// Motivo e causa da revelação depois da triagem; `None` = segue em silêncio. Sem Jev ninguém julga o turno
+/// lido pela metade, e o alerta pode estar na parte que faltou.
+fn reveal_after_triage(triage: Option<Triage>, prompt_seen: bool, reply: &str) -> Option<(Option<String>, &'static str)> {
+    match triage {
+        Some(Triage::Notify { reason, failed }) => Some((reason, if failed { "jev_failed" } else { "jev_notify" })),
+        None if !prompt_seen => Some((crate::push::watch::summary(Some(reply)), "long_turn_unjudged")),
+        Some(Triage::Silent) | None => None,
+    }
 }
 
 fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
@@ -802,16 +813,16 @@ async fn finish_settled_run(
         close_retries.remove(&run.run_id);
         let row_read = row.clone();
         let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read)).await;
-        let reply = match reply_result {
-            Ok(Ok(Some(text))) => text,
-            Ok(Ok(None)) => {
+        let (reply, prompt_seen) = match reply_result {
+            Ok(Ok((Some(text), prompt_seen))) => (text, prompt_seen),
+            Ok(Ok((None, _))) => {
                 if run.visibility == Visibility::HiddenNotify && row.jsonl.as_deref().is_some_and(|p| !p.is_empty()) {
                     tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "resposta final vazia na tarefa oculta; revelando por segurança");
                     st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "resposta final vazia na tarefa oculta; revelada por segurança");
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "empty_reply").await;
                     return;
                 }
-                String::new()
+                (String::new(), true)
             }
             Ok(Err(error)) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -820,7 +831,7 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                String::new()
+                (String::new(), true)
             }
             Err(_) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -829,7 +840,7 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                String::new()
+                (String::new(), true)
             }
         };
         if run.visibility == Visibility::HiddenNotify {
@@ -841,11 +852,13 @@ async fn finish_settled_run(
                 return;
             }
             if !reply.is_empty()
-                && let Some(Triage::Notify { reason, failed }) =
-                    jev::triage(st, &live_name, &run.task_name, &run.task_prompt, &reply).await
+                && let Some((reason, cause)) = reveal_after_triage(
+                    jev::triage(st, &live_name, &run.task_name, &run.task_prompt, &reply).await,
+                    prompt_seen,
+                    &reply,
+                )
             {
                 if tracker.contains(&run.run_id) {
-                    let cause = if failed { "jev_failed" } else { "jev_notify" };
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true, cause).await;
                 }
                 return;
@@ -1185,7 +1198,7 @@ mod tests {
     #[test]
     fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {
         let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
-        assert_eq!(turn_reply(&[]), None);
+        assert_eq!(turn_reply(&[]), (None, false));
         // Pedido fora da janela: tudo nela é do turno atual, e o fim é a resposta.
         let long = [
             ev(ChatKind::AssistantMsg, "olhando os logs"),
@@ -1193,11 +1206,22 @@ mod tests {
             ev(ChatKind::Thinking, "pensando"),
             ev(ChatKind::AssistantMsg, SILENT_REPLY),
         ];
-        assert_eq!(turn_reply(&long), Some(format!("olhando os logs\n\n{SILENT_REPLY}")));
+        assert_eq!(turn_reply(&long), (Some(format!("olhando os logs\n\n{SILENT_REPLY}")), false));
         let old = ev(ChatKind::AssistantMsg, "turno anterior");
-        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), None);
+        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), (None, true));
         let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
-        assert_eq!(reply.as_deref(), Some("feito"));
+        assert_eq!(reply, (Some("feito".to_owned()), true));
+    }
+
+    #[test]
+    fn without_jev_only_a_turn_read_in_part_is_revealed() {
+        let cause = |triage, prompt_seen| reveal_after_triage(triage, prompt_seen, "backup falhou").map(|(_, cause)| cause);
+        assert_eq!(cause(None, false), Some("long_turn_unjudged"));
+        assert_eq!(cause(None, true), None);
+        // Com Jev, o veredito dele vale também para o turno longo.
+        assert_eq!(cause(Some(Triage::Silent), false), None);
+        assert_eq!(cause(Some(Triage::Notify { reason: None, failed: false }), true), Some("jev_notify"));
+        assert_eq!(cause(Some(Triage::Notify { reason: None, failed: true }), true), Some("jev_failed"));
     }
 
     #[test]
