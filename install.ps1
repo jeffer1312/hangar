@@ -337,15 +337,22 @@ function Eleva-E-Roda($descricao, $comando, [scriptblock]$OnLine, [int]$Prazo = 
     $pidElevado = $null
     $leitor = $null
     $resto = ''
+    $avisouLeitura = $false
     # Dot-source: o leitor aberto e a linha pela metade ficam no escopo da funcao, e cada leitura pega
     # so o que chegou desde a anterior.
     $lerNovas = {
         if (-not $arquivo) { return }
         if (-not $leitor) {
             if (-not (Test-Path -LiteralPath $arquivo)) { return }
-            try { $leitor = New-Object IO.StreamReader ([IO.File]::Open($arquivo, 'Open', 'Read', 'ReadWrite, Delete')) } catch { return }
+            try { $leitor = New-Object IO.StreamReader ([IO.File]::Open($arquivo, 'Open', 'Read', 'ReadWrite, Delete')) } catch {
+                if (-not $avisouLeitura) { $avisouLeitura = $true; Nota "nao li a saida do comando elevado: $($_.Exception.Message)" }
+                return
+            }
         }
-        try { $partes = ($resto + $leitor.ReadToEnd()) -split '\r?\n' } catch { return }
+        try { $partes = ($resto + $leitor.ReadToEnd()) -split '\r?\n' } catch {
+            if (-not $avisouLeitura) { $avisouLeitura = $true; Nota "nao li a saida do comando elevado: $($_.Exception.Message)" }
+            return
+        }
         $resto = $partes[-1]
         for ($i = 0; $i -lt $partes.Count - 1; $i++) {
             $script:elevatedOutput.Add($partes[$i])
@@ -748,7 +755,7 @@ function Invoke-NativeLines([int]$Prazo, [string]$Programa, [string[]]$Argumento
             if ($null -eq $t) { continue }
             if (-not $t.IsCompleted) { $abertos += $t; continue }
             $l = $null
-            try { $l = $t.Result } catch { }
+            try { $l = $t.Result } catch { Nota "leitura da saida interrompida: $($_.Exception.InnerException.Message)" }
             if ($null -eq $l) { $pendentes[$i] = $null; continue }
             $saida.Add($l)
             # O winget redesenha o giro (- \ | /) com \r: cada quadro viraria uma linha.

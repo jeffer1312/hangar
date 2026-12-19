@@ -52,7 +52,7 @@ impl From<StoredOptions> for Options {
 
 impl From<Options> for StoredOptions {
     fn from(o: Options) -> Self {
-        StoredOptions { agents: o.agents, access: Some(o.access), outside: o.access != Access::Home, fix_mouse_wheel: o.fix_mouse_wheel }
+        StoredOptions { agents: o.agents, access: Some(o.access), outside: o.access == Access::Tailscale, fix_mouse_wheel: o.fix_mouse_wheel }
     }
 }
 
@@ -496,7 +496,7 @@ mod tests {
         // O app de antes do `access` só conhece estes campos e ignora o resto.
         #[derive(Deserialize)]
         struct OlderOptions { outside: bool }
-        for (access, name, outside) in [(Access::Home, "home", false), (Access::Connect, "connect", true), (Access::Tailscale, "tailscale", true)] {
+        for (access, name, outside) in [(Access::Home, "home", false), (Access::Connect, "connect", false), (Access::Tailscale, "tailscale", true)] {
             let chosen = Options { access, ..options() };
             let json = serde_json::to_value(&chosen).unwrap();
             assert_eq!(json["access"], name, "{access:?}");

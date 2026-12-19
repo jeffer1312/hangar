@@ -243,6 +243,8 @@ pub(crate) struct SetupWizard {
     pub(super) stopping: Option<AfterStop>,
     /// Pid do filho elevado do Windows que sobreviveu ao "Parar": "Tentar de novo" espera ele sair.
     pub(super) elevated: Option<u32>,
+    /// "Parar e recomeçar" que esbarrou no elevado vivo: ao encerrá-lo, recomeça em vez de oferecer "Tentar de novo".
+    restart_after_elevated: bool,
     elevated_busy: bool,
     /// Reaberto com o script ainda rodando: a tela oferece acompanhar ou parar e recomeçar.
     pub(super) resume_choice: bool,
@@ -560,7 +562,7 @@ impl SetupWizard {
             slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
             install_since: None, link, phone: None,
             qr: Qr::Idle, tailscale_running: false, tailscale_checking: false, ticks: 0,
-            last_news: None, stall_shown: false, stopping: None, elevated: None, elevated_busy: false, resume_choice: false,
+            last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
             launched_here: false, poll_gen: 0, https_ack: false,
             focus: cx.focus_handle(), window: window.window_handle(), _subscriptions: subscriptions,
         };
@@ -1044,7 +1046,7 @@ impl SetupWizard {
         self.read_tails(true);
         let screen = self.frontier_now();
         if let Some(pid) = elevated {
-            self.elevated = Some(pid);
+            (self.elevated, self.restart_after_elevated) = (Some(pid), matches!(after, AfterStop::Restart));
             self.fail(Failure::app(Some("parado"), tr("setup_stop_elevated_alive"), screen), cx);
             if let Some(failure) = self.failure.as_mut() { failure.fixes = vec![Fix::StopElevated]; }
             return;
@@ -1063,7 +1065,7 @@ impl SetupWizard {
     }
 
     /// "Encerrar com permissão de administrador": um UAC, e o painel volta a oferecer "Tentar de novo" quando ele saiu.
-    fn stop_elevated(&mut self, cx: &mut Context<Self>) {
+    fn stop_elevated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pid) = self.elevated else { return };
         if std::mem::replace(&mut self.elevated_busy, true) { return; }
         let since = self.active_run().map(|(_, started)| started).unwrap_or_default();
@@ -1074,10 +1076,11 @@ impl SetupWizard {
             if let Err(why) = run::stop_elevated(pid) { crate::log_line(&format!("assistente: elevado {pid} não encerrado: {why}")); }
             (run::elevated_alive(&since), true)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (still, asked) = task.await;
-            let _ = this.update(cx, |w, cx| {
+            let _ = this.update_in(cx, |w, window, cx| {
                 (w.elevated_busy, w.elevated) = (false, still);
+                if still.is_none() && std::mem::take(&mut w.restart_after_elevated) { return w.restart_fresh(window, cx); }
                 let can_drop_agent = w.agents.iter().any(|a| *a != "claude");
                 if let Some(failure) = w.failure.as_mut().filter(|f| f.code.as_deref() == Some("parado")) {
                     if still.is_some() { failure.text = tr(if asked { "setup_stop_elevated_failed" } else { "setup_stop_elevated_alive" }); }
@@ -1097,6 +1100,7 @@ impl SetupWizard {
         (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        self.restart_after_elevated = false;
     }
 
     /// "Parar e recomeçar" depois de parar: nada do que rodou fica, e a tela 1 volta com as escolhas livres.
@@ -1657,7 +1661,7 @@ impl SetupWizard {
                 if let Some(access) = fix.access() { self.switch_access(access); }
                 self.rerun(window, cx);
             },
-            Fix::StopElevated => self.stop_elevated(cx),
+            Fix::StopElevated => self.stop_elevated(window, cx),
             Fix::OpenDeveloperSettings => cx.open_url(codes::DEVELOPER_SETTINGS_URL),
             Fix::TailscaleLogin => {
                 let url = self.runs.latest().and_then(|p| p.link("tailscale-login")).unwrap_or(codes::TAILSCALE_LOGIN_URL).to_owned();
