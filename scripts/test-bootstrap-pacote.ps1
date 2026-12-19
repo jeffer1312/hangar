@@ -192,6 +192,8 @@ Assert ((Calls) -contains 'fresh=') 'rc 3: checkout sem marca de instalacao nova
 # --- install-package sai 4 (instalacao existente): para com o motivo ---
 Reset-Machine; Publish 'latest'
 $out = Run-Bootstrap @() @{ FAKE_SERVER_RC = '4' }
+Assert (($out -join "`n") -match '##HANGAR-ERRO## ja-instalado') 'rc 4: codigo ja-instalado'
+Assert (($out -join "`n") -match '##HANGAR-FALHA## .*motivo do servidor falso 4') 'rc 4: falha leva o motivo real'
 Assert (($out -join "`n") -match 'ja ha uma instalacao do Hangar') 'rc 4: ja instalado'
 Assert (-not ((Calls) | Where-Object { $_ -like 'git *' -or $_ -like 'install *' })) 'rc 4: nem git nem instalador'
 
@@ -228,6 +230,7 @@ Assert (-not ((Calls) | Where-Object { $_ -like 'server *' })) 'dev: sem pacote'
 Reset-Machine; Publish 'latest'
 New-Item -ItemType Directory -Force -Path (Join-Path $perfil 'hangar\.git') | Out-Null
 $out = Run-Bootstrap @()
+Assert (($out -join "`n") -match '##HANGAR-ERRO## ja-instalado') 'checkout na pasta padrao: codigo ja-instalado'
 Assert (($out -join "`n") -match 'pelo git; ja ha uma instalacao') 'checkout na pasta padrao: recusa'
 Assert (-not ((Calls) | Where-Object { $_ -like 'server *' })) 'checkout na pasta padrao: nada baixado'
 
