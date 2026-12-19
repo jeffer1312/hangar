@@ -3106,7 +3106,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 3;
+export const NEWS_APP_LEVEL = 4;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -3377,7 +3377,7 @@ export function setPlanStep(name: string, stem: string, idx: number, done: boole
   });
 }
 
-// Encerra o plano: move o .md (e o .html irmão) pra docs/superpowers/plans/feitos/.
+// Encerra o plano: move o .md (e o .html irmão) pra feitos/ da pasta de planos.
 export function archivePlan(name: string, stem: string, server?: Server | null): Promise<{ moved: string[] }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-archive`, {
     method: 'POST', body: JSON.stringify({ stem }),

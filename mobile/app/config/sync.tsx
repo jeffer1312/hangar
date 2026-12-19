@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
@@ -8,6 +8,7 @@ import { PageHeader, Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { useServers } from '../../src/stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -18,41 +19,42 @@ const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : 
 export default function SyncPage() {
   const server = useServers((s) => s.active());
   const c = useSettingsColors();
-  const [setup, setSetup] = useState<SyncSetup | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [done, setDone] = useState<Write | null>(null);
+  // Ativar ou desativar seguem com a tela fechada; ao voltar, o resultado e o erro continuam ali.
+  const k = useKeptPage('sync', server ? serverScope(server) : '');
+  const [setup, setSetup] = useKept<SyncSetup | null>(k('setup'), null);
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [loadError, setLoadError] = useKept(k('loadError'), '');
+  const [saving, setSaving] = useKept(k('saving'), false);
+  const [error, setError] = useKept(k('error'), '');
+  const [done, setDone] = useKept<Write | null>(k('done'), null);
   const [copied, setCopied] = useState(false);
-  const generation = useRef(0);
 
-  // `reconcile`: a gravação que falhou pode ter chegado antes da queda; a releitura diz se valeu.
+  // `reconcile`: a gravação que falhou pode ter chegado antes da queda; a releitura diz se valeu. A conferência fica
+  // guardada até uma leitura responder: a releitura de quem sai e volta no meio herda ela.
   const load = useCallback((reconcile?: Write) => {
-    const now = ++generation.current;
+    const current = keptTurn(k('load'));
     if (!server) return;
+    if (reconcile) keptSet(k('reconcile'), reconcile);
+    const pending = keptGet<Write | null>(k('reconcile'), null);
     setLoading(true);
     setLoadError('');
     getSyncSetupForServer(server)
       .then((next) => {
-        if (now !== generation.current) return;
+        if (!current()) return;
         setSetup(next);
-        if (reconcile && next.enabled === (reconcile === 'enable')) {
+        keptSet(k('reconcile'), null);
+        if (pending && next.enabled === (pending === 'enable')) {
           setError('');
-          setDone(reconcile);
+          setDone(pending);
         }
       })
-      .catch((cause: unknown) => { if (now === generation.current) setLoadError(errorText(cause)); })
-      .finally(() => { if (now === generation.current) setLoading(false); });
-  }, [server]);
+      .catch((cause: unknown) => { if (current()) setLoadError(errorText(cause)); })
+      .finally(() => { if (current()) setLoading(false); });
+  }, [server, k]);
 
+  // Relê por baixo do que está na tela; com uma gravação em voo, a resposta dela é que vale.
   useEffect(() => {
-    setSetup(null);
-    setError('');
-    setDone(null);
-    setCopied(false);
-    load();
-    return () => { generation.current++; };
+    if (!keptGet(k('saving'), false)) load();
   }, [load, server?.id, server?.baseUrl, server?.token]);
 
   const write = (kind: Write) => {
@@ -60,9 +62,10 @@ export default function SyncPage() {
     setSaving(true);
     setError('');
     setDone(null);
+    keptSet(k('reconcile'), null);
     (kind === 'enable' ? setupSyncForServer(server) : disableSyncForServer(server))
       .then((next) => {
-        generation.current++;
+        keptTurn(k('load'));
         setSetup(next);
         setLoading(false);
         setDone(kind);

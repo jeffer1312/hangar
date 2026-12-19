@@ -1,6 +1,6 @@
 ---
 branch: native-chat-parity
-plan: docs/superpowers/plans/2026-09-23-native-chat-parity.md
+plan: docs/planos/2026-09-23-native-chat-parity.md
 status: in_progress
 saved_commit: 55e0d90911b7d0ee4208445045949005331c5131
 ---
@@ -51,7 +51,7 @@ Task3 terminou após correções de fila, Pi/omp/Kimi, scrollbars e confirmaçã
 - Handoff save prefere main quando cwd é worktree. Usar HANDOFF_DIR=../hangar-native-desktop/docs/handoffs para gravar nesta worktree; não criar arquivo em main.
 
 ## Arquivos críticos
-- (N) docs/superpowers/plans/2026-09-23-native-chat-parity.md, fonte do escopo/progresso.
+- (N) docs/planos/2026-09-23-native-chat-parity.md, fonte do escopo/progresso.
 - (R) desktop-native/src/{app,chat,conversation,interaction}.rs e api/*; Tasks1–3 encerradas, novas mudanças sãoTask4.
 - (N) desktop-native/docs/parity-task{1,2,3}-report.md, provas/limites.
 - Diretório operacional: $HOME/.hangar/orq/2026-09-23-native-parity/ — succession.md (LER PRIMEIRO), regras.md, registro.md, arbiter-kickoff.md.

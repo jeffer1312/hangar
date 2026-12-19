@@ -45,6 +45,7 @@ it('Voz tem título na barra e mantém o voltar das configurações', async () =
   try {
     expect(view.container.querySelector('[data-route="voice"]')?.getAttribute('data-title')).toBe(m.native_settings_page_voice());
     expect(view.container.querySelector('[data-route="index"]')?.getAttribute('data-title')).toBe(m.config_modal_titulo());
+    expect(view.container.querySelector('[data-route="group/[id]"]')).not.toBeNull();
     expect(view.container.querySelector('[data-route="voice"]')?.getAttribute('data-back-display')).toBe('default');
     expect(view.back('voice')).toBeNull();
     await act(async () => view.back('index')!.click());

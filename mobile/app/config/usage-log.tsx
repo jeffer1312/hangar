@@ -16,6 +16,7 @@ import { SectionCard } from '../../src/features/config/SectionCard';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { useInputStyle } from '../../src/features/config/ServerConfigParts';
 import { Segmented } from '../../src/features/config/Segmented';
 import { useServers } from '../../src/stores/servers';
@@ -68,33 +69,34 @@ function ReportSection({ server }: { server: Server }) {
   const input = useInputStyle();
   const all = useServers((s) => s.servers);
   const machines = useMemo(() => diagReportMachines(all, server), [all, server]);
-  const [scope, setScope] = useState<DiagReportScope>('all');
-  const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [text, setText] = useState('');
-  const [report, setReport] = useState<Report | null>(null);
+  // O envio, o código recebido e o texto ficam com o servidor: sair e voltar mostra o código.
+  const k = useKeptPage('diary-report', serverScope(server));
+  const [scope, setScope] = useKept<DiagReportScope>(k('scope'), 'all');
+  const [picked, setPicked] = useKept<Record<string, boolean>>(k('picked'), {});
+  const [text, setText] = useKept(k('text'), '');
+  const [report, setReport] = useKept<Report | null>(k('report'), null);
+  // "Novo relatório": o código anterior continua à vista até o próximo envio, que deixa de ser a repetição dele.
+  const [fresh, setFresh] = useKept(k('fresh'), false);
   const [copied, setCopied] = useState(false);
-  const generation = useRef(0);
-
-  useEffect(() => {
-    setReport(null);
-    setCopied(false);
-    return () => { generation.current++; };
-  }, [server.id, server.baseUrl, server.token]);
 
   const many = machines.length > 1;
   const targets = diagReportTargets(machines, server, scope, picked);
   const sending = report?.state === 'sending';
   const done = report?.state === 'done' ? report.result : null;
-  const next = diagReportNext(done, targets);
+  const next = diagReportNext(fresh ? null : done, targets);
 
   const send = async () => {
     if (sending || next === 'none') return;
-    const prev = next === 'resend' ? done : null;
-    const now = ++generation.current;
+    // O resultado guardado sobrevive à tela: a máquina corrigida em Máquinas recebe com o endereço e o token de agora.
+    const prev = next === 'resend' && done
+      ? { ...done, results: done.results.map((r) => ({ ...r, server: all.find((s) => s.id === r.server.id) ?? r.server })) }
+      : null;
+    const current = keptTurn(k('send'));
+    setFresh(false);
     setReport({ state: 'sending' });
     setCopied(false);
     const result = prev ? await resendDiagReportMissed(prev, { text, client: CLIENT }) : await sendDiagReportAll(targets, { text, client: CLIENT });
-    if (now !== generation.current) return;
+    if (!current()) return;
     const firstMiss = result.results.find(({ result: r }) => !r.ok)?.result;
     if (result.code) {
       haptic.success();
@@ -194,7 +196,10 @@ function ReportSection({ server }: { server: Server }) {
               onPress={() => { void copy(sentCode); }}
             />
           ) : null}
-          {sentCode && next === 'none' ? null : (
+          {/* Sem código também: o envio recusado (servidor antigo) não pode travar o próximo. */}
+          {done && next === 'none' ? (
+            <Pill icon="Plus" label={m.native_settings_diary_report_new()} onPress={() => { setFresh(true); setCopied(false); }} />
+          ) : (
             <Pill
               icon={next === 'resend' ? 'RefreshCw' : 'Send'}
               label={sending ? m.native_settings_diary_report_sending()
@@ -220,7 +225,9 @@ export default function UsageLogPage() {
   const [diary, setDiary] = useState<Diary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [download, setDownload] = useState<Download | null>(null);
+  // O download segue com a tela fechada; o andamento e como terminou ficam com o servidor.
+  const k = useKeptPage('diary', server ? serverScope(server) : '');
+  const [download, setDownload] = useKept<Download | null>(k('download'), null);
   const generation = useRef(0);
 
   const load = useCallback(() => {
@@ -228,8 +235,6 @@ export default function UsageLogPage() {
     if (!server) return;
     setLoading(true);
     setError('');
-    // O "Salvo em…" anterior sai: a linha volta a descrever o diário que está chegando.
-    setDownload((d) => (d?.state === 'choosing' || d?.state === 'downloading' ? d : null));
     getDiagSummaryForServer(server)
       .then((next) => { if (now === generation.current) setDiary({ ...next, missing: false }); })
       .catch((cause: unknown) => {
@@ -243,10 +248,15 @@ export default function UsageLogPage() {
 
   useEffect(() => {
     setDiary(null);
-    setDownload(null);
     load();
     return () => { generation.current++; };
   }, [load, server?.id, server?.baseUrl, server?.token]);
+
+  // Recarregar de propósito tira o "Salvo em…" anterior: a linha volta a descrever o diário que está chegando.
+  const reload = () => {
+    setDownload((d) => (d?.state === 'choosing' || d?.state === 'downloading' ? d : null));
+    load();
+  };
 
   // Escolhe onde salvar primeiro; só então pede o arquivo ao servidor.
   const save = async () => {
@@ -319,7 +329,7 @@ export default function UsageLogPage() {
       <SectionCard
         icon="List"
         title={m.native_settings_diary_recent()}
-        extra={<Pill icon="RefreshCw" label={loading ? m.native_settings_diary_reloading() : m.native_settings_diary_reload()} onPress={() => { if (!loading) load(); }} />}
+        extra={<Pill icon="RefreshCw" label={loading ? m.native_settings_diary_reloading() : m.native_settings_diary_reload()} onPress={() => { if (!loading) reload(); }} />}
       >
         {diary && diary.ultimas.length ? (
           <ScrollView style={styles.lines} nestedScrollEnabled>

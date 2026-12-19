@@ -1,6 +1,7 @@
 //! Importação e exportação em formato OKF v0.2. Os identificadores não dependem do caminho absoluto de origem.
 mod archive;
 mod claude;
+pub(crate) use claude::valid_folder_name;
 mod layers;
 
 pub use claude::{

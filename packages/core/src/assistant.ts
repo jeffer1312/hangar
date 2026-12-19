@@ -119,6 +119,8 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Os motores em que a rodada roda, na ordem; vazia é a ordem automática. Servidor anterior a `ASSISTANT_ENGINES_API` não manda. */
+  engines?: AssistantEngineSlot[];
   /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
   quota_ceiling_pct?: number;
   /** Teto em dólar do servidor anterior ao teto de uso: só volta no `PUT` da máquina que substitui tudo. */
@@ -134,6 +136,13 @@ export interface AssistantSettings {
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
   watched_channels?: AssistantWatchedChannel[];
 }
+/** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
+ * `model` vazio = o padrão do motor. */
+export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** A API em que a configuração ganhou `engines` (`hangar_api::assistant::ENGINES_API`). */
+export const ASSISTANT_ENGINES_API = 57;
+/** `hangar_api::assistant::ENGINES_MAX`. */
+export const ASSISTANT_ENGINES_MAX = 8;
 /** `integration`: o Slack de onde veio (o que `GET /slack/channels` devolve); sem ela, vale para o Slack em uso. */
 export interface AssistantWatchedChannel { id: string; name: string; integration?: string }
 /** Um canal de `GET /api/assistant/slack/channels`, para marcar ou desmarcar. */

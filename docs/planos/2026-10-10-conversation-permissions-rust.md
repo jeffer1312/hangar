@@ -8,7 +8,7 @@
 
 **Stack:** Rust, Tokio, Axum, Serde, `hangar-api`, `hangar-codex`; Python/FastAPI somente na abertura/preparo e na autorização existente das portas Python com repasse mínimo de escritas ao Rust; TypeScript compartilhado, Svelte, Expo e GPUI. Usar as dependências já instaladas.
 
-**Desenho aprovado:** `docs/superpowers/specs/2026-10-10-conversation-permissions-rust-design.md`.
+**Desenho aprovado:** `docs/specs/2026-10-10-conversation-permissions-rust-design.md`.
 
 **Base consultada:** `0264a8150`, branch `Hangar-rust`; protocolos Python/Rust em `51`. Linhas citadas identificam essa base; procurar pelo símbolo se houver deslocamento.
 

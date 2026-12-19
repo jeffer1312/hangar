@@ -172,6 +172,8 @@ fn research_case(a: &Path) {
     std::os::unix::fs::symlink("mm.txt", a.join("staged-link")).unwrap();
     sh(a, &["add", "staged-link"]);
     write(&a.join("new/dir/file.txt"), "new\n");
+    // O APFS recusa nome fora de UTF-8 (EILSEQ).
+    #[cfg(not(target_os = "macos"))]
     write(&a.join(OsStr::from_bytes(b"caf\xe9.txt")), "latin1\n");
     write(&a.join("debug.log"), "ignored\n");
 }
@@ -203,6 +205,7 @@ fn research_case_arrives_with_the_same_status_and_the_source_unchanged() {
     assert_eq!(fs::read_link(dest.join("link")).unwrap(), Path::new("keep.txt"));
     assert_ne!(fs::metadata(dest.join("script.sh")).unwrap().permissions().mode() & 0o111, 0);
     assert_eq!(fs::read(dest.join("bin.dat")).unwrap(), [0u8, 255, 0, 254, 7]);
+    #[cfg(not(target_os = "macos"))]
     assert!(dest.join(OsStr::from_bytes(b"caf\xe9.txt")).is_file());
     assert!(!dest.join("debug.log").exists(), "arquivo ignorado não vai");
     assert!(text(&b, &["for-each-ref", "refs/hangar"]).is_empty(), "ref privada ficou");

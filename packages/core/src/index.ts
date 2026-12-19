@@ -24,6 +24,7 @@ export type { ApiEnv, EventSourceLike } from './apiEnv';
 export * from './types';
 export * from './codexCommands';
 export * from './codexSubagents';
+export * from './subagentsRunning';
 export * from './updateNotes';
 export * from './history';
 export * from './costs';

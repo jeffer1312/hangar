@@ -33,8 +33,8 @@ static INTEGRATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// O que o liga-sozinho pergunta à máquina e aos peers; o teste troca.
 pub trait Probe: Send + Sync {
-    /// Existe o `claude` e uma conta Claude com a cota lida.
-    fn claude_ready(&self) -> BoxFuture<'_, bool>;
+    /// Algum motor da rodada (Claude, Codex, Antigravity) tem o programa nesta máquina e uma conta com a cota lida.
+    fn engine_ready(&self) -> BoxFuture<'_, bool>;
     /// `Ok(true)`: há integração que a rodada lê (`checked::assistant_reads`). `Err`: nenhuma serviu e alguma não deu
     /// para conferir (registro, cofre ou ferramentas ilegíveis, última chamada falhou) ou tem o login vencido; o
     /// liga-sozinho não liga e o desliga-sozinho não desliga. `Ok(false)` só sem login nenhum, sem leitura ou desligada.
@@ -47,15 +47,25 @@ pub trait Probe: Send + Sync {
     }
 }
 
+/// Algum motor da rodada tem o programa instalado (`installed`, nomes de `placement::facts::AGENTS`) e uma linha de
+/// cota lida.
+fn any_engine_ready(rows: &[serde_json::Value], installed: &[&str]) -> bool {
+    ["claude", "codex", "antigravity"]
+        .into_iter()
+        .filter(|provider| installed.contains(provider))
+        .any(|provider| rows.iter().any(|row| row["provedor"] == provider && row["estado"] == "lida"))
+}
+
 /// Esta máquina, pelo `AppState`.
 pub struct Machine {
     pub st: Arc<AppState>,
 }
 
 impl Probe for Machine {
-    fn claude_ready(&self) -> BoxFuture<'_, bool> {
+    fn engine_ready(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            if self.st.accounts.claude_program().is_none() {
+            let installed = crate::placement::facts::installed_agents(&self.st.accounts.env);
+            if installed.is_empty() {
                 return false;
             }
             let bridge = crate::accounts::http::bridge(&self.st).ok();
@@ -66,7 +76,7 @@ impl Probe for Machine {
                     return false;
                 }
             };
-            rows.iter().any(|row| row["provedor"] == "claude" && row["estado"] == "lida")
+            any_engine_ready(&rows, &installed)
         })
     }
 
@@ -117,7 +127,7 @@ impl Probe for Machine {
 }
 
 /// Liga o Assistente com a boas-vindas e a primeira rodada quando: o Beta está ligado, o dono nunca mexeu na configuração, há
-/// `claude` e conta lida, há integração com login válido e ferramenta de leitura (`Probe::read_integration`) e nenhum
+/// motor com programa e conta lida (`Probe::engine_ready`), há integração com login válido e ferramenta de leitura (`Probe::read_integration`) e nenhum
 /// peer o tem ligado nem configurado.
 /// Peer calado não bloqueia: se voltar ligado, a conferência das máquinas desliga a mais nova.
 /// `true` = ligou agora.
@@ -126,7 +136,7 @@ impl Probe for Machine {
 ///
 /// `assistant_unavailable` quando o banco falha.
 pub async fn auto_enable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, Error> {
-    if !untouched(&with_store(st, |store| store.settings()).await?) || !probe.claude_ready().await || probe.read_integration().await != Ok(true) {
+    if !untouched(&with_store(st, |store| store.settings()).await?) || !probe.engine_ready().await || probe.read_integration().await != Ok(true) {
         return Ok(false);
     }
     for (peer, answer) in probe.peers().await {
@@ -457,6 +467,16 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn any_engine_with_its_program_and_a_read_account_is_ready() {
+        use serde_json::json;
+        let codex = json!({"provedor": "codex", "estado": "lida"});
+        let claude = json!({"provedor": "claude", "estado": "sem_credencial"});
+        assert!(super::any_engine_ready(&[claude.clone(), codex.clone()], &["claude", "codex"]), "só o Codex logado basta");
+        assert!(!super::any_engine_ready(&[codex], &["claude"]), "sem o programa do Codex");
+        assert!(!super::any_engine_ready(&[claude], &["claude", "codex", "antigravity"]));
+    }
+
     use std::sync::Arc;
 
     use chrono::{DateTime, TimeZone, Utc};

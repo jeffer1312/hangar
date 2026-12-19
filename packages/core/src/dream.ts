@@ -257,6 +257,7 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_rejected: () => m.dream_error_dream_rejected(),
   dream_no_credit: () => m.dream_error_dream_no_credit(),
   dream_account_limited: () => m.dream_error_dream_account_limited(),
+  dream_not_logged_in: () => m.dream_error_dream_not_logged_in(),
   dream_peer_failed: (detail) => m.dream_error_dream_peer_failed({ detail }),
   dream_stopped: () => m.dream_error_dream_stopped(),
   dream_timeout: () => m.dream_error_dream_timeout(),

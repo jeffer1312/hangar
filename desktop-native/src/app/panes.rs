@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), BrainPulse(f32) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), BrainPulse(f32), SlideBar(Hsla) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -144,6 +144,8 @@ impl Render for Pane {
 
 impl Hangar {
     fn render_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // A área pode desenhar sem a raiz: a conta dos subagentes acompanha a conversa de agora.
+        self.refresh_open_subagents();
         match area {
             Area::Nav => self.render_nav(window, cx),
             Area::Conversation => self.render_conversation_area(window, cx),
@@ -280,10 +282,10 @@ impl Hangar {
         mark_slot(&self.panes.marks, area, key, size, color)
     }
 
-    /// O avatar da sessão: trabalhando, ele é pintado fora da view guardada (a animação não redesenha a área); nos
-    /// outros estados é parado, dentro dela.
+    /// O avatar da sessão: trabalhando ou com subagente rodando, ele é pintado fora da view guardada (a animação não
+    /// redesenha a área); nos outros estados é parado, dentro dela.
     pub(super) fn avatar_slot(&self, area: Area, key: impl Into<SharedString>, look: super::chrome::AvatarLook, size: f32) -> AnyElement {
-        if !look.working() { return super::chrome::session_avatar(&look, size, None).into_any_element(); }
+        if !look.animated() { return super::chrome::session_avatar(&look, size, None).into_any_element(); }
         div().size(px(size)).flex_shrink_0()
             .child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Avatar(look))).into_any_element()
     }
@@ -304,10 +306,9 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O título `text` com o brilho passando, pintado fora da view guardada; na área fica o mesmo texto invisível, que
+    /// `text` com o brilho passando no `style`, pintado fora da view guardada; na área fica o mesmo texto invisível, que
     /// dá a medida e o corte.
-    pub(super) fn shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String) -> AnyElement {
-        let style = super::chrome::ShimmerStyle::default();
+    pub(super) fn styled_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, style: super::chrome::ShimmerStyle) -> AnyElement {
         let text = SharedString::from(text);
         div().relative().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
             .text_color(transparent_black()).child(text.clone())
@@ -315,27 +316,24 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity),
-    /// pintado fora da view guardada para não redesenhar a conversa.
-    pub(super) fn accent_shimmer_slot(
-        &self,
-        area: Area,
-        key: impl Into<SharedString>,
-        text: String,
-        size: f32,
-        weight: FontWeight,
-    ) -> AnyElement {
-        let style = super::chrome::ShimmerStyle::accent(size, weight);
-        let text = SharedString::from(text);
-        div().relative().min_w_0().truncate().text_size(px(size)).font_weight(weight)
-            .text_color(transparent_black()).child(text.clone())
-            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
-            .into_any_element()
+    /// O título com o brilho do grupo que roda.
+    pub(super) fn shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String) -> AnyElement {
+        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::default())
+    }
+
+    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity).
+    pub(super) fn accent_shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String, size: f32, weight: FontWeight) -> AnyElement {
+        self.styled_shimmer_slot(area, key, text, super::chrome::ShimmerStyle::accent(size, weight))
     }
 
     /// O lugar do cérebro animado na cápsula ao vivo, pintado fora da view guardada para não redesenhar a conversa.
     pub(super) fn brain_pulse_slot(&self, area: Area, key: impl Into<SharedString>, icon_size: f32) -> AnyElement {
         mark_place(self.panes.marks.clone(), area, key.into(), Floating::BrainPulse(icon_size)).into_any_element()
+    }
+
+    /// A linha de brilho correndo (`SlideBar`), pintada fora da view guardada; ocupa a caixa de quem a põe.
+    pub(super) fn slide_bar_slot(&self, area: Area, key: impl Into<SharedString>, color: Hsla) -> AnyElement {
+        mark_place(self.panes.marks.clone(), area, key.into(), Floating::SlideBar(color)).into_any_element()
     }
 
     /// O que anima nos lugares da área, desenhado fora da view guardada: a batida suja só isso e a raiz, que redesenha
@@ -412,6 +410,7 @@ impl Element for FloatingMark {
                 Floating::Ago(since, suffix, look) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).look(look).into_any_element(),
                 Floating::Shimmer(text, style) => super::chrome::Shimmer::new(place.key.clone(), text).with_style(style).into_any_element(),
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
+                Floating::SlideBar(color) => super::chrome::SlideBar::new(place.key.clone(), color).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

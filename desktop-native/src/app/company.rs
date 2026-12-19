@@ -1,6 +1,5 @@
 //! Página Configurações › Empresa (Hangar Connect): criar empresa, entrar por convite, editar nome
 //! de exibição, gerenciar membros e links de convite de entrada.
-use super::server_config::chip;
 use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box};
 use super::*;
 use super::org_photo::{self, Person, PrepareError};
@@ -614,7 +613,6 @@ impl Hangar {
 
         let refreshing = self.company.refreshing;
         let header = PageHeader::new(Page::Company.title())
-            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .lead(tr_shared("company_subtitle", &[]))
             .action(
                 Button::new("company-refresh")

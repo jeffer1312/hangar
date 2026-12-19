@@ -8,6 +8,7 @@ function ios(run: () => Promise<void>) {
 
 export const haptic = {
   selection: () => ios(() => Haptics.selectionAsync()),
+  light: () => ios(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)),
   success: () => ios(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)),
   error: () => ios(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)),
   // A chamada de voz abre calada: sem isto só a tela diz que conectou, por isso vale também no Android.

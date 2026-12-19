@@ -122,7 +122,7 @@ fn account_of(home: &Path, id: &str) -> Option<(Account, Option<PathBuf>)> {
 /// A conta do id, para quem está fora deste módulo (catálogo de modelos).
 pub(crate) fn account(home: &Path, id: &str) -> Option<Account> { account_of(home, id).map(|(account, _)| account) }
 
-fn id_of(account: &Account) -> String {
+pub(crate) fn id_of(account: &Account) -> String {
     match &account.gemini_home {
         None => DEFAULT_ID.into(),
         Some(dir) => dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(paths::ACCOUNT_PREFIX)).unwrap_or_default().into(),

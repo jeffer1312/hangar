@@ -163,9 +163,16 @@ impl Hangar {
     }
 
     fn footer_has_running_agents(&self) -> bool {
-        self.conversation
-            .running_agents()
-            .any(|agent| self.footer_agent_pinned(agent))
+        self.footer_agents().next().is_some()
+    }
+
+    /// Os subagentes que a gaveta Agentes lista, com o evento e o pedido de cada um: a pílula, a gaveta e a conta da
+    /// conversa aberta saem desta mesma lista.
+    fn footer_agents(&self) -> impl Iterator<Item = (&conversation::AgentRun, &ChatEvent, (Option<String>, String))> + '_ {
+        self.conversation.running_agents().filter(|agent| self.footer_agent_pinned(agent)).filter_map(|agent| {
+            let call = self.chat.events.get(agent.call)?;
+            Some((agent, call, super::activity::agent_request(call)?))
+        })
     }
 
     fn footer_agent_pinned(&self, agent: &conversation::AgentRun) -> bool {
@@ -180,6 +187,52 @@ impl Hangar {
         } else {
             self.subagent_pin_running(agent)
         }
+    }
+
+    /// Conta uma vez por desenho (da raiz ou de uma área) os subagentes rodando na conversa aberta e o começo (época) do
+    /// mais antigo: os da gaveta Agentes e os do disco sem cartão nela, a mesma conta do servidor e do app. Linhas, abas e
+    /// trilho só leem o resultado. `None` enquanto a conversa não carregou.
+    pub(super) fn refresh_open_subagents(&mut self) {
+        if !self.history_installed { self.open_subagents = None; return; }
+        let mut starts: Vec<Option<f64>> = self.footer_agents()
+            .map(|(agent, _, _)| if self.in_tab_preview { agent.started_at } else { self.agent_started_at(agent) }).collect();
+        // A prévia da aba não tem a lista do disco dela.
+        if !self.in_tab_preview { starts.extend(self.subagent_starts_apart(self.footer_agents().map(|(agent, _, _)| agent))); }
+        // Sem o começo de algum, o mais antigo é desconhecido: o mesmo corte do servidor no campo da lista.
+        let since = starts.iter().copied().collect::<Option<Vec<f64>>>().and_then(|all| all.into_iter().reduce(f64::min));
+        self.open_subagents = Some((starts.len(), since));
+    }
+
+    /// Reconta fora do desenho e, se mudou, redesenha quem a lê fora da conversa: a linha, as abas e o trilho (Nav), a
+    /// pílula do rodapé e a do cabeçalho, da raiz. Guardadas, essas áreas mostrariam a conta anterior.
+    pub(super) fn sync_open_subagents(&mut self, cx: &mut Context<Self>) {
+        let before = self.open_subagents;
+        self.refresh_open_subagents();
+        if self.open_subagents != before { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::BOTTOM, cx); }
+    }
+
+    /// Subagentes de uma linha. Na sessão aberta com a conversa carregada vale o que a gaveta lista; nas outras, e na
+    /// aberta enquanto a conversa carrega, o campo da lista. Sem misturar as duas: a linha mostraria um agente que a
+    /// gaveta não tem. Morta não tem nenhum, mesmo com o fim de algum perdido.
+    pub(super) fn subagents_of(&self, target: &super::sidebar::Target, session: &SessionInfo) -> (usize, Option<f64>) {
+        if session.state == "dead" { return (0, None); }
+        match self.open_subagents.filter(|_| self.selected_target().as_ref() == Some(target)) {
+            Some(open) => open,
+            None => (session.subagents_running as usize, session.subagents_since),
+        }
+    }
+
+    /// Subagentes da sessão aberta que a gaveta Agentes lista, para a pílula do cabeçalho e o tempo da do rodapé: o
+    /// clique na pílula sempre abre algo.
+    pub(super) fn selected_subagents(&self) -> (usize, Option<f64>) {
+        if self.selected.as_ref().is_none_or(|session| session.state == "dead") { return (0, None); }
+        self.open_subagents.unwrap_or_default()
+    }
+
+    /// A gaveta Agentes, quando lista algum; só com subagentes sem cartão na conversa, a aba Atividade, que os lista. A
+    /// gaveta vazia não é gravada: a escolha guardada a abriria sozinha quando o próximo aparecesse.
+    pub(super) fn open_agents_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.footer_has_running_agents() { self.set_footer_drawer(FooterDrawer::Agents, cx); } else { self.open_activity(window, cx); }
     }
 
     fn footer_has_visible_band(&self, readable: bool) -> bool {
@@ -294,6 +347,12 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// Texto da linha do subagente: com o brilho enquanto ele roda, parado na `color` nos outros casos.
+    fn agent_row_text(&self, live: bool, key: String, text: String, weight: FontWeight, color: Hsla) -> AnyElement {
+        if live { return self.styled_shimmer_slot(panes::Area::Bottom, key, text, chrome::ShimmerStyle::plain(12., weight)); }
+        div().min_w_0().truncate().text_size(px(12.)).font_weight(weight).text_color(color).child(text).into_any_element()
+    }
+
     fn render_agent_drawer_row(
         &self,
         agent: &RunningAgentEntry,
@@ -302,6 +361,8 @@ impl Hangar {
         let preview = self.in_tab_preview;
         let mark = self.agent_row_mark(agent, preview);
         let status = self.agent_row_status(agent, preview);
+        // A gaveta só lista quem roda; o de fundo não liga o relógio vivo, então o brilho não depende dele.
+        let live = !agent.waiting && !preview;
 
         let left = div()
             .flex_1()
@@ -310,24 +371,11 @@ impl Hangar {
             .items_center()
             .gap(px(8.))
             .child(mark)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(agent.name.clone()),
-            )
+            .child(div().flex_shrink_0().child(self.agent_row_text(live, format!("footer-agent-name-{}", agent.event_id),
+                agent.name.clone(), FontWeight::SEMIBOLD, theme::text())))
             .when(!agent.description.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme::muted())
-                        .child(agent.description.clone()),
-                )
+                el.child(div().flex_1().min_w_0().child(self.agent_row_text(live, format!("footer-agent-text-{}", agent.event_id),
+                    agent.description.clone(), FontWeight::NORMAL, theme::muted())))
             });
 
         let right = div()
@@ -464,10 +512,17 @@ impl Hangar {
             .map(|summary| self.render_steps_pill(summary, chip_open(view.active_drawer, FooterDrawer::Steps), cx));
         let agents_pill = (!view.running_agents.is_empty()).then(|| {
             self.render_agents_pill(
-                view.running_agents.len(),
+                view.running_agents,
                 chip_open(view.active_drawer, FooterDrawer::Agents),
+                view.working_live,
                 cx,
             )
+        });
+        // Sessão parada com subagente rodando: a linha corre na base da barra, avisando que ainda há trabalho.
+        // Pintada fora da view guardada, como os segundos: o brilho correndo não redesenha a faixa de baixo.
+        let background = (!view.running_agents.is_empty() && !view.working_live && !self.in_tab_preview).then(|| {
+            div().absolute().left(px(12.)).right(px(12.)).bottom_0().h(px(2.))
+                .child(self.slide_bar_slot(panes::Area::Bottom, "footer-bar-subagents-line", theme::accent()))
         });
         let band_el = view.band_inner.map(|inner| {
             div()
@@ -484,6 +539,7 @@ impl Hangar {
 
         div()
             .id("footer-status-bar")
+            .relative()
             .w_full()
             .min_h_0()
             .flex_shrink(1.)
@@ -512,6 +568,7 @@ impl Hangar {
             .children(agents_pill)
             .children(band_el)
             .child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W)).h(px(24.)).flex().items_center().justify_end().children(working_el))
+            .children(background)
             .into_any_element()
     }
 
@@ -610,8 +667,14 @@ impl Hangar {
             )
     }
 
-    fn render_agents_pill(&self, count: usize, open: bool, cx: &mut Context<Self>) -> Button {
-        let label = counted("footer_agents_pill", count);
+    /// Parada, a pílula diz que os subagentes seguem em segundo plano; trabalhando, a marca do turno já diz, e ela fica
+    /// curta. Ao lado, há quanto tempo roda o mais antigo.
+    fn render_agents_pill(&self, agents: &[RunningAgentEntry], open: bool, working: bool, cx: &mut Context<Self>) -> Button {
+        let count = agents.len();
+        let label = if working { chrome::subagents_label(count) }
+            else if count == 1 { tr_shared("subagents_background_one", &[]) }
+            else { tr_shared("subagents_background", &[("count", &count.to_string())]) };
+        let oldest = (!self.in_tab_preview).then(|| self.selected_subagents().1).flatten().and_then(super::activity::since_wall);
         let toggle_tip = tr("footer_agents_toggle");
         let icon_color = if open {
             theme::accent_text()
@@ -633,6 +696,8 @@ impl Hangar {
                     // A pílula só existe com agente rodando: a antena balança enquanto ela está à vista.
                     .child(chrome::BotMark::new("footer-bar-agents-bot", 13., icon_color))
                     .child(label)
+                    .when_some(oldest, |el, since| el.child(div().h(px(18.)).flex().items_center()
+                        .child(self.elapsed_slot(panes::Area::Bottom, "footer-bar-agents-elapsed", since, None))))
                     .child(chrome::small_icon(
                         if open {
                             IconName::ChevronDown
@@ -677,17 +742,7 @@ impl Hangar {
         let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
         let preview = self.in_tab_preview;
         let mut out = Vec::new();
-        for agent in self
-            .conversation
-            .running_agents()
-            .filter(|agent| self.footer_agent_pinned(agent))
-        {
-            let Some(call) = self.chat.events.get(agent.call) else {
-                continue;
-            };
-            let Some(request) = super::activity::agent_request(call) else {
-                continue;
-            };
+        for (agent, call, request) in self.footer_agents() {
             let input = |field: &str| {
                 call.tool_input
                     .as_ref()

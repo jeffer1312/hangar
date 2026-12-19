@@ -4,6 +4,7 @@ import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { addMarketplaceForServer, fold, intlLocale, setMarketplaceAutoUpdateForServer, type AvailablePlugin, type InstalledPlugin, type PluginMarketplace, type Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { SectionTabs } from '../../src/features/config/SectionTabs';
 import { Segmented } from '../../src/features/config/Segmented';
 import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
@@ -27,7 +28,10 @@ export default function Plugins() {
   const loading = usePlugins((s) => s.loading);
   const error = usePlugins((s) => s.error);
   const busy = usePlugins((s) => s.busy);
-  const [tab, setTab] = useState<Tab>('installed');
+  const actionError = usePlugins((s) => s.actionError);
+  // Aba, filtros e o endereço digitado do marketplace voltam com a tela.
+  const k = useKeptPage('plugins', server ? serverScope(server) : '');
+  const [tab, setTab] = useKept<Tab>(k('tab'), 'installed');
 
   useEffect(() => {
     if (!server) return;
@@ -74,24 +78,27 @@ export default function Plugins() {
     </MachineGroup>
     <ReopenBanner server={server} />
     {error ? <Notice text={error} error /> : null}
+    <Notice text={actionError} error />
   </>;
   // O Descobrir passa de milhares de linhas: a lista dele é a própria rolagem da tela, virtualizada.
-  if (tab === 'discover') return <Discover server={server} installed={state.plugins} top={top} />;
+  if (tab === 'discover') return <Discover server={server} installed={state.plugins} top={top} keep={k} />;
   return (
     <Pagina>
       {top}
-      {tab === 'installed' ? <Installed server={server} plugins={state.plugins} />
-        : <Marketplaces server={server} marketplaces={state.marketplaces} />}
+      {tab === 'installed' ? <Installed server={server} plugins={state.plugins} keep={k} />
+        : <Marketplaces server={server} marketplaces={state.marketplaces} keep={k} />}
     </Pagina>
   );
 }
 
-function Installed({ server, plugins }: { server: Server; plugins: InstalledPlugin[] }) {
+type Keep = (field: string) => string;
+
+function Installed({ server, plugins, keep }: { server: Server; plugins: InstalledPlugin[]; keep: Keep }) {
   const router = useRouter();
   const liveCount = useLiveClaudeCount(server);
   const busy = usePlugins((s) => s.busy);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
+  const [query, setQuery] = useKept(keep('installedQuery'), '');
+  const [filter, setFilter] = useKept<Filter>(keep('filter'), 'all');
   const updates = plugins.filter((p) => p.available_version).length;
   const q = fold(query.trim());
   const shown = plugins.filter((p) => matches(q, p.name, p.description)
@@ -115,13 +122,13 @@ function Installed({ server, plugins }: { server: Server; plugins: InstalledPlug
   </>;
 }
 
-function Discover({ server, installed, top }: { server: Server; installed: InstalledPlugin[]; top: ReactNode }) {
+function Discover({ server, installed, top, keep }: { server: Server; installed: InstalledPlugin[]; top: ReactNode; keep: Keep }) {
   const liveCount = useLiveClaudeCount(server);
   const available = usePlugins((s) => s.available);
   const loading = usePlugins((s) => s.availableLoading);
   const error = usePlugins((s) => s.availableError);
   const busy = usePlugins((s) => s.busy);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useKept(keep('discoverQuery'), '');
   // `loading` nas dependências: uma conferência que descarta a leitura em curso deixa `available` nulo como estava.
   useEffect(() => {
     const st = usePlugins.getState();
@@ -175,10 +182,10 @@ const DiscoverRow = memo(function DiscoverRow({ plugin: a, first, last, installe
   </PluginListCell>;
 });
 
-function Marketplaces({ server, marketplaces }: { server: Server; marketplaces: PluginMarketplace[] }) {
+function Marketplaces({ server, marketplaces, keep }: { server: Server; marketplaces: PluginMarketplace[]; keep: Keep }) {
   const liveCount = useLiveClaudeCount(server);
   const busy = usePlugins((s) => s.busy);
-  const [source, setSource] = useState('');
+  const [source, setSource] = useKept(keep('source'), '');
   const [formatError, setFormatError] = useState('');
   const add = () => {
     // O Enter do teclado chega mesmo com o botão desabilitado.

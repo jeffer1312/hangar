@@ -8,26 +8,20 @@ pub(super) const TWO_PANES: f32 = 760.;
 const SECTION_GAP: f32 = 30.;
 
 impl Hangar {
-    /// A página é refeita a cada abertura e a cada conexão: nenhum rascunho ou dado de formulário sobrevive à saída.
+    /// A página nasce na primeira abertura e só é refeita com outra conexão: sair dela não interrompe testar, conectar
+    /// nem salvar, e a volta mostra como terminou.
     pub(in crate::app) fn render_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
             let top = PageHeader::new(tr_shared("integrations_title", &[])).lead(tr_shared("integrations_subtitle", &[]));
             return SettingsPage::new(top, muted(tr("settings_offline")));
         };
-        if self
-            .integrations_page
-            .as_ref()
-            .is_none_or(|(connection, _)| *connection != self.connection)
-        {
+        let page = Self::kept_page(&self.integrations_page, &self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
-            let page = cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx));
-            self.integrations_page = Some((self.connection, page));
-        }
+            cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx))
+        });
+        self.integrations_page = Some((self.connection, page.clone()));
         // Sem cabeçalho fixo: o topo desenhado mora no corpo, como no Assistente.
-        match self.integrations_page.as_ref() {
-            Some((_, page)) => SettingsPage::bare(page.clone()),
-            None => SettingsPage::bare(div()),
-        }
+        SettingsPage::bare(page)
     }
 }
 
@@ -40,11 +34,14 @@ impl Render for IntegrationsPage {
             _ => None,
         };
         let attention: Vec<&IntegrationItem> = items.unwrap_or_default().iter().filter(|item| item.asks_for_login()).collect();
+        let scope_strip = self.hangar.upgrade()
+            .and_then(|hangar| hangar.read(cx).render_bare_server_scope(self.hangar.clone(), cx));
         let mut page = div()
             .id("integrations-page")
             .flex()
             .flex_col()
-            .child(self.render_head(items.unwrap_or_default(), attention.len(), cx));
+            .child(self.render_head(items.unwrap_or_default(), attention.len(), cx))
+            .when_some(scope_strip, |el, strip| el.child(div().mt(px(14.)).child(strip)));
         if !appearance::get().integrations_how_hidden {
             page = page.child(div().mt(px(20.)).child(self.render_how(wide, cx)));
         }

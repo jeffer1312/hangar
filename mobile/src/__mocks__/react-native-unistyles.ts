@@ -1,7 +1,7 @@
 const mockTheme: any = {
   tokens: {
     bg: { base: '#fff', surface: '#eee', elevated: '#ddd', hover: '#ddd' },
-    text: { primary: '#000', secondary: '#666', muted: '#999' },
+    text: { primary: '#000', secondary: '#666', muted: '#999', inverse: '#fff' },
     border: { subtle: '#ccc', default: '#ccc' },
     status: { warning: '#f90', error: '#f00', success: '#0a0' },
     accent: { base: '#00f', dim: '#eef' },

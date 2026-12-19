@@ -107,6 +107,8 @@ pub enum ModelError {
     Budget { cost_usd: f64 },
     /// Limite de uso da conta.
     Limited,
+    /// A conta ou a chave ficou sem login ("Not logged in", token vencido, chave inválida).
+    NotLoggedIn,
     /// A chamada passou do prazo e foi morta; conta como gasto o teto que ela tinha.
     Timeout { cost_usd: f64 },
     /// A pessoa mandou parar; `cost_usd` é o que se sabe do gasto até ali.
@@ -134,6 +136,7 @@ impl fmt::Display for DreamError {
             Self::Model(ModelError::NoCredit) => write!(f, "dream_no_credit"),
             Self::Model(ModelError::Budget { .. }) | Self::Deferred => write!(f, "dream_budget_exhausted"),
             Self::Model(ModelError::Limited) => write!(f, "dream_account_limited"),
+            Self::Model(ModelError::NotLoggedIn) => write!(f, "dream_not_logged_in"),
             Self::Model(ModelError::Timeout { .. }) => write!(f, "dream_timeout"),
             Self::Model(ModelError::Stopped { .. }) => write!(f, "dream_stopped"),
             // O modelo que já deu um código (`dream_unparsed_output`) aparece com ele.
@@ -267,8 +270,8 @@ impl<'a> Payer<'a> {
                     self.ledger.lock().unwrap().add(&auth, reply.cost_usd);
                     return Ok(reply);
                 }
-                Err(e @ (ModelError::NoCredit | ModelError::Limited))
-                    if matches!((&auth, &e), (Auth::Key, ModelError::NoCredit) | (Auth::Account(_), ModelError::Limited)) =>
+                Err(e @ (ModelError::NoCredit | ModelError::Limited | ModelError::NotLoggedIn))
+                    if matches!((&auth, &e), (Auth::Key, ModelError::NoCredit) | (Auth::Account(_), ModelError::Limited | ModelError::NotLoggedIn)) =>
                 {
                     let mut l = self.ledger.lock().unwrap();
                     // Outra chamada pode já ter trocado; só a primeira pergunta pela próxima conta.
@@ -629,6 +632,25 @@ mod tests {
         assert!(matches!(dream_project(&job, &payer, &model).await, Err(DreamError::Model(ModelError::Limited))));
         // Uma tentativa em cada conta; as outras entradas nem sobem o CLI.
         assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn account_without_login_moves_to_the_next() {
+        let next = |refused: &[PathBuf]| ["/a", "/b"].iter().map(PathBuf::from).find(|d| !refused.contains(d)).map(Auth::Account);
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|call, _| {
+            if call.auth == Auth::Account("/a".into()) {
+                return Err(ModelError::NotLoggedIn);
+            }
+            agents(call);
+            ok(0.1)
+        });
+        let payer = Payer::new(Auth::Account("/a".into()), &next);
+        let (base, inputs) = (base(), inputs());
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
+        dream_project(&job, &payer, &model).await.unwrap();
+        assert_eq!(payer.spent().auth, Auth::Account("/b".into()));
+        assert_eq!(DreamError::Model(ModelError::NotLoggedIn).to_string(), "dream_not_logged_in");
     }
 
     #[tokio::test]

@@ -432,7 +432,7 @@ async fn symlink_boundaries_and_external_skill_are_preserved() {
 async fn external_hook_keeps_relative_helpers_and_executable_mode() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let f = Fixture::new();
-    let external = f.directory.path().join("external");
+    let external = f.source.parent().unwrap().join("external");
     std::fs::create_dir(&external).unwrap();
     let script = external.join("hook.sh");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();

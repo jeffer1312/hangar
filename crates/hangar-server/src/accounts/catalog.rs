@@ -43,6 +43,9 @@ pub struct AccountService {
     pub preparations: super::preparation::Preparations,
     pub preparation_gates: super::preparation::PreparationGates,
     pub codex_setup: std::sync::Arc<std::sync::Mutex<Option<std::sync::Weak<dyn super::preparation::CodexSetup>>>>,
+    /// Tabela de processos da varredura de uso das contas; `None` é a da máquina.
+    #[doc(hidden)]
+    pub process_view: Option<std::sync::Arc<dyn crate::list::procs::ProcessView>>,
 }
 impl AccountService {
     pub fn new(env: AccountEnvironment) -> Self {
@@ -65,6 +68,7 @@ impl AccountService {
             preparations: Default::default(),
             preparation_gates: Default::default(),
             codex_setup: Default::default(),
+            process_view: None,
             env,
         }
     }
@@ -304,6 +308,9 @@ impl AccountService {
         storage::remove_tree(&current.home).map_err(|_| {
             AccountError::codex(500, "codex_account_delete_failed", Some(&account.id))
         })?;
+        if provider == Provider::Claude {
+            self.claude_logins.forget_finished(&key);
+        }
         self.preparations.lock().unwrap().remove(&key);
         for path in [
             self.preparation_path(&key)?,

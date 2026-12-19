@@ -19,21 +19,7 @@ pub(super) fn should_follow_bottom(max_y: f32, offset_y: f32) -> bool {
     max_y <= 1. || max_y + offset_y <= 48.
 }
 
-/// Impede que a rolagem (roda ou trackpad) vaze para o container pai ou para a conversa enquanto este container
-/// interno ainda tem folga na direção pedida. Ao chegar no topo ou no fim, deixa seguir para o pai.
-fn stop_wheel_when_scrollable(el: Stateful<Div>, handle: ScrollHandle) -> Stateful<Div> {
-    el.on_scroll(move |event, window, cx| {
-        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
-        // Em gesto puramente horizontal (`dy == 0`), deixa passar para descendentes com rolagem horizontal.
-        // Nos demais casos, como o container usa só `overflow_y_scroll()`, `paint_scroll_listener` já somou `dy`
-        // ao `offset.y` (mesmo em gestos diagonais) antes do clamp no layout.
-        if dy == 0. { return; }
-        let prev_y = f32::from(handle.offset().y) - dy;
-        if super::follow::inner_can_scroll(f32::from(handle.max_offset().y), prev_y, dy) {
-            cx.stop_propagation();
-        }
-    })
-}
+use super::nested_scroll::stop_wheel_when_scrollable;
 
 /// Quantos passos mais recentes ficam visíveis por padrão na lista da cápsula (sem barra de rolagem interna);
 /// o restante expande e recolhe no clique.
@@ -619,11 +605,7 @@ impl Hangar {
         };
 
         let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
-            summary.first_ts.and_then(|start| {
-                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
-                let secs = (now - start).max(0.);
-                Instant::now().checked_sub(Duration::from_secs_f64(secs))
-            }).map(|since| {
+            summary.first_ts.and_then(super::activity::since_wall).map(|since| {
                 div().h(px(16.)).flex().items_center()
                     .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
                     .into_any_element()

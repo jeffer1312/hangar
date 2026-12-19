@@ -106,6 +106,10 @@ export interface SessionInfo {
   ports?: PortEntry[];
   /** Mensagens esperando no painel da fila; o servidor não manda o zero. */
   queue_waiting?: number;
+  /** Subagentes rodando agora; o servidor não manda o zero. */
+  subagents_running?: number;
+  /** Época em segundos do começo do subagente mais antigo rodando; ausente sem nenhum. */
+  subagents_since?: number;
   /** Onde a sessão adormecida reabre ao acordar. */
   wake_surface?: 'terminal' | 'headless';
   /** Servidores MCP criados por plugin (`$.tool.register`); a pele 'terminal' deixa as chamadas deles fora da dobra. */
@@ -174,8 +178,8 @@ export interface SessionInfo {
   loop_status?: LoopState['status'] | null;
   loop_iter?: number | null;    // iteração atual dentro do loop
   loop_max?: number | null;     // máximo de iterações permitidas
-  // Progresso do plano do superpowers em execução nesta sessão (app/planprog.py). null = sem plano.
-  plan_name?: string | null;        // nome do plano do superpowers em execução
+  // Progresso do plano em execução nesta sessão (list/plan.rs). null = sem plano.
+  plan_name?: string | null;        // nome do plano em execução
   plan_task?: number | null;        // Task atual (ordinal, 1-based)
   plan_task_total?: number | null;
   plan_done?: number | null;        // steps marcados

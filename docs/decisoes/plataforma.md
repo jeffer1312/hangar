@@ -907,6 +907,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
+- **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
+  (só do aparelho do dono) grava o id em `memory/forgotten.json`, lista que só cresce e vai às outras
+  máquinas pelo laço da sincronização (`POST /api/memory/forget/peer`); quem recebe repassa. Cada
+  máquina apaga as pastas, o registro, os vínculos, as aprovações e o que o Sonho guarda do projeto, e
+  `open_store` recusa o id, então nenhum caminho (sincronização, sessão, importação) recria a pasta.
+  Camada Pessoal ou Conhecimento nunca entra na lista.
+  [Motivo](#esquecer-projeto-da-memória-em-toda-a-frota-18122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho. A página do dono
@@ -950,15 +957,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
-- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
-  e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
-  --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
-  `TMUX*` no ambiente. Roda na conta Claude da máquina (`claude_p::order`) só se o uso dela (a janela geral mais
-  cheia, 5 h ou semana) estiver abaixo de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); sem nenhuma abaixo, a
-  rodada fica `limited` com aviso e não tenta. O dono não configura teto em dólar; a rodada leva só o freio de segurança de US$ 5 (`ROUND_SAFETY_USD`) e o prazo.
-  [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026). Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
-  rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
-  `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
+  as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
+  padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
+  Antigravity. A rodada pula o motor sem o programa, a conta Codex ou Antigravity que a cota lê sem login (a Claude não:
+  no macOS a credencial fica no Keychain e a leitura erra) e a conta com uso (a janela geral mais cheia, 5 h ou semana)
+  acima de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); limite ou "sem login" na execução passam ao próximo,
+  enquanto nada foi gravado pelo MCP. Sem nenhum, a rodada fica `limited` (teto ou limite) ou `failed` com o motivo de
+  cada pulo; o motivo de uma falha é o texto do motor, nunca `null`. Cada motor sai sem o perfil do usuário e com só o
+  MCP do Assistente:
+  - Claude: `claude -p` com `--setting-sources "" --strict-mcp-config --tools ""` (sem `--safe-mode`, que tira todo
+    MCP), sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e `TMUX*` no ambiente; o token vai num `--mcp-config` 0600
+    apagado ao fim.
+  - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
+    imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+  - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
+    a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
+    escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
+    início e toda ação vira cartão.
+  O dono não configura teto em dólar: o freio de US$ 5 (`ROUND_SAFETY_USD`) só existe no Claude, o único que informa
+  gasto, e o prazo vale para todos. [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026),
+  [medição dos motores](harnesses.md#antigravity-como-motor-da-rodada-do-assistente-17122026). Fala com o servidor só pelo
+  `/mcp/assistant/`, com um token que vale durante a rodada e em cabeçalho `Authorization` fixo; nunca `headersHelper`,
+  que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
@@ -1203,6 +1225,33 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+- **Plano em `docs/planos/`, spec em `docs/specs/`; o servidor também lê `docs/superpowers/plans/`.**
+  A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
+  repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
+  [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Pasta de planos sem o nome do Superpowers (18/12/2026)
+
+Spec e plano do repositório moravam em `docs/superpowers/`, nome herdado do plugin Superpowers. A
+pasta passou a `docs/specs/` e `docs/planos/`, mas o servidor continua lendo
+`docs/superpowers/plans/` por dois motivos. É a pasta padrão do plugin: quem o usa em outro
+repositório perderia a barra de progresso. E `docs/superpowers/` está no `.gitignore`: só os 23
+arquivos versionados mudaram de lugar, e os planos locais de cada checkout ficaram na pasta antiga.
+Ler só a pasta nova esconderia esses planos no meio da execução.
+
+## Esquecer projeto da memória em toda a frota (18/12/2026)
+
+A bancada deixou 93 projetos "agent" na memória privada em 16/12/2026. Apagar as pastas numa máquina não
+bastava: cada vínculo de `sync.json` reabre o projeto pelo id (`Link::access`) e o lote da outra máquina recria a
+pasta, sem nome, em poucos segundos. Não havia como desfazer um vínculo nem tirar um projeto do estado do Sonho.
+
+A lista de esquecidos só cresce: juntar duas é a união, sem carimbo, e a versão entregue a cada máquina é o tamanho
+dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. O id esquecido é
+recusado no `open_store`, por onde toda pasta de projeto nasce: barrar só na sincronização deixava a sessão e a
+importação recriarem a pasta. A limpeza varre quando a lista cresce ou a última falhou (arquivo aberto no Windows),
+cada id por si, para um que falha sempre não segurar os outros. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
+ordem inversa) e espera a rodada acabar, porque ela grava o estado inteiro que leu no começo. Quem recebe a lista
+repassa às máquinas dele, como as escolhas da memória: a máquina que a origem não alcança recebe por outra.
 
 ## Instruções do MCP viram índice por gatilho (17/12/2026)
 
@@ -1516,7 +1565,7 @@ arquivo: o Claude Code 2.1.339 carrega o `AGENTS.md` quando a pasta não tem `CL
 
 Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
 locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
-Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 
 - **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
   sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
@@ -5787,7 +5836,7 @@ login `unknown`: "Outros agentes" é o grupo das chaves de API.
 ## Perguntas, permissões e ciclo de vida no Rust: fronteira com o Python
 
 (11/10/2026, branch `Hangar-rust`, contrato interno **52**; **58** depois das fusões com a
-`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md),
+`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md),
 decisões A/B do usuário de 11/10.) Perguntas, aprovações de ferramenta e modos de permissão do
 Claude e do Codex, e o ciclo de vida da sessão já aberta, passaram a ter um dono só: o
 `hangar-server`. O motivo é o mesmo do dono único: cada ida Rust → Python → Rust era um ponto onde
@@ -7481,7 +7530,7 @@ o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `mem
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar
 um crate sozinho guarda outra cópia das dependências no `target`). A divisão do que já existe segue
-[o plano](../superpowers/plans/2026-11-06-split-hangar-server.md).
+[o plano](../planos/2026-11-06-split-hangar-server.md).
 
 **Por quê.** O `hangar-server` é um crate só, e o `rustc` dele não cabe na máquina de trabalho:
 
@@ -7697,7 +7746,7 @@ no servidor, contra a regra "módulo novo nasce como crate próprio":
   `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
-  [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o
+  [plano da divisão](../planos/2026-11-06-split-hangar-server.md) leva inteiro para o
   `hangar-costs`, com o `py::normalized_number` de que ele depende. Extrair só este arquivo antes
   criaria um crate que a Task 6 fundiria em seguida.
 - `session_write/unowned.rs` e `runtime/close_name.rs` são partes de `session_write` e `runtime`,
