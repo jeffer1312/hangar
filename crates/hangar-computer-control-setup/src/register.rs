@@ -174,7 +174,7 @@ mod tests {
         }
 
         fn run(&self, hyprland: bool) -> Result<Registered, Error> {
-            register(&self.paths, || hyprland, || Ok(jev()), Some(&self.diary()))
+            register_supported(&self.paths, || hyprland, || Ok(jev()), Some(&self.diary()))
         }
 
         fn diary(&self) -> std::path::PathBuf {
@@ -198,6 +198,20 @@ mod tests {
         fn agents_dir(&self) -> String {
             self.paths.targets_dir().to_string_lossy().into_owned()
         }
+    }
+
+    /// `register` como numa plataforma com release do hcu: no macOS o real sempre pula, e a lógica é a mesma.
+    fn register_supported(
+        paths: &Paths,
+        hyprland: impl FnOnce() -> bool,
+        jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
+        diary: Option<&Path>,
+    ) -> Result<Registered, Error> {
+        let outcome = register_on(paths, true, cfg!(windows), hyprland, jev);
+        if let Err(error) = &outcome {
+            register_failed(error, diary);
+        }
+        outcome
     }
 
     fn jev() -> Map<String, Value> {
@@ -266,7 +280,7 @@ mod tests {
         let home = Home::new();
         home.target("b");
         let first = home.target("a");
-        let outcome = register(&home.paths, || -> bool { panic!("Hyprland perguntado com alvo") }, || Ok(jev()), None).unwrap();
+        let outcome = register_supported(&home.paths, || -> bool { panic!("Hyprland perguntado com alvo") }, || Ok(jev()), None).unwrap();
         assert_eq!(outcome, Registered::Written);
         let wanted = json!({"command": home.binary(), "args": [], "env": {
             "HCC_AGENT_CONFIG": first, "HCC_AGENTS_DIR": home.agents_dir(), "TYPESAFE_API_KEY": "fixture-key"}});
@@ -438,7 +452,7 @@ mod tests {
         // Exercita o caminho real da trava ocupada no `.claude.json`.
         let _held = hangar_core::config_lock::lock_config(&home.paths.main_file()).unwrap();
         let fast = Paths { lock_wait: std::time::Duration::from_millis(10), ..home.paths.clone() };
-        let err = register(&fast, || false, || Ok(jev()), None).unwrap_err();
+        let err = register_supported(&fast, || false, || Ok(jev()), None).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "lock_busy");
         drop(_held);
 
@@ -476,7 +490,7 @@ mod tests {
             assert!(!lock.exists(), "Hyprland sondado com a trava do .claude.json tomada");
             true
         };
-        assert_eq!(register(&home.paths, asked, || Ok(jev()), None).unwrap(), Registered::Written);
+        assert_eq!(register_supported(&home.paths, asked, || Ok(jev()), None).unwrap(), Registered::Written);
     }
 
     /// Pasta de uma instância morta não é Hyprland: sem alvo, nada é registrado.
@@ -584,7 +598,7 @@ mod tests {
             let home = Home::new();
             home.target("a");
             std::fs::write(home.paths.main_file(), &bytes).unwrap();
-            if register(&home.paths, || false, || Ok(jev()), None).is_err() {
+            if register_supported(&home.paths, || false, || Ok(jev()), None).is_err() {
                 prop_assert_eq!(std::fs::read(home.paths.main_file()).unwrap(), bytes);
             }
         }

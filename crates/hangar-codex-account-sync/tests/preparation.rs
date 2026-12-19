@@ -443,7 +443,7 @@ async fn external_hook_keeps_relative_helpers_and_executable_mode() {
     assert_eq!(result["status"], "ready");
     assert_eq!(
         std::fs::read_link(f.destination.join("hooks/hook.sh")).unwrap(),
-        script
+        script.canonicalize().unwrap()
     );
 }
 
