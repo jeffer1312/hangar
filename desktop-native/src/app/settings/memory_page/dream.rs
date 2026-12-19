@@ -22,10 +22,10 @@ const ICON_INFO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 pub(super) struct DreamUi {
     /// "Projetos que sonham" recolhido pela pessoa; começa aberto, como no desenho.
     projects_closed: bool,
-    /// O filtro da lista, as linhas além das 8 primeiras e a busca já vista (busca nova volta às 8).
+    /// O filtro da lista e a rolagem dela, com a barra sempre à vista. Busca ou filtro novos voltam ao topo.
     filter: DreamFilter,
-    extra: usize,
-    query_seen: String,
+    list_scroll: ScrollHandle,
+    list_seen: (String, DreamFilter),
     /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.
     seen: Option<(String, f64, Option<f64>, String)>,
 }
@@ -244,10 +244,12 @@ impl Hangar {
         if !open { return head; }
         let search = dream.read(cx).search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
-        // Busca ou filtro novos voltam a lista às 8 primeiras.
         let ui = &mut self.settings_ui.memory_page.dream;
-        if ui.query_seen != query { (ui.query_seen, ui.extra) = (query.clone(), 0); }
-        let (filter, limit) = (ui.filter, FIRST_ROWS + ui.extra);
+        if ui.list_seen != (query.clone(), ui.filter) {
+            ui.list_seen = (query.clone(), ui.filter);
+            ui.list_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        let (filter, scroll) = (ui.filter, ui.list_scroll.clone());
         let visible = visible_projects(&status.projects, &query, filter);
         let filtered = !query.is_empty() || filter != DreamFilter::All;
         let bulk_busy = busy.contains("projects");
@@ -327,44 +329,24 @@ impl Hangar {
                 let pressed = filter == choice;
                 seg_option(SharedString::from(format!("memory-dream-filter-{choice:?}")), tr(label), pressed, false, window, cx)
                     .when(!pressed, |el| el.on_click(cx.listener(move |this, _, _, cx| {
-                        let ui = &mut this.settings_ui.memory_page.dream;
-                        (ui.filter, ui.extra) = (choice, 0);
+                        this.settings_ui.memory_page.dream.filter = choice;
                         cx.notify();
                     })))
                     .into_any_element()
             }).collect::<Vec<_>>());
         let tools = div().mt(px(4.)).mb(px(2.)).flex().flex_wrap().items_center().gap(px(8.)).child(search_box).child(filters);
-        // As linhas: as que o "Mostrar mais" trouxe entram acendendo, sem empurrar as de cima.
         let repeated = repeated_names(&status.projects);
-        let shown = visible.len().min(limit);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (n, project) in visible.iter().take(shown).enumerate() {
+        let rows: Vec<AnyElement> = visible.iter().enumerate().map(|(n, project)| {
             let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(folder_line)).flatten();
-            let row = self.render_dream_project_row(dream, status, project, path, busy, bulk_busy, n + 1 < shown, window, cx);
-            let row = if n >= FIRST_ROWS {
-                let t = motion::enter(SharedString::from(format!("memory-dream-row-{n}")), motion::PAGE_TOGGLE, window, cx);
-                div().relative().opacity(t).top(px(-4. * (1. - t))).child(row)
-            } else { row };
-            rows.push(row.into_any_element());
-        }
-        let rest = visible.len().saturating_sub(shown);
+            self.render_dream_project_row(dream, status, project, path, busy, bulk_busy, n + 1 < visible.len(), window, cx).into_any_element()
+        }).collect();
         let empty = visible.is_empty().then(|| div().py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(tr("memory_page_dream_empty")));
-        let more = (rest > 0).then(|| {
-            Press::new("memory-dream-more").w_full().mt(px(6.)).py(px(7.)).flex().justify_center().rounded(px(9.)).border_1().border_dashed()
-                .border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted()).cursor_pointer()
-                .hover(|s| s.text_color(theme::text()).border_color(theme::muted())).active(|s| s.opacity(0.85))
-                .focus_visible(|s| s.border_color(theme::accent_focus()))
-                .child(tr("memory_page_dream_more").replace("{n}", &rest.to_string()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let ui = &mut this.settings_ui.memory_page.dream;
-                    ui.extra += MORE_ROWS;
-                    cx.notify();
-                }))
-        });
         head.child(div().mt(px(8.)).flex().flex_col().min_w_0()
             .child(all_row).child(new_row).child(pay_hint).child(tools)
-            .child(div().mt(px(2.)).flex().flex_col().children(rows).children(empty))
-            .children(more))
+            .child(div().relative().mt(px(2.))
+                .child(crate::app::nested_scroll::stop_wheel_when_scrollable(div().id("memory-dream-project-list").max_h(px(LIST_MAX_H)).overflow_y_scroll().track_scroll(&scroll)
+                    .pr(px(14.)).flex().flex_col().children(rows).children(empty), scroll.clone()))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always)))))
     }
 
     /// Uma linha da lista: nome (com a pasta quando o nome se repete), a última vez ou o que está fazendo agora, quem
@@ -471,9 +453,8 @@ impl Hangar {
     }
 }
 
-/// Quantas linhas a lista de projetos mostra de início e quantas o "Mostrar mais" traz.
-const FIRST_ROWS: usize = 8;
-const MORE_ROWS: usize = 20;
+/// A lista longa rola por dentro e não empurra o resto do cartão.
+const LIST_MAX_H: f32 = 420.;
 
 /// Quem paga: o valor do servidor, o rótulo e o aviso depois de trocar um projeto.
 const MODES: [(&str, &str, &str); 2] = [("key", "memory_page_dream_mode_key", "memory_page_dream_paid_key"),

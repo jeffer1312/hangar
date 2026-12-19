@@ -827,15 +827,24 @@ fn restored_of(records: Vec<round::RunRecord>, results: &[Value], project: Optio
 
 /// O que a rodada leu volta a ser novo: o próximo sonho relê o que foi desfeito. Chamar com a trava
 /// do estado presa.
-fn reread_restored(app: &AppState, restored: &[round::RunRecord], private: bool) -> Result<(), String> {
+pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRecord], private: bool) -> Result<(), String> {
+    let forgotten = hangar_memory::forget::read(&app.hangar_dir.join("memory"))
+        .map_err(|_| "dream_forgotten_unreadable".to_owned())?
+        .ids;
+    // Desfazer não traz de volta projeto esquecido: a limpeza do Sonho já passou e não roda de novo.
+    let gone = |key: &str| {
+        key.strip_prefix(super::round::private::PREFIX)
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|id| forgotten.contains(id))
+    };
     let mut state = load_state(app)?;
-    for (key, before) in restored.iter().flat_map(|r| &r.cursors_before) {
+    for (key, before) in restored.iter().flat_map(|r| &r.cursors_before).filter(|(key, _)| !gone(key)) {
         match before {
             Some(n) => state.cursors.insert(key.clone(), *n),
             None => state.cursors.remove(key),
         };
     }
-    for record in restored {
+    for record in restored.iter().filter(|record| !gone(&record.project)) {
         let entry = state.projects.entry(record.project.clone()).or_default();
         if private { entry.last_run_id = None; }
         entry.last_dream_at = record.last_dream_before;

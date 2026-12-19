@@ -706,7 +706,7 @@ impl Engine {
             "async_echoes":self.async_questions.echoes,"async_during_load":self.async_questions.during_load,
             "async_seeded":self.async_questions.seeded,"skipped_async_questions":self.async_questions.skipped,
             "pending_questions":self.async_questions.pending.iter().filter(|(id,_)|!self.answer_queued(id)).count(),
-            "subagents":self.subagent_views(),"subagents_saved":self.subagents})
+            "subagents":self.subagent_views(),"subagents_saved":self.subagents,"subagent_states":self.subagent_states()})
     }
 
     /// Segundos sem evento da conversa, só com nada em aberto: turno, pedido, pergunta, comando de pé,

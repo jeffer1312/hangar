@@ -94,6 +94,8 @@ import * as msg from '@hangar/core/src/paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { useVisualStore, visualKey } from '../visual/entries';
+import { publishOpenSubagents } from '../../stores/openSubagents';
+import { subagentsCountLabel } from '@hangar/core';
 
 // O tema de teste não traz as pílulas de estado, que pintam a marca da linha.
 useUnistyles().theme.tokens.pill = {
@@ -1005,5 +1007,24 @@ describe('SessionRow · mudança de máquina', () => {
       expect(failed.container.textContent).toContain(msg.machine_move_failed({ reason: 'codigo_xyz' }));
       expect(failed.container.querySelector(`button[aria-label="${msg.machine_move_back()}"]`)).toBeNull();
     } finally { act(() => { quiet.root.unmount(); failed.root.unmount(); }); }
+  });
+
+  it('linha da sessão aberta usa a conta da conversa e volta à da lista quando ela fecha', async () => {
+    const { container, root } = await render({ ...base, name: 'api', subagents_running: 1 });
+    const label = () => container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label') ?? '';
+    const open = { serverId: base.serverId, name: 'api' };
+    try {
+      expect(label()).toContain(subagentsCountLabel(1));
+      act(() => publishOpenSubagents(open, { loaded: true, count: 3, since: null }));
+      expect(label()).toContain(subagentsCountLabel(3));
+      expect(container.textContent).toContain(subagentsCountLabel(3));
+      act(() => publishOpenSubagents(open, { loaded: true, count: 0, since: null }));
+      expect(label()).not.toContain(subagentsCountLabel(1));
+      // Sem a conversa carregada, ela ainda não sabe: vale a lista.
+      act(() => publishOpenSubagents(open, { loaded: false, count: 0, since: null }));
+      expect(label()).toContain(subagentsCountLabel(1));
+      act(() => publishOpenSubagents(open, null));
+      expect(label()).toContain(subagentsCountLabel(1));
+    } finally { act(() => { publishOpenSubagents(open, null); root.unmount(); }); }
   });
 });
