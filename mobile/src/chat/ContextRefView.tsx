@@ -12,8 +12,8 @@ import { SessionMentionPeekCard } from './SessionMentionSuggest';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 import { useIdentities } from '../features/pair/identities';
 import { useServers } from '../stores/servers';
+import { router } from 'expo-router';
 import { sessionTarget } from '../features/assistant/suggestion';
-import { openSession } from '../features/worktrees/worktreeUi';
 
 // Mensagem do usuário com blocos <hangar-ref>: a citação em destaque (barra à esquerda) com o
 // comentário fora dela, o elemento como cartão compacto, as linhas de arquivo com o nome, as linhas e o
@@ -33,7 +33,7 @@ export function ContextRefView({ text, serverId, onQuoteClick, onLinkLongPress }
   const openTarget = (target: string) => {
     if (!serverId) return;
     const resolved = sessionTarget(target, serverId, serverId, identities);
-    if (resolved) openSession(resolved.serverId, resolved.name);
+    if (resolved) router.push(`/s/${encodeURIComponent(resolved.serverId)}/${encodeURIComponent(resolved.name)}` as never);
   };
   // O trecho do nativo é a fonte Markdown; o do app e da web, o texto da tela. Os dois passam pelo
   // markdown para `**` nunca aparecer cru. Um estilo só para todas as citações da mensagem.
@@ -161,7 +161,7 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: theme.base.space[1.5],
     height: 26,
     paddingHorizontal: theme.base.space[2],
     borderRadius: theme.base.radius.full,
@@ -170,7 +170,7 @@ const styles = StyleSheet.create((theme) => ({
   sessionDot: {
     width: 5,
     height: 5,
-    borderRadius: 99,
+    borderRadius: theme.base.radius.full,
   },
   sessionChipName: {
     fontSize: theme.base.text.xs,

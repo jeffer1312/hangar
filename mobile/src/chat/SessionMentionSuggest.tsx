@@ -503,8 +503,8 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.base.space[1.5],
   },
   listContent: {
-    padding: 4,
-    gap: 2,
+    padding: theme.base.space[1],
+    gap: theme.base.space[0.5],
   },
   heading: {
     fontSize: theme.base.text.xs,
@@ -532,7 +532,7 @@ const styles = StyleSheet.create((theme) => ({
   rowBody: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: theme.base.space[0.5],
   },
   rowTop: {
     flexDirection: 'row',
@@ -547,7 +547,7 @@ const styles = StyleSheet.create((theme) => ({
   machinePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: theme.base.space[1.5],
     borderWidth: 1,
     borderRadius: theme.base.radius.sm,
     paddingHorizontal: theme.base.space[1.5],
@@ -557,7 +557,7 @@ const styles = StyleSheet.create((theme) => ({
   machineDot: {
     width: 5,
     height: 5,
-    borderRadius: 99,
+    borderRadius: theme.base.radius.full,
   },
   machineText: {
     fontSize: theme.base.text.xs,
@@ -586,8 +586,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   sectionBorder: {
     borderTopWidth: 1,
-    marginTop: 4,
-    paddingTop: 4,
+    marginTop: theme.base.space[1],
+    paddingTop: theme.base.space[1],
   },
   fileRow: {
     minHeight: 44,
@@ -616,7 +616,7 @@ const styles = StyleSheet.create((theme) => ({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: theme.base.space[1.5],
     height: CHIP_H,
     paddingLeft: pillInsetIcon(CHIP_H, 6),
     paddingRight: pillInsetIcon(CHIP_H, 20),
@@ -627,7 +627,7 @@ const styles = StyleSheet.create((theme) => ({
   chipDot: {
     width: 6,
     height: 6,
-    borderRadius: 99,
+    borderRadius: theme.base.radius.full,
   },
   chipName: {
     fontSize: theme.base.text.xs,
@@ -641,7 +641,7 @@ const styles = StyleSheet.create((theme) => ({
   chipClose: {
     width: 20,
     height: 20,
-    borderRadius: 10,
+    borderRadius: theme.base.radius.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -660,7 +660,7 @@ const styles = StyleSheet.create((theme) => ({
   inlineChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: theme.base.space[1.5],
     height: 25,
     paddingHorizontal: theme.base.space[2],
     borderRadius: theme.base.radius.full,
@@ -709,7 +709,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 2,
+    marginTop: theme.base.space[0.5],
   },
   peekOpenBtn: {
     minHeight: 36,
@@ -717,7 +717,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[3],
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: theme.base.space[1.5],
   },
   peekOpenText: {
     fontSize: theme.base.text.xs,
