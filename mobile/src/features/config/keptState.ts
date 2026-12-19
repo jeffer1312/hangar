@@ -70,12 +70,18 @@ export function keptOnServerSwitch(id: string, fn: (() => void) | null): () => v
   return () => { if (onSwitch.get(id) === fn) onSwitch.delete(id); };
 }
 
-/** O servidor ativo mudou: toda página começa do zero, aberta ou não, e o que ficou de pé no anterior é encerrado. */
-export function keptServerSwitched(): void {
-  // Antes de zerar: quem encerra ainda lê o que guardou.
+/** O servidor ativo mudou sem a pessoa escolher outro (máquina adicionada ou removida, convite): o que ficou de pé no
+ *  anterior é encerrado. As páginas já guardam por servidor; a próxima troca pela pessoa as zera. */
+export function keptServerLeft(): void {
   const pending = [...onSwitch.values()];
   onSwitch.clear();
   for (const fn of pending) fn();
+}
+
+/** O servidor ativo mudou: toda página começa do zero, aberta ou não, e o que ficou de pé no anterior é encerrado. */
+export function keptServerSwitched(): void {
+  // Antes de zerar: quem encerra ainda lê o que guardou.
+  keptServerLeft();
   scopes.clear();
   useKeptStore.setState((s) => ({ values: {}, epoch: s.epoch + 1 }));
 }

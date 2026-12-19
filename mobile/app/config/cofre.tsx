@@ -26,6 +26,8 @@ const STATE: Record<VaultState, () => string> = {
 };
 
 type Sheet = 'owner' | 'backup' | 'recovery' | 'restore';
+// Cada abertura da página ganha um número; a leitura que termina confirma a dona para a abertura em vigor.
+let openings = 0;
 
 const host = (url?: string) => {
   if (!url) return '';
@@ -61,7 +63,10 @@ export default function Cofre() {
   // Quem recebe gravar, revelar e apagar: a própria máquina na dona, o servidor salvo da dona na remota.
   const [writer, setWriter] = useKept<Server | null>(k('writer'), null);
   // A dona guardada pode ter mudado com a tela fechada: gravar, revelar e apagar esperam a leitura desta abertura.
-  const [writerChecked, setWriterChecked] = useState(false);
+  // A confirmação fica com o servidor, para a leitura pedida por uma gravação de antes da saída valer na volta.
+  const [opening] = useState(() => ++openings);
+  const [checkedOpening, setCheckedOpening] = useKept(k('checkedOpening'), 0);
+  const writerChecked = checkedOpening === opening;
   const writable = writerChecked ? writer : null;
   const [ownerLookupError, setOwnerLookupError] = useKept(k('ownerLookupError'), '');
   // A lista republica o objeto do servidor sem mudar nada; `k` só muda com o servidor, e recarregar por isso
@@ -98,7 +103,7 @@ export default function Cofre() {
         setWriter((known) => owner ?? (lookupError && sameOwner && known
           ? useServers.getState().servers.find((s) => s.id === known.id && !s.invite && !s.disabled) ?? null : null));
         setOwnerLookupError(lookupError);
-        setWriterChecked(true);
+        setCheckedOpening(keptGet(k('opening'), 0));
       } catch (e) {
         if (now()) setError(vaultErrorText(e));
       } finally {
@@ -106,6 +111,8 @@ export default function Cofre() {
       }
     })();
   }, [k]);
+
+  useEffect(() => { keptSet(k('opening'), opening); }, [k, opening]);
 
   // Relê por baixo do que está na tela, sem apagar o resultado da última ação.
   useEffect(() => {

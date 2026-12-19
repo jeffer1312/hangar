@@ -59,8 +59,9 @@ pub(super) struct Orchestration {
     error: Option<String>,
     reload_required: bool,
     saved: bool,
-    /// A releitura em voo veio da volta à página com o rascunho mudado: ela renova o inventário sem desfazer o rascunho.
-    keep_draft: bool,
+    /// Rascunho mudado na volta à página, com o arquivo (mtime) de quando foi editado: a releitura automática renova o
+    /// inventário sem desfazê-lo. Fica fora da leitura para que uma releitura que falhou não apague a marca.
+    draft_mtime: Option<f64>,
 }
 
 pub(super) enum OrchestrationReply {
@@ -116,18 +117,23 @@ impl Hangar {
     /// erro da última gravação ficam até a próxima ação.
     pub(super) fn orchestration_opened(&mut self, cx: &mut Context<Self>) {
         if self.orchestration.saving { return; }
-        let edited = self.orchestration.data.ok().zip(self.orchestration.draft.as_ref()).is_some_and(|(data, draft)| draft_changed(draft, data));
+        let draft_mtime = match (self.orchestration.data.ok(), self.orchestration.draft.as_ref()) {
+            (Some(data), Some(draft)) => draft_changed(draft, data).then_some(data.mtime),
+            // A última leitura falhou: sem com o que comparar, vale a marca de antes.
+            (None, Some(_)) => self.orchestration.draft_mtime,
+            _ => None,
+        };
         let kept = (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error.take());
         self.load_orchestration(cx);
         (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error) = kept;
-        self.orchestration.keep_draft = edited;
+        self.orchestration.draft_mtime = draft_mtime;
     }
 
     fn load_orchestration(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if self.orchestration.saving { return; }
         self.orchestration.error = None;
-        self.orchestration.keep_draft = false;
+        self.orchestration.draft_mtime = None;
         self.orchestration.reload_required = false;
         self.orchestration.saved = false;
         let seq = self.orchestration.data.start();
@@ -256,9 +262,10 @@ impl Hangar {
                     serde_json::from_value(v).map_err(|_| tr("invalid_response")));
                 // Rascunho mantido: a gravação dele segue com o arquivo da época, e a mudança de outro cliente dá 409 em vez de
                 // ser sobrescrita.
-                let draft_mtime = self.orchestration.keep_draft.then(|| self.orchestration.data.ok().map(|data| data.mtime)).flatten();
                 if !self.orchestration.data.finish(seq, parsed) { return; }
-                let keep = std::mem::take(&mut self.orchestration.keep_draft);
+                // Só a leitura boa consome a marca; a que falhou a deixa para a próxima.
+                let draft_mtime = if self.orchestration.data.ok().is_some() { self.orchestration.draft_mtime.take() } else { None };
+                let keep = draft_mtime.is_some();
                 if let (Some(mtime), Some(Ok(data))) = (draft_mtime, self.orchestration.data.value.as_mut()) { data.mtime = mtime; }
                 if let (Some(draft), Some(data), false) = (self.orchestration.draft.as_mut(), self.orchestration.data.ok(), keep) {
                     if let Some(policy) = data.policy.iter().find(|p| p.provider == draft.provider && policy_account_key(&p.conta) == policy_account_key(&draft.conta)) {

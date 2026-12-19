@@ -10,6 +10,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
 const calls = vi.hoisted(() => ({
   status: vi.fn(), entries: vi.fn(), peers: vi.fn(), restore: vi.fn(), recovery: vi.fn(), config: vi.fn(), toastOk: vi.fn(),
+  entrySheet: vi.fn(),
 }));
 
 vi.mock('@hangar/core', async (original) => ({
@@ -26,7 +27,7 @@ vi.mock('../../stores/servers', () => ({
     { getState: () => ({ servers: [a] }) }),
 }));
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
-vi.mock('./VaultEntrySheet', () => ({ VaultEntrySheet: () => null }));
+vi.mock('./VaultEntrySheet', () => ({ VaultEntrySheet: (props: { onChanged: () => void }) => { calls.entrySheet(props); return null; } }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('section', { 'data-sheet': true }, children) }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => children }));
@@ -137,5 +138,21 @@ describe('Cofre: sair e voltar', () => {
     await act(async () => finish());
     expect(calls.toastOk).toHaveBeenCalledWith(m.vault_app_recovery_saved());
     expect(page.querySelector('[data-sheet]')?.textContent).toContain(m.vault_app_backup_peer_help());
+  });
+
+  it('a releitura pedida por uma gravação de antes da saída libera a inclusão na volta', async () => {
+    const first = await mount();
+    await act(async () => buttons(first, m.vault_app_add())[0]!.click());
+    const { onChanged } = calls.entrySheet.mock.calls.at(-1)![0] as { onChanged: () => void };
+    await unmountAll();
+
+    // A leitura da volta ainda não respondeu quando a gravação antiga termina e pede outra.
+    let answer: (s: VaultStatus) => void = () => {};
+    calls.status.mockReturnValueOnce(new Promise<VaultStatus>((resolve) => { answer = resolve; }));
+    const back = await mount();
+    expect(buttons(back, m.vault_app_add())).toHaveLength(0);
+    await act(async () => onChanged());
+    expect(buttons(back, m.vault_app_add())).toHaveLength(1);
+    await act(async () => answer(owner));
   });
 });

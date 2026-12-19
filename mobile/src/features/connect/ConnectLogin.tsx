@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { normalizeGuestUser, type Server } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
-import { keptClear, useKept, useKeptPage } from '../config/keptState';
+import { keptClear, keptKey, useKept, useKeptPage } from '../config/keptState';
 import { looksLikeEmail, useConnect, type ConnectAccount } from './connectStore';
 import { ConnectHero } from './ConnectHero';
 import { EmailCodeStep } from './EmailCodeStep';
@@ -12,6 +12,13 @@ import { GuestPicker } from '../login/GuestPicker';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+const forgetLoginDraft = () => keptClear(keptKey('connect-login', '', ''));
+/** Esquece nome e e-mail digitados no login e na recuperação. */
+const forgetDrafts = () => { forgetLoginDraft(); forgetResetDraft(); };
+// Na hora em que a conta abre, e não no fim do pedido que a abriu: até lá a pessoa pode ter saído dela e começado
+// outro formulário, que não pode ser apagado.
+useConnect.subscribe((s, prev) => { if (s.account && !prev.account) forgetLoginDraft(); });
 
 // A senha fica só na memória desta etapa: reenviar o código é trocar o e-mail, que pede a senha.
 type Created = { account: ConnectAccount; email: string; password: string };
@@ -33,8 +40,6 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   // Por que a pessoa voltou ao login (sessão encerrada, cofre): aparece na abertura e no formulário.
   const notice = useConnect((s) => s.notice);
   const action = useMachineAction();
-  // Conta aberta: nome e e-mail não ficam esperando a próxima pessoa depois de sair da conta.
-  const forgetDrafts = () => { keptClear(k('')); forgetResetDraft(); };
   const creating = mode === 'create';
   const ready = !action.busy && !!name.trim() && !!password && (!creating || looksLikeEmail(email));
   const choose = (next: 'create' | 'login' | 'reset' | null) => { setMode(next); setRound(round + 1); };
@@ -50,7 +55,6 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
           // Como na tela inicial: nome de convidada (com "." ou "@") entra nas máquinas dela, não numa conta.
           const found = await useConnect.getState().signInAnywhere(name, password);
           if (found.kind === 'guest') setGuest({ user: normalizeGuestUser(name), servers: found.servers });
-          else forgetDrafts();
         }
       }
       catch (error) { haptic.error(); throw error; }
@@ -63,8 +67,7 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   };
   // Confirmado ou adiado, a conta abre como no login.
   const openCreated = () => {
-    // A conta aberta troca esta tela antes do fim do pedido: esquecer os rascunhos não pode depender do retorno visual.
-    if (created) void action.run(async () => { await useConnect.getState().adoptAccount(created.account); forgetDrafts(); }, () => setCreated(null));
+    if (created) void action.run(() => useConnect.getState().adoptAccount(created.account), () => setCreated(null));
   };
   if (created) return <>
     <EmailCodeStep name={created.account.name} email={created.email} password={created.password} onDone={openCreated} onLater={openCreated} />

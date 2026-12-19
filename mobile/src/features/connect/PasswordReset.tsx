@@ -12,6 +12,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Esquece o login digitado na recuperação: quem entrou não deixa o nome para a próxima pessoa. */
 export const forgetResetDraft = () => keptClear(keptKey('connect-reset', '', ''));
+// Some quando a conta abre, não no fim do pedido: até lá a pessoa pode ter saído dela e digitado outro login.
+useConnect.subscribe((s, prev) => { if (s.account && !prev.account) forgetResetDraft(); });
 
 /** "Esqueci a senha": pede o código pelo nome ou e-mail e troca a senha com ele; a conta abre como num login. */
 export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: string; onBack: () => void; onDone: () => void }) {
@@ -40,8 +42,6 @@ export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: 
     void action.run(async () => {
       try { await useConnect.getState().confirmReset(login, code, password); }
       catch (error) { haptic.error(); throw error; }
-      // A conta aberta pode desmontar a tela antes do retorno visual: o login digitado sai aqui.
-      forgetResetDraft();
       haptic.success();
     }, () => { setPassword(''); onDone(); });
   };

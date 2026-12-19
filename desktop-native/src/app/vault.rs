@@ -111,6 +111,8 @@ pub(super) struct VaultPage {
     seq: u64,
     /// Apagar e salvar releem a lista sem refazer a leitura inteira: só a resposta mais nova vale.
     entries_seq: u64,
+    /// Sobe quando uma gravação devolve o estado: a leitura que saiu antes dela não volta a mostrar o anterior.
+    status_seq: u64,
     status: Option<Result<Status, String>>,
     entries: Option<Result<Vec<Entry>, String>>,
     peers: Vec<Peer>,
@@ -142,7 +144,7 @@ impl VaultPage {
             restore_password: masked(tr("vault_recovery_password"), window, cx),
             restore_server: cx.new(|cx| InputState::new(window, cx).placeholder(tr("vault_restore_server_hint"))),
         };
-        let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
+        let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
             revealed: HashMap::new(), copied: None, busy: HashSet::new(), config_busy: false, error: None, fields, recovery_busy: false,
             recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None, reveal_seq: 0 };
         page.load(window, cx);
@@ -175,7 +177,7 @@ impl VaultPage {
 
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
-        let seq = self.seq;
+        let (seq, status_seq) = (self.seq, self.status_seq);
         let api = self.api.clone();
         // A dona pode esperar o chaveiro antes de responder.
         run(&self.runtime, async move { api.server_read(&["vault", "status"], &[], 45).await }, window, cx, move |this: &mut Self, result, window, cx| {
@@ -190,7 +192,7 @@ impl VaultPage {
                 };
                 if status.state == "open" { this.load_entries(window, cx); }
             }
-            this.status = Some(status);
+            if status_seq == this.status_seq { this.status = Some(status); }
         });
         // As outras máquinas só servem às listas de escolha (dona, cópia, restauração): pedidas junto com o estado.
         self.load_peers(window, cx);
@@ -243,7 +245,7 @@ impl VaultPage {
     /// Estado que a rota devolveu no lugar do atual, sem reler a lista.
     fn take_status(&mut self, value: Value) {
         match serde_json::from_value::<Status>(value) {
-            Ok(status) => self.status = Some(Ok(status)),
+            Ok(status) => (self.status, self.status_seq) = (Some(Ok(status)), self.status_seq + 1),
             Err(_) => self.error = Some(tr("invalid_response")),
         }
     }

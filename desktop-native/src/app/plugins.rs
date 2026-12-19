@@ -55,6 +55,18 @@ fn shown<'a>(plugins: &'a [InstalledPlugin], filter: Filter, query: &str) -> Vec
     plugins.iter().filter(|p| filter.keeps(p) && found(&p.name, p.description.as_deref(), &query)).collect()
 }
 
+/// Plugins cuja versão ou data mudou (ou que saíram) entre duas leituras: o detalhe guardado deles ficou velho.
+fn stale_details(before: &PluginsState, after: &PluginsState) -> Vec<String> {
+    before.plugins.iter().filter(|old| !after.plugins.iter().any(|new| new.id == old.id && new.version == old.version
+        && new.last_updated == old.last_updated)).map(|old| old.id.clone()).collect()
+}
+
+/// Marketplace incluído, removido ou atualizado: o catálogo do Descobrir mudou junto.
+fn marketplaces_changed(before: &PluginsState, after: &PluginsState) -> bool {
+    let list = |state: &PluginsState| state.marketplaces.iter().map(|m| (m.name.clone(), m.last_updated.clone())).collect::<Vec<_>>();
+    list(before) != list(after)
+}
+
 /// O mesmo formato que o servidor aceita: `dono/repo`, URL `https://` ou caminho absoluto.
 fn source_ok(source: &str) -> bool {
     let part = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
@@ -232,14 +244,24 @@ impl PluginsPage {
         self.seq += 1;
         let seq = self.seq;
         let api = self.api.clone();
-        run(&self.runtime, async move { api.server_read(&["plugins"], &[], READ_SECONDS).await }, window, cx, move |this: &mut Self, result, _, _| {
+        run(&self.runtime, async move { api.server_read(&["plugins"], &[], READ_SECONDS).await }, window, cx, move |this: &mut Self, result, window, cx| {
             if seq != this.seq { return; }
             // 404 sem código é servidor que ainda não tem as rotas de plugins.
             let state: Result<PluginsState, String> = result.map_err(|e| if e.status == Some(404) && e.code.is_none() { tr("plugins_server_outdated") } else { Hangar::fetch_failure(&e) })
                 .and_then(|v| serde_json::from_value(v).map_err(|_| tr("invalid_response")));
             // Removido por outro cliente enquanto a página estava fechada: deixa de aparecer como instalado no Descobrir.
             if let Ok(state) = &state { this.installed_now.retain(|id| state.plugins.iter().any(|plugin| &plugin.id == id)); }
+            // Outro cliente mudou plugin ou marketplace com a página fechada: detalhe e catálogo guardados ficaram velhos.
+            let (stale, catalog) = match (&this.state, &state) {
+                (Some(Ok(before)), Ok(after)) => (stale_details(before, after), marketplaces_changed(before, after)),
+                _ => (Vec::new(), false),
+            };
+            if !stale.is_empty() {
+                for id in &stale { this.details.remove(id); }
+                this.details_generation += 1;
+            }
             this.state = Some(state);
+            if catalog { this.drop_available(window, cx); }
         });
         cx.notify();
     }
@@ -784,6 +806,20 @@ mod tests {
         assert_eq!(names(Filter::Enabled, ""), ["caveman", "ext"]);
         assert_eq!(names(Filter::All, "FAZ HUM"), ["humanizer"]);
         assert!(!has_update(&plugin("ext", true, Some("2"), false)));
+    }
+
+    #[test]
+    fn a_reread_marks_changed_plugins_and_marketplaces_as_stale() {
+        let marketplace = |name: &str, updated: &str| PluginMarketplace { name: name.into(), last_updated: Some(updated.into()), ..Default::default() };
+        let before = PluginsState { plugins: vec![plugin("caveman", true, None, true), plugin("humanizer", true, None, true)],
+            marketplaces: vec![marketplace("m", "2026-11-07")], ..Default::default() };
+        let mut after = before.clone();
+        assert!(stale_details(&before, &after).is_empty() && !marketplaces_changed(&before, &after));
+        after.plugins[0].version = "2.0.0".into();
+        after.plugins.pop();
+        assert_eq!(stale_details(&before, &after), ["caveman@m", "humanizer@m"]);
+        after.marketplaces.push(marketplace("outro", "2026-12-01"));
+        assert!(marketplaces_changed(&before, &after), "marketplace novo traz plugins novos ao Descobrir");
     }
 
     #[test]

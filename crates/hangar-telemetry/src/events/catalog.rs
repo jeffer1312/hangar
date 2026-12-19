@@ -243,7 +243,7 @@ pub const WARN_CODES: &[&str] = &[
     "claude_commands_directory_unreadable", "claude_commands_environ_unreadable",
     "claude_commands_probe_interrupted", "claude_commands_probe_ready", "claude_commands_probe_slow",
     "claude_commands_sidecar_invalid", "claude_commands_sidecar_unreadable", "claude_killed_unsettled", "claude_login_abandoned",
-    "claude_login_abandoned_close_failed", "claude_login_abandoned_close_gave_up", "claude_login_abandoned_unreadable", "claude_login_file_left",
+    "claude_login_abandoned_close_failed", "claude_login_abandoned_unreadable", "claude_login_file_left",
     "claude_login_needed", "claude_login_no_browser_script", "claude_login_recovery_failed", "claude_login_replaced",
     "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
     "claude_plugin_manifest_invalid", "claude_plugin_source_unreadable", "claude_plugins_registry_invalid",

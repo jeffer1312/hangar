@@ -221,6 +221,27 @@ pub(in crate::app::settings) struct Target {
     pub(in crate::app::settings) error: Option<String>,
 }
 
+/// A mesma máquina entre duas listas: pelo endereço; sem como falar com ela, pelo nome.
+fn same_machine(a: &Target, b: &Target) -> bool {
+    match (&a.api, &b.api) {
+        (Some(x), Some(y)) => x.identity_str() == y.identity_str(),
+        (None, None) => a.label == b.label,
+        _ => false,
+    }
+}
+
+/// As máquinas de agora: a que entrou aparece, a que saiu some, e a que ficou guarda o que já foi lido dela.
+fn reconcile_targets(mut old: Vec<Target>, now: Vec<Target>) -> Vec<Target> {
+    now.into_iter()
+        .map(|mut target| {
+            if let Some(kept) = old.iter().position(|o| same_machine(o, &target)).map(|at| old.swap_remove(at)) {
+                (target.config, target.error) = (kept.config, kept.error);
+            }
+            target
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::app::settings) enum Field {
     Key,
@@ -319,6 +340,13 @@ impl Hangar {
             }
         });
         Some(page)
+    }
+
+    /// Volta à página Memória: o Sonho guardado ganha a lista de máquinas de agora e relê tudo.
+    pub(super) fn memory_dream_reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() else { return };
+        let targets = self.dream_targets(self.server_label(cx));
+        page.update(cx, |page, cx| page.reopened(targets, window, cx));
     }
 
     /// Quantas máquinas da pessoa a memória alcança: as dela, ligadas e sem convite; num servidor só, uma.
@@ -437,8 +465,25 @@ impl DreamPage {
         cx.notify();
     }
 
-    /// Volta à página: relê as outras máquinas, que podiam estar fora do ar na visita anterior; os campos digitados ficam.
-    pub(in crate::app::settings) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.load_machines(window, cx); }
+    /// Volta à página: relê todas as máquinas, inclusive a ativa (outro cliente pode ter mudado o Sonho), com a lista de
+    /// agora; os campos digitados ficam.
+    pub(in crate::app::settings) fn reopened(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        self.targets = reconcile_targets(std::mem::take(&mut self.targets), targets);
+        // Com uma gravação no ar, quem relê a configuração é a resposta dela.
+        if !self.busy.contains("config") {
+            self.load(window, cx);
+        }
+        self.load_machines(window, cx);
+    }
+
+    /// Onde está agora a máquina de um pedido em voo (pelo endereço: a posição muda quando a lista muda); `Some(None)` =
+    /// a ativa, `None` = ela saiu da lista.
+    fn slot_now(&self, machine: Option<&str>) -> Option<Option<usize>> {
+        match machine {
+            None => Some(None),
+            Some(id) => self.targets.iter().position(|t| t.api.as_ref().is_some_and(|api| api.identity_str() == id)).map(Some),
+        }
+    }
 
     /// Saiu da página: a chave colada e não gravada sai do campo; os outros campos, a gravação em curso e o erro ficam.
     pub(in crate::app::settings) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -447,26 +492,27 @@ impl DreamPage {
 
     /// O id de cada outra máquina, para o seletor; máquina fora do ar fica de fora dele, com o motivo à vista.
     fn load_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let apis: Vec<(usize, Api)> =
-            self.targets.iter().enumerate().filter(|(_, t)| !t.active).filter_map(|(n, t)| t.api.clone().map(|api| (n, api))).collect();
+        let apis: Vec<(String, Api)> =
+            self.targets.iter().filter(|t| !t.active).filter_map(|t| t.api.clone().map(|api| (api.identity(), api))).collect();
         if apis.is_empty() {
             return;
         }
         run(
             &self.runtime,
             async move {
-                Ok(futures::future::join_all(apis.into_iter().map(|(n, api)| async move {
-                    (n, parse::<Config>(api.server_read(&["dream", "config"], &[], 10).await))
+                Ok(futures::future::join_all(apis.into_iter().map(|(id, api)| async move {
+                    (id, parse::<Config>(api.server_read(&["dream", "config"], &[], 10).await))
                 }))
                 .await)
             },
             window,
             cx,
-            |this, result: Result<Vec<(usize, Result<Config, Failure>)>, Failure>, window, cx| {
+            |this, result: Result<Vec<(String, Result<Config, Failure>)>, Failure>, window, cx| {
                 match result {
                     Ok(replies) => {
-                        for (n, reply) in replies {
-                            let Some(target) = this.targets.get_mut(n) else { continue };
+                        for (id, reply) in replies {
+                            let Some(Some(n)) = this.slot_now(Some(id.as_str())) else { continue };
+                            let target = &mut this.targets[n];
                             (target.config, target.error) = match reply {
                                 Ok(config) => (Some(config), None),
                                 Err(error) => (None, Some(Hangar::fetch_failure(&error))),
@@ -627,10 +673,10 @@ impl DreamPage {
     /// máquina passa por aqui e traz o "Projetos novos" dela.
     fn load_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.dreamer_api();
-        let Some(slot) = self.dreamer_slot().filter(|_| api.identity() != self.api.identity()) else {
+        if self.dreamer_slot().is_none() || api.identity() == self.api.identity() {
             return;
-        };
-        let seq = self.load_seq;
+        }
+        let (seq, machine) = (self.load_seq, api.identity());
         run(
             &self.runtime,
             async move {
@@ -647,7 +693,11 @@ impl DreamPage {
                 match result {
                     Ok((config, status)) => {
                         match config {
-                            Ok(config) => this.store_config(Some(slot), config),
+                            Ok(config) => {
+                                if let Some(slot) = this.slot_now(Some(machine.as_str())) {
+                                    this.store_config(slot, config);
+                                }
+                            }
                             Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
                         }
                         match status {
@@ -670,7 +720,8 @@ impl DreamPage {
     fn show_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.config.clone() else { return };
         for (field, input) in self.inputs.clone() {
-            if input.read(cx).focus_handle(cx).is_focused(window) {
+            // O texto recusado fica com o erro dele: a releitura não o troca pelo valor gravado.
+            if input.read(cx).focus_handle(cx).is_focused(window) || self.field_error.as_ref().is_some_and(|(f, _)| *f == field) {
                 continue;
             }
             let value = match field {
@@ -782,22 +833,23 @@ impl DreamPage {
         if !self.busy.insert("machine".into()) {
             return;
         }
-        let sends: Vec<(usize, Api)> = self.targets.iter().enumerate().filter_map(|(n, t)| t.api.clone().map(|api| (n, api))).collect();
+        let sends: Vec<(String, Api)> = self.targets.iter().filter_map(|t| t.api.clone().map(|api| (api.identity(), api))).collect();
         self.unconfirmed = self.targets.iter().filter(|t| t.api.is_none()).map(|t| t.label.clone()).collect();
         run(
             &self.runtime,
             async move {
-                Ok(futures::future::join_all(sends.into_iter().map(|(n, api)| {
+                Ok(futures::future::join_all(sends.into_iter().map(|(machine, api)| {
                     let body = json!({ "machine": id });
-                    async move { (n, parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(body), 20).await)) }
+                    async move { (machine, parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(body), 20).await)) }
                 }))
                 .await)
             },
             window,
             cx,
-            |this, result: Result<Vec<(usize, Result<Config, Failure>)>, Failure>, window, cx| {
+            |this, result: Result<Vec<(String, Result<Config, Failure>)>, Failure>, window, cx| {
                 this.busy.remove("machine");
-                for (n, reply) in result.unwrap_or_default() {
+                for (machine, reply) in result.unwrap_or_default() {
+                    let Some(Some(n)) = this.slot_now(Some(machine.as_str())) else { continue };
                     match reply {
                         Ok(config) => (this.targets[n].config, this.targets[n].error) = (Some(config), None),
                         Err(_) => this.unconfirmed.push(this.targets[n].label.clone()),
@@ -900,6 +952,7 @@ impl DreamPage {
     /// resposta sem os dois campos é de servidor que não os guarda: não salvou.
     pub(in crate::app::settings) fn save_new_projects(&mut self, enabled: Option<bool>, mode: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let slot = self.dreamer_slot();
+        let machine = slot.and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
         let api = self.dreamer_api();
         if self.busy.contains("config") || self.busy.contains(NEW_PROJECTS) {
             return;
@@ -924,6 +977,11 @@ impl DreamPage {
             cx,
             move |this, result, window, cx| {
                 this.busy.remove(NEW_PROJECTS);
+                // A máquina que sonha saiu da lista com a gravação no ar: não há onde guardar a resposta.
+                let Some(slot) = this.slot_now(machine.as_deref()) else {
+                    cx.notify();
+                    return;
+                };
                 match result {
                     Ok(config) => {
                         if config.new_projects().is_none() {
@@ -1984,8 +2042,8 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, span, t, tr_shared, valid_hour, Config, NoteCounts,
-        Place, Progress, ProjectProgress,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, span, t, tr_shared, valid_hour, Api,
+        Config, NoteCounts, Place, Progress, ProjectProgress, Target,
     };
 
     #[test]
@@ -2044,6 +2102,29 @@ mod tests {
         assert_eq!(parse(serde_json::json!({})).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true })).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true, "new_projects_mode": "account" })).new_projects(), Some((true, "account")));
+    }
+
+    #[test]
+    fn reopening_keeps_what_was_read_and_follows_the_new_machine_list() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null, "this_machine": "vps-id"
+        }))
+        .unwrap();
+        let target = |label: &str, address: &str| Target {
+            label: label.into(),
+            active: false,
+            api: Api::new(address, "synthetic-token").ok(),
+            config: None,
+            error: None,
+        };
+        let old = vec![
+            Target { config: Some(config), ..target("vps", "http://10.0.0.2:8765") },
+            Target { error: Some("fora".into()), ..target("pc", "http://10.0.0.3:8765") },
+        ];
+        let merged = reconcile_targets(old, vec![target("novo", "http://10.0.0.4:8765"), target("vps", "http://10.0.0.2:8765")]);
+        assert_eq!(merged.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["novo", "vps"], "a máquina adicionada entra no seletor");
+        assert!(merged[0].config.is_none() && merged[0].error.is_none());
+        assert_eq!(merged[1].config.as_ref().map(|c| c.this_machine.as_str()), Some("vps-id"), "a que ficou guarda o que já foi lido");
     }
 
     #[test]

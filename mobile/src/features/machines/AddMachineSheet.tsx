@@ -30,7 +30,7 @@ export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null
   const action = useMachineAction(k('action'));
   const off = action.busy || !!added;
   const searchGap = discovered?.[0]?.connect_error;
-  const save = () => action.run(async (signal) => {
+  const save = () => action.run(async (signal, live) => {
     const baseUrl = normalizeUrl(address);
     const credential = token.trim();
     if (!credential) throw new Error(m.mobile_machines_token_required());
@@ -48,6 +48,8 @@ export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null
       if (!identifier && !label.trim()) throw new Error(m.mobile_machines_invalid_response());
     } catch (error) { ensureActive(signal); warnings.push(reason(error)); }
     ensureActive(signal);
+    // Trocou de servidor com a folha fechada: a máquina nova não toma o lugar do que a pessoa escolheu.
+    if (!live()) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
     const typedLabel = label.trim();
     const saved = useServers.getState().add({ baseUrl, token: credential, label: typedLabel || identifier || m.native_settings_group_server() });
     if (typedLabel && saved.label !== typedLabel) useServers.getState().update(saved.id, { label: typedLabel });

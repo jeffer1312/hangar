@@ -183,9 +183,12 @@ export function IntegrationDetailSheet({
   }, [server, integration.id]);
 
   // Teste, login e erro desta abertura ficam: voltar à tela não os apaga.
+  // As ferramentas do teste que terminou com a folha fechada ficam à vista até a releitura (e se ela falhar).
+  const testedRef = useRef(tested);
+  testedRef.current = tested;
   useEffect(() => {
     toolsVersionRef.current += 1;
-    setTools([]);
+    setTools(testedRef.current?.tools ?? []);
     setToolsLoading(true);
     setToolsError('');
     void refreshTools();

@@ -305,14 +305,14 @@ impl Hangar {
         if self.accounts.antigravity.as_ref().is_some_and(|f| f.busy || f.creating || f.cancelling) { return; }
         self.accounts.antigravity = None;
         self.load_accounts(false, cx);
-        self.root_focus.focus(window, cx);
+        // A resposta pode chegar com outra página aberta: o foco é de quem digita nela.
+        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         cx.notify();
     }
 
-    /// Saída da página: o login segue no servidor (que o encerra sozinho em 10 min) e a volta relê onde parou; o código
-    /// colado não espera a volta.
+    /// Saída da página: o login e os Termos seguem no servidor (que os encerra sozinho em 10 min) e a volta relê onde
+    /// pararam; o código colado não espera a volta.
     pub(super) fn agy_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.agy_terms_close();
         let Some(flow) = self.accounts.antigravity.as_mut() else { return };
         flow.code.update(cx, |input, cx| input.set_value("", window, cx));
         flow.has_code = false;

@@ -8,11 +8,12 @@ import * as m from '@hangar/core/src/paraglide/messages';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
-const calls = vi.hoisted(() => ({ sources: vi.fn() }));
+const calls = vi.hoisted(() => ({ sources: vi.fn(), preview: vi.fn(), import: vi.fn() }));
 
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   memoryClaudeSources: calls.sources,
+  memoryPlace: () => ({ preview: calls.preview, import: calls.import, undo: vi.fn(), export: vi.fn() }),
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -26,7 +27,7 @@ vi.mock('./pageParts', () => ({
   Section: ({ children }: { children: ReactNode }) => createElement('div', null, children),
   Group: ({ children }: { children: ReactNode }) => createElement('div', null, children),
   StateRow: ({ text }: { text: string }) => createElement('p', null, text),
-  Pill: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
+  Pill: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, label),
   Row: ({ title, onPress }: { title: string; onPress?: () => void }) => createElement('button', { 'aria-label': title, onClick: onPress }, title),
 }));
 vi.mock('./MemorySheets', async (original) => ({
@@ -35,6 +36,7 @@ vi.mock('./MemorySheets', async (original) => ({
 }));
 
 import { MemoryTransferBlock } from './MemoryTransferBlock';
+import { resetKept } from '../config/keptState';
 
 const places = { projects: [] } as unknown as MemoryPlaces;
 const roots = new Set<Root>();
@@ -73,8 +75,40 @@ describe('Memória › colar Markdown: sair e voltar', () => {
     });
     await unmountAll();
 
+    // A folha aberta volta aberta, com o texto.
     const back = await mount();
-    await openPaste(back);
     expect(area(back).value).toBe('# Notas\n- decisão');
+  });
+
+  it('a importação que falha com a folha fechada volta aberta, mostrando o erro e o texto', async () => {
+    resetKept();
+    calls.preview.mockResolvedValue({ digest: 'd1', entries: [{ id: 'n1', title: 'decisão' }] });
+    let fail: (e: Error) => void = () => {};
+    calls.import.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const first = await mount();
+    await openPaste(first);
+    await act(async () => {
+      const input = area(first);
+      input.value = '# Notas';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const press = async (c: HTMLElement, label: string) => {
+      const target = [...c.querySelectorAll<HTMLButtonElement>('section button')].find((b) => b.textContent === label)!;
+      await act(async () => target.click());
+    };
+    await press(first, m.mobile_memory_paste_review());
+    await press(first, m.mobile_memory_paste_import());
+    expect(calls.import).toHaveBeenCalledTimes(1);
+    await unmountAll();
+
+    // Voltou com a importação em curso: a folha reabre, sem deixar importar de novo.
+    const during = await mount();
+    const again = [...during.querySelectorAll<HTMLButtonElement>('section button')].find((b) => b.textContent === m.mobile_memory_paste_import());
+    expect(again?.disabled).toBe(true);
+    await unmountAll();
+
+    await act(async () => fail(new Error('fixture-import-failed')));
+    const back = await mount();
+    expect(back.querySelector('section')?.textContent).toContain('fixture-import-failed');
   });
 });

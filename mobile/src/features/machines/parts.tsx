@@ -89,14 +89,15 @@ export function useMachineAction(keep?: string) {
     const current = controller.current;
     return () => current.abort();
   }, [keep]);
-  const run = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>, commit: (value: T) => void, done: string | ((value: T) => string) = '') => {
+  // `live` para o trabalho: com `keep`, a troca de servidor não aborta o sinal, e o efeito fora da tela confere a vez antes.
+  const run = useCallback(async <T,>(work: (signal: AbortSignal, live: () => boolean) => Promise<T>, commit: (value: T) => void, done: string | ((value: T) => string) = '') => {
     const signal = keep ? new AbortController().signal : controller.current.signal;
     if (keep ? keptGet(keep, IDLE).busy : locked.current || signal.aborted) return;
     // Com `keep`, a vez da execução: a de antes de trocar de escopo (mesmo voltando a ele) não mexe na de agora.
     const live = keep ? keptTurn(`${keep}:run`) : () => !signal.aborted;
     locked.current = true; set({ busy: true, error: '', message: '' });
     try {
-      const value = await work(signal);
+      const value = await work(signal, live);
       ensureActive(signal);
       if (!live()) return;
       commit(value); set((s) => ({ ...s, message: typeof done === 'function' ? done(value) : done }));

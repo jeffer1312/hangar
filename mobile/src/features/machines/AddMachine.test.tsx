@@ -189,4 +189,22 @@ describe('adicionar máquina', () => {
     expect(useServers.getState().servers.some((s) => s.baseUrl === 'https://remote.test')).toBe(true);
     expect(mocks.fetch.mock.calls.filter(([url]) => String(url).includes('/check?'))).toHaveLength(2);
   });
+
+  it('troca de servidor com a folha fechada: o salvamento em curso não ativa a máquina nova', async () => {
+    const other = { id: 'add-other', label: 'fixture-other', baseUrl: 'https://other.test', token: 'other-secret' };
+    mocks.vault.set('cp_servers_v1', JSON.stringify({ servers: [owner, other], activeId: owner.id }));
+    await useServers.getState().load();
+    let answer: (r: Response) => void = () => {};
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string) => url.startsWith('https://remote.test') && !url.endsWith('/identificador')
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : original(url));
+    await render(); await type(m.mobile_machines_endpoint(), 'https://remote.test'); await type(m.mobile_machines_token(), 'remote-secret');
+    await click(m.mobile_machines_save());
+    await act(async () => root.render(null));
+    await act(async () => useServers.getState().setActive(other.id));
+
+    await act(async () => answer(json({ campos: {}, somente_leitura: {} })));
+    expect(useServers.getState().servers.some((s) => s.baseUrl === 'https://remote.test')).toBe(false);
+    expect(useServers.getState().activeId).toBe(other.id);
+  });
 });

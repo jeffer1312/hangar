@@ -108,4 +108,14 @@ describe('Diário: relatório ao sair e voltar', () => {
     await unmountAll();
     expect(textarea(await mount()).value).toBe('rascunho do problema');
   });
+
+  it('envio recusado sem código não trava o próximo: oferece novo relatório', async () => {
+    resetKept();
+    calls.send.mockResolvedValueOnce({ code: null, group: null, results: [{ server: a, result: { ok: false, code: '404', kind: 'unsupported' } }] } as unknown as DiagReportAllResult);
+    const page = await mount();
+    await act(async () => button(page, m.native_settings_diary_report_send())!.click());
+    expect(page.textContent).toContain(m.native_settings_diary_report_unsupported());
+    await act(async () => button(page, m.native_settings_diary_report_new())!.click());
+    expect(button(page, m.native_settings_diary_report_send())?.disabled).toBe(false);
+  });
 });

@@ -113,7 +113,10 @@ describe('sair e voltar', () => {
   });
 
   it('a conta aberta não deixa o nome digitado para a próxima pessoa', async () => {
-    useConnect.setState({ signInAnywhere: vi.fn(async () => ({ kind: 'account' as const })) } as never);
+    useConnect.setState({ signInAnywhere: vi.fn(async () => {
+      useConnect.setState({ account: { serviceUrl: CONNECT_SERVICE_URL, token: 'fixture-token', name: 'ana' } });
+      return { kind: 'account' as const };
+    }) } as never);
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
     await type(m.connect_account_name(), 'ana');
@@ -124,6 +127,31 @@ describe('sair e voltar', () => {
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
     expect((el.querySelector(`input[aria-label="${m.connect_account_name()}"]`) as HTMLInputElement).value).toBe('');
+  });
+
+  it('a conta aberta que termina de entrar depois de sair dela não apaga o próximo formulário', async () => {
+    let devicesRead: () => void = () => {};
+    useConnect.setState({ signInAnywhere: vi.fn(async () => {
+      useConnect.setState({ account: { serviceUrl: CONNECT_SERVICE_URL, token: 'fixture-token', name: 'ana' } });
+      // A leitura dos aparelhos depois de publicar a conta ainda não terminou.
+      await new Promise<void>((resolve) => { devicesRead = resolve; });
+      return { kind: 'account' as const };
+    }) } as never);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.connect_account_name(), 'ana');
+    await type(m.login_senha(), 'fixture-right');
+    await click(m.login_entrar());
+    await act(async () => root.unmount());
+
+    // Saiu da conta e começou a entrar com outra.
+    useConnect.setState({ account: null });
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.connect_account_name(), 'bia');
+    await act(async () => devicesRead());
+    expect((el.querySelector(`input[aria-label="${m.connect_account_name()}"]`) as HTMLInputElement).value).toBe('bia');
   });
 });
 

@@ -196,7 +196,8 @@ function ReportSection({ server }: { server: Server }) {
               onPress={() => { void copy(sentCode); }}
             />
           ) : null}
-          {sentCode && next === 'none' ? (
+          {/* Sem código também: o envio recusado (servidor antigo) não pode travar o próximo. */}
+          {done && next === 'none' ? (
             <Pill icon="Plus" label={m.native_settings_diary_report_new()} onPress={() => { setFresh(true); setCopied(false); }} />
           ) : (
             <Pill

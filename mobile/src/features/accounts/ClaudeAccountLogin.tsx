@@ -39,12 +39,16 @@ const loginKey = (server: Server, label: string, field = '') =>
 const runningKey = (server: Server, label: string) => loginKey(server, label);
 // Conta que entrou com a tela fechada: a próxima folha mostra o fim e só então esquece.
 const finishedKey = (server: Server, label: string) => loginKey(server, label, 'finished');
+// Recusa que chegou com a folha fechada: a próxima folha mostra e só então esquece.
+type Failure = { text: string; halted: boolean };
+const failedKey = (server: Server, label: string) => loginKey(server, label, 'failed');
 // Quantas folhas desta tentativa estão montadas: a linha da conta não abre uma segunda.
 const openKey = (server: Server, label: string) => loginKey(server, label, 'open');
 export function useClaudeLoginRunning(server: Server, label: string): boolean {
   const running = useKept(runningKey(server, label), false)[0];
   const finished = useKept<ClaudeLoginStep | null>(finishedKey(server, label), null)[0];
-  return running || finished !== null;
+  const failed = useKept<Failure | null>(failedKey(server, label), null)[0];
+  return running || finished !== null || failed !== null;
 }
 export function useClaudeLoginOpen(server: Server, label: string): boolean {
   return useKept(openKey(server, label), 0)[0] > 0;
@@ -80,6 +84,7 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     const run = runningKey(target, label);
     const finished = finishedKey(target, label);
     const open = openKey(target, label);
+    const failed = failedKey(target, label);
     keptSet<number>(open, (n) => n + 1, 0);
     let disposed = false, writing = false, confirmed = false, halted = false, version = 0;
     const needed = () => keptGet(run, false);
@@ -89,7 +94,11 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     const active = () => !disposed && identity.current === key;
     const stopReading = () => { clearTimeout(timer); reader?.abort(); reader = undefined; ++version; };
     const report = (e: unknown) => {
-      if (!active()) return;
+      if (!active()) {
+        // Saiu da tela (não trocou de servidor nem de conta): a linha reabre a folha com a recusa.
+        if (leaving.current && identity.current === key) keptSet<Failure | null>(failed, { text: cause(e), halted: conflict(e) });
+        return;
+      }
       if (conflict(e)) { halted = true; setTerminal(true); }
       setError(cause(e));
     };
@@ -213,12 +222,21 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
       await enqueue(writeKey, async () => {}).catch(() => {});
       if (!active()) return;
       setBusy(null);
+      // O código enviado pela folha anterior pode ter concluído durante a espera: a releitura mostra o fim, e o guardado
+      // sai para a linha da conta não reabrir a folha depois de Concluir.
+      keptSet(finished, null);
       void read();
     }
     setStep(null); setCode(''); setError(''); setTerminal(false);
     const ended = keptGet<ClaudeLoginStep | null>(finished, null);
+    const failure = keptGet<Failure | null>(failed, null);
+    if (failure) {
+      keptSet<Failure | null>(failed, null);
+      halted = failure.halted; setTerminal(failure.halted); setError(failure.text);
+    }
     if (ended) { keptSet(finished, null); finish(ended); }
     else if (needed()) void resume();
+    else if (failure) setBusy(null);
     else void start();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') void read(true); });
     // `open`: lido na hora da troca de servidor, que zera o guardado antes de a fila chegar aqui.

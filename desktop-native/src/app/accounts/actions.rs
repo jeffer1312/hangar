@@ -436,7 +436,8 @@ impl Hangar {
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_login_view(window, cx);
         self.accounts.sign_in = None;
-        self.root_focus.focus(window, cx);
+        // A resposta pode chegar com outra página aberta: o foco é de quem digita nela.
+        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         cx.notify();
     }
 

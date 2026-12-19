@@ -6,6 +6,7 @@ import type { TestIntegrationResult, IntegrationView } from '@hangar/core';
 import IntegrationsScreen from '../../../app/config/integrations';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { resetKept } from '../config/keptState';
 
 const mocks = vi.hoisted(() => ({
   listCatalog: vi.fn(),
@@ -128,6 +129,23 @@ it('o teste de conexão segue com a tela fechada e o resultado aparece ao voltar
   await act(async () => finish({ status: 'ready', tools: [{ name: 'send' }, { name: 'read' }] } as unknown as TestIntegrationResult));
   await renderScreen();
   expect(container.querySelector('section[aria-label="Gmail"]')?.textContent).toContain(m.integrations_test_ok({ n: 2 }));
+});
+
+it('a releitura que falha na volta não esconde as ferramentas do teste que terminou com a tela fechada', async () => {
+  resetKept();
+  let finish: (r: TestIntegrationResult) => void = () => {};
+  mocks.testIntegration.mockReturnValue(new Promise<TestIntegrationResult>((resolve) => { finish = resolve; }));
+  await renderScreen();
+  await act(async () => { buttonStarting('Gmail, ')!.click(); });
+  await act(async () => { button(m.integrations_test_connection())!.click(); });
+  await leave();
+
+  await act(async () => finish({ status: 'ready', tools: [{ name: 'send' }, { name: 'read' }] } as unknown as TestIntegrationResult));
+  mocks.listIntegrationTools.mockRejectedValue(new Error('fixture-tools-down'));
+  await renderScreen();
+  const sheet = container.querySelector('section[aria-label="Gmail"]')!;
+  expect(sheet.textContent).toContain(m.integrations_test_ok({ n: 2 }));
+  expect(sheet.textContent).toContain(m.integrations_tools_count_hint({ n: 2 }));
 });
 
 it('o rascunho do MCP próprio volta com a tela; os cabeçalhos (segredo) não', async () => {
