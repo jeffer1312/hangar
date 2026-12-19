@@ -96,7 +96,7 @@ impl PlanTracker {
         let files = match dirs.files() {
             Ok(files) => files,
             Err(e) => {
-                plan_unreadable(&e);
+                dir_unreadable(&dirs.repo, &e);
                 return None;
             }
         };
