@@ -1978,7 +1978,7 @@ impl SetupWizard {
         let Some(step) = &mut self.link.email_step else { return };
         let Some((account, email, password)) = step.begin_send(window, cx) else { return cx.notify() };
         self.on_runtime_in(connect::send_email_code(account, email, password), window, cx, |w, result, window, cx| {
-            if let Some(step) = &mut w.link.email_step { step.sent_reply(result, window, cx); }
+            if let Some(step) = &mut w.link.email_step { step.sent_reply(result, false, window, cx); }
             cx.notify();
         });
         cx.notify();

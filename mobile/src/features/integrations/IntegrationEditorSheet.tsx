@@ -32,6 +32,7 @@ import {
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
+import { useKept } from '../config/keptState';
 import { useSettingsColors } from '../config/colors';
 import { InfoNotice } from '../config/InfoNotice';
 import { SetupGuideBlock } from './IntegrationRows';
@@ -83,6 +84,7 @@ function presetAuthChoices(preset: IntegrationPreset): AuthKind[] {
 
 /** Folha para criar (preset do catálogo, customizada ou achada nos agentes) ou editar uma integração existente. */
 export function IntegrationEditorSheet({
+  keep,
   server,
   preset = null,
   editing = null,
@@ -92,6 +94,8 @@ export function IntegrationEditorSheet({
   onClose,
   onSaved,
 }: {
+  /** Prefixo do keptState desta abertura: o que foi digitado (menos segredos) e a gravação em curso voltam com a tela. */
+  keep: string;
   server: Server;
   preset?: IntegrationPreset | null;
   editing?: IntegrationView | null;
@@ -116,52 +120,56 @@ export function IntegrationEditorSheet({
   const [initialCommandText] = useState(() => (
     originalCommand ? formatCommandArgs(originalCommand) : ''
   ));
-  const [id, setId] = useState(initialSlug);
-  const [name, setName] = useState(editing?.name ?? preset?.name ?? draft?.name ?? '');
-  const [transportKind, setTransportKind] = useState<TransportKind>(
+  // Segredos (cabeçalhos, variáveis, client secret, token e os valores achados no agente) ficam no useState e
+  // somem com a tela; o resto volta com ela.
+  const kept = (field: string) => `${keep}:${field}`;
+  const [id, setId] = useKept(kept('id'), initialSlug);
+  const [name, setName] = useKept(kept('name'), editing?.name ?? preset?.name ?? draft?.name ?? '');
+  const [transportKind, setTransportKind] = useKept<TransportKind>(kept('transport'),
     editing ? (editing.transport.kind === 'local_stdio' ? 'local_stdio' : 'remote_http') : draft?.transport ?? 'remote_http',
   );
-  const [url, setUrl] = useState(
+  const [url, setUrl] = useKept(kept('url'),
     editing?.transport.kind === 'remote_http' ? editing.transport.url : preset?.url ?? draft?.url ?? '',
   );
   const [headersText, setHeadersText] = useState('');
-  const [commandText, setCommandText] = useState(initialCommandText);
-  const [cwd, setCwd] = useState(
+  const [commandText, setCommandText] = useKept(kept('command'), initialCommandText);
+  const [cwd, setCwd] = useKept(kept('cwd'),
     editing?.transport.kind === 'local_stdio' ? editing.transport.cwd ?? '' : draft?.cwd ?? '',
   );
   const [envText, setEnvText] = useState('');
   const [importedValues, setImportedValues] = useState<AgentMcpValue[]>(() => draft?.values ?? []);
 
   // Cloudflare criada antes do preset público, ainda na URL padrão: a edição já propõe "Sem autenticação".
-  const [authKind, setAuthKind] = useState<AuthKind>(() => {
+  const [initialAuthKind] = useState<AuthKind>(() => {
     if (!editing) return draft ? draft.auth : defaultAuthForPreset(preset);
     const publicDefault = preset?.auth_kind === 'none'
       && editing.transport.kind === 'remote_http'
       && editing.transport.url === preset.url;
     return publicDefault && editing.auth.kind === 'oauth_dcr' ? 'none' : editing.auth.kind;
   });
-  const [clientId, setClientId] = useState(
+  const [authKind, setAuthKind] = useKept<AuthKind>(kept('auth'), initialAuthKind);
+  const [clientId, setClientId] = useKept(kept('clientId'),
     editing?.auth.kind === 'oauth_manual_client' ? editing.auth.client_id : draft?.clientId ?? '',
   );
   const [clientSecret, setClientSecret] = useState('');
-  const [reuseGoogleCredentialsFrom, setReuseGoogleCredentialsFrom] = useState<string | null>(null);
+  const [reuseGoogleCredentialsFrom, setReuseGoogleCredentialsFrom] = useKept<string | null>(kept('reuseGoogle'), null);
   const [originalScopes] = useState<string[] | null>(() => (
     editing?.auth.kind === 'oauth_manual_client' ? editing.auth.scopes : null
   ));
   const [initialScopesText] = useState(() => (
     originalScopes ? originalScopes.join(' ') : preset?.default_scopes.join(' ') ?? ''
   ));
-  const [scopesText, setScopesText] = useState(initialScopesText);
+  const [scopesText, setScopesText] = useKept(kept('scopes'), initialScopesText);
   const [bearerToken, setBearerToken] = useState(draft?.bearer?.value ?? '');
 
-  const [policy, setPolicy] = useState<PermissionPolicy>(editing?.policy ?? 'read_free_ask_write');
-  const [pinned, setPinned] = useState<boolean>(editing?.pinned ?? false);
-  const [projectsText, setProjectsText] = useState((editing?.projects ?? []).join('\n'));
-  const [removedHeaders, setRemovedHeaders] = useState<string[]>([]);
-  const [removedEnvKeys, setRemovedEnvKeys] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [validationError, setValidationError] = useState('');
-  const [apiError, setApiError] = useState('');
+  const [policy, setPolicy] = useKept<PermissionPolicy>(kept('policy'), editing?.policy ?? 'read_free_ask_write');
+  const [pinned, setPinned] = useKept<boolean>(kept('pinned'), editing?.pinned ?? false);
+  const [projectsText, setProjectsText] = useKept(kept('projects'), (editing?.projects ?? []).join('\n'));
+  const [removedHeaders, setRemovedHeaders] = useKept<string[]>(kept('removedHeaders'), []);
+  const [removedEnvKeys, setRemovedEnvKeys] = useKept<string[]>(kept('removedEnv'), []);
+  const [busy, setBusy] = useKept(kept('busy'), false);
+  const [validationError, setValidationError] = useKept(kept('validation'), '');
+  const [apiError, setApiError] = useKept(kept('apiError'), '');
 
   const clearValidation = () => setValidationError((cur) => (cur ? '' : cur));
 

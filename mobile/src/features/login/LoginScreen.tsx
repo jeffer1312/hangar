@@ -18,7 +18,7 @@ import { GuestPicker } from './GuestPicker';
 import { LoginHeader } from './LoginHeader';
 import { ConnectBoundary } from '../connect/ConnectBoundary';
 import { ConnectMachines } from '../connect/ConnectMachines';
-import { PasswordReset } from '../connect/PasswordReset';
+import { PasswordReset, forgetResetDraft } from '../connect/PasswordReset';
 import { useConnect } from '../connect/connectStore';
 import { Notice } from '../machines/parts';
 import { InvitePanel } from '../share/InvitePanel';
@@ -66,6 +66,7 @@ export function LoginScreen() {
       const found = await useConnect.getState().signInAnywhere(name, password);
       haptic.success();
       setPassword('');
+      forgetResetDraft();
       if (found.kind === 'guest') setGuest({ user: normalizeGuestUser(name), servers: found.servers });
       else setAccountOpen(true);
     } catch (e) {

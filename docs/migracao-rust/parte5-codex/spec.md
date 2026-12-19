@@ -136,7 +136,7 @@ Python.
 
 > Recorte atualizado em 11/10/2026: a conversa, as perguntas, os modos de permissão e o ciclo de
 > vida do Codex com terminal já aberto foram feitos pelo desenho
-> [`2026-10-10-conversation-permissions-rust-design.md`](../../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md);
+> [`2026-10-10-conversation-permissions-rust-design.md`](../../specs/2026-10-10-conversation-permissions-rust-design.md);
 > a abertura (lançador e app-server) continua no Python. Regra e limites em
 > [harnesses.md](../../decisoes/harnesses.md#codex-com-terminal-no-rust-adoção-e-dono-único).
 

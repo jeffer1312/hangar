@@ -101,14 +101,18 @@ impl Hangar {
         }
     }
 
+    /// Página aberta: relê o estado. O resultado e o erro da última gravação e o usuário digitado ficam; a troca de
+    /// conexão é que zera tudo.
     pub(super) fn sync_opened(&mut self, cx: &mut Context<Self>) {
-        let (seq, save_seq, saving) = (self.sync.setup.seq, self.sync.save_seq, self.sync.saving);
-        self.sync = Sync { save_seq, saving, ..Sync::default() };
-        self.sync.setup.seq = seq;
+        self.sync.copied = false;
         self.load_sync(cx);
     }
 
-    pub(super) fn sync_page_left(&mut self) { self.sync.form = None; }
+    /// As senhas digitadas não ficam fora da página.
+    pub(super) fn sync_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.sync.form else { return };
+        for input in [form.password.clone(), form.confirmation.clone()] { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     fn sync_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sync.form.is_some() || self.settings != Some(Page::Sync) { return; }

@@ -308,6 +308,9 @@ impl AccountService {
         storage::remove_tree(&current.home).map_err(|_| {
             AccountError::codex(500, "codex_account_delete_failed", Some(&account.id))
         })?;
+        if provider == Provider::Claude {
+            self.claude_logins.forget_finished(&key);
+        }
         self.preparations.lock().unwrap().remove(&key);
         for path in [
             self.preparation_path(&key)?,

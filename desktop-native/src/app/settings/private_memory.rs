@@ -232,6 +232,9 @@ pub(super) struct Panel {
     pub(in crate::app::settings) config: Option<Config>,
     error: Option<String>,
     pub(in crate::app::settings) storage_error: Option<String>,
+    /// A última gravação falhou. Fica fora do `error`, que a releitura da volta à página apaga: senão a configuração
+    /// recuperada viraria a confirmação de uma gravação que não aconteceu.
+    pub(in crate::app::settings) write_failed: bool,
     saving: bool,
     pub(in crate::app::settings) accounts: Vec<(String, Value)>,
     pub(in crate::app::settings) catalog_error: bool,
@@ -256,10 +259,10 @@ impl Hangar {
         if self.servers.iter().any(|entry| self.is_active_key(&servers::norm(&entry.address)) && (entry.invite || entry.ephemeral)) {
             return Err(div().into_any_element());
         }
-        // Troca de conexão descarta também os campos de edição.
-        let key = SharedString::from(format!("private-memory-{}", self.connection));
+        // Troca de conexão descarta também os campos de edição; sair da página, não.
+        let connection = self.connection;
         let owner = cx.entity().downgrade();
-        let panel = window.use_keyed_state(key, cx, |window, cx| {
+        let panel = Self::kept_page(&self.settings_ui.memory_page.panel, &connection).unwrap_or_else(|| cx.new(|cx| {
             let mut panel = Panel {
                 owner,
                 api: api.clone(),
@@ -267,6 +270,7 @@ impl Hangar {
                 config: None,
                 error: None,
                 storage_error: None,
+                write_failed: false,
                 saving: false,
                 accounts: Vec::new(),
                 catalog_error: false,
@@ -280,7 +284,9 @@ impl Hangar {
             };
             panel.configure(None, window, cx);
             panel
-        });
+        }));
+        self.settings_ui.memory_page.panel = Some((connection, panel.clone()));
+        if std::mem::take(&mut self.settings_ui.memory_page.reread) { panel.update(cx, |panel, cx| panel.reopened(window, cx)); }
         if !panel.read(cx).api.same_credential(&api) {
             return Err(muted(t("memory_beta_failed")).into_any_element());
         }
@@ -303,8 +309,23 @@ impl Panel {
         self.configure(Some(json!({"enabled": on})), window, cx);
     }
 
+    /// Volta à página: relê a configuração se a pasta digitada não tem mudança a perder. A importação em curso e o
+    /// resultado da última ficam.
+    fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.storage_input.read(cx).value().to_string();
+        match self.config.as_ref().map(|config| config.shown_storage() == typed) {
+            Some(true) => self.configure(None, window, cx),
+            Some(false) => {}
+            // A leitura anterior falhou: relê sem trocar o que já está no campo da pasta.
+            None => self.send_config(None, typed.is_empty(), window, cx),
+        }
+    }
+
     /// Lê (`None`) ou grava a configuração; a página acompanha pelo `busy` e pelo erro.
-    pub(super) fn configure(&mut self, body: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn configure(&mut self, body: Option<Value>, window: &mut Window, cx: &mut Context<Self>) { self.send_config(body, true, window, cx); }
+
+    /// `fill_storage` falso: a leitura não troca o texto do campo da pasta.
+    fn send_config(&mut self, body: Option<Value>, fill_storage: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
@@ -314,9 +335,12 @@ impl Panel {
         let api = self.api.clone();
         let load_accounts = body.is_none();
         let write = body.is_some();
+        if write {
+            self.write_failed = false;
+        }
         let storage_update = body.as_ref().and_then(|v| v.get("storage_dir")).is_some();
         // Trocar modelo ou reserva não apaga a pasta digitada e ainda não salva.
-        let refresh_storage = body.is_none() || storage_update;
+        let refresh_storage = (body.is_none() && fill_storage) || storage_update;
         run(
             &self.runtime,
             async move {
@@ -364,9 +388,11 @@ impl Panel {
                         }
                     }
                     Err(failure) if storage_update && this.config.is_some() && failure.status == Some(400) => {
+                        this.write_failed = true;
                         this.storage_error = Some(t("memory_beta_storage_dir_invalid"));
                     }
                     Err(failure) => {
+                        this.write_failed |= write;
                         this.config = None;
                         this.error = Some(t(if matches!(failure.status, Some(404 | 405)) { "memory_beta_old" } else { "memory_beta_failed" }));
                     }

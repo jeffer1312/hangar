@@ -3,11 +3,12 @@ import { Stack, useRouter } from 'expo-router';
 import type { Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { keptClear, keptGet, keptKey, useKept } from '../../src/features/config/keptState';
 import { ownServers, useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
 import { PairAcceptSheet, type PairAcceptTarget } from '../../src/features/pair/PairAcceptSheet';
 import { MachineGroup, MachineListRow, MachineRow, routeLabel } from '../../src/features/machines/MachineRows';
-import { AddMachineSheet } from '../../src/features/machines/AddMachineSheet';
+import { AddMachineSheet, addMachineKey } from '../../src/features/machines/AddMachineSheet';
 import { UpdateAllMachines } from '../../src/features/machines/UpdateAllMachines';
 import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -20,7 +21,14 @@ export default function Maquinas() {
   const activeId = useServers((s) => s.activeId);
   const ready = useServers((s) => s.ready);
   const [aceite, setAceite] = useState<PairAcceptTarget | null>(null);
-  const [adding, setAdding] = useState<{ owner: Server | null } | null>(null);
+  // A folha de adicionar continua aberta ao voltar, com o que estava nela.
+  const [adding, setAdding] = useKept<{ owner: Server | null } | null>(keptKey('machine-add', '', 'open'), null);
+  // Adicionada, a próxima abertura começa limpa; sem terminar, o rascunho fica.
+  const closeAdd = () => {
+    const owner = keptGet<{ owner: Server | null } | null>(keptKey('machine-add', '', 'open'), null)?.owner ?? null;
+    if (keptGet(addMachineKey(owner, 'added'), null)) keptClear(addMachineKey(owner, ''));
+    setAdding(null);
+  };
   const rows = useSessions((s) => s.rows);
   const byServer = useSessions((s) => s.byServer);
   // A mesma lista alimenta os pontos de conexão e a escolha de sessão no par externo.
@@ -57,7 +65,7 @@ export default function Maquinas() {
         {servers.length ? <MachineRow title={m.native_par_menu()} onPress={parear} /> : null}
         {ready ? <UpdateAllMachines servers={todos} compact /> : null}
       </MachineGroup>
-      {adding ? <AddMachineSheet owner={adding.owner} onClose={() => setAdding(null)} onQr={() => { setAdding(null); router.push('/login' as never); }} /> : null}
+      {adding ? <AddMachineSheet owner={adding.owner} onClose={closeAdd} onQr={() => { closeAdd(); router.push('/login' as never); }} /> : null}
       <PairAcceptSheet target={alvo} onClose={() => setAceite(null)} />
     </Pagina>
   );

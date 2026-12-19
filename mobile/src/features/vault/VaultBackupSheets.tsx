@@ -3,6 +3,7 @@ import { listVaultPeers, restoreVault, setVaultRecovery, type Server, type Vault
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { InfoNotice } from '../config/InfoNotice';
+import { useKept } from '../config/keptState';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
@@ -11,14 +12,16 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // O servidor recusa abaixo disso (`erro_cofre_recuperacao_curta`); conferir aqui poupa a ida.
 const RECOVERY_MIN = 12;
 
-function useSubmit(onDone: () => void, onChanged: () => void) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+// `keep`: andamento e erro ficam com a página, e o pedido termina mesmo com a tela fechada. A senha não.
+function useSubmit(keep: string, onDone: () => void, onChanged: () => void) {
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
+  const [error, setError] = useKept(`${keep}:error`, '');
   const run = async (work: () => Promise<unknown>, done: string) => {
     if (busy) return;
     setBusy(true);
     setError('');
-    try { await work(); toast.ok(done); onDone(); }
+    // Livre antes de fechar: a página só limpa a folha que não tem nada em curso.
+    try { await work(); setBusy(false); toast.ok(done); onDone(); }
     catch (e) {
       // As senhas voltaram e só a senha de recuperação faltou: a página relê o cofre restaurado.
       if ((e as { code?: unknown } | null)?.code === 'erro_cofre_recuperacao_nao_gravada') onChanged();
@@ -31,10 +34,10 @@ function useSubmit(onDone: () => void, onChanged: () => void) {
 }
 
 /** Define ou troca a senha de recuperação; a cópia na outra máquina só abre com ela. */
-export function VaultRecoverySheet({ server, onClose, onChanged }: { server: Server; onClose: () => void; onChanged: () => void }) {
+export function VaultRecoverySheet({ server, keep, onClose, onChanged }: { server: Server; keep: string; onClose: () => void; onChanged: () => void }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const { busy, error, run } = useSubmit(() => { onChanged(); onClose(); }, onChanged);
+  const { busy, error, run } = useSubmit(keep, () => { onChanged(); onClose(); }, onChanged);
   // O servidor conta caracteres, não unidades UTF-16: emoji e acento composto valem um.
   const size = [...password].length;
   const short = size > 0 && size < RECOVERY_MIN;
@@ -58,13 +61,13 @@ export function VaultRecoverySheet({ server, onClose, onChanged }: { server: Ser
 }
 
 /** Restaura num cofre vazio: a cópia vem de `peer`; `ownerId` vazio = a cópia desta máquina. */
-export function VaultRestoreSheet({ server, onClose, onChanged }: { server: Server; onClose: () => void; onChanged: () => void }) {
+export function VaultRestoreSheet({ server, keep, onClose, onChanged }: { server: Server; keep: string; onClose: () => void; onChanged: () => void }) {
   const [peers, setPeers] = useState<VaultPeer[] | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [peer, setPeer] = useState<string | null>(null);
-  const [ownerId, setOwnerId] = useState('');
+  const [peer, setPeer] = useKept<string | null>(`${keep}:peer`, null);
+  const [ownerId, setOwnerId] = useKept(`${keep}:owner`, '');
   const [password, setPassword] = useState('');
-  const { busy, error, run } = useSubmit(() => { onChanged(); onClose(); }, onChanged);
+  const { busy, error, run } = useSubmit(keep, () => { onChanged(); onClose(); }, onChanged);
 
   useEffect(() => {
     let alive = true;

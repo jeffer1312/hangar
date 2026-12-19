@@ -21,7 +21,7 @@ de cada símbolo citado, em 06/11/2026; as correções já estão no texto (orde
   `accounts` (parte da etapa b) fica para a segunda fase; a janela por Task coordena as sessões.
 - Regra "Módulo Rust novo nasce como crate próprio quando não precisa do `hangar-server`"
   (`CLAUDE.md`, seção Plataforma) e a entrada
-  [Módulo novo nasce como crate próprio](../../decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
+  [Módulo novo nasce como crate próprio](../decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
 - Skills `rust-crate-architecture` (camadas, Fix A = descer o tipo, Fix B = inverter com trait,
   divisão sem diff ilegível), `rust-workspace` e `rust-code-style` (visibilidade).
 

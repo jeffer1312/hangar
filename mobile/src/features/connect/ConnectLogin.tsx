@@ -3,14 +3,22 @@ import { useRouter } from 'expo-router';
 import { normalizeGuestUser, type Server } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
+import { keptClear, keptKey, useKept, useKeptPage } from '../config/keptState';
 import { looksLikeEmail, useConnect, type ConnectAccount } from './connectStore';
 import { ConnectHero } from './ConnectHero';
 import { EmailCodeStep } from './EmailCodeStep';
-import { PasswordReset } from './PasswordReset';
+import { PasswordReset, forgetResetDraft } from './PasswordReset';
 import { GuestPicker } from '../login/GuestPicker';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+const forgetLoginDraft = () => keptClear(keptKey('connect-login', '', ''));
+/** Esquece nome e e-mail digitados no login e na recuperação. */
+const forgetDrafts = () => { forgetLoginDraft(); forgetResetDraft(); };
+// Na hora em que a conta abre, e não no fim do pedido que a abriu: até lá a pessoa pode ter saído dela e começado
+// outro formulário, que não pode ser apagado.
+useConnect.subscribe((s, prev) => { if (s.account && !prev.account) forgetLoginDraft(); });
 
 // A senha fica só na memória desta etapa: reenviar o código é trocar o e-mail, que pede a senha.
 type Created = { account: ConnectAccount; email: string; password: string };
@@ -18,8 +26,10 @@ type Created = { account: ConnectAccount; email: string; password: string };
 export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | null }) {
   // `null` é a abertura; escolhido, o formulário de criar conta, de entrar ou de recuperar a senha.
   const [mode, setMode] = useState<'create' | 'login' | 'reset' | null>(initialMode);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  // Nome e e-mail digitados voltam com a tela; a senha não.
+  const k = useKeptPage('connect-login', '');
+  const [name, setName] = useKept(k('name'), '');
+  const [email, setEmail] = useKept(k('email'), '');
   const [password, setPassword] = useState('');
   const [created, setCreated] = useState<Created | null>(null);
   const [guest, setGuest] = useState<{ user: string; servers: Server[] } | null>(null);
@@ -65,6 +75,7 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   </>;
   if (guest) return <GuestPicker user={guest.user} servers={guest.servers} onLeave={() => setGuest(null)} onEnter={(picked) => {
     useServers.getState().appendImported(picked);
+    forgetDrafts();
     haptic.success();
     router.replace('/');
   }} />;

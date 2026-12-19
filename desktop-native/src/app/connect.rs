@@ -672,6 +672,8 @@ pub(super) struct EmailStep {
     email: Entity<InputState>, password: Entity<InputState>, code: Entity<InputState>,
     sent: Option<(String, String)>,
     busy: bool,
+    /// A pessoa saiu da página com o envio em voo: a senha que a resposta devolve não fica, mesmo que ela já tenha voltado.
+    left_while_busy: bool,
     error: Option<String>,
     _subscriptions: [Subscription; 3],
 }
@@ -689,7 +691,7 @@ impl EmailStep {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }));
-        Self { account, email, password, code, sent, busy: false, error: None, _subscriptions }
+        Self { account, email, password, code, sent, busy: false, left_while_busy: false, error: None, _subscriptions }
     }
 
     /// O código já saiu: o Enter confirma em vez de enviar.
@@ -700,7 +702,13 @@ impl EmailStep {
     pub(super) fn begin_send(&mut self, window: &mut Window, cx: &mut App) -> Option<(String, String, String)> {
         if self.busy { return None; }
         let (email, password) = match self.sent.clone() {
-            Some(sent) => sent,
+            Some((email, password)) if !password.is_empty() => (email, password),
+            // A senha saiu com a página: o Reenviar volta ao formulário, com o e-mail, para pedi-la de novo.
+            Some((email, _)) => {
+                self.email.update(cx, |input, cx| input.set_value(email, window, cx));
+                self.sent = None;
+                return None;
+            }
             None => {
                 let email = self.email.read(cx).value().trim().to_owned();
                 if !looks_like_email(&email) {
@@ -712,7 +720,7 @@ impl EmailStep {
                 (email, password)
             }
         };
-        (self.busy, self.error) = (true, None);
+        (self.busy, self.left_while_busy, self.error) = (true, false, None);
         Some((self.account.clone(), email, password))
     }
 
@@ -724,11 +732,13 @@ impl EmailStep {
         Some((self.account.clone(), code))
     }
 
-    /// A resposta do envio do código: o passo vira o de digitar o código, ou mostra o erro.
-    pub(super) fn sent_reply(&mut self, result: Result<(String, String), String>, window: &mut Window, cx: &mut App) {
+    /// A resposta do envio do código: o passo vira o de digitar o código, ou mostra o erro. `away`: quem mostra a etapa
+    /// já não está nela; com isso, ou com a pessoa tendo saído durante o pedido, a senha não fica para o Reenviar.
+    pub(super) fn sent_reply(&mut self, result: Result<(String, String), String>, away: bool, window: &mut Window, cx: &mut App) {
         self.busy = false;
         match result {
-            Ok(sent) => {
+            Ok(mut sent) => {
+                if std::mem::take(&mut self.left_while_busy) || away { sent.1.clear(); }
                 (self.sent, self.error) = (Some(sent), None);
                 self.code.update(cx, |input, cx| input.set_value("", window, cx));
             }
@@ -1032,14 +1042,25 @@ impl Hangar {
         }
     }
 
-    // Senha digitada e não enviada não fica no campo fora da página.
-    pub(super) fn connect_page_left(&mut self) { (self.connect.form, self.connect.email_step) = (None, None); }
+    /// Senha e código digitados não ficam fora da página, nem a senha guardada para o Reenviar; o resto do formulário e o
+    /// passo do e-mail voltam.
+    pub(super) fn connect_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.connect.form { secrets.push(form.password.clone()); }
+        if let Some(step) = self.connect.email_step.as_mut() {
+            secrets.extend([step.password.clone(), step.code.clone()]);
+            if let Some((_, password)) = step.sent.as_mut() { password.clear(); }
+            if step.busy { step.left_while_busy = true; }
+        }
+        // Criar conta em voo: a etapa do código nasceria com a senha para o Reenviar.
+        if let Some((_, _, password)) = self.connect.signup.as_mut() { password.clear(); }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
     pub(super) fn connect_reset(&mut self) { self.connect = Connect::default(); }
 
     pub(super) fn connect_opened(&mut self, cx: &mut Context<Self>) {
-        (self.connect.error, self.connect.device_error, self.connect.local_error, self.connect.remove_error) = (None, None, None, None);
         self.load_connect(cx);
         self.load_connect_devices(cx);
         self.load_local_devices(cx);
@@ -1462,7 +1483,8 @@ impl Hangar {
                 if !self.connect.email.finish(seq, email_read(result)) { return; }
             }
             ConnectReply::EmailSent(result) => {
-                if let Some(step) = &mut self.connect.email_step { step.sent_reply(result, window, cx); }
+                let away = self.settings != Some(Page::Connect);
+                if let Some(step) = &mut self.connect.email_step { step.sent_reply(result, away, window, cx); }
                 self.load_connect_email(cx);
             }
             ConnectReply::EmailConfirmed(result) => {

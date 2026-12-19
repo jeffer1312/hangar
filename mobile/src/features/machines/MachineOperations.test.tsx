@@ -175,6 +175,17 @@ describe('operações da máquina explícita', () => {
     await tick(); expect(el.textContent).toContain(m.mobile_machines_operation_ready());
   });
 
+  it('reinício segue acompanhado com a tela fechada e o resultado aparece ao voltar', async () => {
+    mocks.fetch.mockImplementation(async (_url, init) => init?.method === 'POST' ? json({ ok: true, pid: 77 }) : json({ estado: { pid: 77, fase: 'pronto', ok: true } }));
+    await render(); await click(m.mobile_machines_restart()); await act(async () => confirm()());
+    await act(async () => root.unmount()); root = createRoot(el);
+    await tick();
+    expect(mocks.fetch.mock.calls.some(([url, init]) => init?.method !== 'POST' && String(url).includes('/api/atualizacao'))).toBe(true);
+    await render();
+    expect(el.textContent).toContain(m.mobile_machines_operation_ready());
+    expect(el.textContent).not.toContain(m.mobile_machines_busy());
+  });
+
   it('não envia após confirmação atrasada de uma tela desmontada', async () => {
     await render(); await click(m.mobile_machines_restart());
     const accept = confirm();
