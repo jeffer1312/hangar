@@ -544,7 +544,7 @@ impl SetupWizard {
             .child(div().flex().flex_col().gap(px(9.))
                 .child(num_step("1", tr("setup_tailscale_step_1")))
                 .child(num_step("2", tr("setup_tailscale_step_2")))
-                .child(num_step("3", tr("setup_tailscale_step_3"))))
+                .child(num_step("3", if ended { tr("setup_tailscale_step_3_ended") } else { tr("setup_tailscale_step_3") })))
             .when(self.https_ack && !ended, |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("setup_tailscale_https_waiting"))))
             .child(div().flex().flex_wrap().gap(px(8.)).children(actions))
             .child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
@@ -1448,7 +1448,7 @@ impl SetupWizard {
                     .flex().flex_col().items_start().gap_2()
                     .child(div().text_sm().text_color(theme::warning_text()).whitespace_normal().child(why.clone()))
                     .child(pill_outline("setup-phone-requests-retry", tr("setup_phone_retry"), cx).small()
-                        .on_click(cx.listener(|w, _, _, cx| w.read_connect(cx)))));
+                        .on_click(cx.listener(|w, _, _, cx| w.read_requests(cx)))));
             } else if !has_cards && !self.link.machine_pending {
                 box_div = box_div.child(muted_line("setup-phone-requests-waiting", true, tr("setup_phone_account_waiting")));
             }

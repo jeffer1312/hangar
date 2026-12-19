@@ -123,6 +123,11 @@ impl AccountLink {
         self.local_seq
     }
 
+    fn invalidate_local_devices(&mut self) {
+        self.local_loading = false;
+        self.local_seq = self.local_seq.wrapping_add(1);
+    }
+
     fn local_devices_read(&mut self, seq: u64, devices: Result<Vec<connect::LocalDevice>, String>) {
         if seq != self.local_seq { return; }
         (self.local_loading, self.local_devices) = (false, Some(devices));
@@ -591,7 +596,16 @@ impl SetupWizard {
             Origin::Menu => {}
             Origin::Resume(state) => wizard.resume(state, window, cx),
         }
-        if !wizard.started { wizard.recheck(window, cx); }
+        let demo_fixture = {
+            #[cfg(debug_assertions)]
+            {
+                let mode = std::env::var("HANGAR_SETUP_DEMO").unwrap_or_default();
+                !mode.is_empty() && mode != "1" && !mode.starts_with("start")
+            }
+            #[cfg(not(debug_assertions))]
+            { false }
+        };
+        if !wizard.started && !demo_fixture { wizard.recheck(window, cx); }
         #[cfg(debug_assertions)]
         wizard.apply_demo_screen(window, cx);
         wizard.focus.focus(window, cx);
@@ -1125,6 +1139,7 @@ impl SetupWizard {
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
         self.qr_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        self.link.invalidate_local_devices();
         (self.link.machine_pending, self.link.requests, self.link.local_devices) = (false, None, None);
         self.restart_after_elevated = false;
     }
@@ -1918,7 +1933,7 @@ impl SetupWizard {
         });
     }
 
-    fn read_requests(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_requests(&mut self, cx: &mut Context<Self>) {
         let api = match self.local_api() {
             Ok(api) => api,
             Err(why) => {
@@ -1980,6 +1995,8 @@ impl SetupWizard {
             w.link.forget_refused(&result);
             let device = w.link.answering.take().unwrap_or_default();
             w.link.device_error = result.err().map(|error| (device, connect::failure_text(&error)));
+            // Invalida qualquer GET local em voo antes de pedir o estado atualizado pós-mutação.
+            w.link.invalidate_local_devices();
             w.read_requests(cx);
             cx.notify();
         });

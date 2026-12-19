@@ -235,7 +235,7 @@ impl Hangar {
                 api::route::ensure(&api).await;
                 let result = api.sessions().await;
                 if let Err(error) = &result
-                    && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_token).await
+                    && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_install_token).await
                 {
                     let _ = tx.send(Envelope {
                         connection,

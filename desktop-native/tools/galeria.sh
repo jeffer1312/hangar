@@ -344,15 +344,15 @@ run_instalador() {
     if [[ -n $MOCK_SRC ]]; then
         if [[ -f $MOCK_SRC ]]; then mock_html=$MOCK_SRC
         elif [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC; fi
-    elif [[ -f "$HOME/.hangar/mocks/2026-12-18-instalador-amigavel/mock-autocontido.html" ]]; then
-        mock_html="$HOME/.hangar/mocks/2026-12-18-instalador-amigavel/mock-autocontido.html"
     elif [[ -d "$REPO_ROOT/desktop-native/mocks/instalador" ]]; then
+        # Regra do repositório: prints aprovados versionados têm prioridade; HTML entra só por --mock explícito.
         mock_dir="$REPO_ROOT/desktop-native/mocks/instalador"
     fi
 
-    # Passo A: gera/copia prints do mock quando houver fonte.
+    # Passo A: invalida mocks anteriores na saída (mudança de --mock, pasta ou dimensões) e gera/copia os atuais.
     local t0 t1
     t0=$(date +%s%3N)
+    rm -f "$OUT_DIR"/mock-*.png
     local chrome=""
     if [[ -n $mock_html ]]; then
         chrome=$(find_chrome || true)
@@ -362,10 +362,7 @@ run_instalador() {
                 IFS=: read -r st mkey _ _ <<<"$spec"
                 state_selected "$st" || continue
                 [[ -n $mkey ]] || continue
-                local mpng="$OUT_DIR/mock-${st}.png"
-                if [[ ! -s $mpng ]]; then
-                    render_mock_html_state "$mock_html" "$mkey" "$mpng" "$chrome"
-                fi
+                render_mock_html_state "$mock_html" "$mkey" "$OUT_DIR/mock-${st}.png" "$chrome"
             done
         else
             echo "galeria: aviso: Chromium não encontrado; pulando prints do mock HTML" >&2
@@ -374,8 +371,11 @@ run_instalador() {
         for spec in "${specs[@]}"; do
             IFS=: read -r st _ _ _ <<<"$spec"
             state_selected "$st" || continue
+            # Aceita os dois formatos anunciados na ajuda, priorizando `<estado>.png` sobre `mock-<estado>.png`.
             if [[ -f "$mock_dir/${st}.png" ]]; then
                 cp "$mock_dir/${st}.png" "$OUT_DIR/mock-${st}.png"
+            elif [[ -f "$mock_dir/mock-${st}.png" ]]; then
+                cp "$mock_dir/mock-${st}.png" "$OUT_DIR/mock-${st}.png"
             fi
         done
     fi
@@ -389,10 +389,12 @@ run_instalador() {
     local paired=()
     local extras=()
     local all_app=()
+    local selected_states=()
 
     for spec in "${specs[@]}"; do
         IFS=: read -r st mkey settle sc <<<"$spec"
         state_selected "$st" || continue
+        selected_states+=("$st")
         echo "galeria: capturando estado '$st'..."
         capture_app_state "$st" "HANGAR_SETUP_DEMO='$st' HANGAR_SETUP_BOOTSTRAP='$fake_bs' FAKE_SCENARIO='$sc'" "$settle"
         all_app+=("$OUT_DIR/$st.png")
@@ -450,19 +452,18 @@ run_instalador() {
     t1=$(date +%s%3N)
     T_SHEET_MS=$((t1 - t0))
 
-    # Passo D: quando gravou vídeos curtos, junta todos num vídeo único compilado com legenda de cada estado.
+    # Passo D: quando gravou vídeos curtos, junta apenas os estados selecionados nesta rodada num vídeo compilado.
     local compiled_video=""
-    if ((DO_VIDEO)) && command -v ffmpeg >/dev/null 2>&1; then
+    if ((DO_VIDEO && ${#selected_states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
         compiled_video="$OUT_DIR/${SCREEN}-galeria.mp4"
-        python3 - "$OUT_DIR" "$compiled_video" "${specs[@]}" <<'PY'
+        python3 - "$OUT_DIR" "$compiled_video" "${selected_states[@]}" <<'PY'
 import sys, pathlib, subprocess
 out_dir = pathlib.Path(sys.argv[1])
 dest = pathlib.Path(sys.argv[2])
-specs = sys.argv[3:]
+states = sys.argv[3:]
 w, h = 1280, 760
 segs = []
-for spec in specs:
-    st = spec.split(":")[0]
+for st in states:
     src = out_dir / f"{st}.mp4"
     if not src.exists():
         continue

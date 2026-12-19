@@ -2330,7 +2330,7 @@ impl Hangar {
             api::route::ensure(&api).await;
             let result = match ready_sessions { Some(sessions) => Ok(sessions), None => api.sessions().await };
             if let Err(error) = &result
-                && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_token).await
+                && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_install_token).await
             {
                 let _ = tx.send(Envelope {
                     connection,
@@ -10721,20 +10721,21 @@ fn saved_connection_path() -> Option<PathBuf> {
 }
 
 /// Depois de trocar a instalação local, o token salvo pode ficar velho: antes de mostrar "Token recusado",
-/// tenta uma vez o token do `.env` local quando o destino é loopback e não é convite.
+/// tenta uma vez o token do `.env` local quando o destino bate com a porta loopback da instalação descoberta e não é convite.
 async fn try_local_token_recovery(
     api: &Api,
     address: &str,
     refused_token: &str,
     invite: bool,
     error: &Failure,
-    read_local_token: impl FnOnce() -> Option<String> + Send + 'static,
+    read_local_install: impl FnOnce() -> Option<(u16, String)> + Send + 'static,
 ) -> Option<(String, Vec<SessionInfo>)> {
-    if invite || !api.is_loopback() || !matches!(error.status, Some(401 | 403)) {
+    let port = api.loopback_port()?;
+    if invite || !matches!(error.status, Some(401 | 403)) {
         return None;
     }
-    let fresh = tokio::task::spawn_blocking(read_local_token).await.ok().flatten()?;
-    if fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
+    let (install_port, fresh) = tokio::task::spawn_blocking(read_local_install).await.ok().flatten()?;
+    if install_port != port || fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
         return None;
     }
     let candidate = Api::new(address, &fresh).ok()?;
@@ -13939,25 +13940,30 @@ mod tests {
             }
         });
 
+        let port = addr.port();
         let url = format!("http://{addr}");
         let stale = crate::api::Api::new(&url, "old-token").unwrap();
         let err_401 = crate::api::Failure { status: Some(401), detail: "unauthorized".into(), code: None, retry_after: None, uncertain: false };
         let err_500 = crate::api::Failure { status: Some(500), detail: "boom".into(), code: None, retry_after: None, uncertain: false };
 
-        // Token local novo aceito: recupera sem mostrar erro.
-        let recovered = super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some("fresh-local-token".into())).await;
+        // Token local novo aceito na mesma porta da instalação local: recupera sem mostrar erro.
+        let recovered = super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "fresh-local-token".into()))).await;
         assert_eq!(recovered.as_ref().map(|(t, s)| (t.as_str(), s.len())), Some(("fresh-local-token", 0)));
 
+        // Outra porta loopback (ex.: túnel SSH para outro servidor) nunca recebe o token da instalação local.
+        let other_port = port.wrapping_add(1);
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((other_port, "fresh-local-token".into()))).await.is_none());
+
         // Token local igual ao recusado não tenta de novo nem entra em loop.
-        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some(" old-token ".into())).await.is_none());
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, " old-token ".into()))).await.is_none());
 
         // Token local também recusado devolve None para cair na tela de erro.
-        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some("still-wrong".into())).await.is_none());
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "still-wrong".into()))).await.is_none());
 
         // Convite, erro não-auth e endereço não-loopback nunca leem nem enviam o token local.
         assert!(super::try_local_token_recovery(&stale, &url, "old-token", true, &err_401, || panic!("convite não lê token local")).await.is_none());
         assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_500, || panic!("500 não lê token local")).await.is_none());
-        let remote_url = format!("http://0.0.0.0:{}", addr.port());
+        let remote_url = format!("http://0.0.0.0:{port}");
         let remote = crate::api::Api::new(&remote_url, "old-token").unwrap();
         assert!(super::try_local_token_recovery(&remote, &remote_url, "old-token", false, &err_401, || panic!("remoto não lê token local")).await.is_none());
 

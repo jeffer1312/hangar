@@ -205,7 +205,7 @@ impl LocalDevice {
     pub(super) fn install_code(&self) -> Option<&str> { self.install_code.as_deref() }
     pub(super) fn created_at(&self) -> Option<f64> { self.created_at.map(|ts| ts as f64) }
     pub(super) fn is_pending(&self) -> bool { self.status == LocalStatus::Pending }
-    pub(super) fn is_approved_app(&self) -> bool { self.status == LocalStatus::Approved && self.peer.is_none() }
+    pub(super) fn is_approved_app(&self) -> bool { self.status == LocalStatus::Approved && self.peers_checked && self.peer.is_none() }
 }
 
 /// Todos os aparelhos desta máquina, inclusive os que entraram pré-aprovados pela conta (usado pelo assistente).
