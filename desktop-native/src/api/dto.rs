@@ -150,6 +150,10 @@ pub struct SessionInfo {
     /// A resposta final terminou com opções em letras para a pessoa escolher; o estado segue `idle`. Servidor antigo não
     /// manda, e fica falso.
     #[serde(default)] pub awaiting_reply: bool,
+    /// Subagentes rodando agora, pela lista do servidor; servidor antigo não manda, e fica zero.
+    #[serde(default)] pub subagents_running: u32,
+    /// Começo (segundos desde a época) do subagente rodando mais antigo, quando o servidor sabe.
+    #[serde(default)] pub subagents_since: Option<f64>,
     pub problema: Option<String>,
     pub label: Option<String>,
     #[serde(default)] pub startup_steps: Vec<String>,

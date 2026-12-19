@@ -148,14 +148,16 @@ impl Hangar {
         } else {
             list = list.child(div().p(px(10.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("loading")));
         }
-        let pane = div().id("memory-places").flex().flex_col().px(px(10.)).py(px(14.)).overflow_y_scroll()
-            .bg(theme::page_backdrop().blend(theme::settings_card().opacity(0.55))).child(list);
+        let places_scroll = self.settings_ui.memory_page.explorer.places_scroll.clone();
+        let pane = crate::app::nested_scroll::stop_wheel_when_scrollable(div().id("memory-places").flex().flex_col().px(px(10.)).py(px(14.)).overflow_y_scroll().track_scroll(&places_scroll)
+            .bg(theme::page_backdrop().blend(theme::settings_card().opacity(0.55))).child(list), places_scroll.clone());
         let pane = match columns {
             3 => pane.flex_1().min_h_0().rounded_l(px(16.)),
             2 => pane.flex_1().min_h_0().rounded_tl(px(16.)),
             _ => pane.max_h(px(cap)).rounded_t(px(16.)),
         };
-        div().flex().flex_col().min_h_0().child(pane)
+        div().relative().flex().flex_col().min_h_0().child(pane)
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&places_scroll).mode(ScrollbarMode::Always)))
     }
 }
 

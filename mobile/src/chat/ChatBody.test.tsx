@@ -14,7 +14,9 @@ const h = vi.hoisted(() => ({
   keyboardVisible: false,
   keyboardListeners: new Set<() => void>(),
   retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), selectOption: vi.fn(), bodyMounts: 0,
-  session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null },
+  session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null, subagents_running: 0 },
+  subagents: [] as unknown[],
+  activity: { agents: [] },
   router: { push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), canGoBack: () => false, back: vi.fn() },
   navigation: { getState: () => ({ routes: [{ key: 'home' }, { key: 'chat' }] }), addListener: () => () => {} },
 }));
@@ -39,6 +41,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(), fetchSessionsForServer: async () => [h.session],
+  getSubagents: async () => h.subagents,
   selectOptionForServer: h.selectOption,
 }));
 vi.mock('../stores/chat', () => {
@@ -63,7 +66,7 @@ vi.mock('../stores/newConversation', () => ({
   readFirstInput: () => null, confirmFirstInput: () => {},
 }));
 vi.mock('../features/voice/liveVoiceStore', () => ({ useLiveVoice: { getState: () => ({ registerChat: () => () => {} }) } }));
-vi.mock('../features/activity/useActivity', () => ({ useActivity: () => ({ agents: [] }) }));
+vi.mock('../features/activity/useActivity', () => ({ useActivity: () => h.activity }));
 vi.mock('expo-blur', () => ({ BlurTargetView: ({ children, ref }: { children: ReactNode; ref: React.Ref<HTMLDivElement> }) =>
   createElement('div', { ref }, children) }));
 vi.mock('../ui/Background', () => ({ Background: () => createElement('div', { 'data-wallpaper': true }) }));
@@ -182,6 +185,7 @@ import { chatStore } from '../stores/chat';
 import { _resetAskDraftsForTests, saveAskDraft } from '../features/ask/askDraft';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
+import { useOpenSubagents } from '../stores/openSubagents';
 import Layout from '../../app/_layout';
 
 let root: Root;
@@ -356,5 +360,26 @@ it('a recusa do plano fica no cartão e não passa ao próximo pedido', async ()
     expect(host.textContent).not.toContain('pedido-recusado');
   } finally {
     act(() => chat.use.setState({ stateEvent: { session: 'chat', state: 'idle' } }));
+  }
+});
+
+it('o subagente à parte que para de escrever sai da conta quando a gaveta o daria por silencioso', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const at = new Date().toISOString();
+  h.session.subagents_running = 1;
+  h.subagents = [{ agentId: 'a1', agentType: null, prompt: null, startedAt: at, updatedAt: at, mtime: Date.parse(at) / 1000,
+    toolCalls: 0, tools: [], recent: [], lastText: '' }];
+  const count = () => useOpenSubagents.getState().byKey['srv::chat']?.at(-1)?.open.count;
+  try {
+    await act(async () => root.render(createElement(ChatBody, { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(count()).toBe(1);
+    // Mesma leitura do disco a cada 5 s: só o relógio vira o subagente.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000 + 20_000); });
+    expect(count()).toBe(0);
+  } finally {
+    h.session.subagents_running = 0;
+    h.subagents = [];
+    vi.useRealTimers();
   }
 });

@@ -20,6 +20,7 @@ export interface AgentRun {
   kind: 'agent' | 'workflow';
   description: string;
   running: boolean; // Agent é bloqueante: sem tool_result = ainda rodando
+  ts?: number; // lançamento (epoch s): o relógio de quem roda há mais tempo sem varrer a conversa
   // Rodando, mas parado esperando o próprio trabalho de fundo (`task:waiting:<id>`): sem relógio de execução.
   waiting?: boolean;
   // O que o subagente foi mandado FAZER. A linha "Rodando agora" mostrava só o `description` (3-5
@@ -331,7 +332,7 @@ export function createActivityFolder(): ActivityFolder {
     const input = (e.tool_input ?? {}) as Record<string, unknown>;
     if (isCodexAgentSpawn(e.tool_name) && e.tool_use_id) {
       codexCalls.add(e.tool_use_id);
-      agents.push({ id: e.tool_use_id, kind: 'agent',
+      agents.push({ id: e.tool_use_id, kind: 'agent', ts: typeof e.ts === 'number' ? e.ts : undefined,
         description: String(input.task_name ?? input.description ?? input.agent_type ?? m.atividade_agente()),
         subagentType: typeof input.agent_type === 'string' ? input.agent_type : undefined,
         model: typeof input.model === 'string' ? input.model : undefined,
@@ -451,6 +452,7 @@ export function createActivityFolder(): ActivityFolder {
           agents.push({
             id: e.tool_use_id,
             kind: 'agent',
+            ts: typeof e.ts === 'number' ? e.ts : undefined,
             description: itens ? m.atividade_swarm_itens({ desc, n: itens }) : desc,
             subagentType: typeof input.subagent_type === 'string' ? input.subagent_type : undefined,
             model: typeof input.model === 'string' ? input.model : undefined,

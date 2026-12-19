@@ -3,6 +3,7 @@
 //! modelo pelo `claude` CLI, as rotas e as chamadas aos peers.
 
 pub mod cli;
+pub(crate) mod forget;
 pub mod inventory;
 pub mod peers;
 pub mod progress;

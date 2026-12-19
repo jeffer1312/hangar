@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, type State, type ThemeTokens } from '@hangar/core';
+import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, type State, type SubagentsRunning, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
@@ -11,6 +11,7 @@ import { WorkingMark } from '../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
 import { PairAccessChips } from '../features/pair/PairAccess';
 import { useSessions } from '../stores/sessions';
+import { SubagentsButton } from './SubagentsButton';
 import { useServers } from '../stores/servers';
 import { SPACE } from '../theme/scale';
 import { moveMachines } from '../features/machineMove/machines';
@@ -31,6 +32,8 @@ export function ChatHeader({
   onTitlePress,
   onHome,
   chipLoop,
+  subagents = null,
+  onSubagents,
   header = 'phone',
   onTogglePanel,
   panelOpen,
@@ -44,6 +47,9 @@ export function ChatHeader({
   onMore: () => void;
   onTitlePress: () => void;
   chipLoop?: React.ReactNode;
+  // Subagentes rodando: pílula na linha de baixo, ao lado do loop; o toque abre os agentes.
+  subagents?: SubagentsRunning | null;
+  onSubagents?: () => void;
   header?: 'phone' | 'tablet';
   onTogglePanel?: () => void;
   panelOpen?: boolean;
@@ -154,7 +160,10 @@ export function ChatHeader({
           </Pressable>
         </TourAnchor></TourAnchor>
       </View>
-      {chipLoop ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>{chipLoop}</View> : null}
+      {chipLoop || subagents ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>
+        {subagents ? <SubagentsButton testID="chat-subagents-pill" variant="outlined" count={subagents.count} since={subagents.since} onPress={onSubagents} /> : null}
+        {chipLoop}
+      </View> : null}
     </View>
   );
 }

@@ -121,6 +121,12 @@ pub(super) struct Explorer {
     wanted: Option<(Wanted, String)>,
     /// Essa nota fica na lista mesmo fora da primeira página do lugar.
     keep_open: Option<String>,
+    /// A rolagem de cada coluna, para a roda ficar na coluna enquanto ela tem para onde ir. A da nota aberta
+    /// é refeita quando a nota muda: outra nota começa do topo.
+    pub(super) places_scroll: ScrollHandle,
+    pub(super) notes_head_scroll: ScrollHandle,
+    pub(super) notes_list_scroll: ScrollHandle,
+    detail_scroll: (String, ScrollHandle),
 }
 
 /// O lugar da nota pedida pela conversa: o projeto pelo id que o resultado da ferramenta trouxe; sem ele, pela pasta
@@ -273,13 +279,20 @@ impl Hangar {
         let ex = &self.settings_ui.memory_page.explorer;
         let open = if ex.place == Some(PlaceKey::Team) { format!("{:?}", ex.team.selected) } else { format!("{:?}", ex.selected) };
         let scroll_id = SharedString::from(format!("memory-detail-scroll-{:?}-{open}", ex.place));
+        let ex = &mut self.settings_ui.memory_page.explorer;
+        if ex.detail_scroll.0 != scroll_id.as_ref() {
+            ex.detail_scroll = (scroll_id.to_string(), ScrollHandle::new());
+        }
+        let detail_scroll = ex.detail_scroll.1.clone();
         let detail = self.render_memory_detail(window, cx);
-        let detail = div().flex().flex_col().min_w_0().min_h_0().child(div().id(scroll_id).min_w_0().overflow_y_scroll()
+        let detail = div().relative().flex().flex_col().min_w_0().min_h_0().child(crate::app::nested_scroll::stop_wheel_when_scrollable(div().id(scroll_id).min_w_0().overflow_y_scroll()
+            .track_scroll(&detail_scroll)
             .map(|el| match (columns, pane_h.detail) {
                 (3, _) => el.flex_1().min_h_0(),
                 (_, Some(h)) => el.h(px(h)),
                 _ => el.max_h(px(pane_h.cap)),
-            }).child(detail));
+            }).child(detail), detail_scroll.clone()))
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&detail_scroll).mode(ScrollbarMode::Always)));
         let line = theme::settings_card_border();
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el.min_w_0() };
         let panes = match columns {
