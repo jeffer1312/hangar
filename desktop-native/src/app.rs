@@ -10734,13 +10734,28 @@ async fn try_local_token_recovery(
     if invite || !matches!(error.status, Some(401 | 403)) {
         return None;
     }
-    let (install_port, fresh) = tokio::task::spawn_blocking(read_local_install).await.ok().flatten()?;
-    if install_port != port || fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
+    let (install_port, fresh) = match tokio::task::spawn_blocking(read_local_install).await {
+        Ok(found) => found?,
+        Err(e) => {
+            crate::log_line(&format!("token local: a leitura da instalação local falhou: {e}"));
+            return None;
+        }
+    };
+    if install_port != port {
+        crate::log_line(&format!("token local: servidor recusado na porta {port}, instalação local na {install_port}; sem troca"));
+        return None;
+    }
+    if fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
         return None;
     }
     let candidate = Api::new(address, &fresh).ok()?;
-    let sessions = candidate.sessions().await.ok()?;
-    Some((fresh, sessions))
+    match candidate.sessions().await {
+        Ok(sessions) => Some((fresh, sessions)),
+        Err(e) => {
+            crate::log_line(&format!("token local: o token da instalação local também foi recusado ({:?})", e.status));
+            None
+        }
+    }
 }
 
 use crate::browser::downloads::downloads_dir as downloads_folder;

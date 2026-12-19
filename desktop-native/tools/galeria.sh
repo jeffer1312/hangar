@@ -157,8 +157,9 @@ PY
         --window-size="${WIN_W},${WIN_H}" \
         --virtual-time-budget="$budget" \
         --screenshot="$dest" \
-        "file://${tmp_html}" >/dev/null 2>&1
+        "file://${tmp_html}" >/dev/null 2>&1 || echo "galeria: aviso: o Chromium falhou no print do mock '$mock_key'" >&2
     rm -f "$tmp_html"
+    [[ -s $dest ]] || echo "galeria: aviso: o mock '$mock_key' não gerou print; o estado fica sem comparação" >&2
 }
 
 # Prepara monitor secundário (sem foco) no Hyprland para nunca puxar o mouse nem o teclado do usuário.
@@ -343,7 +344,8 @@ run_instalador() {
     local mock_dir=""
     if [[ -n $MOCK_SRC ]]; then
         if [[ -f $MOCK_SRC ]]; then mock_html=$MOCK_SRC
-        elif [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC; fi
+        elif [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock não existe: $MOCK_SRC" >&2; exit 2; fi
     elif [[ -d "$REPO_ROOT/desktop-native/mocks/instalador" ]]; then
         # Regra do repositório: prints aprovados versionados têm prioridade; HTML entra só por --mock explícito.
         mock_dir="$REPO_ROOT/desktop-native/mocks/instalador"
@@ -376,6 +378,8 @@ run_instalador() {
                 cp "$mock_dir/${st}.png" "$OUT_DIR/mock-${st}.png"
             elif [[ -f "$mock_dir/mock-${st}.png" ]]; then
                 cp "$mock_dir/mock-${st}.png" "$OUT_DIR/mock-${st}.png"
+            else
+                echo "galeria: aviso: sem print aprovado para '$st' em $mock_dir; o estado fica sem comparação" >&2
             fi
         done
     fi

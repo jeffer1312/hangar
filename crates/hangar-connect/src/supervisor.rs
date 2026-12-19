@@ -270,6 +270,9 @@ struct AccountSync {
     failing: Arc<AtomicBool>,
     /// Incrementado a cada recusa da máquina; leitura iniciada antes da última recusa nunca desfaz a suspensão.
     refusal_gen: Arc<AtomicU64>,
+    /// Recusa e liberação passam por aqui: sem isso, uma leitura antiga que já conferiu a geração ainda
+    /// desfaria a suspensão de uma recusa que terminou entre a conferência e a liberação.
+    transition: Arc<Mutex<()>>,
     /// A última leitura da conta foi boa. Vira `true` na primeira leitura boa da ligação e na que vem depois
     /// de uma falha: quem depende da conta (o diretório de convidados) publica de novo aí.
     read: watch::Sender<bool>,
@@ -295,16 +298,26 @@ impl AccountSync {
     /// Aplica uma lista já lida da conta: limpa a suspensão apenas se nenhuma recusa aconteceu desde `started_gen`.
     async fn apply_read(&self, rows: &[account_devices::AccountDevice], started_gen: u64) {
         if self.refusal_gen.load(Ordering::Acquire) != started_gen { return; }
-        if account_devices::apply_revocations_from(rows, &self.devices).await.is_ok()
-            && self.refusal_gen.load(Ordering::Acquire) == started_gen
-        {
-            self.devices.suspend_account_devices(false);
-            self.failing.store(false, Ordering::Relaxed);
-            self.read.send_if_modified(|good| !std::mem::replace(good, true));
+        match account_devices::apply_revocations_from(rows, &self.devices).await {
+            Ok(()) => self.lift_if_current(started_gen),
+            Err(failure) => {
+                let error = ConnectError::from(failure);
+                tracing::warn!(code = error.code, "revogação lida da conta não aplicada nesta máquina: {}", error.msg);
+            }
         }
     }
 
+    /// Libera os aparelhos da conta se nenhuma recusa aconteceu desde `started_gen`.
+    fn lift_if_current(&self, started_gen: u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.refusal_gen.load(Ordering::Acquire) != started_gen { return; }
+        self.devices.suspend_account_devices(false);
+        self.failing.store(false, Ordering::Relaxed);
+        self.read.send_if_modified(|good| !std::mem::replace(good, true));
+    }
+
     fn record_refusal(&self, suspended_before: Option<bool>) -> bool {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.refusal_gen.fetch_add(1, Ordering::AcqRel);
         let was = self.devices.suspend_account_devices(true);
         !suspended_before.unwrap_or(was)
@@ -315,11 +328,7 @@ impl AccountSync {
         let started_gen = self.refusal_gen.load(Ordering::Acquire);
         let failure = match account_devices::apply_revocations(linked, &self.devices).await {
             Ok(()) => {
-                if self.refusal_gen.load(Ordering::Acquire) == started_gen {
-                    self.devices.suspend_account_devices(false);
-                    self.failing.store(false, Ordering::Relaxed);
-                    self.read.send_if_modified(|good| !std::mem::replace(good, true));
-                }
+                self.lift_if_current(started_gen);
                 return Pass::Read;
             }
             Err(failure) => failure,
@@ -380,7 +389,7 @@ pub(super) async fn off_thread<T: Send + 'static>(op: impl FnOnce() -> Result<T,
 impl Supervisor {
     pub fn new(dir: PathBuf, log_dir: PathBuf, devices: Arc<Store>, main_port: u16) -> Self {
         let live = Live { port_error: (main_port == CONNECT_PORT).then(main_port_message), ..Live::default() };
-        let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), refusal_gen: Arc::default(), read: watch::channel(false).0 };
+        let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), refusal_gen: Arc::default(), transition: Arc::default(), read: watch::channel(false).0 };
         Self { dir, log_dir, main_port, devices, account_sync, programs: None, package: None, reach: None, live: Arc::new(Mutex::new(live)),
             stages: Stages::new(), bound: watch::channel(false).0,
             guest_port: watch::channel(false).0, preview_port: watch::channel(false).0, hook_port: watch::channel(false).0,
