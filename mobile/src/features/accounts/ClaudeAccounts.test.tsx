@@ -548,10 +548,12 @@ describe('ClaudeAccountActions: sair e voltar', () => {
 
     const back = mount();
     await act(async () => back.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: changed })));
-    calls.read.mockResolvedValue(completed);
+    // O servidor não guarda o fim do confirm: relido, o passo é 'idle'.
+    calls.read.mockResolvedValue({ ...waiting, etapa: 'idle', url: null });
     await act(async () => confirmed.resolve({ ok: true, email: 'a@example.com', plano: 'Max' }));
     await ticks(0);
     expect(back.container.textContent).toContain(m.contas_login_conectada());
+    expect(back.container.textContent).not.toContain(m.erro_login_sem_tentativa());
     expect(changed).toHaveBeenCalledTimes(1);
     await click(back.container, m.contas_login_concluir());
     expect(back.container.querySelector('section')).toBeNull();
@@ -758,18 +760,20 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it.each([true, false])('código enviado antes de sair (confirmado=%s): a volta relê o passo, sem cancelar nem abrir outro login', async confirmed => {
-    const code = deferred<{ ok: boolean }>(); calls.code.mockReturnValueOnce(code.promise);
+    const code = deferred<{ ok: boolean; email?: string; plano?: string }>(); calls.code.mockReturnValueOnce(code.promise);
     const first = mount();
     await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await input(first.container, 'code'); await click(first.container, m.contas_confirmar_codigo());
     await unmount(first.root);
     const next = mount(); const complete = vi.fn();
     await act(async () => next.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
-    if (confirmed) calls.read.mockResolvedValue(completed);
-    await act(async () => code.resolve({ ok: confirmed }));
+    // O servidor não guarda o fim do confirm: relido, o passo é 'idle'.
+    if (confirmed) calls.read.mockResolvedValue({ ...waiting, etapa: 'idle', url: null });
+    await act(async () => code.resolve(confirmed ? { ok: true, email: 'a@example.com', plano: 'Max' } : { ok: false }));
     expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
     if (confirmed) {
       expect(complete).toHaveBeenCalledTimes(1); expect(next.container.textContent).toContain('a@example.com');
+      expect(next.container.textContent).not.toContain(m.erro_login_sem_tentativa());
     } else expect(next.container.textContent).toContain(waiting.url);
   });
 

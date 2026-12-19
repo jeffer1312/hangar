@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodexContaLogin, forgetCodexLogin } from './CodexContaLogin';
+import { keptGet, keptKey, serverScope } from './keptState';
 
 const calls = vi.hoisted(() => ({
   create: vi.fn(), prepare: vi.fn(), preparation: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), accounts: vi.fn(),
@@ -202,6 +203,23 @@ describe('CodexContaLogin', () => {
       expect(calls.create).toHaveBeenCalledTimes(1);
       expect(calls.start).toHaveBeenCalledWith(server, 'new');
     } finally { await act(async () => again.root.unmount()); }
+  });
+
+  it('fechar de propósito com o login abrindo: a resposta atrasada não volta nem conclui', async () => {
+    let started: (v: unknown) => void = () => {};
+    calls.start.mockReturnValue(new Promise((resolve) => { started = resolve; }));
+    const complete = vi.fn();
+    const first = render('work');
+    await act(async () => first.root.render(createElement(CodexContaLogin, { server, accountId: 'work', onComplete: complete })));
+    await click(first.container, 'Entrar');
+    expect(calls.start).toHaveBeenCalledWith(server, 'work');
+    await act(async () => first.root.unmount());
+    forgetCodexLogin(server, 'work');
+
+    await act(async () => started({ ...attempt, status: 'completed' }));
+    expect(complete).not.toHaveBeenCalled();
+    expect(keptGet(keptKey('codex-login', serverScope(server), 'work:attempt'), null)).toBeNull();
+    expect(keptGet(keptKey('codex-login', serverScope(server), 'work:busy'), false)).toBe(false);
   });
 
   it('cadastra a conta antes de preparar e iniciar o login', async () => {

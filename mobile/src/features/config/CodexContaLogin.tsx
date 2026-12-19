@@ -13,6 +13,8 @@ import { keptClear, keptGet, keptKey, keptSince, keptTurn, serverScope, useKept,
 /** Esquece o que ficou guardado do login desta conta (folha fechada de propósito). */
 export function forgetCodexLogin(server: Server, accountId?: string) {
   keptClear(keptKey('codex-login', serverScope(server), `${accountId ?? ''}:`));
+  // O pedido em voo da folha fechada perde a vez: não regrava tentativa, erro nem "ocupado" nem conclui.
+  keptTurn(keptKey('codex-login', serverScope(server), `${accountId ?? ''}:turn`));
 }
 
 export function CodexContaLogin({ server, accountId, onComplete }: {

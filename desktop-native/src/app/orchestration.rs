@@ -45,6 +45,9 @@ struct Draft {
     ligada: bool,
     trocar: bool,
     modelos: Vec<String>,
+    /// Arquivo (mtime) da leitura de onde o rascunho saiu: mantido na releitura, a gravação dele segue com esse, e a
+    /// mudança de outro cliente dá 409 em vez de ser sobrescrita.
+    mtime: f64,
     filter: Entity<InputState>,
     custom: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -59,9 +62,33 @@ pub(super) struct Orchestration {
     error: Option<String>,
     reload_required: bool,
     saved: bool,
-    /// Rascunho mudado na volta à página, com o arquivo (mtime) de quando foi editado: a releitura automática renova o
-    /// inventário sem desfazê-lo. Fica fora da leitura para que uma releitura que falhou não apague a marca.
-    draft_mtime: Option<f64>,
+    /// Rascunho mudado na volta à página: a releitura automática renova o inventário sem desfazê-lo. Fica fora da
+    /// leitura para que uma releitura que falhou não apague a marca.
+    keep_draft: bool,
+}
+
+impl Orchestration {
+    /// Guarda a leitura; com o rascunho mantido, só o inventário se renova.
+    fn loaded(&mut self, seq: u64, parsed: Result<OrchestrationData, String>) -> bool {
+        if !self.data.finish(seq, parsed) { return false; }
+        // Só a leitura boa consome a marca; a que falhou a deixa para a próxima.
+        let Some(data) = self.data.ok() else { return true };
+        if std::mem::take(&mut self.keep_draft) { return true; }
+        if let Some(draft) = self.draft.as_mut() {
+            if let Some(policy) = data.policy.iter().find(|p| p.provider == draft.provider && policy_account_key(&p.conta) == policy_account_key(&draft.conta)) {
+                (draft.ligada, draft.trocar, draft.modelos) = (true, policy.trocar, policy.modelos.clone());
+            } else { (draft.ligada, draft.trocar, draft.modelos) = (data.policy.is_empty(), true, vec!["*".into()]); }
+            draft.mtime = data.mtime;
+        }
+        true
+    }
+
+    /// O rascunho da conta grava com o arquivo dele; as outras contas, com o da última leitura.
+    fn save_mtime(&self, policy: &Policy) -> Option<f64> {
+        let data = self.data.ok()?;
+        Some(self.draft.as_ref().filter(|draft| draft.provider == policy.provider
+            && policy_account_key(&draft.conta) == policy_account_key(&policy.conta)).map_or(data.mtime, |draft| draft.mtime))
+    }
 }
 
 pub(super) enum OrchestrationReply {
@@ -117,23 +144,23 @@ impl Hangar {
     /// erro da última gravação ficam até a próxima ação.
     pub(super) fn orchestration_opened(&mut self, cx: &mut Context<Self>) {
         if self.orchestration.saving { return; }
-        let draft_mtime = match (self.orchestration.data.ok(), self.orchestration.draft.as_ref()) {
-            (Some(data), Some(draft)) => draft_changed(draft, data).then_some(data.mtime),
+        let keep_draft = match (self.orchestration.data.ok(), self.orchestration.draft.as_ref()) {
+            (Some(data), Some(draft)) => draft_changed(draft, data),
             // A última leitura falhou: sem com o que comparar, vale a marca de antes.
-            (None, Some(_)) => self.orchestration.draft_mtime,
-            _ => None,
+            (None, Some(_)) => self.orchestration.keep_draft,
+            _ => false,
         };
         let kept = (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error.take());
         self.load_orchestration(cx);
         (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error) = kept;
-        self.orchestration.draft_mtime = draft_mtime;
+        self.orchestration.keep_draft = keep_draft;
     }
 
     fn load_orchestration(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if self.orchestration.saving { return; }
         self.orchestration.error = None;
-        self.orchestration.draft_mtime = None;
+        self.orchestration.keep_draft = false;
         self.orchestration.reload_required = false;
         self.orchestration.saved = false;
         let seq = self.orchestration.data.start();
@@ -160,7 +187,7 @@ impl Hangar {
         })];
         self.orchestration.draft = Some(Draft { provider, conta, ligada: data.policy.is_empty() || policy.is_some(),
             trocar: policy.is_none_or(|p| p.trocar), modelos: policy.map_or_else(|| vec!["*".into()], |p| p.modelos.clone()),
-            filter, custom, _subscriptions: subscriptions });
+            mtime: data.mtime, filter, custom, _subscriptions: subscriptions });
         self.orchestration.error = None;
         self.orchestration.saved = false;
         cx.notify();
@@ -220,10 +247,10 @@ impl Hangar {
 
     fn send_orchestration(&mut self, policy: Policy, ligada: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        let Some(data) = self.orchestration.data.ok() else { return };
+        let Some(mtime) = self.orchestration.save_mtime(&policy) else { return };
         if self.orchestration.saving || self.orchestration.reload_required { return; }
         let body = json!({"provider": policy.provider, "apelido": policy.apelido, "modelos": policy.modelos,
-            "trocar": policy.trocar, "ligada": ligada, "mtime": data.mtime});
+            "trocar": policy.trocar, "ligada": ligada, "mtime": mtime});
         self.orchestration.save_seq += 1;
         let seq = self.orchestration.save_seq;
         self.orchestration.saving = true;
@@ -260,18 +287,7 @@ impl Hangar {
             OrchestrationReply::Loaded(seq, result) => {
                 let parsed = result.map_err(|e| Self::fetch_failure(&e)).and_then(|v|
                     serde_json::from_value(v).map_err(|_| tr("invalid_response")));
-                // Rascunho mantido: a gravação dele segue com o arquivo da época, e a mudança de outro cliente dá 409 em vez de
-                // ser sobrescrita.
-                if !self.orchestration.data.finish(seq, parsed) { return; }
-                // Só a leitura boa consome a marca; a que falhou a deixa para a próxima.
-                let draft_mtime = if self.orchestration.data.ok().is_some() { self.orchestration.draft_mtime.take() } else { None };
-                let keep = draft_mtime.is_some();
-                if let (Some(mtime), Some(Ok(data))) = (draft_mtime, self.orchestration.data.value.as_mut()) { data.mtime = mtime; }
-                if let (Some(draft), Some(data), false) = (self.orchestration.draft.as_mut(), self.orchestration.data.ok(), keep) {
-                    if let Some(policy) = data.policy.iter().find(|p| p.provider == draft.provider && policy_account_key(&p.conta) == policy_account_key(&draft.conta)) {
-                        (draft.ligada, draft.trocar, draft.modelos) = (true, policy.trocar, policy.modelos.clone());
-                    } else { (draft.ligada, draft.trocar, draft.modelos) = (data.policy.is_empty(), true, vec!["*".into()]); }
-                }
+                if !self.orchestration.loaded(seq, parsed) { return; }
             }
             OrchestrationReply::Saved(seq, policy, ligada, result) => {
                 if seq != self.orchestration.save_seq { return; }
@@ -290,6 +306,7 @@ impl Hangar {
                                     draft.ligada = data.policy.is_empty() || current.is_some();
                                     draft.trocar = current.is_none_or(|p| p.trocar);
                                     draft.modelos = current.map_or_else(|| vec!["*".into()], |p| p.modelos.clone());
+                                    draft.mtime = mtime;
                                 }
                                 self.orchestration.saved = true;
                             }
@@ -534,5 +551,54 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, window, cx| this.save_orchestration(
                 provider.clone(), conta.clone(), ligada, trocar, selected_models.clone(), window, cx)));
         (detail, Some(save))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Draft, InputState, Orchestration, OrchestrationData, Policy};
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+    use serde_json::{Value, json};
+
+    struct Inputs;
+
+    impl Render for Inputs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() }
+    }
+
+    fn data(mtime: f64, policy: Value) -> OrchestrationData {
+        let account = |conta: &str| json!({"provider": "claude", "conta": conta, "apelido": "", "modelos": [], "reduced": false});
+        serde_json::from_value(json!({"arquivo": "politica.md", "mtime": mtime, "politica": policy,
+            "inventario": [account("a"), account("b")]})).unwrap()
+    }
+
+    fn policy(conta: &str) -> Policy {
+        Policy { provider: "claude".into(), conta: conta.into(), apelido: String::new(), modelos: vec!["*".into()], trocar: true }
+    }
+
+    #[gpui::test]
+    fn kept_draft_saves_with_its_mtime_and_other_accounts_with_the_fresh_one(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Inputs);
+        let (filter, custom) = cx.update(|window, cx| (cx.new(|cx| InputState::new(window, cx)), cx.new(|cx| InputState::new(window, cx))));
+        let mut state = Orchestration::default();
+        let seq = state.data.start();
+        assert!(state.loaded(seq, Ok(data(1.0, json!([])))));
+        state.draft = Some(Draft { provider: "claude".into(), conta: "a".into(), ligada: false, trocar: true,
+            modelos: vec!["*".into()], mtime: 1.0, filter, custom, _subscriptions: Vec::new() });
+        // Volta à página com o rascunho mudado, depois de outro cliente gravar a conta b.
+        state.keep_draft = true;
+        let seq = state.data.start();
+        let other = json!([{"provider": "claude", "conta": "b", "apelido": "", "modelos": ["*"], "trocar": true}]);
+        assert!(state.loaded(seq, Ok(data(2.0, other))));
+        assert!(!state.draft.as_ref().unwrap().ligada, "a releitura não desfaz o rascunho mantido");
+        assert_eq!(state.data.ok().map(|data| data.mtime), Some(2.0));
+        assert_eq!(state.save_mtime(&policy("a")), Some(1.0));
+        assert_eq!(state.save_mtime(&policy("b")), Some(2.0), "outra conta não herda o arquivo velho do rascunho");
+        // Sem a marca, o rascunho volta a sair da releitura, com o arquivo dela.
+        let seq = state.data.start();
+        assert!(state.loaded(seq, Ok(data(3.0, json!([])))));
+        assert!(state.draft.as_ref().unwrap().ligada);
+        assert_eq!(state.save_mtime(&policy("a")), Some(3.0));
     }
 }

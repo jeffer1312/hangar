@@ -131,6 +131,21 @@ describe('Orquestração: sair e voltar', () => {
     expect(calls.conta).toHaveBeenCalledExactlyOnceWith(a, 'pessoal', expect.objectContaining({ mtime: 1, trocar: false }));
   });
 
+  it('voltar com a conta aberta e intocada mostra o arquivo relido e grava com o mtime novo', async () => {
+    calls.get.mockResolvedValue(restricted);
+    calls.conta.mockResolvedValue({ ok: true, mtime: 3 });
+    const first = await mount();
+    await act(async () => first.querySelector<HTMLButtonElement>('[aria-label="Pessoal"]')!.click());
+    await unmountAll();
+
+    // Mudou fora enquanto a tela estava fechada; o rascunho aberto não foi mexido.
+    calls.get.mockResolvedValue({ ...restricted, mtime: 2, politica: [{ ...restricted.politica[0]!, trocar: false }] });
+    const back = await mount();
+    expect(back.querySelector(`[aria-label="${m.native_orchestration_can_switch()}"]`)?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => byText(back, m.native_orchestration_save())[0]!.click());
+    expect(calls.conta).toHaveBeenCalledExactlyOnceWith(a, 'pessoal', expect.objectContaining({ mtime: 2, trocar: false }));
+  });
+
   it('gravar a conta com uma releitura em voo não deixa o "carregando" preso', async () => {
     calls.get.mockResolvedValue(restricted);
     let finish: (v: { ok: boolean; mtime: number }) => void = () => {};

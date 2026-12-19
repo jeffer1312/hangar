@@ -222,10 +222,12 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
       await enqueue(writeKey, async () => {}).catch(() => {});
       if (!active()) return;
       setBusy(null);
-      // O código enviado pela folha anterior pode ter concluído durante a espera: a releitura mostra o fim, e o guardado
-      // sai para a linha da conta não reabrir a folha depois de Concluir.
+      // O código enviado pela folha anterior pode ter concluído durante a espera. O servidor não guarda o fim (relido
+      // daria 'idle'): vale o guardado, que sai para a linha da conta não reabrir a folha depois de Concluir.
+      const ended = keptGet<ClaudeLoginStep | null>(finished, null);
       keptSet(finished, null);
-      void read();
+      if (ended) finish(ended);
+      else void read();
     }
     setStep(null); setCode(''); setError(''); setTerminal(false);
     const ended = keptGet<ClaudeLoginStep | null>(finished, null);

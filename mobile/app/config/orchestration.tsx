@@ -71,6 +71,11 @@ export default function OrchestrationPage() {
   // `clear`: recarregar pedido pela pessoa apaga o resultado da última gravação; voltar à tela não.
   const load = useCallback((clear = true) => {
     const now = keptTurn(k('gen'));
+    // Só o rascunho mexido é do arquivo de antes (como o draft_changed do desktop); o intocado acompanha a releitura.
+    const draftChanged = () => {
+      const d = keptGet<Draft | null>(k('draft'), null), before = keptGet<OrqPolitica | null>(k('data'), null);
+      return !!(d && before && !sameDraft(d, draftFor(before, d.provider, d.conta)));
+    };
     if (!server) return;
     setLoading(true);
     setLoadError('');
@@ -78,14 +83,14 @@ export default function OrchestrationPage() {
       setError('');
       setSaved(false);
     }
-    // Voltando com a trava ligada e a conta aberta, o rascunho é do arquivo de antes: só o recarregar pedido a solta.
-    if (clear || !keptGet(k('draft'), null)) setReloadRequired(false);
+    // Voltando com a trava ligada e o rascunho mexido, ele é do arquivo de antes: só o recarregar pedido a solta.
+    if (clear || !draftChanged()) setReloadRequired(false);
     getOrqPoliticaForServer(server)
       .then((next) => {
         if (!now()) return;
-        // Voltando com uma conta aberta, o rascunho é do arquivo de antes: o mtime relido deixaria gravá-lo por cima do
+        // Voltando com o rascunho mexido, ele é do arquivo de antes: o mtime relido deixaria gravá-lo por cima do
         // que mudou fora, sem o 409. Fica o arquivo de antes até o recarregar pedido.
-        if (!clear && keptGet(k('draft'), null)) return;
+        if (!clear && draftChanged()) return;
         setData(next);
         // Recarregar pedido volta a conta aberta ao do servidor; a que saiu do inventário fecha.
         setDraft((d) => (d && next.inventario.some((a) => a.provider === d.provider && a.conta === d.conta)

@@ -46,7 +46,12 @@ struct Attempt {
     channel: Option<Arc<dyn BrowserChannel>>,
     /// Confirmações em curso (com prazo próprio): o prazo de abandono espera por elas.
     confirming: AtomicUsize,
-    started: std::time::Instant,
+    /// Abertura ou última leitura do passo: a tela que acompanha o login (o 2FA pode passar do prazo) não é abandono.
+    last_seen: Mutex<std::time::Instant>,
+}
+/// Quanto falta para a tentativa contar como abandonada; `None` = já venceu.
+fn abandon_left(last_seen: std::time::Instant, limit: Duration, now: std::time::Instant) -> Option<Duration> {
+    limit.checked_sub(now.saturating_duration_since(last_seen)).filter(|left| !left.is_zero())
 }
 /// Prazos da abertura e da consulta; os testes encurtam.
 #[derive(Clone, Copy)]
@@ -406,7 +411,7 @@ impl AccountService {
             dispatch: Mutex::new(None),
             channel: target.as_ref().map(|login| login.channel.clone()),
             confirming: AtomicUsize::new(0),
-            started: std::time::Instant::now(),
+            last_seen: Mutex::new(std::time::Instant::now()),
         });
         self.claude_logins
             .attempts
@@ -454,17 +459,21 @@ impl AccountService {
     /// a ela.
     async fn expire_abandoned(mut self, (attempts, attempt): (Weak<AsyncMutex<HashMap<AccountKey, Arc<Attempt>>>>, Weak<Attempt>),
         client: WindowClient, limit: Duration) {
-        tokio::time::sleep(limit).await;
+        let mut next = limit;
         let mut unread = 0;
         let mut wait = self.claude_logins.retry_after.unwrap_or(Duration::from_secs(5));
         loop {
+            tokio::time::sleep(next).await;
             let (Some(map), Some(attempt)) = (attempts.upgrade(), attempt.upgrade()) else { return };
             self.claude_logins.attempts = map;
+            let watched;
             {
                 let gate = self.claude_logins.gates.gate(&attempt.key);
                 let _gate = gate.lock().await;
                 if !self.current_attempt(&attempt).await { return; }
-                if attempt.confirming.load(Ordering::Acquire) == 0 {
+                // Lido há pouco: volta a esperar só o que falta a partir da última leitura.
+                watched = abandon_left(*attempt.last_seen.lock().unwrap(), limit, std::time::Instant::now());
+                if watched.is_none() && attempt.confirming.load(Ordering::Acquire) == 0 {
                     // O token pode ter chegado sem ninguém ler o passo: aí o login conclui (boas-vindas, cache) em vez de fechar.
                     let close = match self.observe_attempt(&attempt, &client, false).await {
                         Ok(Some(done)) => {
@@ -497,8 +506,14 @@ impl AccountService {
             }
             self.claude_logins.attempts = Arc::default();
             drop(attempt);
-            tokio::time::sleep(wait).await;
-            wait = (wait * 2).min(Duration::from_secs(60));
+            next = match watched {
+                Some(left) => left,
+                None => {
+                    let retry = wait;
+                    wait = (wait * 2).min(Duration::from_secs(60));
+                    retry
+                }
+            };
         }
     }
     /// Máquina e operação da tentativa com navegador escolhido; fora da trava da conta, porque a
@@ -649,6 +664,8 @@ impl AccountService {
                     None => json!({"etapa":"idle","url":null,"email":null,"plano":null}),
                 });
             };
+            // A vencida ainda fecha na leitura que volta tarde; a leitura em dia renova o prazo.
+            let seen = std::mem::replace(&mut *attempt.last_seen.lock().unwrap(), std::time::Instant::now());
             let result = async {
                 let pane = client.call(&key, &attempt.operation, "read", None).await?;
                 if let Some(done) = service.observe_attempt(&attempt, &client, false).await? {
@@ -656,7 +673,7 @@ impl AccountService {
                 }
                 // Com um código em confirmação, quem decide é o prazo dela.
                 let limit = service.claude_logins.abandon_after.unwrap_or(LOGIN_ABANDONED);
-                if attempt.started.elapsed() >= limit && attempt.confirming.load(Ordering::Acquire) == 0 {
+                if abandon_left(seen, limit, std::time::Instant::now()).is_none() && attempt.confirming.load(Ordering::Acquire) == 0 {
                     tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
                     service.close_attempt(&attempt, &client).await?;
                     return Ok(json!({"etapa":"idle","url":null,"email":null,"plano":null}));
@@ -988,6 +1005,29 @@ mod tests {
         assert!(seen.iter().all(|a| a == "read" || a == "close"), "{seen:?}");
         assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
         assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok(), "a trava da conta ficou presa");
+    }
+
+    #[tokio::test]
+    async fn the_abandon_limit_counts_from_the_last_step_read() {
+        let limit = Duration::from_secs(600);
+        let opened = std::time::Instant::now();
+        let at = |secs| opened + Duration::from_secs(secs);
+        assert_eq!(abandon_left(opened, limit, at(660)), None, "sem leitura, vence no prazo");
+        assert_eq!(abandon_left(at(600), limit, at(660)), Some(Duration::from_secs(540)), "a leitura recente adia o fim");
+        assert_eq!(abandon_left(opened, Duration::ZERO, opened), None);
+    }
+
+    #[tokio::test]
+    async fn reading_the_step_renews_the_abandon_limit() {
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        let (client, _observed) = recorder();
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        let old = std::time::Instant::now() - Duration::from_secs(1);
+        *attempt.last_seen.lock().unwrap() = old;
+        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "aguardando");
+        assert!(*attempt.last_seen.lock().unwrap() > old, "a leitura do passo não renovou o prazo");
     }
 
     #[tokio::test]
