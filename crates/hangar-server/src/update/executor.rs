@@ -397,7 +397,9 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
     // Rodada que não é de pacote zera a `origem` da anterior: o servidor conta só a atualização de pacote.
     fresh["origem"] = match &args.task { Task::Update { origin, .. } => origin.as_str().into(), _ => serde_json::Value::Null };
     // As falhas passageiras seguidas (WMI, download) se contam pelo desfecho da rodada anterior, que o `codigo` nulo apagaria.
-    fresh["codigo_anterior"] = state.read().get("codigo").cloned().unwrap_or(serde_json::Value::Null);
+    // Rodada que não chegou ao `run` (lançamento que falhou, reinício) deixa o `codigo` nulo e não apaga o que já estava guardado.
+    let last = state.read();
+    fresh["codigo_anterior"] = last.get("codigo").filter(|c| !c.is_null()).or(last.get("codigo_anterior")).cloned().unwrap_or(serde_json::Value::Null);
     fresh["codigo"] = serde_json::Value::Null;
     fresh["duracoes"] = serde_json::Value::Null;
     fresh["canal"] = serde_json::Value::Null;
@@ -812,6 +814,7 @@ mod tests {
     }
 
     /// O `codigo` nulo da rodada nova não apaga o desfecho da anterior: o executor conta por ele as falhas passageiras seguidas.
+    /// Lançamento que falhou no meio também não.
     #[test]
     fn update_start_keeps_the_previous_code_for_the_round() {
         let dir = tempfile::tempdir().unwrap();
@@ -819,6 +822,7 @@ mod tests {
         let state = StateFile::new(&super::super::state_dir(&claude));
         state.write(json!({"fase": "pronto", "ok": false, "codigo": "update_download_unreachable", "quedas_download": 2}));
         let args = Args { task: Task::Update { channel: None, origin: Origin::Auto }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        assert!(start(home, &claude, &args, &FakeSpawner { fail: true, ..FakeSpawner::default() }, PACKAGED, false).is_err());
         start(home, &claude, &args, &FakeSpawner::default(), PACKAGED, false).unwrap();
         let read = state.read();
         assert_eq!((read["codigo"].clone(), read["codigo_anterior"].clone(), read["quedas_download"].clone()),

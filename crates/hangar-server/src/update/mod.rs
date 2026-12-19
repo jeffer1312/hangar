@@ -278,7 +278,8 @@ const READ_STALL: Duration = Duration::from_secs(60);
 /// `stall` é o tempo máximo sem chegar nenhum byte.
 async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration, stall: Duration) -> Result<String, UpdateError> {
     let fail = |passing: bool, detail: String| if passing { UpdateError::DownloadUnreachable(detail) } else { UpdateError::Download(detail) };
-    let mut response = client.get(url).timeout(deadline).send().await
+    let stalled = || fail(true, format!("nenhum byte do pacote em {} s", stall.as_secs()));
+    let mut response = tokio::time::timeout(stall, client.get(url).timeout(deadline).send()).await.map_err(|_| stalled())?
         .map_err(|e| fail(!(e.is_redirect() || e.is_builder()), e.to_string()))?;
     let status = response.status();
     if !status.is_success() {
@@ -287,7 +288,6 @@ async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Du
     }
     let mut out = std::fs::File::create(dest).map_err(|e| fail(false, e.to_string()))?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
-    let stalled = || fail(true, format!("nenhum byte do pacote em {} s", stall.as_secs()));
     while let Some(chunk) = tokio::time::timeout(stall, response.chunk()).await.map_err(|_| stalled())?.map_err(|e| fail(true, e.to_string()))? {
         sha.update(&chunk);
         out.write_all(&chunk).map_err(|e| fail(false, e.to_string()))?;

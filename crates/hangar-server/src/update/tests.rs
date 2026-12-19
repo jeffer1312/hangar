@@ -323,34 +323,37 @@ async fn update_third_dropped_download_in_a_row_holds_and_reports() {
     server.await.unwrap();
 }
 
-/// Conexão que para de mandar o pacote no meio cai pelo tempo sem dados, como rede, antes do prazo da rodada.
+/// Conexão que para de mandar o pacote, antes dos cabeçalhos ou no meio do corpo, cai pelo tempo sem dados, como
+/// rede, antes do prazo da rodada.
 #[tokio::test]
-async fn update_download_stalled_mid_body_is_unreachable() {
+async fn update_download_stalled_before_headers_or_mid_body_is_unreachable() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = socket.read(&mut chunk).await.unwrap();
-            if n == 0 { break; }
-            request.extend_from_slice(&chunk[..n]);
-        }
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc").await.unwrap();
-        // A conexão fica aberta e muda até o teste soltar.
-        let _ = released.await;
-    });
-    let client = crate::http_client().no_proxy().build().unwrap();
-    let dest = tempfile::tempdir().unwrap();
+    for head in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket.write_all(head).await.unwrap();
+            // A conexão fica aberta e muda até o teste soltar.
+            let _ = released.await;
+        });
+        let client = crate::http_client().no_proxy().build().unwrap();
+        let dest = tempfile::tempdir().unwrap();
 
-    let error = super::download(&client, &base, &dest.path().join("pacote"), Duration::from_secs(60), Duration::from_secs(1)).await.unwrap_err();
+        let error = super::download(&client, &base, &dest.path().join("pacote"), Duration::from_secs(60), Duration::from_secs(1)).await.unwrap_err();
 
-    assert_eq!(error.code(), "update_download_unreachable");
-    release.send(()).unwrap();
-    server.await.unwrap();
+        assert_eq!(error.code(), "update_download_unreachable", "{error}");
+        release.send(()).unwrap();
+        server.await.unwrap();
+    }
 }
 
 /// Conexão que cai no meio do pacote não vira atualização falha: o download tenta de novo e a segunda
