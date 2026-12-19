@@ -223,7 +223,7 @@ struct Sent {
     wire_text: String,
     draft_text: String,
     files: Vec<String>,
-    mentions: Vec<SessionMention>,
+    mentions: Vec<(SessionMention, Option<String>)>,
     wire_mentions: Vec<(String, String)>,
     ids: Vec<u64>,
     known: HashSet<String>,
@@ -692,46 +692,52 @@ impl Hangar {
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
-        let mentions = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
+        let chosen = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
+        let mentions: Vec<(SessionMention, Option<String>)> = chosen.into_iter().map(|m| {
+            let source_key = self.assistant.mention.source_keys.get(&m.token).cloned();
+            (m, source_key)
+        }).collect();
+        let origin_owner = self.assistant.owner.clone();
         let supports_mentions = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= MENTIONS_API);
         self.assistant.mention.close();
         input.update(cx, |input, cx| input.set_value("", window, cx));
         // Com anexo, a mensagem sai quando o lote fecha, pelo mesmo caminho dos anexos da sessão.
-        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions, supports_mentions), cx); }
-        else { self.post_assistant_message(api, text, Vec::new(), mentions, supports_mentions, window, cx); }
+        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions, supports_mentions, origin_owner), cx); }
+        else { self.post_assistant_message(api, text, Vec::new(), mentions, supports_mentions, origin_owner, window, cx); }
     }
 
     /// O lote do compositor fechou: com todos os anexos no cofre, a mensagem sai com os nomes deles; com algum de fora,
     /// nada sai pela metade e o texto volta ao campo.
-    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<SessionMention>, supports_mentions: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
         let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
-            Some(files) => self.post_assistant_message(api, text, files, mentions, supports_mentions, window, cx),
+            Some(files) => self.post_assistant_message(api, text, files, mentions, supports_mentions, origin_owner, window, cx),
             None => {
                 self.end_assistant_batch();
                 self.assistant.busy.remove("send");
                 self.assistant.notice = Some(tr("attach_not_sent").into());
-                self.restore_assistant_text(text, mentions, window, cx);
+                self.restore_assistant_text(text, mentions, origin_owner, window, cx);
             }
         }
     }
 
     /// Manda a mensagem com os anexos já no cofre e as menções de sessão; contra servidor antigo (`api_level < MENTIONS_API`),
     /// omite `mentions` (evitando `deny_unknown_fields`) e expande `@nome` remoto para `@target` no texto.
-    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<SessionMention>, supports_mentions: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let wire_text = if supports_mentions || mentions.is_empty() {
+    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let bare_mentions: Vec<SessionMention> = mentions.iter().map(|(m, _)| m.clone()).collect();
+        let wire_text = if supports_mentions || bare_mentions.is_empty() {
             text.clone()
         } else {
-            super::mention::expand_mentions_for_legacy(&text, &mentions)
+            super::mention::expand_mentions_for_legacy(&text, &bare_mentions)
         };
         let mut body = json!({"text": wire_text});
         if !files.is_empty() { body["attachments"] = json!(files); }
-        if supports_mentions && !mentions.is_empty() { body["mentions"] = json!(mentions); }
+        if supports_mentions && !bare_mentions.is_empty() { body["mentions"] = json!(bare_mentions); }
         let known = self.assistant_ids().unwrap_or_default();
-        let owner = self.assistant.owner.clone();
+        let owner = origin_owner;
         let confirm = api.clone();
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
@@ -754,11 +760,11 @@ impl Hangar {
                         }
                         if error.uncertain {
                             let wire_mentions = if supports_mentions {
-                                mentions.iter().map(|m| (m.token.clone(), m.target.clone())).collect()
+                                mentions.iter().map(|(m, _)| (m.token.clone(), m.target.clone())).collect()
                             } else { Vec::new() };
                             this.confirm_assistant_message(confirm, Sent { wire_text, draft_text: text, files, mentions, wire_mentions, ids, known, owner }, window, cx);
                         }
-                        else { this.restore_assistant_text(text, mentions, window, cx); }
+                        else { this.restore_assistant_text(text, mentions, owner, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
@@ -781,7 +787,7 @@ impl Hangar {
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
-                } else { this.restore_assistant_text(sent.draft_text, sent.mentions, window, cx); }
+                } else { this.restore_assistant_text(sent.draft_text, sent.mentions, sent.owner, window, cx); }
             });
     }
 
@@ -808,11 +814,24 @@ impl Hangar {
     }
 
     /// O texto (e as menções) que não saíram voltam ao campo, se nada foi escrito nele desde o Enter.
-    fn restore_assistant_text(&mut self, text: String, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Se a máquina dona mudou enquanto o envio estava em curso, recalcula os alvos (ou marca `unresolved`).
+    fn restore_assistant_text(&mut self, text: String, mentions: Vec<(SessionMention, Option<String>)>, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.input.clone() else { return };
         if input.read(cx).value().is_empty() {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
-            self.assistant.mention.chosen = mentions;
+            let mut restored = Vec::with_capacity(mentions.len());
+            for (m, source_key) in mentions {
+                if let Some(key) = source_key {
+                    self.assistant.mention.source_keys.insert(m.token.clone(), key);
+                }
+                restored.push(m);
+            }
+            self.assistant.mention.chosen = restored;
+            if origin_owner != self.assistant.owner {
+                let ids = self.identities();
+                let new_owner = self.assistant.owner.clone();
+                self.assistant.mention.retarget_for_owner(origin_owner.as_deref(), new_owner.as_deref(), &ids);
+            }
         }
     }
 
