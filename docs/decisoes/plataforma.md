@@ -983,19 +983,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
-  uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`, `OWNER_REQUEST_WINDOW_LIMIT = 10`, `OWNER_REQUEST_MAX_AGE_SECS = 3600`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), e com uso único por `(message_id, action)` (`consumed_owner_orders` / `Store::consume_owner_order`), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e cada ordem consumida não libera a mesma ação uma segunda vez. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026), [revisão da janela e permissão](#assistente-abre-antigravity-sem-terminal-honra-padrão-salvo-com-owner_request-e-usa-janela-de-10-mensagens--1-hora-19122026). A rodada tem as tools do Hangar que não pedem
+  uma sessão que chama (`HANGAR_TOOLS` em `hangar-assistant/src/tools.rs`: sessões, máquinas, `accounts`, leitura remota, `new_session`, `send`,
   `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
   (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
   na rodada pedida pelo dono e enquanto nada de terceiros entrou nela: depois de `integrations_list`, `integration_tools`,
   `integration_call`, `assistant_propose_action`, WhatsApp, conversa de outra sessão (`session_read`, `fleet_search`) ou
   arquivo, pasta ou git de outra máquina (`remote_read`, `remote_list`, `remote_status`: nome de arquivo e de branch
   também é texto de terceiros), marcado antes da chamada porque até o erro é texto de terceiros, e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
-  integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
+  integração usa), com o motivo real na nota do cartão, e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
   gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
-  do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz; por isso a sessão
-  que ele abre direto sempre pede aprovação (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`; sem
-  modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, herdar ou retomar vira cartão. Cada ação
+  do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz. Com `owner_request`
+  conferido, `new_session` abre direto Claude, Codex sem terminal ou Antigravity sem terminal usando o padrão de permissão
+  salvo do dono quando `permissao` é omitida (ou o modo pedido, inclusive bypass — risco aceito: texto de terceiros já presente
+  na conversa pode entrar no pedido de uma sessão em bypass). Sem `owner_request`, continua valendo a trava do modo que
+  pergunta (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`, Antigravity sem terminal em `manual`,
+  `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
+  Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
   direta deixa uma linha na conversa, que a próxima rodada lê e não repete. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
@@ -9437,4 +9441,19 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
 - **Fechamento silencioso em conversa nova:** em `Target::New`, conclusão silenciosa chama `push::watch::suppress_dead`
   (evitando push "Caiu" falso) e fecha a sessão via `session_write::bridge::close_session`, preservando o histórico no
   Arquivo e liberando a próxima ocorrência de intervalo. Em `Target::Session`, a sessão nunca fecha sozinha.
+
+## Assistente abre Antigravity sem terminal, honra padrão salvo com owner_request e usa janela de 10 mensagens / 1 hora (19/12/2026)
+
+Nas rodadas reais do dono em 19/12/2026 (issue #1100), cinco falhas travaram o uso do Assistente:
+1. `ASK_MODES` em `assistant/mcp.rs` só tinha `claude` e `codex`, então `new_session` de Antigravity sempre virava cartão.
+2. Sem `permissao`, `asks_approval` injetava `"default"` mesmo quando o dono ordenou abrir a sessão, ignorando o padrão salvo dele (ex.: `bypassPermissions`).
+3. `owner_request` aceitava apenas as mensagens posteriores à última resposta do Assistente (ou só a última mensagem), falhando quando o dono dava contexto em mensagens consecutivas, sem impedir o reuso repetido da mesma ordem dentro da mesma janela.
+4. `conta` do Antigravity no MCP só aceitava caminho absoluto (`erro_config_dir_invalido`), nenhuma tool listava contas/uso, `created()` devolvia `config_dir: null` sem informar `"default"`, `suggest.rs` recusava conta de Antigravity e `help.rs` dizia incorretamente "apenas conta Google padrão".
+5. O aviso genérico `PROPOSED` escondia o motivo real pelo qual a chamada virou cartão.
+
+Decisão aprovada pelo dono:
+- **Antigravity sem terminal** entra em `ASK_MODES` (`("antigravity", &["manual", "default", "plan"], Some(true))`) para abrir direto pelo Assistente.
+- **Permissão com `owner_request`:** com ordem conferida do dono, omitir `permissao` usa o padrão salvo do dono (ou aceita o modo pedido, inclusive bypass); sem `owner_request`, mantém a trava do modo que pergunta ou vira cartão. **Risco aceito:** texto de terceiros já presente na conversa pode entrar no pedido de uma sessão aberta em bypass.
+- **Janela e uso único de `owner_request`:** aceita as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`), e cada ordem `(message_id, action)` é gravada em `consumed_owner_orders` antes da execução para valer uma única vez.
+- **Contas no MCP:** nova tool de leitura `accounts` (Claude, Codex e Antigravity com nome, padrão e uso de `/api/cotas`); `conta` no `new_session` (local e peer) e `account` em `suggest.rs` aceitam nome da conta Antigravity (e `"default"`), devolvendo as opções disponíveis quando inválida; `created()` sempre inclui `"account"`; guia `help.rs` atualizado e cartões do Assistente passam a informar o motivo real.
 

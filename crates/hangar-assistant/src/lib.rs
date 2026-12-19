@@ -20,7 +20,7 @@ pub use error::Error;
 pub use schedule::{Next, next_round};
 pub use overview::overview;
 pub use steps::{reading_source, round_steps};
-pub use store::{Change, RoundOutcome, Store, Track, store_path, validate_card};
+pub use store::{Change, OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT, RoundOutcome, Store, Track, store_path, validate_card};
 pub use tools::{HangarToolKind, hangar_tool_kind, help_order_quoted, mentions, order_words, owner_asked};
 
 /// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.

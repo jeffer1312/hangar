@@ -76,6 +76,7 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
     ...(effort && (agent === 'codex' || agent === 'antigravity' || EFFORT_LEVELS[agent]) ? { effort } : {}),
     ...(account && agent === 'claude' ? { config_dir: account } : {}),
     ...(account && agent === 'codex' ? { codex_account: account } : {}),
+    ...(account && agent === 'antigravity' && account !== 'default' ? { config_dir: account, headless: true } : {}),
     ...(machine && machine !== opts.ownMachine ? { machine } : {}),
   };
 }

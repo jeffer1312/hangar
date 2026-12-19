@@ -2253,6 +2253,45 @@
   }
  },
  {
+  "name": "accounts",
+  "description": "Lista as contas cadastradas do dono (Claude, Codex e Antigravity) com nome, qual é a padrão e uso/cota atual. Use antes de passar `conta` ou `codex_account` em `new_session` (`provider` filtra; `machine` consulta outra máquina).",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Provider"
+    }
+   },
+   "title": "accountsArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "accountsDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "machines",
   "description": "Lista máquinas do dono (local e peers: SO, carga, `repos`, `services`/portas, `providers`, `profile`). Consulte antes de perguntar em qual PC um projeto ou serviço está (`query` filtra; `refresh: true` ignora cache de 60 s).",
   "inputSchema": {
