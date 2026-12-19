@@ -275,11 +275,13 @@ where Fut: Future<Output = Result<T, UpdateError>> {
 const READ_STALL: Duration = Duration::from_secs(60);
 
 /// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo. `DownloadUnreachable` é a falha da rede;
-/// `stall` é o tempo máximo sem chegar nenhum byte.
+/// `stall` é o tempo máximo sem chegar nenhum byte do corpo. Os cabeçalhos esperam cinco vezes isso: proxy ou
+/// antivírus que examina o pacote inteiro antes de responder segura a resposta, mas não a rodada toda.
 async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration, stall: Duration) -> Result<String, UpdateError> {
     let fail = |passing: bool, detail: String| if passing { UpdateError::DownloadUnreachable(detail) } else { UpdateError::Download(detail) };
     let stalled = || fail(true, format!("nenhum byte do pacote em {} s", stall.as_secs()));
-    let mut response = tokio::time::timeout(stall, client.get(url).timeout(deadline).send()).await.map_err(|_| stalled())?
+    let mut response = tokio::time::timeout(stall * 5, client.get(url).timeout(deadline).send()).await
+        .map_err(|_| fail(true, format!("sem resposta do pacote em {} s", (stall * 5).as_secs())))?
         .map_err(|e| fail(!(e.is_redirect() || e.is_builder()), e.to_string()))?;
     let status = response.status();
     if !status.is_success() {
