@@ -43,6 +43,23 @@ export function addContextRef(key: string, ref: ContextRef) {
   set(key, (refs) => [...refs, { ...ref, draftId: `cref-${++nextId}` }]);
 }
 
+/** Põe ou atualiza uma menção de sessão na bandeja (deduplicada pelo `target`). */
+export function addSessionContextRef(key: string, ref: Extract<ContextRef, { kind: 'session' }>) {
+  set(key, (refs) => {
+    const idx = refs.findIndex((r) => r.kind === 'session' && r.target === ref.target);
+    if (idx >= 0) return refs.map((r, i) => (i === idx ? { ...ref, draftId: r.draftId } : r));
+    return [...refs, { ...ref, draftId: `cref-${++nextId}` }];
+  });
+}
+
+/** Mantém na bandeja só as menções de sessão cujo `@token` continua presente no texto digitado. */
+export function reconcileSessionContextRefs(key: string, text: string) {
+  const current = useContextRefs.getState().drafts[key];
+  if (!current?.some((r) => r.kind === 'session' && r.token)) return;
+  const next = current.filter((r) => r.kind !== 'session' || !r.token || text.includes(r.token));
+  if (next.length !== current.length) set(key, () => next);
+}
+
 export function removeContextRef(key: string, index: number) {
   set(key, (refs) => refs.filter((_, i) => i !== index));
 }

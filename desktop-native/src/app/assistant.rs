@@ -32,7 +32,7 @@ use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Pending, Round, Settings, Status, owner_key};
+use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -74,7 +74,7 @@ pub(super) struct Assistant {
     /// Máquinas sem a resposta da última pergunta: até ela chegar, vale a anterior (reabrir não volta ao "Carregando").
     pending: HashSet<String>,
     /// A máquina dona (`key`).
-    owner: Option<String>,
+    pub(super) owner: Option<String>,
     messages: Remote<Rc<Vec<Message>>>,
     /// A última mensagem lida do servidor: o evento pede só o que veio depois dela. A enviada daqui não conta.
     cursor: Option<String>,
@@ -92,8 +92,10 @@ pub(super) struct Assistant {
     card_errors: HashMap<String, String>,
     /// A falha da última ação da página (mandar, rodar, ligar).
     notice: Option<Notice>,
-    input: Option<Entity<TextareaState>>,
+    pub(super) input: Option<Entity<TextareaState>>,
     _input_events: Option<Subscription>,
+    _input_observe: Option<Subscription>,
+    pub(super) mention: super::mention::AssistantMention,
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
@@ -217,7 +219,7 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 /// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
 /// lidas antes do envio, para uma igual mais antiga não passar por esta.
 /// `owner`: a máquina dona quando o envio saiu; trocada no meio, a confirmação não mexe na conversa da nova.
-struct Sent { text: String, files: Vec<String>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
+struct Sent { text: String, files: Vec<String>, mentions: Vec<SessionMention>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
 
 impl Sent {
     fn matches(&self, message: &Message) -> bool {
@@ -407,10 +409,17 @@ impl Hangar {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
             self.assistant._input_events = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { secondary: false, shift: false } => this.send_assistant_message(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { secondary: false, shift: false } => {
+                    if this.accept_assistant_mention(window, cx) { return; }
+                    this.send_assistant_message(window, cx);
+                }
+                InputEvent::Change => {
+                    this.refresh_assistant_mention(cx);
+                    cx.notify();
+                }
                 _ => {}
             }));
+            self.assistant._input_observe = Some(cx.observe(&input, |this, _, cx| this.refresh_assistant_mention(cx)));
             self.assistant.input = Some(input);
         }
         self.discover_assistant(cx);
@@ -489,6 +498,7 @@ impl Hangar {
             a.messages.reset();
             a.cursor = None;
             a.rounds.clear();
+            a.mention.clear_all();
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
@@ -656,33 +666,45 @@ impl Hangar {
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
+        let mentions: Vec<SessionMention> = std::mem::take(&mut self.assistant.mention.chosen)
+            .into_iter().filter(|m| text.contains(&m.token)).collect();
+        self.assistant.mention.close();
         input.update(cx, |input, cx| input.set_value("", window, cx));
         // Com anexo, a mensagem sai quando o lote fecha, pelo mesmo caminho dos anexos da sessão.
-        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text), cx); }
-        else { self.post_assistant_message(api, text, Vec::new(), window, cx); }
+        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions), cx); }
+        else { self.post_assistant_message(api, text, Vec::new(), mentions, window, cx); }
     }
 
     /// O lote do compositor fechou: com todos os anexos no cofre, a mensagem sai com os nomes deles; com algum de fora,
     /// nada sai pela metade e o texto volta ao campo.
-    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
         let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
-            Some(files) => self.post_assistant_message(api, text, files, window, cx),
+            Some(files) => self.post_assistant_message(api, text, files, mentions, window, cx),
             None => {
                 self.end_assistant_batch();
                 self.assistant.busy.remove("send");
                 self.assistant.notice = Some(tr("attach_not_sent").into());
-                self.restore_assistant_text(text, window, cx);
+                self.restore_assistant_text(text, mentions, window, cx);
             }
         }
     }
 
-    /// Manda a mensagem com os anexos já no cofre; os que ela levou saem do compositor.
-    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let body = if files.is_empty() { json!({"text": text}) } else { json!({"text": text, "attachments": files}) };
+    /// Manda a mensagem com os anexos já no cofre e as menções de sessão; contra servidor antigo (`api_level < MENTIONS_API`),
+    /// omite `mentions` (evitando `deny_unknown_fields`) e expande `@nome` remoto para `@target` no texto.
+    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
+        let supports_mentions = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= MENTIONS_API);
+        let wire_text = if supports_mentions || mentions.is_empty() {
+            text.clone()
+        } else {
+            super::mention::expand_mentions_for_legacy(&text, &mentions)
+        };
+        let mut body = json!({"text": wire_text});
+        if !files.is_empty() { body["attachments"] = json!(files); }
+        if supports_mentions && !mentions.is_empty() { body["mentions"] = json!(mentions); }
         let known = self.assistant_ids().unwrap_or_default();
         let owner = self.assistant.owner.clone();
         let confirm = api.clone();
@@ -705,8 +727,8 @@ impl Hangar {
                         if !error.uncertain && error.status.is_some_and(|s| (400..500).contains(&s)) {
                             this.forget_assistant_uploads(&ids);
                         }
-                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
-                        else { this.restore_assistant_text(text, window, cx); }
+                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text: wire_text, files, mentions, ids, known, owner }, window, cx); }
+                        else { this.restore_assistant_text(text, mentions, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
                     }
@@ -729,7 +751,7 @@ impl Hangar {
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
-                } else { this.restore_assistant_text(sent.text, window, cx); }
+                } else { this.restore_assistant_text(sent.text, sent.mentions, window, cx); }
             });
     }
 
@@ -755,10 +777,13 @@ impl Hangar {
         }
     }
 
-    /// O texto que não saiu volta ao campo, se nada foi escrito nele desde o Enter.
-    fn restore_assistant_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// O texto (e as menções) que não saíram voltam ao campo, se nada foi escrito nele desde o Enter.
+    fn restore_assistant_text(&mut self, text: String, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.assistant.input.clone() else { return };
-        if input.read(cx).value().is_empty() { input.update(cx, |input, cx| input.set_value(text, window, cx)); }
+        if input.read(cx).value().is_empty() {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+            self.assistant.mention.chosen = mentions;
+        }
     }
 
     /// Os anexos que a mensagem levou saem do compositor, com as imagens soltas da memória da janela.
@@ -1152,7 +1177,14 @@ impl Hangar {
             let content = if user || plain {
                 // Os anexos do dono como na bolha da sessão: miniaturas acima do texto e os outros arquivos embaixo.
                 let (thumbs, files) = if attached { self.render_assistant_attachments(m, cx) } else { (None, Vec::new()) };
-                let text = (!m.text.trim().is_empty()).then(|| { let view = self.assistant_text_view(&m.id, &m.text, cx); chat_text(&view, cx) });
+                let text = (!m.text.trim().is_empty()).then(|| {
+                    if user && !m.mentions.is_empty() {
+                        self.render_owner_mention_text(&m.id, &m.text, &m.mentions, cx)
+                    } else {
+                        let view = self.assistant_text_view(&m.id, &m.text, cx);
+                        chat_text(&view, cx).into_any_element()
+                    }
+                });
                 conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
                 // No resumo só o texto abre espaço para o desenho do canto; as linhas das pendências vão de lado a lado.
@@ -1325,7 +1357,12 @@ impl Hangar {
         let paste_target = cx.entity().downgrade();
         let textarea = Textarea::new(&input).appearance(false).disabled(sending)
             .on_paste(move |item, _, cx| paste_target.update(cx, |this, cx| this.paste(item, cx)).unwrap_or(false));
-        let field = div().id("assistant-composer-field").text_base().child(textarea);
+        let field = div().id("assistant-composer-field").text_base()
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| { if this.move_assistant_mention(-1, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| { if this.move_assistant_mention(1, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| { if this.accept_assistant_mention(window, cx) { cx.stop_propagation(); } }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| { if this.close_assistant_mention(cx) { cx.stop_propagation(); } }))
+            .child(textarea);
         let dictated = AnyInputState::Textarea(input.clone());
         let mic = self.field_mic(&dictated, cx);
         let mic_label = tr(if mic.recording { "dictation_stop" } else if mic.transcribing { "dictation_working" } else { "dictation_start" });
@@ -1344,9 +1381,11 @@ impl Hangar {
         let label = tr(if sending { "sending" } else { "send" });
         let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
+        let mention_popup = self.render_assistant_mention_popup(window, cx);
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
             .children(self.render_attachments(&key, cx))
+            .children(self.render_assistant_mention_tray(sending, window, cx))
             .child(field)
             .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
@@ -1358,6 +1397,9 @@ impl Hangar {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx)))
             // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
             .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
+                .when_some(mention_popup, |el, popup| {
+                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(popup))
+                })
                 .children(self.render_assistant_notice())
                 .children(problems)
                 .child(panel)
@@ -1479,6 +1521,201 @@ impl Hangar {
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
         cx.notify();
     }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-popup` e `=assistant-mention-chips` (build de debug):
+    /// a tela real do Assistente mostrando o popup `@` com nomes repetidos em máquinas diferentes ou os chips
+    /// selecionados no compositor e clicáveis na bolha enviada.
+    pub(super) fn assistant_mention_preview(&mut self, with_chips: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use super::mention::SessionCandidate;
+        self.assistant.onboarding_shown = true;
+        self.dictation.clear_config_error();
+        self.assistant_suggestion_preview(window, cx);
+        let at = chrono::Utc::now().to_rfc3339();
+        let m1 = SessionMention {
+            token: "@hangar (Notebook)".into(), target: "hangar".into(), name: "hangar".into(),
+            machine: Some("notebook-jefferson".into()), machine_label: Some("Notebook".into()),
+        };
+        let m2 = SessionMention {
+            token: "@hangar (PC Casa)".into(), target: "jefferson-felizardo::hangar".into(), name: "hangar".into(),
+            machine: Some("jefferson-felizardo".into()), machine_label: Some("PC Casa".into()),
+        };
+        let value = serde_json::json!({
+            "messages": [
+                { "id": "am1", "at": at, "round": "r1", "kind": "assistant", "text": "Pronto para despachar recados ou consultar qualquer sessão das suas máquinas." },
+                { "id": "am2", "at": at, "round": null, "kind": "owner",
+                  "text": "pega o resumo de @hangar (Notebook) e manda pra @hangar (PC Casa) rodar os testes",
+                  "mentions": [m1.clone(), m2.clone()] },
+                { "id": "am3", "at": at, "round": "r2", "kind": "system", "text": "Recado enviado",
+                  "done": { "kind": "send", "target": "jefferson-felizardo::hangar", "session": "jefferson-felizardo::hangar",
+                    "text": "Rodar os testes com o resumo que veio do Notebook." } },
+                { "id": "am4", "at": at, "round": "r2", "kind": "assistant",
+                  "text": "Passei o recado para **hangar** (PC Casa) usando exatamente o alvo da sua menção." },
+            ],
+            "pendings": [],
+        });
+        self.take_message_pendings(Some(Ok(Vec::new())));
+        self.assistant.messages.set(parse_messages(&value).map(Rc::new));
+        let mut candidates = vec![
+            SessionCandidate { target: "hangar".into(), name: "hangar".into(), machine: Some("notebook-jefferson".into()),
+                machine_label: "Notebook".into(), state: "working".into(), awaiting_reply: false,
+                description: "Menção @ unificada no Assistente e sessões".into(), last_activity: 300.0, ambiguous: true },
+            SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
+                machine_label: "PC Casa".into(), state: "idle".into(), awaiting_reply: false,
+                description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: true },
+            SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
+                machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
+            SessionCandidate { target: "jefferson-felizardo::pos-react".into(), name: "pos-react".into(), machine: Some("jefferson-felizardo".into()),
+                machine_label: "PC Casa".into(), state: "asleep".into(), awaiting_reply: false,
+                description: "Ajuste tela de caixa".into(), last_activity: 90.0, ambiguous: false },
+        ];
+        super::mention::mark_ambiguous(&mut candidates);
+        self.assistant.mention.preview_candidates = Some(candidates);
+        if let Some(input) = self.assistant.input.clone() {
+            if with_chips {
+                let text = "manda pra @hangar (PC Casa) revisar o diff de @hangar (Notebook) ";
+                let len = text.len();
+                self.assistant.mention.chosen = vec![m2, m1];
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    state.set_selected_range(len..len, cx);
+                });
+                self.assistant.mention.close();
+            } else {
+                let text = "manda pra @han";
+                let len = text.len();
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    state.set_selected_range(len..len, cx);
+                    state.focus(window, cx);
+                });
+                self.refresh_assistant_mention(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-peek` (build de debug): mostra o mini-cartão Peek aberto sobre
+    /// uma pílula de menção na conversa do Assistente.
+    pub(super) fn assistant_mention_peek_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_mention_preview(true, window, cx);
+        let peek_mention = SessionMention {
+            token: "@hangar (Notebook)".into(), target: "hangar".into(), name: "hangar".into(),
+            machine: Some("notebook-jefferson".into()), machine_label: Some("Notebook".into()),
+        };
+        // A âncora da pílula só grava os limites depois do primeiro desenho; abre o Peek no quadro seguinte.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toggle_mention_peek("owner-mention-am2-1".into(), peek_mention, Some("Notebook".into()), cx);
+            });
+        }).detach();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=assistant-mention-demo` (build de debug): roteiro curto e real de microinterações
+    /// (abre popup `@`, desliza o realce entre linhas com `↑`/`↓`, seleciona chip com entrada óptica, abre de novo e
+    /// pega o segundo chip) para gravação em vídeo na galeria.
+    pub(super) fn assistant_mention_demo_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_mention_preview(false, window, cx);
+        // Começa com o campo limpo para gravar a entrada animada do popup ao digitar `@han`.
+        if let Some(input) = self.assistant.input.clone() {
+            let text = "manda pra ";
+            let len = text.len();
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                state.set_selected_range(len..len, cx);
+                state.focus(window, cx);
+            });
+            self.assistant.mention.close();
+            self.refresh_assistant_mention(cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let steps: &[(u64, &str)] = &[
+                (550, "type:@han"),
+                (700, "down"),
+                (650, "down"),
+                (650, "up"),
+                (600, "pick"),
+                (700, "append: comparar com @han"),
+                (650, "pick"),
+            ];
+            for &(wait_ms, action) in steps {
+                cx.background_executor().timer(Duration::from_millis(wait_ms)).await;
+                let ok = this.update_in(cx, |this, window, cx| {
+                    match action {
+                        "down" => { this.move_assistant_mention(1, cx); }
+                        "up" => { this.move_assistant_mention(-1, cx); }
+                        "pick" => { this.accept_assistant_mention(window, cx); }
+                        cmd if let Some(add) = cmd.strip_prefix("type:") => {
+                            if let Some(input) = this.assistant.input.clone() {
+                                let next = format!("{}{add}", input.read(cx).value());
+                                let len = next.len();
+                                input.update(cx, |state, cx| {
+                                    state.set_value(next, window, cx);
+                                    state.set_selected_range(len..len, cx);
+                                });
+                                this.refresh_assistant_mention(cx);
+                            }
+                        }
+                        cmd if let Some(add) = cmd.strip_prefix("append:") => {
+                            if let Some(input) = this.assistant.input.clone() {
+                                let next = format!("{}{add}", input.read(cx).value().trim_end());
+                                let len = next.len();
+                                input.update(cx, |state, cx| {
+                                    state.set_value(next, window, cx);
+                                    state.set_selected_range(len..len, cx);
+                                });
+                                this.refresh_assistant_mention(cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }).is_ok();
+                if !ok { break; }
+            }
+        }).detach();
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=session-mention-popup` (build de debug): sessão normal com o popup `@` unificado
+    /// mostrando Sessões vivas e Arquivos do projeto juntos.
+    pub(super) fn session_mention_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::mention::SessionCandidate;
+        self.assistant.open = false;
+        let sample: SessionInfo = serde_json::from_value(serde_json::json!({
+            "name": "hangar", "cwd": "/home/jefferson/Projetos/hangar", "provider": "claude",
+            "state": "idle", "description": "Menção @ unificada"
+        })).expect("sessão de amostra");
+        self.sessions = vec![sample.clone()];
+        self.selected = Some(sample);
+        self.api = Api::new("http://127.0.0.1:1", "preview").ok();
+        let mut candidates = vec![
+            SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
+                machine_label: "PC Casa".into(), state: "working".into(), awaiting_reply: false,
+                description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: false },
+            SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
+                machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
+        ];
+        super::mention::mark_ambiguous(&mut candidates);
+        self.mention.preview_candidates = Some(candidates);
+        let text = "compara com @han";
+        let len = text.len();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(len..len, cx);
+            state.focus(window, cx);
+        });
+        self.refresh_mention(cx);
+        if let Some(task) = self.mention.task.take() { task.abort(); }
+        let seq = self.mention.serial;
+        self.receive_mentions(seq, Ok(vec![
+            "desktop-native/src/app/mention.rs".into(),
+            "crates/hangar-assistant/src/prompt.rs".into(),
+            "packages/core/src/sessionMentions.ts".into(),
+        ]), cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -1550,7 +1787,7 @@ mod tests {
 
     fn msg(id: &str, kind: MessageKind) -> Message {
         Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new(),
-            pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
+            mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }

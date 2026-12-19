@@ -2,39 +2,57 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
-import { codeLabel, contextRefLabel, parseContextRefs, type ContextRef, type QuoteRef } from '@hangar/core';
+import { codeLabel, contextRefLabel, parseContextRefs, serverColor, sessionRefLabel, type ContextRef, type QuoteRef } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { InlineText } from './InlineText';
 import { onMarkdownLinkPress } from './openTextLink';
 import { Icon } from '../ui/Icon';
+import { haptic } from '../ui/haptics';
+import { SessionMentionPeekCard } from './SessionMentionSuggest';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
+import { useIdentities } from '../features/pair/identities';
+import { useServers } from '../stores/servers';
+import { sessionTarget } from '../features/assistant/suggestion';
+import { openSession } from '../features/worktrees/worktreeUi';
 
 // Mensagem do usuário com blocos <hangar-ref>: a citação em destaque (barra à esquerda) com o
 // comentário fora dela, o elemento como cartão compacto, as linhas de arquivo com o nome, as linhas e o
 // código em fonte monoespaçada, e o texto digitado como sempre.
 interface ContextActions {
+  serverId?: string;
   onQuoteClick?: (ref: QuoteRef) => void;
   onLinkLongPress?: () => void;
 }
 
-export function ContextRefView({ text, onQuoteClick, onLinkLongPress }: ContextActions & { text: string }) {
+export function ContextRefView({ text, serverId, onQuoteClick, onLinkLongPress }: ContextActions & { text: string }) {
   const { theme } = useUnistyles();
   const segments = useMemo(() => parseContextRefs(text), [text]);
+  const hasSession = useMemo(() => segments.some((s) => 'ref' in s && s.ref.kind === 'session'), [segments]);
+  const servers = useServers((s) => s.servers);
+  const { identities } = useIdentities(hasSession ? servers : []);
+  const openTarget = (target: string) => {
+    if (!serverId) return;
+    const resolved = sessionTarget(target, serverId, serverId, identities);
+    if (resolved) openSession(resolved.serverId, resolved.name);
+  };
   // O trecho do nativo é a fonte Markdown; o do app e da web, o texto da tela. Os dois passam pelo
   // markdown para `**` nunca aparecer cru. Um estilo só para todas as citações da mensagem.
   const md = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
   return (
     <View style={styles.col}>
       {segments.map((seg, i) => ('ref' in seg
-        ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} onLinkLongPress={onLinkLongPress} />
+        ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} onOpenSession={openTarget} onLinkLongPress={onLinkLongPress} />
         : seg.text.trim() ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
     </View>
   );
 }
 
-function RefItem({ refItem, md, onQuoteClick, onLinkLongPress }: ContextActions & { refItem: ContextRef; md: MarkdownStyle }) {
+function RefItem({ refItem, md, onQuoteClick, onOpenSession, onLinkLongPress }: ContextActions & {
+  refItem: ContextRef; md: MarkdownStyle; onOpenSession?: (target: string) => void;
+}) {
   const { theme } = useUnistyles();
   const [html, setHtml] = useState(false);
+  const [peekOpen, setPeekOpen] = useState(false);
   const comment = refItem.comment.trim();
   return (
     <>
@@ -66,6 +84,42 @@ function RefItem({ refItem, md, onQuoteClick, onLinkLongPress }: ContextActions 
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <Text style={[styles.code, { color: theme.tokens.text.secondary }]} selectable>{refItem.text}</Text>
           </ScrollView>
+        </View>
+      ) : refItem.kind === 'session' ? (
+        <View style={styles.sessionWrap}>
+          <Pressable
+            onPress={() => { haptic.light(); setPeekOpen((v) => !v); }}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.sessionChip,
+              {
+                backgroundColor: theme.tokens.accent.dim,
+                borderColor: peekOpen ? theme.tokens.accent.base : `${theme.tokens.accent.base}42`,
+              },
+              pressed && { opacity: 0.78 },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={m.mention_open_session({ name: sessionRefLabel(refItem) })}
+          >
+            <View style={[styles.sessionDot, { backgroundColor: refItem.machine || refItem.machineLabel ? serverColor(refItem.machine || refItem.machineLabel) : theme.tokens.accent.base }]} />
+            <Text style={[styles.sessionChipName, { color: theme.tokens.accent.base }]} numberOfLines={1}>{refItem.name}</Text>
+            {(refItem.machineLabel || refItem.machine) ? (
+              <Text style={[styles.sessionChipPlace, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{`· ${refItem.machineLabel || refItem.machine}`}</Text>
+            ) : null}
+            <Text style={[styles.sessionChipArrow, { color: theme.tokens.accent.base }]}>↗</Text>
+          </Pressable>
+          {peekOpen ? (
+            <SessionMentionPeekCard
+              mention={{
+                target: refItem.target,
+                name: refItem.name,
+                machine: refItem.machine || null,
+                machine_label: refItem.machineLabel || null,
+              }}
+              onOpen={onOpenSession}
+              onClose={() => setPeekOpen(false)}
+            />
+          ) : null}
         </View>
       ) : (
         <View style={[styles.card, { borderColor: theme.tokens.border.subtle }]}>
@@ -100,4 +154,33 @@ const styles = StyleSheet.create((theme) => ({
   toggleTxt: { fontSize: theme.base.text.xs },
   code: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs },
   codeName: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  sessionWrap: {
+    gap: theme.base.space[1.5],
+  },
+  sessionChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 26,
+    paddingHorizontal: theme.base.space[2],
+    borderRadius: theme.base.radius.full,
+    borderWidth: 1,
+  },
+  sessionDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 99,
+  },
+  sessionChipName: {
+    fontSize: theme.base.text.xs,
+    fontWeight: theme.base.weight.medium,
+  },
+  sessionChipPlace: {
+    fontSize: theme.base.text.xs,
+  },
+  sessionChipArrow: {
+    fontSize: theme.base.text.xs,
+    opacity: 0.7,
+  },
 }));

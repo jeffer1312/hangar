@@ -43,6 +43,7 @@ fn summary_at(at: &str) -> Message {
         card: None,
         summary: true,
         attachments: Vec::new(),
+        mentions: Vec::new(),
         pendings: Vec::new(),
         filtered: Vec::new(),
         open_pendings: None,
@@ -354,4 +355,36 @@ fn a_watched_channel_the_owner_also_ignores_is_left_out() {
     let text = with(&["slack"]);
     assert!(text.contains("#n3 (id C1)") && !text.contains("#alertas (id C2)"), "{text}");
     assert!(!with(&[]).contains("acompanhar por inteiro"), "Slack fora do Assistente: nenhum canal a acompanhar");
+}
+
+#[test]
+fn owner_round_prompt_lists_mentioned_session_targets_explicitly() {
+    let settings = Settings::default();
+    let owner = Message {
+        id: "o1".into(),
+        at: "2026-12-19T11:00:00Z".into(),
+        round: None,
+        kind: MessageKind::Owner,
+        text: "manda pra @hangar rodar os testes".into(),
+        card: None,
+        summary: false,
+        attachments: Vec::new(),
+        mentions: vec![hangar_api::assistant::SessionMention {
+            token: "@hangar".into(),
+            target: "jefferson-felizardo::hangar".into(),
+            name: "hangar".into(),
+            machine: Some("jefferson-felizardo".into()),
+            machine_label: Some("Desktop".into()),
+        }],
+        pendings: Vec::new(),
+        filtered: Vec::new(),
+        open_pendings: None,
+        done: None,
+    };
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Owner, since: None, now: now(), settings: &settings, messages: &[owner], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[], slack: &[],
+    });
+    assert!(text.contains("@hangar -> jefferson-felizardo::hangar (Desktop)"), "{text}");
+    assert!(text.contains("nunca substitua por outra sessão de mesmo nome"), "{text}");
 }

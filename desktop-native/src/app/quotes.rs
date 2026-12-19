@@ -82,7 +82,7 @@ fn code_markdown(code: &context_refs::Code) -> String {
 }
 
 /// Pedaço da mensagem do usuário com blocos, com o Markdown já pronto.
-pub(super) enum Piece { Text(String), Quote(Quote, String), Element(context_refs::Element), Code(context_refs::Code, String) }
+pub(super) enum Piece { Text(String), Quote(Quote, String), Element(context_refs::Element), Code(context_refs::Code, String), Session(context_refs::Session) }
 
 /// A mensagem do usuário com citação ou elemento, lida uma vez no preparo, para o desenho não reler o texto a cada
 /// quadro: os pedaços, cada um com a posição dele (a chave da vista), e se ela é longa.
@@ -105,6 +105,7 @@ pub(super) fn ref_message(body: &str) -> Option<RefMessage> {
         Segment::Ref(ContextRef::Quote(quote)) => { let markdown = safe_markdown(&quote.text); Piece::Quote(quote, markdown) }
         Segment::Ref(ContextRef::Element(element)) => Piece::Element(element),
         Segment::Ref(ContextRef::Code(code)) => { let markdown = code_markdown(&code); Piece::Code(code, markdown) }
+        Segment::Ref(ContextRef::Session(session)) => Piece::Session(session),
     }))).collect();
     Some(RefMessage { pieces, long })
 }
@@ -116,6 +117,7 @@ pub(super) fn summary(text: &str) -> String {
         Segment::Text(t) => Some(t.trim().to_owned()).filter(|t| !t.is_empty()),
         Segment::Ref(r @ ContextRef::Quote(_)) => Some(tr("ref_quote_short").replace("{label}", &r.label())),
         Segment::Ref(r @ ContextRef::Code(_)) => Some(tr("ref_code_short").replace("{label}", &r.label())),
+        Segment::Ref(r @ ContextRef::Session(_)) => Some(r.label()),
         Segment::Ref(r) => Some(tr("ref_element_short").replace("{label}", &r.label())),
     }).collect::<Vec<_>>().join("\n")
 }
@@ -222,6 +224,38 @@ impl Hangar {
     /// Põe o elemento na bandeja com o anexo do recorte dele.
     pub(super) fn add_element_ref(&mut self, key: &SessionKey, element: context_refs::Element, shot: Option<u64>, cx: &mut Context<Self>) {
         self.hold_context_ref(key, Held { r: ContextRef::Element(element), shot }, cx);
+    }
+
+    /// Põe ou atualiza uma menção de sessão na bandeja do compositor da sessão (deduplicada pelo `target`).
+    pub(super) fn add_session_ref(&mut self, key: &SessionKey, session: context_refs::Session, cx: &mut Context<Self>) {
+        let list = self.quotes.context_refs.entry(key.clone()).or_default();
+        if let Some(existing) = list.iter_mut().find(|h| matches!(&h.r, ContextRef::Session(s) if s.target == session.target)) {
+            existing.r = ContextRef::Session(session);
+        } else {
+            list.push(Held { r: ContextRef::Session(session), shot: None });
+        }
+        cx.notify();
+    }
+
+    /// Mantém na bandeja apenas as menções de sessão cujo `@token` continua no texto do campo.
+    pub(super) fn reconcile_session_refs(&mut self, key: &SessionKey, text: &str) -> bool {
+        let Some(list) = self.quotes.context_refs.get_mut(key) else { return false };
+        let before = list.len();
+        list.retain(|h| match &h.r {
+            ContextRef::Session(s) if !s.token.is_empty() => text.contains(&s.token),
+            _ => true,
+        });
+        let changed = list.len() != before;
+        if list.is_empty() { self.quotes.context_refs.remove(key); }
+        changed
+    }
+
+    /// Menções de sessão atualmente presentes na bandeja de `key`, para detectar colisão de token.
+    pub(super) fn session_ref_tokens(&self, key: &SessionKey) -> Vec<(String, String)> {
+        self.quotes.context_refs.get(key).into_iter().flatten().filter_map(|h| match &h.r {
+            ContextRef::Session(s) => Some((s.token.clone(), s.target.clone())),
+            _ => None,
+        }).collect()
     }
 
     /// Linhas (1-based) dos trechos de `path` que estão na bandeja: o leitor de arquivos as marca na margem.
@@ -442,6 +476,7 @@ impl Hangar {
             ContextRef::Quote(quote) => safe_markdown(&quote.text),
             ContextRef::Element(element) => format!("**{}**  \n`{}`", element.label(), element.url),
             ContextRef::Code(code) => format!("**{}**\n\n{}", code.label(), code_markdown(code)),
+            ContextRef::Session(session) => format!("**{}** (`{}`)", session.label(), session.target),
         };
         let excerpt = cx.new(|cx| TextViewState::markdown(&shown, cx));
         // Enter, "Comentar e continuar" e "Finalizar" gravam do mesmo jeito; `finish` diz para onde o foco vai depois.
@@ -490,15 +525,27 @@ impl Hangar {
 
     // ── Bandeja ──
 
-    /// Tira a referência da bandeja; a de um elemento leva junto o anexo do recorte dele.
+    /// Tira a referência da bandeja; a de um elemento leva junto o anexo do recorte dele, e a de sessão limpa o `@token`.
     fn remove_context_ref(&mut self, key: &SessionKey, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let mut shot = None;
+        let mut removed_token = None;
         if let Some(list) = self.quotes.context_refs.get_mut(key) && at < list.len() {
-            shot = list.remove(at).shot;
+            let held = list.remove(at);
+            shot = held.shot;
+            if let ContextRef::Session(session) = held.r && !session.token.is_empty() {
+                removed_token = Some(session.token);
+            }
             if list.is_empty() { self.quotes.context_refs.remove(key); }
         }
         self.quotes.editing = None;
         if let Some(id) = shot { self.remove_attachment(id, window, cx); }
+        if let Some(token) = removed_token {
+            let current = self.composer.read(cx).value().to_string();
+            let next = super::mention::strip_token_from_text(&current, &token);
+            if next != current {
+                self.composer.update(cx, |input, cx| input.set_value(next, window, cx));
+            }
+        }
         cx.notify();
     }
 
@@ -541,18 +588,19 @@ impl Hangar {
         let editing = self.quotes.editing.as_ref().filter(|(k, _, _)| k == key).map(|(_, at, input)| (*at, input.clone()));
         let chips = list.iter().map(|h| &h.r).enumerate().map(|(at, r)| {
             let label = r.label();
-            let (icon, kind) = match r {
-                ContextRef::Quote(_) => (IconName::TextQuote, tr("ref_quote_title")),
-                ContextRef::Element(_) => (IconName::Globe, tr_shared("cite_element", &[])),
-                ContextRef::Code(_) => (IconName::Code, tr_shared("cite_code", &[])),
+            let (icon, kind, editable) = match r {
+                ContextRef::Quote(_) => (IconName::TextQuote, tr("ref_quote_title"), true),
+                ContextRef::Element(_) => (IconName::Globe, tr_shared("cite_element", &[]), true),
+                ContextRef::Code(_) => (IconName::Code, tr_shared("cite_code", &[]), true),
+                ContextRef::Session(_) => (IconName::SquareTerminal, tr_shared("cite_session", &[]), false),
             };
             let on = editing.as_ref().is_some_and(|(i, _)| *i == at);
             let (edit_key, remove_key) = (key.clone(), key.clone());
             ref_chip(SharedString::from(format!("context-ref-{at}")), icon, label.clone(), on)
-                .child(Button::new(SharedString::from(format!("context-ref-edit-{at}"))).ghost().xsmall()
+                .when(editable, |el| el.child(Button::new(SharedString::from(format!("context-ref-edit-{at}"))).ghost().xsmall()
                     .icon(chrome::small_icon(IconName::Pencil, 12., theme::muted())).disabled(busy)
                     .tooltip(tr("ref_comment")).accessibility_label(format!("{}: {kind} {label}", tr("ref_comment")))
-                    .on_click(cx.listener(move |this, _, window, cx| this.edit_context_ref(&edit_key, at, window, cx))))
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_context_ref(&edit_key, at, window, cx)))))
                 .child(Button::new(SharedString::from(format!("context-ref-remove-{at}"))).ghost().xsmall()
                     .icon(chrome::small_icon(IconName::Close, 12., theme::muted())).disabled(busy)
                     .tooltip(tr("ref_remove").replace("{label}", &label)).accessibility_label(tr("ref_remove").replace("{label}", &label))
@@ -582,7 +630,47 @@ impl Hangar {
             Piece::Quote(quote, markdown) => self.render_quote(id, *n, quote, markdown, clamp, cx),
             Piece::Element(element) => self.render_element(id, *n, element, cx),
             Piece::Code(code, markdown) => self.render_code(id, *n, code, markdown, clamp, cx),
+            Piece::Session(session) => self.render_session_ref(id, *n, session, cx),
         }).collect()
+    }
+
+    fn render_session_ref(&self, id: &str, n: usize, session: &context_refs::Session, cx: &mut Context<Self>) -> AnyElement {
+        let anchor_id = format!("{id}#s{n}");
+        let label = session.label();
+        let open_label = tr_shared("mention_open_session", &[("name", &label)]);
+        let dot_col = (!session.machine.is_empty())
+            .then(|| theme::server_color(&session.machine))
+            .or_else(|| (!session.machine_label.is_empty()).then(|| theme::server_color(&session.machine_label)))
+            .unwrap_or_else(theme::accent);
+        let place = (!session.machine_label.is_empty()).then_some(session.machine_label.as_str())
+            .or_else(|| (!session.machine.is_empty()).then_some(session.machine.as_str()));
+        let active = self.mention_peek.as_ref().is_some_and(|p| p.anchor == anchor_id);
+        let click_anchor = anchor_id.clone();
+        let click_mention = hangar_api::assistant::SessionMention {
+            token: if session.token.is_empty() { format!("@{}", session.name) } else { session.token.clone() },
+            target: session.target.clone(),
+            name: session.name.clone(),
+            machine: (!session.machine.is_empty()).then(|| session.machine.clone()),
+            machine_label: (!session.machine_label.is_empty()).then(|| session.machine_label.clone()),
+        };
+        let pill = Button::new(SharedString::from(anchor_id.clone()))
+            .custom(ButtonCustomVariant::new(cx)
+                .color(if active { theme::accent().opacity(0.24) } else { theme::accent_dim() })
+                .foreground(theme::accent_text())
+                .hover(theme::accent().opacity(0.22))
+                .active(theme::accent().opacity(0.30)))
+            .h(px(24.)).pl(px(8.)).pr(px(8.)).rounded(px(12.))
+            .border_1().border_color(if active { theme::accent().opacity(0.55) } else { theme::accent().opacity(0.26) })
+            .tooltip(open_label.clone()).accessibility_label(open_label)
+            .child(div().flex().items_center().gap(px(5.))
+                .child(div().size(px(5.5)).flex_shrink_0().rounded_full().bg(dot_col))
+                .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(session.name.clone()))
+                .children(place.map(|p| div().text_size(px(11.)).text_color(theme::muted()).child(format!("· {p}"))))
+                .child(div().text_size(px(11.)).text_color(theme::accent_text().opacity(0.7)).child("↗")))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_mention_peek(click_anchor.clone(), click_mention.clone(), None, cx);
+            }));
+        div().flex().items_center().child(popup::anchor(div(), SharedString::from(anchor_id)).child(pill)).into_any_element()
     }
 
     fn render_quote(&mut self, id: &str, n: usize, quote: &Quote, markdown: &str, clamp: bool, cx: &mut Context<Self>) -> AnyElement {

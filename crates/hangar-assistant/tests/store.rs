@@ -556,3 +556,31 @@ fn a_done_action_is_a_system_line_that_keeps_the_action() {
     assert_eq!(saved.done, Some(done));
     assert!(saved.text.starts_with("Recado enviado para revisar"), "o cliente antigo lê o texto: {}", saved.text);
 }
+
+#[test]
+fn owner_message_persists_deduped_session_mentions_and_rejects_invalid_ones() {
+    let (_dir, store) = open();
+    let now = at("2026-12-19T12:00:00Z");
+    let mention = hangar_api::assistant::SessionMention {
+        token: "@delphi-02::api".into(),
+        target: "delphi-02::api".into(),
+        name: "api".into(),
+        machine: Some("delphi-02".into()),
+        machine_label: Some("Delphi 02".into()),
+    };
+    let saved = store
+        .add_owner_message_with_mentions("manda pra @delphi-02::api", Vec::new(), vec![mention.clone(), mention.clone()], now)
+        .unwrap();
+    assert_eq!(saved.mentions, vec![mention.clone()]);
+    let reloaded = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(reloaded.mentions, vec![mention]);
+
+    let bad = hangar_api::assistant::SessionMention {
+        token: "sem-arroba".into(),
+        target: "api".into(),
+        name: "api".into(),
+        machine: None,
+        machine_label: None,
+    };
+    assert!(store.add_owner_message_with_mentions("oi", Vec::new(), vec![bad], now).is_err());
+}

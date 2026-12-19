@@ -828,10 +828,10 @@ pub fn slash_replacement(text: &str, token: &SlashToken, name: &str) -> (std::op
     (token.range.start..end, format!("/{name} "))
 }
 
-/// Menção sob o cursor; e-mail não abre a busca de arquivos.
+/// Menção sob o cursor; e-mail não abre o popup. Aceita `@` no início ou após espaço, `(`, `[` ou `,`.
 pub fn mention_query(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, &str)> {
     let before = text.get(..cursor)?;
-    let start = word_start(before);
+    let start = before.trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | ',')).len();
     let query = before.get(start..)?.strip_prefix('@')?;
     if query.contains('@') { return None; }
     Some((start..cursor, query))

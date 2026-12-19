@@ -36,11 +36,22 @@ export type AssistantCard = {
   /** O id do descarte atual (`hidden`), que o Desfazer cita; servidor antigo não manda. */
   dismissal?: string | null;
 } & AssistantCardBody;
+/** Uma sessão mencionada com `@` numa mensagem do dono (`hangar_api::assistant::SessionMention`). */
+export interface AssistantSessionMention {
+  token: string;
+  target: string;
+  name: string;
+  machine?: string | null;
+  machine_label?: string | null;
+}
+
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
  * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
 export interface AssistantMessage {
   id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
   attachments?: string[];
+  /** Sessões mencionadas com `@` pelo dono; servidor anterior a `ASSISTANT_MENTIONS_API` não manda. */
+  mentions?: AssistantSessionMention[];
   /** Ids das pendências que a mensagem mostra (no resumo, agrupadas por `kind`); servidor antigo não manda. */
   pendings?: string[];
   /** O que a rodada deixou de fora, para a linha "Deixei de fora"; servidor antigo não manda. */
@@ -139,6 +150,10 @@ export interface AssistantSettings {
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */
+export const ASSISTANT_MENTIONS_API = 58;
+/** Teto de menções por mensagem (`hangar_api::assistant::MAX_MENTIONS`). */
+export const ASSISTANT_MAX_MENTIONS = 10;
 /** A API em que a configuração ganhou `engines` (`hangar_api::assistant::ENGINES_API`). */
 export const ASSISTANT_ENGINES_API = 57;
 /** `hangar_api::assistant::ENGINES_MAX`. */
@@ -228,9 +243,18 @@ export const muteAssistantPending = (server: Server, id: string) =>
 export const editAssistantCard = (server: Server, id: string, text: string, title?: string) =>
   apiFetchForServer<AssistantCard>(server, cardPath(id, 'edit'), json('POST', title === undefined ? { text } : { text, title }));
 /** Desligado: 409 `assistant_disabled`; anexo que não veio de `uploadAssistantFile`: 400 `assistant_attachment_unknown`.
- * Sem anexo o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
-export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>
-  apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', attachments.length ? { text, attachments } : { text }));
+ * Campos vazios ficam de fora do corpo: o servidor antigo recusa campo que não conhece. */
+export const postAssistantMessage = (
+  server: Server,
+  text: string,
+  attachments: readonly string[] = [],
+  mentions: readonly AssistantSessionMention[] = [],
+) => {
+  const body: Record<string, unknown> = { text };
+  if (attachments.length) body.attachments = attachments;
+  if (mentions.length) body.mentions = mentions;
+  return apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', body));
+};
 /** Sobe um anexo para a conversa do Assistente e devolve o nome publicado, que vai em `postAssistantMessage`.
  * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Acima do teto do servidor: 413. */
 export const uploadAssistantFile = (server: Server, file: { name: string; type: string; size?: number }, body: RequestInit['body'], send?: typeof fetch) =>

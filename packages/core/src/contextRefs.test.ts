@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fixtures from './contextRefs.fixtures.json';
 import {
-  ELEMENT_NOTE, QUOTE_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
+  ELEMENT_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
   hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, serializeContextRef,
   splitContextRefs, withContextRefComment, type ContextRef, type QuoteRef,
 } from './contextRefs';
@@ -13,6 +13,7 @@ describe('contextRefs: casos compartilhados', () => {
   it('as notas são as do contrato', () => {
     expect(QUOTE_NOTE).toBe(fixtures.quoteNote);
     expect(ELEMENT_NOTE).toBe(fixtures.elementNote);
+    expect(SESSION_NOTE).toBe(fixtures.sessionNote);
   });
 
   for (const c of fixtures.serialize) {
