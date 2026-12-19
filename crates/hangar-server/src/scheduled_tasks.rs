@@ -76,7 +76,7 @@ impl Service {
         }
         let (st, name) = (st.clone(), session_name.to_owned());
         tokio::spawn(async move {
-            let _ = watch::reveal_session(&st, &name, None, None, false).await;
+            let _ = watch::reveal_session(&st, &name, None, None, false, "pedido_interativo").await;
         });
     }
 
@@ -418,7 +418,7 @@ impl Host for SessionHost {
                                 state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "sessão não ocultada; envio agendado oculto cancelado");
                                 // A retomada do Arquivo já a ocultou: volta visível, como em qualquer falha antes do envio.
                                 if resumed_from_archive {
-                                    reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, None, false).await;
+                                    reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, None, false, "ocultar_falhou").await;
                                 }
                                 return failed("Não foi possível ocultar a sessão de destino; nada foi enviado.", false, Some(name.clone()));
                             }
@@ -466,14 +466,15 @@ impl Host for SessionHost {
                                 )
                                 .await;
                             if pending_reveal {
-                                let _ = watch::reveal_session(&state, name, Some(current_key.clone()), None, false).await;
+                                let _ = watch::reveal_session(&state, name, Some(current_key.clone()), None, false, "pedido_interativo").await;
                             }
                         }
                     }
                     if visibility.is_hidden() && (uncertain || !status.is_success()) && (hid_by_us || uncertain) {
                         let reason = uncertain.then(|| "entrega não confirmada; confira a conversa".to_owned());
                         let send_push = uncertain && visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
-                        reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, reason, send_push).await;
+                        let cause = if uncertain { "entrega_incerta" } else { "envio_falhou" };
+                        reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, reason, send_push, cause).await;
                     }
                     if uncertain {
                         failed(
@@ -587,6 +588,7 @@ impl Host for SessionHost {
                                         started_at,
                                         Some("conversa criada com aviso; confira se recebeu o pedido".to_owned()),
                                         send_push,
+                                        "criada_com_aviso",
                                     )
                                     .await;
                                 }
@@ -619,7 +621,7 @@ impl Host for SessionHost {
                                         )
                                         .await;
                                     if pending_reveal {
-                                        let _ = watch::reveal_session(&state, &name, Some(opened.key.clone()), None, false).await;
+                                        let _ = watch::reveal_session(&state, &name, Some(opened.key.clone()), None, false, "pedido_interativo").await;
                                     }
                                 }
                                 Outcome {
@@ -678,8 +680,9 @@ async fn reveal_or_track(
     started_at: f64,
     reason: Option<String>,
     send_push: bool,
+    cause: &'static str,
 ) {
-    if watch::reveal_session(state, name, Some(key.to_owned()), reason, send_push).await.is_ok() {
+    if watch::reveal_session(state, name, Some(key.to_owned()), reason, send_push, cause).await.is_ok() {
         return;
     }
     let run = watch::TrackedRun {
@@ -841,7 +844,7 @@ async fn follow_with_resume_flag(
                     .and_then(Result::ok)
                     .flatten()
                     .map(|spec| spec.key);
-                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
+                let _ = watch::reveal_session(state, name, resumed_key, None, false, "retomada_nao_atende").await;
             }
             Err(failed("A conversa foi retomada, mas a sessão ainda não recebe o pedido.", false, Some(name.to_owned())))
         }
@@ -854,7 +857,7 @@ async fn follow_with_resume_flag(
                     .and_then(Result::ok)
                     .flatten()
                     .map(|spec| spec.key);
-                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
+                let _ = watch::reveal_session(state, name, resumed_key, None, false, "retomada_nao_atende").await;
             }
             Err(not_sent(error))
         }

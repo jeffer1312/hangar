@@ -9437,4 +9437,17 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
 - **Fechamento silencioso em conversa nova:** em `Target::New`, conclusão silenciosa chama `push::watch::suppress_dead`
   (evitando push "Caiu" falso) e fecha a sessão via `session_write::bridge::close_session`, preservando o histórico no
   Arquivo e liberando a próxima ocorrência de intervalo. Em `Target::Session`, a sessão nunca fecha sozinha.
+- **Resposta curta ao concluir em silêncio (19/12/2026).** O texto injetado nos dois modos ocultos pede ao agente que
+  responda apenas `OK — nada a reportar` (`watch::SILENT_REPLY`), sem relatório, números ou resumo; no `hidden`,
+  poucas linhas só se algo falhou ou se o pedido mandou deixar um resultado por escrito. A mesma frase entra como exemplo de `silent` nas instruções do Jev. Motivo: uma tarefa
+  de rotina terminou com um resumo de itens processados e limites de espaço, que a triagem leu como alerta, e a conversa
+  apareceu ao dono sem precisar.
+- **Desfecho no diário.** Cada desfecho do vigia, e o "Mostrar" do dono (`mostrar_pelo_dono`), grava
+  `tarefa_oculta.desfecho` com `codigo` (`revelada`,
+  `fechada`, `mantida_oculta`, `solta`, `revelacao_falhou`) e `motivo` (o gatilho: `jev_notify`, `jev_falhou`,
+  `notify_owner`, `opcoes_com_letras`, `aguardando_resposta`, `interacao_direta`, `concluiu_em_silencio`,
+  `chave_mudou`, `ja_visivel` e outros), e a triagem grava `tarefa_oculta.triagem` com a escolha e a confiança de
+  `action` e `problem`. Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
+  Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
+  nem a triagem a cada tique.
 

@@ -69,8 +69,8 @@ async fn set(st: &AppState, name: &str, hidden: bool) -> Response {
     }).await;
     match written {
         Ok(true) => {
-            if !hidden {
-                st.scheduled_tasks.tracker.remove_session(&home, name, key.as_deref()).await;
+            if !hidden && st.scheduled_tasks.tracker.remove_session(&home, name, key.as_deref()).await.is_some() {
+                crate::scheduled_tasks::watch::note_outcome(st, name, "revelada", "mostrar_pelo_dono", serde_json::json!({}));
             }
             fill::forget(name);
             st.list.invalidate();
