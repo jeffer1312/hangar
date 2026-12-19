@@ -18,6 +18,9 @@ pub struct DeviceKey {
 pub struct AccountSession {
     pub service_url: String,
     pub token: String,
+    /// Nome canônico devolvido por `POST /v1/sessions`; serviço antigo não manda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceKey>,
 }
@@ -153,7 +156,7 @@ impl<T: Transport> ConnectClient<T> {
         }
     }
 
-    /// Entrada pelo campo único "conta ou usuário". A senha da convidada nunca vai ao serviço: ele só recebe o
+    /// Entrada pelo campo único "conta, e-mail ou usuário". A senha da convidada nunca vai ao serviço: ele só recebe o
     /// nome, e o login dela roda numa máquina de cada vez, parando na primeira que aceita.
     ///
     /// # Errors
@@ -191,13 +194,18 @@ impl<T: Transport> ConnectClient<T> {
         Err(fail_with(Code::CredentialsMismatch, 401))
     }
 
-    /// `POST /v1/sessions`.
+    /// `POST /v1/sessions`. `name` pode ser o nome da conta ou o e-mail confirmado; em serviço antigo, sem `name` na
+    /// resposta, cai no texto normalizado enviado.
     ///
     /// # Errors
     ///
     /// Os de qualquer pedido (401 = senha recusada, com o status) e [`Code::ConnectResponseInvalid`] sem `token`.
     pub async fn sign_in(&self, service_url: &str, name: &str, password: &str) -> Result<AccountSession, Error> {
-        self.account_session(service_url, "/v1/sessions", json!({"name": name, "password": password})).await
+        let mut session = self.account_session(service_url, "/v1/sessions", json!({"name": name, "password": password})).await?;
+        if session.name.is_none() {
+            session.name = Some(normalize_name(name));
+        }
+        Ok(session)
     }
 
     /// `POST /v1/accounts`: a conta nasce e já devolve a sessão, no formato do login. Com `email`, ele nasce pendente
@@ -205,7 +213,7 @@ impl<T: Transport> ConnectClient<T> {
     ///
     /// # Errors
     ///
-    /// Como [`Self::sign_in`]; 409 = nome já usado, [`Code::ConnectEmailInvalid`].
+    /// Como [`Self::sign_in`]; 409 = nome já usado ou [`Code::ConnectEmailTaken`], [`Code::ConnectEmailInvalid`].
     pub async fn sign_up(&self, service_url: &str, name: &str, password: &str, email: Option<&str>) -> Result<AccountSession, Error> {
         let mut body = json!({"name": name, "password": password});
         if let Some(email) = email.filter(|email| !email.is_empty()) {
@@ -277,7 +285,7 @@ impl<T: Transport> ConnectClient<T> {
             .map_err(|error| proving(error, Some(Code::ConnectCodeMismatch)))?;
         match (filled(&answer, "token"), filled(&answer, "name")) {
             (Some(token), Some(name)) => Ok((
-                AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), device: None },
+                AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), name: Some(name.to_owned()), device: None },
                 name.to_owned(),
             )),
             _ => Err(fail(Code::ConnectResponseInvalid)),
@@ -405,7 +413,8 @@ impl<T: Transport> ConnectClient<T> {
     async fn account_session(&self, service_url: &str, path: &str, body: Value) -> Result<AccountSession, Error> {
         let answer = self.post(service_url, path, body, Vec::new()).await?;
         let token = filled(&answer, "token").ok_or_else(|| fail(Code::ConnectResponseInvalid))?;
-        Ok(AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), device: None })
+        let name = filled(&answer, "name").map(str::to_owned);
+        Ok(AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), name, device: None })
     }
 }
 

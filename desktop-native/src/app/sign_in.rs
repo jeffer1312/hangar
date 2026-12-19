@@ -708,7 +708,10 @@ impl Hangar {
                 let picked = servers.iter().map(|s| s.id.clone()).collect();
                 (self.sign_in.busy, self.sign_in.stage) = (false, Stage::Guest { user, servers, picked });
             }
-            Reply::Signed(Ok(SignInResult::Account(session)), name) => self.sign_in_account(session, name, window, cx),
+            Reply::Signed(Ok(SignInResult::Account(session)), typed) => {
+                let name = session.name.clone().unwrap_or(typed);
+                self.sign_in_account(session, name, window, cx);
+            }
             Reply::EmailCode { resent, result } => {
                 self.sign_in.busy = false;
                 match result {
@@ -850,7 +853,7 @@ impl Hangar {
                 let creating = self.sign_in.creating;
                 let email_ok = looks_like_email(&form.email.read(cx).value());
                 card.child(form_heading("sign-in-mark", busy, cx.reduce_motion()))
-                    .child(field(tr_shared("login_account_or_user", &[]), &form.user))
+                    .child(field(tr_shared(if creating { "connect_account_name" } else { "login_account_or_user" }, &[]), &form.user))
                     .when(creating, |el| el.child(field(tr_shared("connect_email", &[]), &form.email)))
                     .child(field(tr("login_senha"), &form.password))
                     .when(creating, |el| el.child(muted(tr_shared("connect_account_rules", &[]))))
@@ -863,8 +866,12 @@ impl Hangar {
                             .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(true, window, cx)))))
                         .child(Button::new("sign-in-mode").ghost().small().disabled(busy)
                             .label(tr_shared(if creating { "connect_have_account" } else { "connect_create_free" }, &[]))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 (this.sign_in.creating, this.sign_in.error) = (!this.sign_in.creating, None);
+                                let hint = if this.sign_in.creating { String::new() } else { tr_shared("login_account_or_user_hint", &[]) };
+                                if let Some(form) = this.sign_in.form.as_ref() {
+                                    form.user.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+                                }
                                 cx.notify();
                             }))))
             }
@@ -1186,7 +1193,7 @@ mod tests {
 
     #[test]
     fn saved_account_keeps_the_device_and_the_install_id() {
-        let session = AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(),
+        let session = AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), name: None,
             device: Some(DeviceKey { id: "d".into(), secret: "s".into() }) };
         let mut saved = Saved { install_id: "0a1b".into(), ..Saved::default() };
         saved.keep(Some(SavedAccount { name: "jeff".into(), session }));
@@ -1220,7 +1227,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_request_without_the_install_id_is_not_sent() {
-        let session = AccountSession { service_url: "http://127.0.0.1:9".into(), token: "t".into(), device: None };
+        let session = AccountSession { service_url: "http://127.0.0.1:9".into(), token: "t".into(), name: None, device: None };
         let client = new_client().expect("cliente do Connect");
         let reply = check_device(Ok(client), session, Err("sem gerador".into())).await;
         // Mandado, o pedido daria a frase da rede, não a do gerador.
@@ -1230,7 +1237,7 @@ mod tests {
     fn key(id: &str) -> DeviceKey { DeviceKey { id: id.into(), secret: format!("s-{id}") } }
 
     fn account(name: &str, device: Option<DeviceKey>) -> SavedAccount {
-        SavedAccount { name: name.into(), session: AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), device } }
+        SavedAccount { name: name.into(), session: AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), name: None, device } }
     }
 
     #[test]
