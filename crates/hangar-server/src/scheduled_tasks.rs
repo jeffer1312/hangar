@@ -418,7 +418,7 @@ impl Host for SessionHost {
                                 state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "sessão não ocultada; envio agendado oculto cancelado");
                                 // A retomada do Arquivo já a ocultou: volta visível, como em qualquer falha antes do envio.
                                 if resumed_from_archive {
-                                    let _ = watch::reveal_session(&state, name, Some(current_key.clone()), None, false).await;
+                                    reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, None, false).await;
                                 }
                                 return failed("Não foi possível ocultar a sessão de destino; nada foi enviado.", false, Some(name.clone()));
                             }
@@ -473,7 +473,7 @@ impl Host for SessionHost {
                     if visibility.is_hidden() && (uncertain || !status.is_success()) && (hid_by_us || uncertain) {
                         let reason = uncertain.then(|| "entrega não confirmada; confira a conversa".to_owned());
                         let send_push = uncertain && visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
-                        let _ = watch::reveal_session(&state, name, Some(current_key.clone()), reason, send_push).await;
+                        reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, reason, send_push).await;
                     }
                     if uncertain {
                         failed(
@@ -578,10 +578,13 @@ impl Host for SessionHost {
                             {
                                 if visibility.is_hidden() {
                                     let send_push = visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
-                                    let _ = watch::reveal_session(
+                                    reveal_or_track(
                                         &state,
+                                        &list_home,
+                                        &attempt,
                                         &name,
-                                        Some(opened.key.clone()),
+                                        &opened.key,
+                                        started_at,
                                         Some("conversa criada com aviso; confira se recebeu o pedido".to_owned()),
                                         send_push,
                                     )
@@ -663,6 +666,37 @@ fn failed(message: &str, uncertain: bool, session: Option<String>) -> Outcome {
         session,
         disable: false,
     }
+}
+/// Revela; se o disco não gravar, a execução fica acompanhada com a revelação pendente para o vigia repetir.
+#[allow(clippy::too_many_arguments)]
+async fn reveal_or_track(
+    state: &Arc<AppState>,
+    home: &std::path::Path,
+    attempt: &hangar_scheduled_tasks::Attempt,
+    name: &str,
+    key: &str,
+    started_at: f64,
+    reason: Option<String>,
+    send_push: bool,
+) {
+    if watch::reveal_session(state, name, Some(key.to_owned()), reason, send_push).await.is_ok() {
+        return;
+    }
+    let run = watch::TrackedRun {
+        run_id: attempt.id.clone(),
+        task_id: attempt.task.id.clone(),
+        task_name: attempt.task.input.name.clone(),
+        task_prompt: attempt.task.input.prompt.clone(),
+        session_name: name.to_owned(),
+        session_key: key.to_owned(),
+        visibility: attempt.task.input.visibility,
+        auto_close_on_silent: false,
+        started_at,
+        baseline_reply_at: None,
+        saw_working: false,
+        reveal_pending: true,
+    };
+    state.scheduled_tasks.tracker.register(home, run).await;
 }
 /// A abertura recusada; o terminal que talvez tenha ficado de pé leva o nome, para a pessoa conferir.
 fn refused(error: &crate::session_open::OpenError) -> Outcome {

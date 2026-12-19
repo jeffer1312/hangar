@@ -59,7 +59,6 @@ pub(crate) type CloseGuard<'a> = &'a (dyn Fn() -> futures_util::future::BoxFutur
 pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner: bool, line: Option<Value>, guard: Option<CloseGuard<'_>>)
     -> Result<Closed, crate::runtime::protocol::RuntimeError> {
     let refused = || crate::runtime::protocol::RuntimeError::new("close_guard_refused", "a sessão mudou antes do fechamento; nada foi encerrado");
-    if let Some(guard) = guard && !guard().await { return Err(refused()); }
     let failed = |error: crate::runtime::protocol::RuntimeError| {
         st.diag.report("rust.close_failed", name, &error.code, "o fechamento da sessão falhou");
         error
@@ -72,6 +71,8 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
     let vault_files = crate::vault::files::before_close(st, name).await;
+    // Pi/omp/Kimi fecham pelo ator, sem a reserva do nome: a conferência fica colada nele.
+    if let Some(guard) = guard && !guard().await { return Err(refused()); }
     if let Some(closed) = runtime.close_other(name).await {
         match closed {
             Ok(body) => {
