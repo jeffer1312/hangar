@@ -56,6 +56,9 @@ pub struct TrackedRun {
     /// Revelação pedida e ainda não gravada: o vigia repete só ela, nunca fecha em silêncio.
     #[serde(default)]
     pub reveal_pending: bool,
+    /// Push que o gatilho da revelação pendente pediu; `None` = o padrão do modo (só `hidden_notify` avisa).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reveal_push: Option<bool>,
 }
 
 const PENDING_REVEAL_TTL_SECS: f64 = 60.0;
@@ -230,13 +233,15 @@ impl Tracker {
 
     /// Revelação que não gravou: o vigia passa a repeti-la com backoff (`reveal_pending`), sem refazer o
     /// gatilho a cada tique (nem a triagem do Jev). A gravação no disco fica com quem chamou.
-    fn note_reveal_failed(&self, session_name: &str, session_key: Option<&str>) {
+    fn note_reveal_failed(&self, session_name: &str, session_key: Option<&str>, send_push: bool) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for run in guard.runs.values_mut().filter(|run| match session_key {
             Some(key) if !key.is_empty() => run.session_key == key,
             _ => run.session_name == session_name,
         }) {
             run.reveal_pending = true;
+            // A nova tentativa avisa só se o gatilho original pediu aviso.
+            run.reveal_push = Some(run.reveal_push.unwrap_or(false) || send_push);
         }
     }
 
@@ -484,7 +489,7 @@ pub(crate) async fn reveal_session(
                     send_scheduled_push(st, session_name, reason);
                 }
                 // Guarda a revelação pendente, marcada só em memória, para sobreviver a um reinício.
-                st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref());
+                st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref(), send_push);
                 st.scheduled_tasks.tracker.persist(&home).await;
                 note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(send_push)}));
                 return Err("session_hidden_store_failed");
@@ -496,7 +501,7 @@ pub(crate) async fn reveal_session(
                     send_scheduled_push(st, session_name, reason);
                 }
                 // Guarda a revelação pendente, marcada só em memória, para sobreviver a um reinício.
-                st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref());
+                st.scheduled_tasks.tracker.note_reveal_failed(session_name, key.as_deref(), send_push);
                 st.scheduled_tasks.tracker.persist(&home).await;
                 note_outcome(st, session_name, "revelacao_falhou", cause, json!({"push": u8::from(send_push)}));
                 return Err("session_hidden_store_failed");
@@ -1061,7 +1066,7 @@ async fn step_run(
         if close_retries.get(&run.run_id).is_some_and(|retry| Instant::now() < retry.next_at) {
             return;
         }
-        let send_push = run.visibility == Visibility::HiddenNotify;
+        let send_push = run.reveal_push.unwrap_or(run.visibility == Visibility::HiddenNotify);
         if reveal_session(st, &live_name, Some(run.session_key.clone()), None, send_push, "revelacao_pendente").await.is_err() {
             schedule_reveal_retry(close_retries, run, row);
         }
@@ -1210,6 +1215,7 @@ mod tests {
             baseline_reply_at: None,
             saw_working: false,
             reveal_pending: false,
+            reveal_push: None,
         };
         tracker.register(dir.path(), first.clone()).await;
         assert!(tracker.is_silencing_finished("backup"));
@@ -1239,12 +1245,15 @@ mod tests {
             baseline_reply_at: None,
             saw_working: false,
             reveal_pending: false,
+            reveal_push: None,
         };
         tracker.register(dir.path(), run("r1", "backup", 'a')).await;
         tracker.register(dir.path(), run("r2", "logs", 'b')).await;
-        tracker.note_reveal_failed("backup", Some(&"a".repeat(32)));
+        tracker.note_reveal_failed("backup", Some(&"a".repeat(32)), false);
         assert!(!tracker.closable("r1"), "a revelação pendente não deixa fechar em silêncio");
         assert!(tracker.closable("r2"));
+        let pending = tracker.snapshot().into_iter().find(|run| run.run_id == "r1").unwrap();
+        assert_eq!(pending.reveal_push, Some(false), "a nova tentativa não avisa quando o gatilho não avisava");
     }
 
     #[test]
@@ -1262,6 +1271,7 @@ mod tests {
             baseline_reply_at: Some(90.0),
             saw_working: false,
             reveal_pending: false,
+            reveal_push: None,
         };
         let mut row: SessionRow = serde_json::from_value(json!({
             "name": "backup", "state": "idle", "last_reply_at": 90.0, "last_reply": "antiga"

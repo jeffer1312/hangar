@@ -462,6 +462,7 @@ impl Host for SessionHost {
                                         baseline_reply_at,
                                         saw_working: false,
                                         reveal_pending: false,
+                                        reveal_push: None,
                                     },
                                 )
                                 .await;
@@ -617,6 +618,7 @@ impl Host for SessionHost {
                                                 baseline_reply_at: None,
                                                 saw_working: false,
                                                 reveal_pending: false,
+                                                reveal_push: None,
                                             },
                                         )
                                         .await;
@@ -698,6 +700,7 @@ async fn reveal_or_track(
         baseline_reply_at: None,
         saw_working: false,
         reveal_pending: true,
+        reveal_push: Some(send_push),
     };
     state.scheduled_tasks.tracker.register(home, run).await;
 }
