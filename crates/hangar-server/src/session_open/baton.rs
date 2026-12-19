@@ -83,7 +83,7 @@ pub(crate) fn collect_dossier_header(
             file.take(len - base).read_to_end(&mut raw).ok()?;
             let text = String::from_utf8_lossy(&raw);
             let rows: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
-            cited_plan(&rows)
+            cited_plan(&rows, Path::new(cwd))
         })
     };
 
@@ -235,13 +235,13 @@ fn model_effort(value: &str) -> String {
     if let Some(e) = EFFORT.captures(value).filter(|e|!py::strip(&e[1]).is_empty()) {model += &format!(" ({})",line(&e[1],20).trim());}
     model
 }
-fn cited_plan(rows: &[String]) -> Option<String> {
+fn cited_plan(rows: &[String], cwd: &Path) -> Option<String> {
     let mut bytes = 0;
     rows.iter().rev().take_while(|raw| {bytes += raw.len(); bytes <= 8*1024*1024})
-        .find_map(|raw|FILE_PATH.captures_iter(raw).filter_map(|c|plan_path(&c[1])).last())
+        .find_map(|raw|FILE_PATH.captures_iter(raw).filter_map(|c|plan_path(&c[1], cwd)).last())
 }
 /// O trecho vem do JSON cru: no Windows a `\` chega escapada, então o plano só é reconhecido depois de decodificar.
-fn plan_path(escaped: &str) -> Option<String> {
+fn plan_path(escaped: &str, cwd: &Path) -> Option<String> {
     let path = serde_json::from_str::<String>(&format!("\"{escaped}\"")).unwrap_or_else(|_| escaped.to_owned());
     let slashes = path.replace('\\', "/");
     let dirs = hangar_orq::plan::PLAN_DIRS;
@@ -251,10 +251,13 @@ fn plan_path(escaped: &str) -> Option<String> {
     }
     // Nome repetido vale o da pasta preferida, o mesmo plano que o painel e a orquestrar usam. A base
     // sai do caminho original (a troca de `\\` por `/` não muda os offsets) para manter o separador dele.
-    // Caminho relativo seria procurado na pasta do servidor, não na da sessão: fica como foi citado.
-    let root = Path::new(&path[..base.len()]);
+    // Caminho relativo vale a partir da pasta da sessão, nunca da do servidor; sem ela, fica como citado.
+    // Pasta que não lista fica de fora, como no painel e na orquestrar.
+    let root = cwd.join(&path[..base.len()]);
     let preferred = root.is_absolute().then(|| dirs[..i].iter()
-        .map(|dir| dir.split('/').chain(rest.split('/')).fold(root.to_path_buf(), |p, c| p.join(c)))
+        .map(|dir| dir.split('/').fold(root.clone(), |p, c| p.join(c)))
+        .filter(|dir| std::fs::read_dir(dir).is_ok())
+        .map(|dir| rest.split('/').fold(dir, |p, c| p.join(c)))
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())).flatten();
     Some(preferred.unwrap_or(path))
@@ -525,7 +528,7 @@ fn section(out: &mut Vec<String>, title: &str, lines: Result<Vec<String>,String>
     out.extend([format!("## {title}"),String::new()]);out.extend(lines);out.push(String::new());
 }
 fn render(o: &Origin, st: &AppState) -> String {
-    let plan=cited_plan(&o.window.rows);
+    let plan=cited_plan(&o.window.rows,Path::new(o.row.cwd.as_deref().unwrap_or("")));
     let mut out=vec![format!("# Continuação da sessão `{}` — resumo do trabalho",o.row.name),String::new(),
         "Montado pelo backend do Hangar a partir do transcript, do git e do plano no disco. Não é resumo de modelo: tudo aqui é leitura direta ou citação literal. O que estiver marcado como cortado existe no transcript da origem, não sumiu.".into(),String::new(),
         "**Duas naturezas, e elas não valem igual.** As seções até `Grupo e par` são MEDIDAS agora, no disco desta máquina. As duas últimas são FRASES CITADAS do transcript da origem.".into(),String::new(),
@@ -758,9 +761,9 @@ mod cited_plan_tests {
     #[test]
     fn the_cited_plan_path_is_decoded_from_the_json_line() {
         let line = r#"{"type":"tool_use","input":{"file_path":"C:\\Users\\u\\repo/docs/superpowers/plans/2026-09-02-x.md"}}"#;
-        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\Users\u\repo/docs/superpowers/plans/2026-09-02-x.md"));
+        assert_eq!(super::cited_plan(&[line.to_owned()], std::path::Path::new("")).as_deref(), Some(r"C:\Users\u\repo/docs/superpowers/plans/2026-09-02-x.md"));
         let plain = r#"{"input":{"file_path":"/w/docs/superpowers/plans/a.md"}}"#;
-        assert_eq!(super::cited_plan(&[plain.to_owned()]).as_deref(), Some("/w/docs/superpowers/plans/a.md"));
+        assert_eq!(super::cited_plan(&[plain.to_owned()], std::path::Path::new("")).as_deref(), Some("/w/docs/superpowers/plans/a.md"));
     }
 
     #[test]
@@ -772,28 +775,33 @@ mod cited_plan_tests {
             std::fs::write(dir.path().join(folder).join("p.md"), "- [ ] **Step 1: a**\n").unwrap();
         }
         let line = serde_json::json!({"input": {"file_path": format!("{root}/docs/superpowers/plans/p.md")}}).to_string();
-        assert_eq!(super::cited_plan(&[line]).map(std::path::PathBuf::from), Some(dir.path().join("docs").join("planos").join("p.md")));
+        assert_eq!(super::cited_plan(&[line], std::path::Path::new("")).map(std::path::PathBuf::from), Some(dir.path().join("docs").join("planos").join("p.md")));
     }
 
     #[test]
-    fn a_relative_cited_plan_is_kept_as_cited() {
+    fn a_relative_cited_plan_resolves_from_the_session_folder() {
         let line = r#"{"input":{"file_path":"docs/superpowers/plans/p.md"}}"#;
-        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some("docs/superpowers/plans/p.md"));
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(super::cited_plan(&[line.to_owned()], dir.path()).as_deref(), Some("docs/superpowers/plans/p.md"), "sem cópia na pasta nova");
+        std::fs::create_dir_all(dir.path().join("docs/planos")).unwrap();
+        std::fs::write(dir.path().join("docs/planos/p.md"), "- [ ] **Step 1: a**\n").unwrap();
+        assert_eq!(super::cited_plan(&[line.to_owned()], dir.path()).map(std::path::PathBuf::from), Some(dir.path().join("docs").join("planos").join("p.md")));
+        assert_eq!(super::cited_plan(&[line.to_owned()], std::path::Path::new("")).as_deref(), Some("docs/superpowers/plans/p.md"), "sem pasta da sessão, fica como citado");
     }
 
     #[test]
     fn a_plan_in_the_hangar_plan_folder_is_recognized() {
         let line = r#"{"input":{"file_path":"/w/docs/planos/a.md"}}"#;
-        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some("/w/docs/planos/a.md"));
+        assert_eq!(super::cited_plan(&[line.to_owned()], std::path::Path::new("")).as_deref(), Some("/w/docs/planos/a.md"));
     }
 
     #[test]
     fn a_plan_path_with_backslashes_all_the_way_is_recognized() {
         let line = r#"{"type":"tool_use","input":{"file_path":"C:\\repo\\docs\\superpowers\\plans\\p.md"}}"#;
-        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\repo\docs\superpowers\plans\p.md"));
+        assert_eq!(super::cited_plan(&[line.to_owned()], std::path::Path::new("")).as_deref(), Some(r"C:\repo\docs\superpowers\plans\p.md"));
         let other = r#"{"input":{"file_path":"C:\\repo\\docs\\notes\\p.md"}}"#;
-        assert_eq!(super::cited_plan(&[other.to_owned()]), None);
+        assert_eq!(super::cited_plan(&[other.to_owned()], std::path::Path::new("")), None);
         let folder = r#"{"input":{"file_path":"/w/docs/superpowers/plans/.md"}}"#;
-        assert_eq!(super::cited_plan(&[folder.to_owned()]), None);
+        assert_eq!(super::cited_plan(&[folder.to_owned()], std::path::Path::new("")), None);
     }
 }

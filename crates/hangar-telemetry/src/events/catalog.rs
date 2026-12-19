@@ -351,7 +351,7 @@ pub const WARN_CODES: &[&str] = &[
     "panico_leitura_custos", "peers_arquivo_ilegivel", "peers_id_invalido", "peers_unreadable",
     "permission_modes_read_failed", "permission_modes_save_failed", "permission_observe_failed",
     "pi_inbox_delivery_unconfirmed", "pi_inbox_endpoint_failed", "pi_inbox_origin_refused", "pi_inbox_token_refused",
-    "picker_still_open", "placeholder_unremoved", "plan_markdown_unreadable", "plan_pin_cleanup_failed", "plan_pin_release_failed",
+    "picker_still_open", "placeholder_unremoved", "plan_markdown_unreadable", "plan_pin_release_failed",
     "plugin_adopted", "plugin_off", "plugin_on", "plugin_publish_failed", "plugin_publish_interrupted",
     "plugin_rate_binding_unavailable", "plugin_rate_unavailable", "plugin_store_unavailable",
     "plugins_disk_unreadable", "plugins_repair_failed", "plugins_repair_watch_failed", "plugins_repaired",

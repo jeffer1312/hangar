@@ -22,7 +22,8 @@ impl From<std::io::Error> for WriteError {
 static WRITE: Mutex<()> = Mutex::new(());
 
 /// Fixa o plano do repositório, ou solta com `None`. Os outros lugares onde `read_pin` acharia um pin
-/// são limpos: um pin velho voltaria a valer quando o novo deixasse de apontar para um plano.
+/// são limpos, e falha nisso é erro: um pin velho (até `!none`) voltaria a valer quando o novo deixasse
+/// de apontar para um plano.
 pub fn write_pin(dirs: &PlanDirs, stem: Option<&str>) -> Result<(), WriteError> {
     let kept = pin_path(dirs.first());
     if let Some(stem) = stem {
@@ -30,11 +31,8 @@ pub fn write_pin(dirs: &PlanDirs, stem: Option<&str>) -> Result<(), WriteError> 
     }
     for path in dirs.dirs.iter().map(|d| pin_path(d)).filter(|p| stem.is_none() || *p != kept) {
         match fs::remove_file(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // Ao soltar, o pin que fica ainda vale: falha. Ao fixar, o novo já vence a leitura: só avisa.
-            Err(e) if stem.is_none() => return Err(e.into()),
-            Err(e) => tracing::warn!(code = "plan_pin_cleanup_failed", kind = ?e.kind(), "pin novo gravado, o antigo ficou"),
-            Ok(()) => {}
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
     }
     Ok(())
