@@ -68,10 +68,10 @@ impl Service {
     }
 
     /// Pedido interativo (cofre, rascunho de WhatsApp) numa execução oculta a revela e cancela o fechamento silencioso.
-    /// Se chegar durante a janela entre abrir/enviar e registrar o acompanhamento, guarda o pedido para aplicar no registro.
+    /// Se chegar durante a janela entre abrir/enviar e registrar o acompanhamento, guarda o pedido atomicamente
+    /// sob a mesma trava para aplicar no registro.
     pub(crate) fn reveal_if_tracked(&self, st: &Arc<AppState>, session_name: &str) {
-        if !self.tracker.is_silencing_finished(session_name) {
-            self.tracker.note_pending_reveal(session_name);
+        if !self.tracker.check_or_note_pending_reveal(session_name) {
             return;
         }
         let (st, name) = (st.clone(), session_name.to_owned());
@@ -783,18 +783,33 @@ async fn follow_with_resume_flag(
         return Err(refused(&error));
     }
     let started_hidden = crate::session_open::open::START_HIDDEN.try_with(|()| true).unwrap_or(false);
-    // Retomada que ainda não atende fica para a nova tentativa: nada foi enviado; se ocultamos na retomada, desfazemos.
+    // Retomada que ainda não atende fica para a nova tentativa: nada foi enviado; se ocultamos na retomada,
+    // desfazemos usando a chave do registro vivo em disco (a lista pode ainda não enxergar a sessão).
     match live_key(state, name).await {
         Ok(Some(found)) => Ok((name.to_owned(), found, true)),
         Ok(None) => {
             if started_hidden {
-                let _ = watch::reveal_session(state, name, None, None, false).await;
+                let (home_key, name_key) = (state.accounts.env.home.clone(), name.to_owned());
+                let resumed_key = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home_key, &name_key))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(|spec| spec.key);
+                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
             }
             Err(failed("A conversa foi retomada, mas a sessão ainda não recebe o pedido.", false, Some(name.to_owned())))
         }
         Err(error) => {
             if started_hidden {
-                let _ = watch::reveal_session(state, name, None, None, false).await;
+                let (home_key, name_key) = (state.accounts.env.home.clone(), name.to_owned());
+                let resumed_key = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home_key, &name_key))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(|spec| spec.key);
+                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
             }
             Err(not_sent(error))
         }

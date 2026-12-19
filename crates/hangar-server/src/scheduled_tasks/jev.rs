@@ -144,14 +144,14 @@ pub async fn triage(
             });
         }
     };
-    let (state, questions, truncated) = build_request(task_name, task_prompt, reply);
-    // Nunca autoriza silêncio depois de descartar parte do pedido ou da resposta: um alerta no trecho cortado se perderia.
-    if truncated {
+    // Nunca autoriza silêncio depois de descartar parte do pedido ou da resposta: evita até alocar o JSON do Jev.
+    if task_prompt.chars().count() > PROMPT_MAX_CHARS || reply.chars().count() > REPLY_TAIL_CHARS {
         return Some(Triage::Notify {
             reason: crate::push::watch::summary(Some(reply)),
             failed: false,
         });
     }
+    let (state, questions, _) = build_request(task_name, task_prompt, reply);
     let result = tokio::time::timeout(JEV_TIMEOUT, jev::ask_with_timeout(&cfg, &state.to_string(), &questions, JEV_TIMEOUT)).await;
     match result {
         Ok(Ok(answers)) => match decide(&answers) {
