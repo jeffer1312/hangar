@@ -13,7 +13,7 @@ fn after(argv: &[String], pair: [&str; 2]) -> usize {
 #[test]
 fn request_refuses_a_relative_path_and_a_hidden_folder_over_home() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = dir.path();
     let root = base.join("x");
     let home = base.join("home/u");
     assert_eq!(request(&root, vec![base.join("suite")]).check(&home), Ok(()));
