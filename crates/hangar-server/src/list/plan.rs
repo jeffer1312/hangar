@@ -304,7 +304,8 @@ impl PlanDirs {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(stem) = file.strip_suffix(".md") && seen.insert(stem.to_owned()) {
+                // Só arquivo reserva o nome: pasta ou link quebrado deixaria o seletor sem o plano que `find` acha.
+                if let Some(stem) = file.strip_suffix(".md") && path.is_file() && seen.insert(stem.to_owned()) {
                     out.push((stem.to_owned(), path));
                 }
             }

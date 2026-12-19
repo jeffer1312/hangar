@@ -21,20 +21,20 @@ impl From<std::io::Error> for WriteError {
 /// e o segundo regravava por cima do primeiro. A seção crítica é ler um `.md` e trocar um byte.
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// Fixa o plano do repositório, ou solta com `None` de todo lugar onde `read_pin` o acharia.
+/// Fixa o plano do repositório, ou solta com `None`. Os outros lugares onde `read_pin` acharia um pin
+/// são limpos: um pin velho voltaria a valer quando o novo deixasse de apontar para um plano.
 pub fn write_pin(dirs: &PlanDirs, stem: Option<&str>) -> Result<(), WriteError> {
-    match stem {
-        None => {
-            for path in dirs.dirs.iter().map(|d| pin_path(d)) {
-                match fs::remove_file(&path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
-            }
-            Ok(())
-        }
-        Some(stem) => Ok(fs::write(pin_path(dirs.first()), format!("{stem}\n"))?),
+    let kept = pin_path(dirs.first());
+    if let Some(stem) = stem {
+        fs::write(&kept, format!("{stem}\n"))?;
     }
+    for path in dirs.dirs.iter().map(|d| pin_path(d)).filter(|p| stem.is_none() || *p != kept) {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// O `.md` de `stem` na pasta que o tem (ou na primeira); stem com separador nunca vira caminho.
@@ -95,11 +95,12 @@ pub fn archive(dirs: &PlanDirs, stem: &str) -> Result<Vec<String>, WriteError> {
     if let Some((_, _, taken)) = moves.iter().find(|(_, to, _)| to.exists()) {
         return Err(WriteError(format!("já existe {taken} em {DONE_DIR}/")));
     }
+    // Toda pasta de destino antes do primeiro movimento: falhar no meio deixaria o plano dividido.
+    for done in moves.iter().filter_map(|(_, to, _)| to.parent()) {
+        fs::create_dir_all(done)?;
+    }
     let mut moved = Vec::new();
     for (from, to, name) in moves {
-        if let Some(done) = to.parent() {
-            fs::create_dir_all(done)?;
-        }
         if let Err(e) = crate::runtime::queue::replace(&from, &to) {
             // Diz o que já saiu: sem isso a pessoa tenta de novo e lê "plano não encontrado".
             return Err(WriteError(if moved.is_empty() { e.to_string() } else { format!("moveu {} e falhou em {name}: {e}", moved.join(", ")) }));
@@ -197,6 +198,12 @@ mod tests {
         write_pin(&both, None).unwrap();
         assert!(!wt_plans.join(".cp-plan-pin").exists());
         assert_eq!(read_pin(&both), None);
+        // Fixar na pasta nova apaga o pin velho: senão ele voltaria quando o novo apontasse para nada.
+        fs::write(wt_plans.join(".cp-plan-pin"), "!none\n").unwrap();
+        plan(&wt.path().join("docs/planos"), "2026-07-03-r", PLAN);
+        write_pin(&both, Some("2026-07-03-r")).unwrap();
+        assert!(!wt_plans.join(".cp-plan-pin").exists());
+        assert_eq!(read_pin(&both).as_deref(), Some("2026-07-03-r"));
     }
 
     #[test]

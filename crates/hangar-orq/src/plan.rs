@@ -21,7 +21,8 @@ fn shadowed(repo: &Path, rel: &str) -> bool {
     }) else {
         return false;
     };
-    plan_dirs(repo).take(i).any(|d| d.join(&name).is_file())
+    // Só pasta que se lê esconde a outra: ilegível, o plano dela não entra na lista.
+    plan_dirs(repo).take(i).any(|d| fs::read_dir(&d).is_ok() && d.join(&name).is_file())
 }
 pub fn section(text: &str, name: &str) -> Vec<String> {
     let mut inside = false;

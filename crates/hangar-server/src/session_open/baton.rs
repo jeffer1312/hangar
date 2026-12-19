@@ -244,10 +244,13 @@ fn cited_plan(rows: &[String]) -> Option<String> {
 fn plan_path(escaped: &str) -> Option<String> {
     let path = serde_json::from_str::<String>(&format!("\"{escaped}\"")).unwrap_or_else(|_| escaped.to_owned());
     let slashes = path.replace('\\', "/");
-    hangar_orq::plan::PLAN_DIRS.iter()
-        .find_map(|dir| slashes.split_once(&format!("{dir}/")))
-        .is_some_and(|(_, rest)| rest.len() > ".md".len() && rest.ends_with(".md"))
-        .then_some(path)
+    let dirs = hangar_orq::plan::PLAN_DIRS;
+    let (i, base, rest) = dirs.iter().enumerate().find_map(|(i, dir)| slashes.split_once(&format!("{dir}/")).map(|(b, r)| (i, b, r)))?;
+    if rest.len() <= ".md".len() || !rest.ends_with(".md") {
+        return None;
+    }
+    // Nome repetido vale o da pasta preferida, o mesmo plano que o painel e a orquestrar usam.
+    Some(dirs[..i].iter().map(|dir| format!("{base}{dir}/{rest}")).find(|p| Path::new(p).is_file()).unwrap_or(path))
 }
 fn source_section(o: &Origin) -> Vec<String> {
     let mut out = vec![format!("- Sessão de origem: `{}` (harness `{}`)",o.row.name,o.row.provider),
@@ -751,6 +754,18 @@ mod cited_plan_tests {
         assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\Users\u\repo/docs/superpowers/plans/2026-09-02-x.md"));
         let plain = r#"{"input":{"file_path":"/w/docs/superpowers/plans/a.md"}}"#;
         assert_eq!(super::cited_plan(&[plain.to_owned()]).as_deref(), Some("/w/docs/superpowers/plans/a.md"));
+    }
+
+    #[test]
+    fn a_cited_legacy_plan_resolves_to_its_copy_in_the_hangar_plan_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        for folder in ["docs/planos", "docs/superpowers/plans"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("p.md"), "- [ ] **Step 1: a**\n").unwrap();
+        }
+        let line = serde_json::json!({"input": {"file_path": format!("{root}/docs/superpowers/plans/p.md")}}).to_string();
+        assert_eq!(super::cited_plan(&[line]), Some(format!("{root}/docs/planos/p.md")));
     }
 
     #[test]
