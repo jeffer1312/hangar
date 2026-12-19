@@ -115,8 +115,10 @@ pub(super) struct SessionCandidate {
     /// Alvo canônico relativo à máquina hospedeira: `nome` (local) ou `server_id::nome` (remota).
     pub(super) target: String,
     pub(super) name: String,
-    /// `None` quando mora na máquina hospedeira/dona; `Some(peer_id)` em máquina remota.
+    /// `None` quando mora na máquina hospedeira/dona sem identidade carregada; `Some(server_id)` quando conhecida.
     pub(super) machine: Option<String>,
+    /// Chave local da máquina de origem no app (para preservar a origem mesmo antes da identidade carregar).
+    pub(super) source_key: Option<String>,
     pub(super) machine_label: String,
     pub(super) state: String,
     pub(super) awaiting_reply: bool,
@@ -211,6 +213,10 @@ pub(super) struct AssistantMention {
     /// Pulso breve quando o dono escolhe uma sessão que já está na bandeja (estilo affectUI Tag Input).
     duplicate_flash: Option<(String, Instant)>,
     pub(super) chosen: Vec<SessionMention>,
+    /// Chave local da máquina de origem por token, para recalcular o alvo se a dona mudar antes da identidade carregar.
+    pub(super) source_keys: HashMap<String, String>,
+    /// Tokens cuja máquina de origem não pôde ser resolvida após troca da dona; impedem envio ambíguo.
+    pub(super) unresolved: HashSet<String>,
     #[cfg(debug_assertions)]
     pub(super) preview_candidates: Option<Vec<SessionCandidate>>,
 }
@@ -223,21 +229,47 @@ impl AssistantMention {
         self.glide.reset();
     }
 
+    fn prune_tracking(&mut self) {
+        let alive: HashSet<&str> = self.chosen.iter().map(|m| m.token.as_str()).collect();
+        self.source_keys.retain(|tok, _| alive.contains(tok.as_str()));
+        self.unresolved.retain(|tok| alive.contains(tok.as_str()));
+    }
+
     /// Ao trocar a máquina dona do Assistente, preserva os chips do rascunho e recalcula `target` relativo à nova dona.
-    pub(super) fn retarget_for_owner(&mut self, old_owner_id: Option<&str>, new_owner_id: Option<&str>) {
+    /// Se a máquina de origem for outra e a identidade dela estiver indisponível, marca o token em `unresolved`
+    /// para impedir que o envio aponte para uma sessão homônima na nova dona.
+    pub(super) fn retarget_for_owner(&mut self, old_owner_key: Option<&str>, new_owner_key: Option<&str>, ids: &HashMap<String, String>) {
         self.snapshot = None;
         self.duplicate_flash = None;
         self.close();
+        let new_owner_id = new_owner_key.and_then(|k| identity_of(k, ids));
+        self.unresolved.clear();
         for m in &mut self.chosen {
-            let machine = m.machine.as_deref().filter(|s| !s.is_empty())
-                .or_else(|| old_owner_id.filter(|s| !s.is_empty()))
+            let source_key = self.source_keys.get(&m.token).map(String::as_str).or(old_owner_key);
+            if source_key.is_some() && source_key == new_owner_key {
+                m.target = m.name.clone();
+                if let Some(id) = new_owner_id {
+                    m.machine = Some(id.to_owned());
+                }
+                continue;
+            }
+            let machine_id = m.machine.as_deref().filter(|s| !s.is_empty())
+                .or_else(|| source_key.and_then(|k| identity_of(k, ids)))
                 .map(str::to_owned);
-            m.target = match (&machine, new_owner_id) {
-                (Some(mid), Some(new_id)) if mid == new_id => m.name.clone(),
-                (Some(mid), _) => format!("{mid}::{}", m.name),
-                (None, _) => m.name.clone(),
-            };
-            m.machine = machine;
+            match (machine_id, new_owner_id) {
+                (Some(mid), Some(new_id)) if mid == new_id => {
+                    m.target = m.name.clone();
+                    m.machine = Some(mid);
+                }
+                (Some(mid), _) => {
+                    m.target = format!("{mid}::{}", m.name);
+                    m.machine = Some(mid);
+                }
+                (None, _) => {
+                    // Sem identidade da máquina de origem após troca da dona: não rebaixa para nome nu.
+                    self.unresolved.insert(m.token.clone());
+                }
+            }
         }
     }
 
@@ -707,7 +739,8 @@ impl Hangar {
                 out.push(SessionCandidate {
                     target,
                     name: s.name.clone(),
-                    machine: if is_host { machine_id.clone() } else { machine_id.clone() },
+                    machine: machine_id.clone(),
+                    source_key: Some(key.clone()),
                     machine_label: label.clone(),
                     state: s.state.clone(),
                     awaiting_reply: s.awaiting_reply,
@@ -1002,6 +1035,7 @@ impl Hangar {
         let kept = reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
         let reconciled = kept.len() != before;
         self.assistant.mention.chosen = kept;
+        self.assistant.mention.prune_tracking();
         let token = token.filter(|(_, q)| !self.assistant.mention.chosen.iter().any(|m| m.token.strip_prefix('@') == Some(q.as_str())));
         let synced = self.assistant.mention.sync_token(token);
         if reconciled || synced { cx.notify(); }
@@ -1073,6 +1107,11 @@ impl Hangar {
             state.focus(window, cx);
         });
         let label = clamp_mention_label(&candidate.machine_label);
+        let source_key = candidate.source_key.or_else(|| self.assistant.owner.clone());
+        if let Some(key) = source_key {
+            self.assistant.mention.source_keys.insert(token.clone(), key);
+        }
+        self.assistant.mention.unresolved.remove(&token);
         let mention = SessionMention {
             token,
             target: candidate.target,
@@ -1098,6 +1137,7 @@ impl Hangar {
         if !self.assistant.mention.chosen.iter().any(|m| m.target == target) { return; }
         let all_tokens: Vec<(String, String)> = self.assistant.mention.chosen.iter().map(|m| (m.token.clone(), m.target.clone())).collect();
         self.assistant.mention.chosen.retain(|m| m.target != target);
+        self.assistant.mention.prune_tracking();
         if let Some(input) = self.assistant.input.clone() {
             let current = input.read(cx).value().to_string();
             let next = strip_target_preserving(&current, &all_tokens, &target);
@@ -1296,30 +1336,52 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Texto da bolha do dono com pílulas amigáveis clicáveis (Estilo A), preservando Markdown e quebras de linha.
+    /// Texto da bolha do dono com pílulas amigáveis clicáveis (Estilo A): preserva blocos Markdown,
+    /// linhas vazias entre parágrafos e formatação inline (`**... @api ...**`) atravessando a pílula.
     pub(super) fn render_owner_mention_text(&mut self, msg_id: &str, text: &str, mentions: &[SessionMention], cx: &mut Context<Self>) -> AnyElement {
         let owner_server = self.assistant.owner.clone();
         let mut stack = div().flex().flex_col().gap_1();
-        for (line_ix, line) in text.split('\n').enumerate() {
-            if line.trim().is_empty() { continue; }
-            let pieces = split_mention_pieces(line, mentions);
-            let has_mention = pieces.iter().any(|p| matches!(p, MentionPiece::Mention(_)));
-            if !has_mention {
-                let view = self.assistant_text_view(&format!("{msg_id}-line-{line_ix}"), line, cx);
-                stack = stack.child(chat_text(&view, cx));
-                continue;
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut i = 0;
+        let mut block_ix = 0usize;
+        while i < lines.len() {
+            // Agrupa linhas consecutivas sem menção num bloco Markdown único (preserva parágrafos, listas e blocos ```).
+            let mut plain_lines = Vec::new();
+            while i < lines.len() {
+                let line = lines[i];
+                let has_mention = !line.trim().is_empty()
+                    && split_mention_pieces(line, mentions).iter().any(|p| matches!(p, MentionPiece::Mention(_)));
+                if has_mention { break; }
+                plain_lines.push(line);
+                i += 1;
             }
+            if !plain_lines.is_empty() {
+                let block = plain_lines.join("\n");
+                if block.trim().is_empty() {
+                    // Preserva linha vazia explícita entre linhas com menção.
+                    stack = stack.child(div().h(px(6. * plain_lines.len().min(3) as f32)));
+                } else {
+                    let view = self.assistant_text_view(&format!("{msg_id}-blk-{block_ix}"), &block, cx);
+                    stack = stack.child(chat_text(&view, cx));
+                }
+                block_ix += 1;
+            }
+            if i >= lines.len() { break; }
+            let line = lines[i];
+            let line_ix = i;
+            i += 1;
+            let pieces = split_mention_pieces(line, mentions);
+            let balanced = balance_inline_markdown(&pieces);
             let mut row = div().flex().flex_wrap().items_center().gap_x(px(5.)).gap_y(px(4.));
-            for (ix, piece) in pieces.into_iter().enumerate() {
-                match piece {
-                    MentionPiece::Text(chunk) => {
-                        let trimmed = chunk.trim();
-                        if !trimmed.is_empty() {
-                            let view = self.assistant_text_view(&format!("{msg_id}-seg-{line_ix}-{ix}"), trimmed, cx);
+            for (ix, item) in balanced.into_iter().enumerate() {
+                match item {
+                    BalancedPiece::Text(md) => {
+                        if !md.trim().is_empty() {
+                            let view = self.assistant_text_view(&format!("{msg_id}-seg-{line_ix}-{ix}"), &md, cx);
                             row = row.child(chat_text(&view, cx));
                         }
                     }
-                    MentionPiece::Mention(m) => {
+                    BalancedPiece::Mention(m) => {
                         let full_label = mention_chip_label(m);
                         let open_label = tr_shared("mention_open_session", &[("name", &full_label)]);
                         let anchor_id = format!("owner-mention-{msg_id}-{line_ix}-{ix}");
@@ -1357,6 +1419,50 @@ impl Hangar {
     }
 }
 
+enum BalancedPiece<'a> { Text(String), Mention(&'a SessionMention) }
+
+/// Fecha marcadores inline abertos (`**`, `__`, `~~`, `*`, `` ` ``) antes de uma pílula e reabre-os no trecho seguinte,
+/// para que `**atenção @api agora**` mantenha a formatação Markdown nos dois lados sem mostrar `**` cru.
+fn balance_inline_markdown<'a>(pieces: &[MentionPiece<'a>]) -> Vec<BalancedPiece<'a>> {
+    let mut open: Vec<&'static str> = Vec::new();
+    let mut out = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match piece {
+            MentionPiece::Mention(m) => out.push(BalancedPiece::Mention(m)),
+            MentionPiece::Text(raw) => {
+                let prefix: String = open.iter().copied().collect();
+                // Atualiza a pilha de marcadores abertos varrendo o trecho original.
+                let bytes = raw.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() { i += 2; continue; }
+                    let marker = if raw[i..].starts_with("**") { Some("**") }
+                        else if raw[i..].starts_with("__") { Some("__") }
+                        else if raw[i..].starts_with("~~") { Some("~~") }
+                        else if bytes[i] == b'`' { Some("`") }
+                        else if bytes[i] == b'*' { Some("*") }
+                        else { None };
+                    if let Some(m) = marker {
+                        if open.last() == Some(&m) { open.pop(); }
+                        else if !open.contains(&"`") || m == "`" { open.push(m); }
+                        i += m.len();
+                    } else {
+                        i += raw[i..].chars().next().map_or(1, char::len_utf8);
+                    }
+                }
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    out.push(BalancedPiece::Text(String::new()));
+                } else {
+                    let suffix: String = open.iter().rev().copied().collect();
+                    out.push(BalancedPiece::Text(format!("{prefix}{trimmed}{suffix}")));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// O `@` como o autocompletar do Claude Code grava: caminho com espaço entre aspas, senão o leitor o corta no espaço.
 pub(super) fn at_mention(path: &str) -> String {
     if path.contains(' ') { format!("@\"{path}\"") } else { format!("@{path}") }
@@ -1371,7 +1477,7 @@ mod tests {
     fn cand(name: &str, target: &str, machine: Option<&str>, label: &str, desc: &str, at: f64) -> SessionCandidate {
         SessionCandidate {
             target: target.into(), name: name.into(), machine: machine.map(str::to_owned),
-            machine_label: label.into(), state: "idle".into(), awaiting_reply: false,
+            source_key: None, machine_label: label.into(), state: "idle".into(), awaiting_reply: false,
             description: desc.into(), last_activity: at, ambiguous: false,
         }
     }
@@ -1480,15 +1586,43 @@ mod tests {
         assert!(reconcile_mentions("@api-v2", vec![api.clone()]).is_empty());
         assert_eq!(reconcile_mentions("veja @api, agora", vec![api.clone()]).len(), 1);
         assert_eq!(reconcile_mentions("veja @api.", vec![api.clone()]).len(), 1);
-        // T3: retarget ao trocar dona
+        // T3: retarget ao trocar dona (com identidade conhecida e com identidade ausente)
+        let mut ids = HashMap::new();
+        ids.insert("k-note".into(), "notebook".into());
+        ids.insert("k-delphi".into(), "delphi".into());
         let mut am = AssistantMention::default();
         am.chosen.push(SessionMention {
             token: "@api".into(), target: "api".into(), name: "api".into(),
             machine: Some("notebook".into()), machine_label: Some("Notebook".into()),
         });
-        am.retarget_for_owner(Some("notebook"), Some("delphi"));
+        am.source_keys.insert("@api".into(), "k-note".into());
+        am.retarget_for_owner(Some("k-note"), Some("k-delphi"), &ids);
         assert_eq!(am.chosen[0].target, "notebook::api");
-        am.retarget_for_owner(Some("delphi"), Some("notebook"));
+        assert!(am.unresolved.is_empty());
+        am.retarget_for_owner(Some("k-delphi"), Some("k-note"), &ids);
         assert_eq!(am.chosen[0].target, "api");
+
+        // Identidade ausente ao trocar para outra dona: marca como unresolved sem rebaixar para nome nu na nova dona
+        let mut missing = AssistantMention::default();
+        missing.chosen.push(SessionMention {
+            token: "@api".into(), target: "api".into(), name: "api".into(),
+            machine: None, machine_label: Some("Notebook".into()),
+        });
+        missing.source_keys.insert("@api".into(), "k-unknown".into());
+        missing.retarget_for_owner(Some("k-unknown"), Some("k-delphi"), &ids);
+        assert!(missing.unresolved.contains("@api"));
+        // Quando a identidade carrega depois, retarget resolve e libera
+        ids.insert("k-unknown".into(), "tardis".into());
+        missing.retarget_for_owner(None, Some("k-delphi"), &ids);
+        assert!(missing.unresolved.is_empty());
+        assert_eq!(missing.chosen[0].target, "tardis::api");
+
+        // T12: Markdown inline cruzando a pílula preserva negrito nos dois lados
+        let one = [api.clone()];
+        let pieces = split_mention_pieces("**atenção @api agora**", &one);
+        let balanced = balance_inline_markdown(&pieces);
+        assert!(matches!(&balanced[0], BalancedPiece::Text(t) if t == "**atenção**"));
+        assert!(matches!(&balanced[1], BalancedPiece::Mention(_)));
+        assert!(matches!(&balanced[2], BalancedPiece::Text(t) if t == "**agora**"));
     }
 }

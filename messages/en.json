@@ -12416,6 +12416,7 @@
   "mention_peek_closed": "Closed",
   "mention_peek_close": "Close",
   "mention_limit": "A message supports up to {max} session mentions.",
+  "mention_machine_unresolved": "Could not confirm the machine for a mentioned session; remove or pick the mention again.",
   "mermaid_drawing": "Drawing the diagram…",
   "mermaid_error": "Couldn't draw the diagram: {message}",
   "mermaid_retry": "Try again",

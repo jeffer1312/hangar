@@ -12416,6 +12416,7 @@
   "mention_peek_closed": "Encerrada",
   "mention_peek_close": "Fechar",
   "mention_limit": "A mensagem leva até {max} menções de sessão.",
+  "mention_machine_unresolved": "Não foi possível confirmar a máquina de uma sessão mencionada; remova ou selecione a menção de novo.",
   "mermaid_drawing": "Desenhando o diagrama…",
   "mermaid_error": "Não deu para desenhar o diagrama: {message}",
   "mermaid_retry": "Tentar de novo",

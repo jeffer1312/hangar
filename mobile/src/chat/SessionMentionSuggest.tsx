@@ -360,9 +360,7 @@ export function SessionMentionPeekCard({
     }
     const found = expectedServerId
       ? rows.find((r) => r.state !== 'dead' && !r.outside && r.name === mention.name && r.serverId === expectedServerId)
-      : (!mention.machine && !mention.target.includes('::')
-          ? rows.find((r) => r.state !== 'dead' && !r.outside && r.name === mention.name)
-          : undefined);
+      : undefined;
     if (!found) return null;
     const srv = serverById.get(found.serverId);
     const place = srv ? machineLabel(srv, tags?.[srv.id] ?? null) : (mention.machine_label ?? mention.machine ?? '');

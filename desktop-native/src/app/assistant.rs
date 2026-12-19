@@ -508,13 +508,12 @@ impl Hangar {
         self.assistant.owner = owner;
         if changed {
             let ids = self.identities();
-            let old_owner_id = old_owner.as_deref().and_then(|k| super::grouping::identity_of(k, &ids).map(str::to_owned));
-            let new_owner_id = self.assistant.owner.as_deref().and_then(|k| super::grouping::identity_of(k, &ids).map(str::to_owned));
+            let new_owner = self.assistant.owner.clone();
             let a = &mut self.assistant;
             a.messages.reset();
             a.cursor = None;
             a.rounds.clear();
-            a.mention.retarget_for_owner(old_owner_id.as_deref(), new_owner_id.as_deref());
+            a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
@@ -678,6 +677,17 @@ impl Hangar {
         if attached > MAX_ATTACHMENTS {
             self.assistant.notice = Some(tr("assistant_attach_limit").replace("{n}", &MAX_ATTACHMENTS.to_string()).into());
             return cx.notify();
+        }
+        if !self.assistant.mention.unresolved.is_empty() {
+            let ids = self.identities();
+            let owner = self.assistant.owner.clone();
+            self.assistant.mention.retarget_for_owner(None, owner.as_deref(), &ids);
+            let still_unresolved = super::mention::reconcile_mentions(&text, self.assistant.mention.chosen.clone())
+                .iter().any(|m| self.assistant.mention.unresolved.contains(&m.token));
+            if still_unresolved {
+                self.assistant.notice = Some(tr_shared("mention_machine_unresolved", &[]).into());
+                return cx.notify();
+            }
         }
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
@@ -1577,16 +1587,16 @@ impl Hangar {
         self.assistant.messages.set(parse_messages(&value).map(Rc::new));
         let mut candidates = vec![
             SessionCandidate { target: "hangar".into(), name: "hangar".into(), machine: Some("notebook-jefferson".into()),
-                machine_label: "Notebook".into(), state: "working".into(), awaiting_reply: false,
+                source_key: None, machine_label: "Notebook".into(), state: "working".into(), awaiting_reply: false,
                 description: "Menção @ unificada no Assistente e sessões".into(), last_activity: 300.0, ambiguous: true },
             SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
-                machine_label: "PC Casa".into(), state: "idle".into(), awaiting_reply: false,
+                source_key: None, machine_label: "PC Casa".into(), state: "idle".into(), awaiting_reply: false,
                 description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: true },
             SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
-                machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                source_key: None, machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
                 description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
             SessionCandidate { target: "jefferson-felizardo::pos-react".into(), name: "pos-react".into(), machine: Some("jefferson-felizardo".into()),
-                machine_label: "PC Casa".into(), state: "asleep".into(), awaiting_reply: false,
+                source_key: None, machine_label: "PC Casa".into(), state: "asleep".into(), awaiting_reply: false,
                 description: "Ajuste tela de caixa".into(), last_activity: 90.0, ambiguous: false },
         ];
         super::mention::mark_ambiguous(&mut candidates);
@@ -1711,10 +1721,10 @@ impl Hangar {
         self.api = Api::new("http://127.0.0.1:1", "preview").ok();
         let mut candidates = vec![
             SessionCandidate { target: "jefferson-felizardo::hangar".into(), name: "hangar".into(), machine: Some("jefferson-felizardo".into()),
-                machine_label: "PC Casa".into(), state: "working".into(), awaiting_reply: false,
+                source_key: None, machine_label: "PC Casa".into(), state: "working".into(), awaiting_reply: false,
                 description: "Revisão do PR #1082 — fila do Codex".into(), last_activity: 240.0, ambiguous: false },
             SessionCandidate { target: "tardis::hangar-site".into(), name: "hangar-site".into(), machine: Some("tardis".into()),
-                machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
+                source_key: None, machine_label: "Tardis".into(), state: "awaiting_input".into(), awaiting_reply: false,
                 description: "Build da landing page PT/EN".into(), last_activity: 180.0, ambiguous: false },
         ];
         super::mention::mark_ambiguous(&mut candidates);
