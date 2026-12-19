@@ -87,8 +87,8 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
     });
     match allowed {
         Ok(true) => match source.row(sid).await {
-            Ok(Some(row)) => source.notify_finished(&row.name),
-            Ok(None) => {},
+            Ok(Some(row)) if !row.hidden_from_list => source.notify_finished(&row.name),
+            Ok(Some(_) | None) => {},
             Err(code) => source.failure(sid, &code),
         },
         Ok(false) => {},
@@ -121,7 +121,12 @@ impl FinishSources for super::Watch {
     fn settings(&self) -> Result<(Value, Value), String> {
         Ok((self.config.get("notify_finished"), self.config.get("finish_min_seconds")))
     }
-    fn notify_finished(&self, name: &str) { self.sender.notify(name, super::Notice::Finished(None)); }
+    fn notify_finished(&self, name: &str) {
+        if self.st.scheduled_tasks.is_silencing_finished(name) || super::take_suppressed_finished(name) {
+            return;
+        }
+        self.sender.notify(name, super::Notice::Finished(None));
+    }
     fn failure(&self, sid: &str, code: &str) {
         let (code, reason) = if code == "push_list_unavailable" {
             ("push_list_unavailable", "lista indisponível impediu o aviso de trabalho concluído")

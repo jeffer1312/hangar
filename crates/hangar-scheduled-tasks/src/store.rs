@@ -501,6 +501,7 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
         && stored.name == input.name
         && stored.prompt == input.prompt
         && stored.enabled == input.enabled
+        && stored.visibility == input.visibility
         && same_schedule(&stored.schedule, &input.schedule)
     {
         Ok(task)

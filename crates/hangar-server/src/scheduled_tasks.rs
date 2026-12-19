@@ -1,4 +1,7 @@
 //! Ligação do agendador com a identidade do dono e os serviços de sessão do servidor.
+pub mod jev;
+pub mod watch;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -40,6 +43,7 @@ pub struct Service {
     /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
     automatic: std::sync::OnceLock<bool>,
     opened: Mutex<Opened>,
+    pub(crate) tracker: Arc<watch::Tracker>,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
@@ -55,7 +59,23 @@ impl Service {
             dispatch: std::sync::OnceLock::new(),
             automatic: std::sync::OnceLock::new(),
             opened: Mutex::default(),
+            tracker: Arc::default(),
         }
+    }
+
+    pub(crate) fn is_silencing_finished(&self, session_name: &str) -> bool {
+        self.tracker.is_silencing_finished(session_name)
+    }
+
+    /// Pedido interativo (cofre, rascunho de WhatsApp) numa execução oculta a revela e cancela o fechamento silencioso.
+    pub(crate) fn reveal_if_tracked(&self, st: &Arc<AppState>, session_name: &str) {
+        if !self.tracker.is_silencing_finished(session_name) {
+            return;
+        }
+        let (st, name) = (st.clone(), session_name.to_owned());
+        tokio::spawn(async move {
+            let _ = watch::reveal_session(&st, &name, None, None, false).await;
+        });
     }
 
     /// A última lista de tarefas que o motor leu; `None` antes de ele abrir.
@@ -332,34 +352,116 @@ impl Host for SessionHost {
                 }
             }
             let message = MessageContext::automation(&state, guest.is_none());
+            let visibility = attempt.task.input.visibility;
+            let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
+            let list_home = state
+                .list
+                .env()
+                .dirs
+                .as_ref()
+                .map(|dirs| dirs.home.clone())
+                .unwrap_or_else(|| state.accounts.env.home.clone());
             match &attempt.task.input.target {
                 Target::Session {
                     name,
                     session_key: Some(key),
                     conversation,
                 } => {
-                    let (name, current_key) = match follow(&state, guest.is_some(), name, key, conversation.as_deref()).await {
+                    let started_at = crate::state::monitor::wall_now();
+                    let followed_res = if visibility.is_hidden() {
+                        crate::session_open::open::START_HIDDEN
+                            .scope((), follow(&state, guest.is_some(), name, key, conversation.as_deref()))
+                            .await
+                    } else {
+                        follow(&state, guest.is_some(), name, key, conversation.as_deref()).await
+                    };
+                    let (name, current_key) = match followed_res {
                         Ok(found) => found,
                         Err(outcome) => return outcome,
                     };
                     let name = &name;
+                    let (baseline_reply_at, hid_by_us) = if visibility.is_hidden() {
+                        let baseline = state
+                            .list
+                            .find_row(name)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|row| row.last_reply_at)
+                            .or(Some(started_at));
+                        let (home_mark, key_mark, now) = (list_home.clone(), current_key.clone(), started_at);
+                        let marked = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+                            if !crate::session_visibility::registered(&home_mark, &key_mark)? {
+                                return Ok(false);
+                            }
+                            let was_hidden = crate::session_visibility::store::read(&home_mark)?
+                                .get(&key_mark)
+                                .is_some_and(|mark| mark.hidden);
+                            crate::session_visibility::store::set_hidden(&home_mark, &key_mark, true, now)?;
+                            Ok(!was_hidden)
+                        })
+                        .await;
+                        let hid_by_us = match marked {
+                            Ok(Ok(changed)) => changed,
+                            Ok(Err(error)) => {
+                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, %error, "falha ao ocultar sessão antes do envio agendado");
+                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "falha ao ocultar sessão antes do envio agendado");
+                                false
+                            }
+                            Err(_) => {
+                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, "tarefa de ocultação falhou antes do envio agendado");
+                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "tarefa de ocultação falhou antes do envio agendado");
+                                false
+                            }
+                        };
+                        crate::session_visibility::fill::forget(name);
+                        state.list.invalidate();
+                        (baseline, hid_by_us)
+                    } else {
+                        (None, false)
+                    };
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
                         &state,
                         name,
                         &current_key,
                         None,
-                        &attempt.task.input.prompt,
+                        &dispatched_prompt,
                     ))
                     .await;
+                    let uncertain = body["uncertain"] == true;
                     if status.is_success() {
                         let current = current_conversation(&state, name).await.ok().flatten();
                         let followed = session_target(name.clone(), current_key.clone(), Some(key), conversation.clone(), current);
                         if followed != attempt.task.input.target {
                             rebind(&state, &attempt.task.id, attempt.task.input.target.clone(), followed).await;
                         }
+                        if visibility.is_hidden() && !uncertain {
+                            state.scheduled_tasks.tracker.register(
+                                &list_home,
+                                watch::TrackedRun {
+                                    run_id: attempt.id.clone(),
+                                    task_id: attempt.task.id.clone(),
+                                    task_name: attempt.task.input.name.clone(),
+                                    task_prompt: attempt.task.input.prompt.clone(),
+                                    session_name: name.clone(),
+                                    session_key: current_key.clone(),
+                                    visibility,
+                                    auto_close_on_silent: false,
+                                    started_at,
+                                    baseline_reply_at,
+                                    saw_working: false,
+                                },
+                            )
+                            .await;
+                        }
                     }
-                    if body["uncertain"] == true {
+                    if visibility.is_hidden() && (uncertain || !status.is_success()) && (hid_by_us || uncertain) {
+                        let reason = uncertain.then(|| "entrega não confirmada; confira a conversa".to_owned());
+                        let send_push = uncertain && visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
+                        let _ = watch::reveal_session(&state, name, Some(current_key.clone()), reason, send_push).await;
+                    }
+                    if uncertain {
                         failed(
                             "A entrada foi conservada, mas a entrega não foi confirmada. Confira a conversa antes de repetir.",
                             true,
@@ -403,7 +505,7 @@ impl Host for SessionHost {
                     request.name = None;
                     request.name_base = Some(attempt.session_name.clone());
                     request.scheduled_task = Some(attempt.task.id.clone());
-                    request.initial_prompt = Some(attempt.task.input.prompt.clone());
+                    request.initial_prompt = Some(dispatched_prompt);
                     request.remember_provider = false;
                     request.take_reserved_name = false;
                     if *worktree {
@@ -436,7 +538,20 @@ impl Host for SessionHost {
                             (decision, _) => decision,
                         }
                     };
-                    match message.scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided)).await {
+                    let started_at = crate::state::monitor::wall_now();
+                    let opened_decision = if visibility.is_hidden() {
+                        message
+                            .scope(crate::session_open::open::SCHEDULED_OPEN.scope(
+                                (),
+                                crate::session_open::open::START_HIDDEN.scope((), decided),
+                            ))
+                            .await
+                    } else {
+                        message
+                            .scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided))
+                            .await
+                    };
+                    match opened_decision {
                         crate::session_open::server::Decision::Opened(opened) => {
                             state.scheduled_tasks.remember_opened(&opened.key, &attempt.task.id);
                             let name = opened.body["name"]
@@ -447,12 +562,42 @@ impl Host for SessionHost {
                                 .as_array()
                                 .is_some_and(|warnings| !warnings.is_empty())
                             {
+                                if visibility.is_hidden() {
+                                    let send_push = visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
+                                    let _ = watch::reveal_session(
+                                        &state,
+                                        &name,
+                                        Some(opened.key.clone()),
+                                        Some("conversa criada com aviso; confira se recebeu o pedido".to_owned()),
+                                        send_push,
+                                    )
+                                    .await;
+                                }
                                 failed(
                                     "A conversa foi criada com um aviso. Confira se recebeu o pedido antes de repetir.",
                                     true,
                                     Some(name),
                                 )
                             } else {
+                                if visibility.is_hidden() {
+                                    state.scheduled_tasks.tracker.register(
+                                        &list_home,
+                                        watch::TrackedRun {
+                                            run_id: attempt.id.clone(),
+                                            task_id: attempt.task.id.clone(),
+                                            task_name: attempt.task.input.name.clone(),
+                                            task_prompt: attempt.task.input.prompt.clone(),
+                                            session_name: name.clone(),
+                                            session_key: opened.key.clone(),
+                                            visibility,
+                                            auto_close_on_silent: true,
+                                            started_at,
+                                            baseline_reply_at: None,
+                                            saw_working: false,
+                                        },
+                                    )
+                                    .await;
+                                }
                                 Outcome {
                                     status: Status::Sent,
                                     error: None,

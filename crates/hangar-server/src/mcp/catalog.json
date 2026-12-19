@@ -1397,6 +1397,33 @@
   }
  },
  {
+  "name": "notify_owner",
+  "description": "Revela esta sessão oculta na lista do dono e envia notificação push com um resumo curto (`reason`). Use em tarefas agendadas ocultas somente quando houver algo importante para comunicar, alertar ou decidir com o dono.",
+  "inputSchema": {
+   "properties": {
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    }
+   },
+   "title": "notify_ownerArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "notify_ownerDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "session_description",
   "description": "Define ou apaga (`texto` vazio) a descrição curta de uma linha (até 160 chars) exibida no cabeçalho da sessão no app.",
   "inputSchema": {

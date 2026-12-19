@@ -38,6 +38,51 @@ fn turns() -> &'static broadcast::Sender<TurnEvent> {
 /// 256 perde as mais velhas (`Lagged`).
 pub fn subscribe() -> broadcast::Receiver<TurnEvent> { turns().subscribe() }
 
+const SUPPRESS_DEAD_TTL: Duration = Duration::from_secs(120);
+const SUPPRESS_FINISHED_TTL: Duration = Duration::from_secs(60);
+
+fn suppressed_dead() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+fn suppressed_finished() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+/// Sessão encerrada de propósito pelo servidor (ex.: tarefa agendada oculta silenciosa) não gera push "Caiu".
+/// Expira após `SUPPRESS_DEAD_TTL` para nunca engolir quedas futuras de outra execução com o mesmo nome.
+pub(crate) fn suppress_dead(name: &str) {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.insert(name.to_owned(), std::time::Instant::now());
+}
+
+/// Cancela a supressão quando o fechamento automático falha.
+pub(crate) fn clear_suppressed_dead(name: &str) {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+}
+
+fn take_suppressed_dead(name: &str) -> bool {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.remove(name).is_some()
+}
+
+/// Sessão já notificada como tarefa agendada oculta (`Notice::Scheduled`) não envia "Terminou" duplicado no mesmo turno.
+pub(crate) fn suppress_finished(name: &str) {
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| at.elapsed() < SUPPRESS_FINISHED_TTL);
+    map.insert(name.to_owned(), std::time::Instant::now());
+}
+
+pub(super) fn take_suppressed_finished(name: &str) -> bool {
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| at.elapsed() < SUPPRESS_FINISHED_TTL);
+    map.remove(name).is_some()
+}
+
 /// Uma linha da varredura: (nome, chave, travada, limite com o horário de volta).
 pub type SweepRow = (String, Option<String>, bool, Option<Option<String>>);
 
@@ -451,6 +496,12 @@ impl Watch {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
         }
+        if row.hidden_from_list
+            || self.st.scheduled_tasks.is_silencing_finished(&row.name)
+            || take_suppressed_finished(&row.name)
+        {
+            return;
+        }
         self.sender.notify(&row.name, Notice::Finished(summary(reply.as_deref())));
     }
 
@@ -536,7 +587,17 @@ impl Watch {
         let notices = self.memory.lock().unwrap_or_else(|e| e.into_inner()).sweep(&rows, s.notify_dead);
         self.persist();
         for (name, reset) in resume_candidates(&rows, &notices, first) { self.auto_resume(s, &name, &reset, armed); }
-        for (name, notice) in notices { self.sender.notify(&name, notice); }
+        for (name, notice) in notices {
+            if matches!(notice, Notice::Dead) && take_suppressed_dead(&name) {
+                continue;
+            }
+            self.sender.notify(&name, notice);
+        }
+        // Sessão vista viva nesta varredura descarta qualquer supressão antiga de fechamento anterior.
+        {
+            let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|name, at| at.elapsed() < SUPPRESS_DEAD_TTL && !rows.iter().any(|r| r.0 == *name));
+        }
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
         true

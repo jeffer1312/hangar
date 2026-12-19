@@ -3,6 +3,7 @@ import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
+import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
@@ -97,6 +98,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'provedores-do-claude': ClaudeProvidersAnimation,
   'revisoes-mobile': ReviewsAnimation,
   'scheduled-tasks': ScheduledTasksAnimation,
+  'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,

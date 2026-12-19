@@ -631,6 +631,8 @@ fn wire_provider(provider: &str) -> hangar_telemetry::events::Provider {
 tokio::task_local! {
     /// A abertura que uma tarefa agendada pediu (`scheduled_tasks`): `opened_by` sai `scheduled`.
     pub(crate) static SCHEDULED_OPEN: ();
+    /// Sessão nasce oculta da lista (marca gravada logo após o registro, antes de aparecer na lista).
+    pub(crate) static START_HIDDEN: ();
 }
 
 fn opened_by(restore: bool, creator: bool) -> hangar_telemetry::events::OpenedBy {
@@ -1034,7 +1036,14 @@ fn write_record(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stag
     super::record::write(host.home(), spec).map_err(|error| {
         diary.refused("erro", "registro_nao_gravado", Some(stage), Some(&error.kind().to_string()));
         OpenError::new(500, "erro_criacao_sessao", format!("o registro da sessão não foi gravado: {error}")).because("record_unwritten")
-    })
+    })?;
+    if START_HIDDEN.try_with(|_| ()).is_ok() {
+        let now = crate::state::monitor::wall_now();
+        if let Err(error) = crate::session_visibility::store::set_hidden(host.home(), &spec.key, true, now) {
+            tracing::warn!(code = "scheduled_hidden_mark_failed", key = %spec.key, %error, "marca de oculta na abertura agendada não gravada");
+        }
+    }
+    Ok(())
 }
 
 fn forget_record(host: &dyn OpenHost, key: &str) {

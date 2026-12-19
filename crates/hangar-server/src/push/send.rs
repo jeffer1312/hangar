@@ -109,6 +109,7 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "whatsapp" => "WhatsApp",
         "whatsapp_draft" => if en { "WhatsApp draft awaiting approval" } else { "Rascunho de WhatsApp aguardando aprovação" },
         "assistente" => if en { "Assistant" } else { "Assistente" },
+        "tarefa_aviso" => if en { "Scheduled task needs your attention" } else { "Tarefa agendada precisa da sua atenção" },
         _ => "",
     }
 }
@@ -137,6 +138,8 @@ pub enum Notice {
     VaultRequest { server_id: String, request_id: String, origin: String, label: String },
     /// A frase do Assistente ao fim da rodada.
     Assistant(String),
+    /// Aviso de uma tarefa agendada oculta que pediu atenção do dono.
+    Scheduled(Option<String>),
 }
 
 impl Notice {
@@ -160,6 +163,8 @@ impl Notice {
             },
             Self::VaultRequest { origin, label, .. } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
             Self::Assistant(text) => clip(&plain(text)),
+            Self::Scheduled(Some(reason)) => clip(reason),
+            Self::Scheduled(None) => msg(locale, "tarefa_aviso").to_owned(),
         }
     }
 }
@@ -474,12 +479,19 @@ impl Sender {
 
     /// Pedido do cofre esperando o dono.
     pub fn vault_request(self: &Arc<Self>, session: &str, server_id: String, request_id: String, origin: String, label: String) {
+        self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
         self.urgent(session, Outgoing::vault_request(session, server_id, request_id, origin, label), "preferências incompatíveis; aviso do cofre segurado");
     }
 
     /// Rascunho de WhatsApp esperando o dono.
     pub fn whatsapp_draft(self: &Arc<Self>, session: &str, server_id: String, draft_id: String) {
+        self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
         self.urgent(session, Outgoing::whatsapp_draft(session, server_id, draft_id), "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
+    }
+
+    /// Tarefa agendada oculta que precisou falar com o dono: respeita o horário de silêncio e abre a conversa no app.
+    pub fn scheduled_notice(self: &Arc<Self>, session: &str, reason: Option<String>) {
+        self.urgent(session, Outgoing::single(session, Notice::Scheduled(reason)), "preferências incompatíveis; aviso da tarefa agendada segurado");
     }
 
     /// Mensagem do Assistente ao fim da rodada.
