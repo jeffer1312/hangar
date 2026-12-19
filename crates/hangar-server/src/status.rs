@@ -1049,7 +1049,9 @@ async fn bounded_blocking<T: Send + 'static>(busy: &Arc<AtomicBool>, limit: Dura
 
 fn refresh(system: &mut sysinfo::System) {
     // O usuário de cada processo: sem ele, o cano de outro usuário da máquina entraria nos restos.
-    let kind = sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory().with_user(sysinfo::UpdateKind::OnlyIfNotSet);
+    // Sem as threads: ninguém as usa, e o sysinfo mantinha um arquivo aberto e uma leitura por thread da máquina.
+    let kind = sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory().with_user(sysinfo::UpdateKind::OnlyIfNotSet)
+        .without_tasks();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
     // Junto dos processos: a CPU da máquina na mesma janela que a deles.
     system.refresh_cpu_usage();

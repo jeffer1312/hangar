@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::super::{denied, failure, identity};
-use super::{AppState, Book, LIMIT, Link, encode, locked};
+use super::{AppState, Book, LIMIT, Link, approved, encode, locked, locked_unchecked};
 
 /// Cartão de um escopo oferecido por outra máquina da frota, com o nome legível do projeto.
 #[derive(Serialize, Deserialize)]
@@ -155,7 +155,7 @@ pub(super) async fn receive(
     let machine = st.current_server_id();
     let channel = envelope.channel.clone();
     let generation = state.generation;
-    let pair = locked(st, generation, move |root, book| {
+    let pair = locked_unchecked(st, generation, move |root, book| {
         let link = book
             .links
             .iter()
@@ -163,6 +163,9 @@ pub(super) async fn receive(
                 link.active(&machine, &peers) && link.channel().is_ok_and(|id| id == channel)
             })
             .ok_or(Error::UnknownProject)?;
+        if !approved(root, link)? {
+            return Err(Error::UnknownProject);
+        }
         if settings::paused(root, link.local.scope()) {
             return Err(Error::Disabled);
         }
@@ -222,7 +225,7 @@ impl Link {
         let peers = st.peers.enabled_ids();
         let machine = st.current_server_id();
         let pair = self.clone();
-        locked(st, generation, move |root, book: &mut Book| {
+        locked_unchecked(st, generation, move |root, book: &mut Book| {
             let live = book
                 .links
                 .iter_mut()
@@ -234,6 +237,9 @@ impl Link {
                         && link.active(&machine, &peers)
                 })
                 .ok_or(Error::Disabled)?;
+            if !approved(root, live)? {
+                return Err(Error::Disabled);
+            }
             let scope = live.local.scope();
             let private = settings::private_root(root)?;
             let dir = hangar_memory::project::project_dir(root, scope, None)?;
@@ -249,6 +255,16 @@ impl Link {
             let store = hangar_memory::project::open_store(root, scope, None)?;
             let result = work(&store, live)?;
             if before != encode(live)? {
+                // Aprovação ilegível de outro vínculo não desfaz o lote que a outra máquina já aplicou:
+                // ao gravar sai só o vínculo revogado de fato.
+                book.links.retain(|link| match approved(root, link) {
+                    Ok(keep) => keep,
+                    Err(error) => {
+                        tracing::warn!(code = "memory_sync_approval_unreadable", scope = link.local.scope(),
+                            peer = link.local.peer(), ?error, "aprovação de outro vínculo ilegível; o vínculo fica");
+                        true
+                    }
+                });
                 book.save(root)?
             }
             Ok(result)

@@ -1469,6 +1469,101 @@ fn provider_error(code: &str) -> Error {
     }
 }
 
+/// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa
+/// ali em vez de analisar o arquivo inteiro de novo.
+static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+const RESUME_LIMIT: usize = 4096;
+
+struct Reading {
+    prefixes: Vec<String>,
+    since: f64,
+    resumed: u64,
+    boundary: bool,
+    internal: bool,
+    found_at: Option<u64>,
+    /// Linhas lidas na última janela do filtro do `--resume` e a última que ficou antes dela.
+    recent: std::collections::VecDeque<(f64, u64)>,
+    anchor: Option<u64>,
+}
+
+impl Reading {
+    fn new(since: f64, resumed: u64) -> Self {
+        let prefixes = crate::search::internal_prefixes();
+        Self {
+            prefixes,
+            since,
+            resumed,
+            boundary: false,
+            internal: false,
+            found_at: None,
+            recent: Default::default(),
+            anchor: None,
+        }
+    }
+
+    fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
+        if !ts.is_finite() || event.queued_ts.is_some() {
+            return;
+        }
+        let waiting = batch.waiting();
+        if waiting && let Some(at) = event.offset {
+            self.recent.push_back((ts, at));
+            while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
+                self.anchor = self.recent.pop_front().map(|(_, at)| at);
+            }
+        }
+        self.see(batch, ts, &event);
+        // A releitura começa uma janela antes da posição: o filtro do `--resume` precisa das linhas dela.
+        if waiting && !batch.waiting() && event.offset.is_some() {
+            self.found_at = Some(self.anchor.unwrap_or(0));
+        }
+    }
+
+    fn see(&mut self, batch: &mut Capture, ts: f64, event: &hangar_api::chat::ChatEvent) {
+        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
+        // já resumida; o texto dele não vai ao resumidor.
+        if ts < self.since || (self.resumed > 0 && ts.floor() <= self.resumed as f64) {
+            batch.skip_paused(&event.id);
+            return;
+        }
+        let Some(text) = event.text.as_deref() else {
+            return;
+        };
+        let role = match event.kind {
+            ChatKind::Notice if text == "compacted" => {
+                self.boundary = batch.has_events();
+                return;
+            }
+            ChatKind::UserMsg => Role::User,
+            ChatKind::AssistantMsg => Role::Assistant,
+            _ => return,
+        };
+        if role == Role::User
+            && self
+                .prefixes
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix))
+        {
+            self.internal = true;
+            return;
+        }
+        batch.observe(&event.id, role, text);
+    }
+}
+
+fn scan(
+    batch: &mut Capture,
+    request: &history::HistoryRequest,
+    from: u64,
+    since: f64,
+    resumed: u64,
+) -> Result<Reading, Error> {
+    let mut reading = Reading::new(since, resumed);
+    history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
+    Ok(reading)
+}
+
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
 fn read_events(
     batch: &mut Capture,
@@ -1481,42 +1576,7 @@ fn read_events(
     let mut info = crate::locate::info_of(row, claude);
     info.provider = row.provider.clone();
     info.history = serde_json::Value::Null;
-    let prefixes = crate::search::internal_prefixes();
-    let mut boundary = false;
-    let mut internal = false;
-    let mut observe = |ts: f64, event: hangar_api::chat::ChatEvent| {
-        if !ts.is_finite() || event.queued_ts.is_some() {
-            return;
-        }
-        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
-        // já resumida; o texto dele não vai ao resumidor.
-        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
-            batch.skip_paused(&event.id);
-            return;
-        }
-        let Some(text) = event.text.as_deref() else {
-            return;
-        };
-        let role = match event.kind {
-            ChatKind::Notice if text == "compacted" => {
-                boundary = batch.has_events();
-                return;
-            }
-            ChatKind::UserMsg => Role::User,
-            ChatKind::AssistantMsg => Role::Assistant,
-            _ => return,
-        };
-        if role == Role::User
-            && prefixes
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
-            internal = true;
-            return;
-        }
-        batch.observe(&event.id, role, text);
-    };
-    if row.transfer_id.is_some() {
+    let reading = if row.transfer_id.is_some() {
         let events = crate::speech::history::transfer_history::published_history(
             home,
             &row.name,
@@ -1524,17 +1584,39 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
+        let mut reading = Reading::new(since, resumed);
         for event in events {
-            observe(event.ts.unwrap_or(since), event);
+            reading.observe(batch, event.ts.unwrap_or(since), event);
         }
+        reading
     } else {
         let request = info.history_request(None).ok_or(Error::UnknownProject)?;
-        history::each_dated_event(&request, observe)?;
-    }
-    if internal {
+        let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
+        let mut reading = scan(batch, &request, from, since, resumed)?;
+        // Transcript regravado: a posição já não está depois do ponto lembrado.
+        if from > 0 && batch.waiting() {
+            reading = scan(batch, &request, 0, since, resumed)?;
+        }
+        let mut resume = resume();
+        if resume.len() >= RESUME_LIMIT {
+            resume.retain(|path, _| path.exists());
+        }
+        match reading.found_at {
+            Some(at) if resume.len() < RESUME_LIMIT || resume.contains_key(&request.jsonl) => {
+                resume.insert(request.jsonl.clone(), at);
+            }
+            Some(_) => {}
+            None => {
+                resume.remove(&request.jsonl);
+            }
+        }
+        reading
+    };
+    if reading.internal {
         return Err(Error::UnknownProject);
     }
-    Ok(boundary)
+    Ok(reading.boundary)
 }
 
 #[cfg(test)]
@@ -1662,6 +1744,48 @@ mod tests {
         assert!(batch.ready(true).unwrap());
         assert!(batch.input().contains("pedido novo"));
         assert!(!batch.input().contains("pedido antigo"));
+    }
+
+    #[test]
+    fn memory_summary_rereads_only_from_the_saved_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("store"));
+        let path = dir.path().join("claude.jsonl");
+        let line = |id: &str, minute: u32, text: &str| {
+            let time = format!("2026-01-01T00:{minute:02}:00Z");
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let internal = line("z", 0, &crate::search::internal_prefixes()[0]);
+        let padding = "#".repeat(internal.len());
+        let old = line("o", 0, "pedido velho");
+        let (a, b, c) = (line("a", 5, "pedido a"), line("b", 6, "pedido b"), line("c", 7, "pedido c"));
+        let row: SessionRow =
+            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
+                .unwrap();
+        std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
+        let mut first = Capture::begin(&store, "key", "tema").unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        first.skip(dir.path(), 7, "claude", "conversa").unwrap();
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+            batch.resume_skipped(dir.path(), 7).unwrap();
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).map(|_| batch.input())
+        };
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
+        assert!(input.contains("pedido b") && !input.contains("pedido a"));
+        // A próxima leitura começa na linha mais nova fora da janela do `--resume` antes da posição.
+        let at = RESUME_AT.lock().unwrap().get(&path).copied();
+        assert_eq!(at, Some(padding.len() as u64 + 1));
+        // O que veio antes dela não é lido de novo, e a cópia de `--resume` da posição continua descartada.
+        let input = read(&format!("{internal}\n{old}\n{a}\n{b}\n{c}\n{a}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c") && !input.contains("pedido a"));
+        // Ponto lembrado depois da posição salva: a leitura recomeça do início do arquivo.
+        let after_c = (padding.len() + old.len() + a.len() + b.len() + c.len() + 5) as u64;
+        RESUME_AT.lock().unwrap().insert(path.clone(), after_c);
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n{c}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c"));
     }
 
     #[test]

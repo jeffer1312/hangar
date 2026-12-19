@@ -383,6 +383,29 @@ async fn direct_contact_does_not_erase_later_deposits_and_a_one_way_route_still_
 }
 
 #[tokio::test]
+async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    let link = a.link();
+    let (data, _, _) = link
+        .prepare(&a.st, a.generation(), a.key(), false)
+        .await
+        .unwrap();
+    fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        protocol::receive(&b.st, data, None).await,
+        Err(Error::UnknownProject)
+    ));
+    fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        link.prepare(&a.st, a.generation(), a.key(), false).await,
+        Err(Error::Disabled)
+    ));
+}
+
+#[tokio::test]
 async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
@@ -574,6 +597,40 @@ async fn fleet_machines_link_every_scope_without_approval() {
         project::label(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui")),
         "so-aqui"
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "Resposta direta".into(),
+            body: "Responder primeiro o que foi perguntado.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let links: Vec<Link> = Book::read(&a.root(), a.generation())
+        .unwrap()
+        .links
+        .into_iter()
+        .filter(|link| link.remote.is_some() && link.local.peer() == "notebook")
+        .collect();
+    let project = links.iter().find(|link| link.local.scope() == a.scope).unwrap();
+    let other = links.iter().find(|link| link.local.scope() != a.scope).unwrap();
+    let approval = crate::memory::replication::authorization(&a.root(), other).unwrap();
+    fs::remove_file(&approval).unwrap();
+    fs::create_dir(&approval).unwrap();
+    run(&a.st, a.generation(), a.key(), project).await.unwrap();
+    let book = Book::read_all(&a.root(), a.generation()).unwrap();
+    let live = book.links.iter().find(|link| link.local == project.local).unwrap();
+    assert!(live.confirmed.seq > project.confirmed.seq);
+    assert!(book.links.iter().any(|link| link.local == other.local));
 }
 
 #[tokio::test]

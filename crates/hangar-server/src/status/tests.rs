@@ -606,3 +606,22 @@ fn status_sidecar_roots_give_a_shared_codex_pool_to_no_single_session() {
         "o cano próprio do Claude segue raiz da sessão");
     assert_eq!(bound, HashSet::from([500, 600]), "os dois canos têm dono");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_reading_lists_processes_without_their_threads() {
+    let (stop, wait) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _ = wait.recv();
+    });
+    let mut system = sysinfo::System::new();
+    refresh(&mut system);
+    let threads: Vec<u32> = std::fs::read_dir("/proc/self/task").unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().parse().unwrap())
+        .filter(|tid| *tid != std::process::id()).collect();
+    stop.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(!threads.is_empty());
+    assert!(system.process(sysinfo::Pid::from_u32(std::process::id())).is_some());
+    assert!(threads.iter().all(|tid| system.process(sysinfo::Pid::from_u32(*tid)).is_none()));
+}

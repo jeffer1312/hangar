@@ -183,22 +183,21 @@ fn approved(root: &Path, link: &Link) -> Result<bool, Error> {
 
 impl Book {
     fn read(root: &Path, generation: u64) -> Result<Self, Error> {
+        let mut book = Self::read_all(root, generation)?;
+        book.drop_unapproved(root)?;
+        Ok(book)
+    }
+
+    fn read_all(root: &Path, generation: u64) -> Result<Self, Error> {
         let path = root.join("sync.json");
         if path.is_symlink() {
             return Err(Error::Unavailable);
         }
         match read_replaced(&path) {
             Ok(data) => {
-                let mut result: Self =
+                let result: Self =
                     serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?;
                 if result.generation <= generation {
-                    let mut valid = Vec::new();
-                    for link in result.links {
-                        if approved(root, &link)? {
-                            valid.push(link)
-                        }
-                    }
-                    result.links = valid;
                     return Ok(result);
                 }
             }
@@ -209,6 +208,17 @@ impl Book {
             generation,
             ..Self::default()
         })
+    }
+
+    fn drop_unapproved(&mut self, root: &Path) -> Result<(), Error> {
+        let mut valid = Vec::new();
+        for link in std::mem::take(&mut self.links) {
+            if approved(root, &link)? {
+                valid.push(link)
+            }
+        }
+        self.links = valid;
+        Ok(())
     }
 
     fn save(&self, root: &Path) -> Result<(), Error> {
@@ -348,10 +358,23 @@ async fn locked<T: Send + 'static>(
     generation: u64,
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
+    locked_unchecked(st, generation, move |root, book| {
+        book.drop_unapproved(root)?;
+        work(root, book)
+    })
+    .await
+}
+
+/// O livro sem conferir as autorizações: quem o usa confere a do vínculo que tocar.
+async fn locked_unchecked<T: Send + 'static>(
+    st: &AppState,
+    generation: u64,
+    work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
     let dir = st.hangar_dir.clone();
     tokio::task::spawn_blocking(move || {
         settings::with_enabled(&dir, generation, |root| {
-            work(root, &mut Book::read(root, generation)?)
+            work(root, &mut Book::read_all(root, generation)?)
         })
     })
     .await

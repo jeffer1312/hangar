@@ -247,6 +247,11 @@ impl Capture {
         !self.events.is_empty()
     }
 
+    /// Ainda procura a última posição resumida no transcript.
+    pub fn waiting(&self) -> bool {
+        self.cursor.is_some()
+    }
+
     /// Mantém apenas o próximo lote em memória, mesmo ao reler um transcript longo.
     pub fn observe(&mut self, id: &str, role: Role, text: &str) {
         let source = id;

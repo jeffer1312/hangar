@@ -152,6 +152,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     }
                     other => other,
                 };
+                // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
+                if link.problem.as_deref() == problem {
+                    continue;
+                }
                 let outcome = link
                     .access(&st, generation, move |_, live| {
                         live.problem = problem.map(str::to_owned);
