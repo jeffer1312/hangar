@@ -354,6 +354,10 @@ run_instalador() {
     # Passo A: invalida mocks anteriores na saída (mudança de --mock, pasta ou dimensões) e gera/copia os atuais.
     local t0 t1
     t0=$(date +%s%3N)
+    if [[ -n $mock_dir && $(realpath -m -- "$mock_dir") == $(realpath -m -- "$OUT_DIR") ]]; then
+        echo "galeria: --mock e --out são a mesma pasta; a limpeza apagaria os prints de referência" >&2
+        exit 2
+    fi
     rm -f "$OUT_DIR"/mock-*.png
     local chrome=""
     if [[ -n $mock_html ]]; then
