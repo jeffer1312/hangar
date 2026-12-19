@@ -472,21 +472,25 @@ pub(crate) async fn reveal_session(
         }
     };
     let mut revealed = false;
+    // A marca de oculta saiu agora: um "Mostrar" que chegou antes deixa só a gravação, sem desfecho repetido.
+    let mut unhid = false;
     if let Some(key_ref) = key.as_ref() {
         let now = wall_now();
         let (home_write, key_write) = (home.clone(), key_ref.clone());
         let write_result = tokio::task::spawn_blocking(move || {
             if crate::session_visibility::registered(&home_write, &key_write)? {
+                let was_hidden = is_still_hidden(&home_write, &key_write)?;
                 crate::session_visibility::store::set_hidden(&home_write, &key_write, false, now)?;
-                Ok::<_, io::Error>(true)
+                Ok::<_, io::Error>((true, was_hidden))
             } else {
-                Ok(false)
+                Ok((false, false))
             }
         })
         .await;
         match write_result {
-            Ok(Ok(done)) => {
+            Ok(Ok((done, was_hidden))) => {
                 revealed = done;
+                unhid = was_hidden;
                 if done {
                     crate::session_visibility::fill::forget(session_name);
                     st.list.invalidate();
@@ -531,8 +535,8 @@ pub(crate) async fn reveal_session(
     }
     // Só conta como desfecho de tarefa oculta o que era acompanhado ou estava oculto: o `notify_owner` de uma
     // sessão comum não entra no diário como revelação.
-    if removed.is_some() || revealed {
-        let mut extra = json!({"push": u8::from(should_push), "unhid": u8::from(revealed)});
+    if removed.is_some() || unhid {
+        let mut extra = json!({"push": u8::from(should_push), "unhid": u8::from(unhid)});
         if let Some(run) = &removed {
             extra["task"] = json!(run.task_id);
             extra["visibility"] = json!(visibility_code(run.visibility));
