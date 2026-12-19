@@ -16,7 +16,7 @@ import { Pill } from './PageHeader';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
 import { useSettingsColors } from './colors';
-import { keptClear, keptGet, keptKey, keptSince, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
+import { keptClear, keptGet, keptKey, keptOnServerSwitch, keptSince, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
 import { useServers } from '../../stores/servers';
 import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antigravity';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
@@ -27,12 +27,14 @@ const fail = (e: unknown) => e instanceof Error ? e.message : m.erro_desconhecid
 const running = (a: AntigravityLoginAttempt | null) => a?.estado === 'iniciando' || a?.estado === 'aguardando_codigo';
 
 type Live = { server: Server; id: string; attemptId: string };
+const switchId = (server: Server, accountId?: string) => `agy-login|${serverScope(server)}|${accountId ?? ''}`;
 
 /**
  * Larga a folha de login desta conta: cancela a tentativa viva no servidor e esquece o que ficou guardado. Para quando
  * a folha não volta mais (outra máquina, outra conta no lugar, a página seguiu sozinha); sair da tela não chama isto.
  */
 export function abandonAntigravityLogin(server: Server, accountId?: string) {
+  keptOnServerSwitch(switchId(server, accountId), null);
   const key = (field: string) => keptKey('agy-login', serverScope(server), `${accountId ?? ''}:${field}`);
   // Início em voo perde a vez e cancela a tentativa que abrir.
   keptTurn(key('turn'));
@@ -74,6 +76,8 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useKept<'start' | 'code' | 'cancel' | null>(kk('busy'), null);
   const [error, setError] = useKept(kk('error'), '');
+  // Falha de leitura, à parte da falha de ação: a leitura seguinte que der certo só apaga a dela.
+  const [readError, setReadError] = useKept(kk('readError'), '');
   const [liveNow, setLive] = useKept<Live | null>(kk('live'), null);
   const getLive = () => keptGet<Live | null>(kk('live'), null);
   const mounted = useRef(true);
@@ -88,6 +92,7 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
     const ended = getLive();
     setLive(null);
     if (next.estado !== 'concluido') { haptic.error(); return; }
+    setError('');
     haptic.success();
     if (ended) announceAntigravitySignedIn(ended.server.id);
     void Promise.resolve().then(() => complete.current(ended?.id ?? accountId ?? 'default')).catch((e: unknown) => setError(fail(e)));
@@ -104,12 +109,12 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
       const next = await getAntigravityLoginForServer(now.server, now.id, now.attemptId, controller.signal);
       if (!current() || controller.signal.aborted) return;
       setAttempt(next);
-      setError('');
+      setReadError('');
       if (running(next)) timer.current = setTimeout(() => void read(current), POLL_MS);
       else finish(next);
     } catch (e) {
       if (!current() || controller.signal.aborted) return;
-      setError(fail(e));
+      setReadError(fail(e));
       // 404: a tentativa acabou ou foi trocada por outra; insistir não traz ela de volta.
       if ((e as { status?: number } | null)?.status === 404) setLive(null);
       else timer.current = setTimeout(() => void read(current), POLL_MS * 3);
@@ -124,7 +129,7 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
     const current = keptTurn(kk('turn'));
     stopReading();
     setLive(null);
-    setBusy('start'); setError(''); setAttempt(null); setCode(''); setSent(false); setCopied(false);
+    setBusy('start'); setError(''); setReadError(''); setAttempt(null); setCode(''); setSent(false); setCopied(false);
     try {
       let id = accountId ?? created ?? (target === 'default' ? 'default' : '');
       if (!id) {
@@ -186,8 +191,8 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
           return;
         }
         setBusy(null);
-        setError(fail(e));
         // A tentativa segue viva no servidor: volta a ler o estado dela no próximo ciclo, com o erro à vista até lá.
+        setReadError(fail(e));
         const current = keptSince(kk('turn'));
         timer.current = setTimeout(() => void read(current), POLL_MS);
         return;
@@ -233,6 +238,8 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
 
   useEffect(() => {
     mounted.current = true;
+    // Trocar de servidor larga a tentativa, com a folha aberta ou já fechada; a folha que voltar assume o lugar desta.
+    keptOnServerSwitch(switchId(server, accountId), () => abandonAntigravityLogin(server, accountId));
     // Voltar do navegador do aparelho: confere na hora em vez de esperar o próximo tique.
     const listener = AppState.addEventListener('change', (state) => {
       if (state === 'active' && getLive()) void read(keptSince(kk('turn')));
@@ -355,12 +362,13 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
           {/* Termos só existem na padrão: a adicional não os mostra. */}
           {!done && signing === 'default' ? <Text style={[styles.note, { color: theme.tokens.status.warning }]}>{m.mobile_antigravity_terms_hint()}</Text> : null}
           {error ? <Text accessibilityRole="alert" style={[styles.text, { color: theme.tokens.status.error }]}>{error}</Text> : null}
+          {readError ? <Text accessibilityRole="alert" style={[styles.text, { color: theme.tokens.status.error }]}>{readError}</Text> : null}
 
           {!choosing ? (
             <View style={styles.actions}>
               {done ? <Pill label={m.contas_login_concluir()} onPress={close} />
                 : <Pill label={m.comum_cancelar()} disabled={busy === 'cancel'} onPress={() => void cancel()} />}
-              {failed || (error && !liveNow && !done) ? <Pill label={m.novacred_codex_tentar()} disabled={!!busy} onPress={() => void start()} /> : null}
+              {failed || ((error || readError) && !liveNow && !done) ? <Pill label={m.novacred_codex_tentar()} disabled={!!busy} onPress={() => void start()} /> : null}
             </View>
           ) : null}
         </ScrollView>

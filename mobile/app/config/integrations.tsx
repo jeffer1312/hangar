@@ -104,6 +104,8 @@ export default function IntegrationsScreen() {
   // Instância da folha do projeto próprio aberta; `null` fechada.
   const [ownOpen, setOwnOpen] = useKept<number | null>(k('ownOpen'), null);
   const [connecting, setConnecting] = useKept<string | null>(k('connecting'), null);
+  // Falha de conectar, usar ou copiar, à parte das leituras: com a tela fechada o aviso passageiro some, este fica.
+  const [actionError, setActionError] = useKept(k('actionError'), '');
   const scrollRef = useRef<ScrollView>(null);
   const addY = useRef<number | null>(null);
   const header = useHeaderHeight();
@@ -143,8 +145,10 @@ export default function IntegrationsScreen() {
     setEditor(null);
   }, [k, setEditor]);
 
-  const closeSelection = () => {
+  // Como o editor: a folha antiga que termina uma remoção não fecha a aberta depois dela.
+  const closeSelection = (instance?: number) => {
     const active = keptGet<SelectionState | null>(k('selection'), null)?.instance;
+    if (instance !== undefined && active !== instance) return;
     if (active !== undefined) keptClear(k(`detail:${active}`));
     setSelection(null);
   };
@@ -195,6 +199,19 @@ export default function IntegrationsScreen() {
       })
       .catch((e: unknown) => {
         if (!now()) return;
+        // Releitura automática com a lista já na tela: a falha vai ao diário, não ao cartão.
+        if (opts?.silent && keptGet(k('remote'), null) !== null) {
+          registrarDiag({
+            evento: 'integrations.refresh_failed',
+            nivel: 'aviso',
+            tela: 'integrations',
+            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
+              ? (e as { code: string }).code
+              : e instanceof Error ? e.name : 'erro',
+            detalhe: 'remote_silent_refresh_failed',
+          }, current.baseUrl);
+          return;
+        }
         setRemoteError(integrationErrorText(e) || m.integrations_remote_load_error());
       });
   }, [k]);
@@ -331,6 +348,7 @@ export default function IntegrationsScreen() {
       return;
     }
     setConnecting(preset.id);
+    setActionError('');
     // Se a pessoa abrir outro detalhe enquanto a criação corre, a resposta não o troca pela integração nova.
     const selectedAt = () => keptGet<SelectionState | null>(k('selection'), null)?.id ?? null;
     const selectionAtStart = selectedAt();
@@ -344,7 +362,7 @@ export default function IntegrationsScreen() {
       }
       load({ silent: true, listOnly: true });
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+      if (sameServerScope(key)) { toast.erro(integrationErrorText(e)); setActionError(integrationErrorText(e)); }
     } finally {
       if (sameServerScope(key)) setConnecting(null);
     }
@@ -364,6 +382,7 @@ export default function IntegrationsScreen() {
     if (!current || !key || keptGet(k('remoteBusy'), null) !== null) return;
     const hiddenKey = remoteKey(machine, item);
     setRemoteBusy(hiddenKey);
+    setActionError('');
     try {
       const hidden = await setRemoteHidden(current, hiddenKey, !use);
       if (!sameServerScope(key)) return;
@@ -372,7 +391,11 @@ export default function IntegrationsScreen() {
         integrations: mc.integrations.map((it) => ({ ...it, hidden_here: hidden.includes(remoteKey(mc, it)) })),
       }) ?? cur);
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) }));
+      if (sameServerScope(key)) {
+        const text = m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) });
+        toast.erro(text);
+        setActionError(text);
+      }
     } finally {
       if (sameServerScope(key)) setRemoteBusy(null);
     }
@@ -383,15 +406,19 @@ export default function IntegrationsScreen() {
     const key = serverKeyRef.current;
     if (!current || !key || keptGet(k('remoteBusy'), null) !== null) return;
     setRemoteBusy(`copy:${remoteKey(machine, item)}`);
+    setActionError('');
     try {
       const results = await copyIntegrationHere(current, machine.server_id, item.id);
       if (!sameServerScope(key)) return;
       const text = results.map((r) => copyResultText(r, m.integrations_this_machine(), item.id)).join(' · ');
       if (results.length > 0 && results.every(copyResultOk)) toast.ok(text);
-      else toast.erro(text || m.integrations_load_error());
+      else {
+        toast.erro(text || m.integrations_load_error());
+        setActionError(text || m.integrations_load_error());
+      }
       load({ silent: true, listOnly: true });
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+      if (sameServerScope(key)) { toast.erro(integrationErrorText(e)); setActionError(integrationErrorText(e)); }
     } finally {
       if (sameServerScope(key)) setRemoteBusy(null);
     }
@@ -435,6 +462,7 @@ export default function IntegrationsScreen() {
       ) : integrations ? (
         <>
           {error ? <Notice text={error} error /> : null}
+          {actionError ? <Notice text={actionError} error /> : null}
           <IntegrationsHero connected={connectedCount} attention={attention.length} onHow={toggleHow} onAdd={goAdd} />
           {howShown ? <HowItWorks onHide={toggleHow} /> : null}
           {attention.map((item) => (
@@ -529,7 +557,7 @@ export default function IntegrationsScreen() {
           autoStartOAuth={activeSelection.autoStartOAuth}
           onClose={() => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            closeSelection();
+            closeSelection(activeSelection.instance);
           }}
           onChanged={(updated) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
@@ -540,7 +568,7 @@ export default function IntegrationsScreen() {
           }}
           onEdit={(item) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            closeSelection();
+            closeSelection(activeSelection.instance);
             openEditor({ mode: 'edit', integration: item });
           }}
           machines={remote}
@@ -548,7 +576,7 @@ export default function IntegrationsScreen() {
           onRetryMachines={() => loadRemote()}
           onCopyTo={(item) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            closeSelection();
+            closeSelection(activeSelection.instance);
             setCopyTarget({ serverKey: activeSelection.serverKey, id: item.id });
           }}
         />

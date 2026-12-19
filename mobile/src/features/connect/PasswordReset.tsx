@@ -40,8 +40,10 @@ export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: 
     void action.run(async () => {
       try { await useConnect.getState().confirmReset(login, code, password); }
       catch (error) { haptic.error(); throw error; }
+      // A conta aberta pode desmontar a tela antes do retorno visual: o login digitado sai aqui.
+      forgetResetDraft();
       haptic.success();
-    }, () => { setPassword(''); leave(onDone)(); });
+    }, () => { setPassword(''); onDone(); });
   };
   return <>
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.connect_reset_title()}</Text>

@@ -1069,8 +1069,12 @@ impl Hangar {
                             }))))
                     .when(!diary_sent, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("settings_diary_report_diary_failed"))))
                     .child(missed_notes(missed, ids.len()))
-                    // Envio expirado vira envio novo: repetir nele não adianta.
-                    .when(next != Next::Nothing, |el| el.child(div().child(button("diary-report-retry", label))))
+                    // Envio expirado vira envio novo: repetir nele não adianta. Novo relatório tira o código da tela e devolve a
+                    // escolha das máquinas, para mandar outro aos mesmos destinos.
+                    .child(div().flex().items_center().gap(px(8.))
+                        .when(next != Next::Nothing, |el| el.child(button("diary-report-retry", label)))
+                        .child(Button::new("diary-report-new").outline().small().label(tr("settings_diary_report_new"))
+                            .on_click(cx.listener(|this, _, _, cx| { this.device.report = None; cx.notify(); }))))
             }
             Some(Report::Done { code: None, missed, ids, .. }) => div().flex().flex_col().gap(px(8.))
                 .child(missed_notes(missed, ids.len()))

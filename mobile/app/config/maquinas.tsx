@@ -25,7 +25,8 @@ export default function Maquinas() {
   const [adding, setAdding] = useKept<{ owner: Server | null } | null>(keptKey('machine-add', '', 'open'), null);
   // Adicionada, a próxima abertura começa limpa; sem terminar, o rascunho fica.
   const closeAdd = () => {
-    if (keptGet(addMachineKey('added'), null)) keptClear(addMachineKey(''));
+    const owner = keptGet<{ owner: Server | null } | null>(keptKey('machine-add', '', 'open'), null)?.owner ?? null;
+    if (keptGet(addMachineKey(owner, 'added'), null)) keptClear(addMachineKey(owner, ''));
     setAdding(null);
   };
   const rows = useSessions((s) => s.rows);

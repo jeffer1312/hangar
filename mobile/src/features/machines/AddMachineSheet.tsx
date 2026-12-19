@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { keptKey, useKept } from '../config/keptState';
+import { keptKey, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Pressable, Text, View } from 'react-native';
 import { getConfigForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -14,17 +14,20 @@ import { discoverSavedMachines } from './importMachines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Added = { warnings: string[]; directions?: Directions; registered: boolean };
-/** Chaves do keptState desta folha: nome, endereço, a busca e o resultado voltam com ela; o token não. */
-export const addMachineKey = (field: string) => keptKey('machine-add', '', field);
+const ownerScope = (owner: Server | null) => (owner ? serverScope(owner) : '');
+/** Chaves do keptState desta folha: nome, endereço, a busca e o resultado voltam com ela; o token não. Ficam com a
+ *  máquina que recebe o registro: outra máquina começa do zero, e a busca feita na anterior não cai nesta. */
+export const addMachineKey = (owner: Server | null, field: string) => keptKey('machine-add-sheet', ownerScope(owner), field);
 export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null; onClose: () => void; onQr: () => void }) {
   const c = useSettingsColors();
-  const [label, setLabel] = useKept(addMachineKey('label'), '');
-  const [address, setAddress] = useKept(addMachineKey('address'), '');
+  const k = useKeptPage('machine-add-sheet', ownerScope(owner));
+  const [label, setLabel] = useKept(k('label'), '');
+  const [address, setAddress] = useKept(k('address'), '');
   const [token, setToken] = useState('');
-  const [both, setBoth] = useKept(addMachineKey('both'), false);
-  const [discovered, setDiscovered] = useKept<Discovered[] | null>(addMachineKey('discovered'), null);
-  const [added, setAdded] = useKept<Added | null>(addMachineKey('added'), null);
-  const action = useMachineAction(addMachineKey('action'));
+  const [both, setBoth] = useKept(k('both'), false);
+  const [discovered, setDiscovered] = useKept<Discovered[] | null>(k('discovered'), null);
+  const [added, setAdded] = useKept<Added | null>(k('added'), null);
+  const action = useMachineAction(k('action'));
   const off = action.busy || !!added;
   const searchGap = discovered?.[0]?.connect_error;
   const save = () => action.run(async (signal) => {

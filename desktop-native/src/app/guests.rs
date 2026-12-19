@@ -955,7 +955,8 @@ impl Hangar {
                 self.guests_reload(cx);
             }
             GuestsReply::Brought(_, Err((errors, stored))) => {
-                if let Some(view) = self.guests.legacy.as_mut() { view.errors = errors; }
+                // Sem a tela da migração (a pessoa saiu), a falha vai para o topo da página: a conta pode ter ficado pela metade.
+                match self.guests.legacy.as_mut() { Some(view) => view.errors = errors, None => self.guests.failures = errors }
                 // A conta nova pode ter sido guardada e só a antiga não ter saído: tentar de novo atualiza os mesmos acessos.
                 if stored { self.guests_reload(cx); }
             }

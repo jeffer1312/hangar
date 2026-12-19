@@ -63,7 +63,8 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   };
   // Confirmado ou adiado, a conta abre como no login.
   const openCreated = () => {
-    if (created) void action.run(() => useConnect.getState().adoptAccount(created.account), () => { forgetDrafts(); setCreated(null); });
+    // A conta aberta troca esta tela antes do fim do pedido: esquecer os rascunhos não pode depender do retorno visual.
+    if (created) void action.run(async () => { await useConnect.getState().adoptAccount(created.account); forgetDrafts(); }, () => setCreated(null));
   };
   if (created) return <>
     <EmailCodeStep name={created.account.name} email={created.email} password={created.password} onDone={openCreated} onLater={openCreated} />

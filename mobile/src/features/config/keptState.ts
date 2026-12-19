@@ -12,22 +12,32 @@ export const serverScope = (s: Server) => `${s.id}|${s.baseUrl}|${s.token}`;
 export const serversScope = (list: Server[]) => list.map(serverScope).join('\n');
 
 const SEP = '\u0000';
+// Separa no escopo a vez da conexão (`epoch`): a troca de servidor invalida até a página que estava fechada.
+const MARK = '\u0001';
 
-interface KeptStore { values: Record<string, unknown> }
-const useKeptStore = create<KeptStore>(() => ({ values: {} }));
+interface KeptStore { values: Record<string, unknown>; epoch: number }
+const useKeptStore = create<KeptStore>(() => ({ values: {}, epoch: 0 }));
 // Escopo em vigor de cada página; resposta atrasada de outro servidor não escreve por cima.
 const scopes = new Map<string, string>();
+// Quantas vezes a página trocou de escopo: o pedido de antes de A→B→A não vale na volta a A.
+const entries = new Map<string, number>();
 const turns = new Map<string, number>();
+const onSwitch = new Map<string, () => void>();
 
 function parse(key: string): [page: string, scope: string] {
   const [page = '', scope = ''] = key.split(SEP);
   return [page, scope];
 }
 
+const withEpoch = (scope: string, epoch = useKeptStore.getState().epoch) => `${epoch}${MARK}${scope}`;
+// Chave crua (sem o construtor daqui) não tem vez de conexão a conferir.
+const stale = (scope: string) => scope.includes(MARK) && !scope.startsWith(withEpoch(''));
+
 function enter(page: string, scope: string) {
   const was = scopes.get(page);
   if (was === scope) return;
   scopes.set(page, scope);
+  entries.set(page, (entries.get(page) ?? 0) + 1);
   if (was === undefined) return;
   // Fora do render: só some o que era do servidor anterior, que ninguém mais lê.
   queueMicrotask(() => keptClear(`${page}${SEP}${was}${SEP}`));
@@ -42,13 +52,32 @@ export function keptClear(prefix: string): void {
 
 /** Abre a página no escopo do servidor e devolve o construtor das chaves dela. Trocar de escopo zera a página. */
 export function useKeptPage(page: string, scope: string): (field: string) => string {
-  enter(page, scope);
-  return useMemo(() => (field: string) => `${page}${SEP}${scope}${SEP}${field}`, [page, scope]);
+  const full = withEpoch(scope, useKeptStore((s) => s.epoch));
+  enter(page, full);
+  return useMemo(() => (field: string) => `${page}${SEP}${full}${SEP}${field}`, [page, full]);
 }
 
 /** Chave fora de componente (trabalho assíncrono, store). */
 export function keptKey(page: string, scope: string, field: string): string {
-  return `${page}${SEP}${scope}${SEP}${field}`;
+  return `${page}${SEP}${withEpoch(scope)}${SEP}${field}`;
+}
+
+/** Trabalho que a troca de servidor encerra, mesmo com a tela já fechada (login em curso). `null` desfaz; o retorno
+ *  desfaz só se ninguém tiver posto outro no lugar. */
+export function keptOnServerSwitch(id: string, fn: (() => void) | null): () => void {
+  if (!fn) { onSwitch.delete(id); return () => {}; }
+  onSwitch.set(id, fn);
+  return () => { if (onSwitch.get(id) === fn) onSwitch.delete(id); };
+}
+
+/** O servidor ativo mudou: toda página começa do zero, aberta ou não, e o que ficou de pé no anterior é encerrado. */
+export function keptServerSwitched(): void {
+  // Antes de zerar: quem encerra ainda lê o que guardou.
+  const pending = [...onSwitch.values()];
+  onSwitch.clear();
+  for (const fn of pending) fn();
+  scopes.clear();
+  useKeptStore.setState((s) => ({ values: {}, epoch: s.epoch + 1 }));
 }
 
 export function keptGet<T>(key: string, initial: T): T {
@@ -60,7 +89,7 @@ export function keptSet<T>(key: string, next: SetStateAction<T>, initial?: T): v
   const [page, scope] = parse(key);
   const current = scopes.get(page);
   // Resposta de um servidor que a página já trocou: descartada.
-  if (current !== undefined && current !== scope) return;
+  if (stale(scope) || (current !== undefined && current !== scope)) return;
   if (current === undefined) scopes.set(page, scope);
   const values = useKeptStore.getState().values;
   const prev = (key in values ? values[key] : initial) as T;
@@ -85,19 +114,23 @@ export function keptTurn(key: string): () => boolean {
   const n = (turns.get(key) ?? 0) + 1;
   turns.set(key, n);
   const [page, scope] = parse(key);
-  return () => turns.get(key) === n && (scopes.get(page) ?? scope) === scope;
+  const entry = entries.get(page);
+  return () => turns.get(key) === n && !stale(scope) && (scopes.get(page) ?? scope) === scope && entries.get(page) === entry;
 }
 
 /** A vez em curso, sem abrir outra: o `current()` dá falso quando um pedido mais novo começa. */
 export function keptSince(key: string): () => boolean {
   const n = turns.get(key) ?? 0;
   const [page, scope] = parse(key);
-  return () => (turns.get(key) ?? 0) === n && (scopes.get(page) ?? scope) === scope;
+  const entry = entries.get(page);
+  return () => (turns.get(key) ?? 0) === n && !stale(scope) && (scopes.get(page) ?? scope) === scope && entries.get(page) === entry;
 }
 
 /** Só para testes: esquece tudo. */
 export function resetKept(): void {
   scopes.clear();
+  entries.clear();
   turns.clear();
+  onSwitch.clear();
   useKeptStore.setState({ values: {} });
 }

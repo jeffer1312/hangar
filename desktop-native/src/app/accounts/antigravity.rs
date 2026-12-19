@@ -383,7 +383,8 @@ impl Hangar {
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
                         self.recheck_new_chat_agy(true, cx);
-                        self.root_focus.focus(window, cx);
+                        // Concluído com Contas fechada: o resultado fica, o foco de onde a pessoa está também.
+                        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                     }
                     "falhou" => {
                         (flow.failed, flow.attempt, flow.sending, flow.sent, flow.task) =

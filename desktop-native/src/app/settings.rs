@@ -756,6 +756,7 @@ impl Hangar {
     pub(super) fn settings_pages_left(&mut self, staying: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
         let left = |page: Page| staying != Some(page);
         if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Memory) && let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
         if left(Page::Accounts) { self.accounts_page_left(window, cx); }
         if left(Page::Sync) { self.sync_page_left(window, cx); }
         if left(Page::Guests) { self.guests_page_left(window, cx); }
@@ -779,6 +780,7 @@ impl Hangar {
             Page::Plugins => if let Some((_, page)) = self.plugins_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             Page::Integrations => if let Some((_, page)) = self.integrations_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             Page::Vault => if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Memory => if let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             _ => {}
         }
     }

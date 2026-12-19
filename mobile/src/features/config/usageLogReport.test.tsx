@@ -38,6 +38,7 @@ vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () => {}, error: () => {} } }));
 
 import UsageLogPage from '../../../app/config/usage-log';
+import { resetKept } from './keptState';
 
 const roots = new Set<Root>();
 async function mount() {
@@ -78,6 +79,23 @@ describe('Diário: relatório ao sair e voltar', () => {
     const back = await mount();
     expect(back.textContent).toContain(m.native_settings_diary_report_sent());
     expect(back.textContent).toContain('abcd1234');
+  });
+
+  it('novo relatório: o código fica à vista até o próximo envio, que sai do zero', async () => {
+    resetKept();
+    calls.send.mockResolvedValueOnce({ code: 'c1', results: [{ server: a, result: { ok: true, code: 'c1' } }] } as unknown as DiagReportAllResult);
+    const page = await mount();
+    await act(async () => button(page, m.native_settings_diary_report_send())!.click());
+    expect(page.textContent).toContain('c1');
+    expect(button(page, m.native_settings_diary_report_send())).toBeUndefined();
+    await act(async () => button(page, m.native_settings_diary_report_new())!.click());
+    expect(page.textContent).toContain('c1');
+    calls.send.mockResolvedValueOnce({ code: 'c2', results: [{ server: a, result: { ok: true, code: 'c2' } }] } as unknown as DiagReportAllResult);
+    await act(async () => button(page, m.native_settings_diary_report_send())!.click());
+    expect(calls.send).toHaveBeenCalledTimes(2);
+    expect(calls.resend).not.toHaveBeenCalled();
+    expect(page.textContent).toContain('c2');
+    expect(page.textContent).not.toContain('c1');
   });
 
   it('o texto digitado volta com a tela', async () => {

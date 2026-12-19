@@ -447,6 +447,56 @@ describe('ClaudeAccountActions: sair e voltar', () => {
     expect(calls.read).toHaveBeenCalledTimes(reads); expect(calls.start).toHaveBeenCalledTimes(1);
   });
 
+  it('código confirmado com a tela fechada: a volta mostra a conta conectada uma vez', async () => {
+    const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
+    const confirmed = deferred<{ ok: true; email: string; plano: string }>();
+    calls.code.mockReturnValueOnce(confirmed.promise);
+    const changed = vi.fn();
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: changed })));
+    await click(first.container, m.contas_entrar());
+    await input(first.container, 'code-123');
+    await click(first.container, m.contas_confirmar_codigo());
+    await unmount(first.root);
+    await act(async () => confirmed.resolve({ ok: true, email: 'a@example.com', plano: 'Max' }));
+    await ticks(0);
+
+    const back = mount();
+    await act(async () => back.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: changed })));
+    expect(back.container.textContent).toContain(m.contas_login_conectada());
+    expect(back.container.textContent).toContain('a@example.com');
+    expect(changed).toHaveBeenCalled();
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
+    await unmount(back.root);
+
+    const again = mount();
+    await act(async () => again.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: changed })));
+    expect(again.container.querySelector('section')).toBeNull();
+  });
+
+  it('folha da mesma tentativa já aberta por outro: a linha espera ela fechar e retoma sem abrir outra', async () => {
+    const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
+    const creator = mount();
+    await act(async () => creator.root.render(createElement(ClaudeAccountLogin, { server, label: loggedOut.nome_natural, onComplete: vi.fn(), onClose: vi.fn() })));
+    const row = mount();
+    await act(async () => row.root.render(createElement(ClaudeAccountActions, { server, credential: loggedOut, onChanged: vi.fn() })));
+    expect(row.container.querySelector('section')).toBeNull();
+    await unmount(creator.root);
+    expect(row.container.textContent).toContain(waiting.url);
+    expect(calls.start).toHaveBeenCalledTimes(1); expect(calls.cancel).not.toHaveBeenCalled();
+    await click(row.container, m.comum_cancelar());
+  });
+
+  it('sair de Contas e só depois trocar de servidor cancela a tentativa', async () => {
+    const first = mount();
+    await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
+    await unmount(first.root);
+    expect(calls.cancel).not.toHaveBeenCalled();
+    await act(async () => useServers.getState().setActive(other.id));
+    await ticks(0);
+    expect(calls.cancel).toHaveBeenCalledWith(server, 'work');
+  });
+
   it('início recusado pelo servidor não deixa a folha voltando', async () => {
     calls.start.mockResolvedValueOnce({ ok: false });
     const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;

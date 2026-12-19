@@ -309,11 +309,19 @@ impl Panel {
     /// resultado da última ficam.
     fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.storage_input.read(cx).value().to_string();
-        if self.config.as_ref().is_some_and(|config| config.shown_storage() == typed) { self.configure(None, window, cx); }
+        match self.config.as_ref().map(|config| config.shown_storage() == typed) {
+            Some(true) => self.configure(None, window, cx),
+            Some(false) => {}
+            // A leitura anterior falhou: relê sem trocar o que já está no campo da pasta.
+            None => self.send_config(None, typed.is_empty(), window, cx),
+        }
     }
 
     /// Lê (`None`) ou grava a configuração; a página acompanha pelo `busy` e pelo erro.
-    pub(super) fn configure(&mut self, body: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn configure(&mut self, body: Option<Value>, window: &mut Window, cx: &mut Context<Self>) { self.send_config(body, true, window, cx); }
+
+    /// `fill_storage` falso: a leitura não troca o texto do campo da pasta.
+    fn send_config(&mut self, body: Option<Value>, fill_storage: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
@@ -325,7 +333,7 @@ impl Panel {
         let write = body.is_some();
         let storage_update = body.as_ref().and_then(|v| v.get("storage_dir")).is_some();
         // Trocar modelo ou reserva não apaga a pasta digitada e ainda não salva.
-        let refresh_storage = body.is_none() || storage_update;
+        let refresh_storage = (body.is_none() && fill_storage) || storage_update;
         run(
             &self.runtime,
             async move {

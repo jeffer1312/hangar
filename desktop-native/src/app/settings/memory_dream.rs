@@ -300,13 +300,14 @@ struct Changes {
 }
 
 impl Hangar {
-    /// O Sonho da página Memória, vivo entre aberturas pela credencial e pelo acervo: os campos digitados voltam. Sem
-    /// conexão, nada.
+    /// O Sonho da página Memória, vivo entre aberturas pela conexão, pela credencial e pelo acervo: os campos digitados
+    /// voltam. Sem conexão, nada.
     pub(super) fn memory_dream_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<DreamPage>> {
         let api = self.api.clone()?;
         let (label, runtime, owner) = (self.server_label(cx), self.runtime.clone(), cx.entity().downgrade());
         let this = &*self;
-        let key = format!("{}-{}", api.identity(), self.settings_ui.memory_epoch);
+        // A conexão entra na chave: voltar ao mesmo servidor depois de outro não traz os campos da visita anterior.
+        let key = format!("{}-{}-{}", self.connection, api.identity(), self.settings_ui.memory_epoch);
         let kept = Self::kept_page(&self.settings_ui.memory_page.dream_page, &key);
         let page = kept.unwrap_or_else(|| cx.new(|cx| DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)));
         self.settings_ui.memory_page.dream_page = Some((key, page.clone()));
@@ -434,6 +435,14 @@ impl DreamPage {
             },
         );
         cx.notify();
+    }
+
+    /// Volta à página: relê as outras máquinas, que podiam estar fora do ar na visita anterior; os campos digitados ficam.
+    pub(in crate::app::settings) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.load_machines(window, cx); }
+
+    /// Saiu da página: a chave colada e não gravada sai do campo; os outros campos, a gravação em curso e o erro ficam.
+    pub(in crate::app::settings) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
     }
 
     /// O id de cada outra máquina, para o seletor; máquina fora do ar fica de fora dele, com o motivo à vista.

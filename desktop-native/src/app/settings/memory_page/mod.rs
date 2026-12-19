@@ -91,6 +91,12 @@ impl Hangar {
         self.memory_explorer_opened();
     }
 
+    /// Outra conexão: os painéis guardados da memória e do Sonho (e o andamento que ele acompanha) saem junto.
+    pub(in crate::app) fn memory_page_connection_dropped(&mut self) {
+        let page = &mut self.settings_ui.memory_page;
+        (page.panel, page.dream_page) = (None, None);
+    }
+
     pub(in crate::app) fn render_memory_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let panel = self.private_memory_panel(window, cx);
         let dream = self.memory_dream_page(window, cx);

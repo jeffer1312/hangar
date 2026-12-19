@@ -213,7 +213,10 @@ impl VaultPage {
             if seq != this.seq { return; }
             match result {
                 Ok(value) => match value.as_array() {
-                    Some(list) => this.peers = list.iter().filter_map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned() })).collect(),
+                    Some(list) => {
+                        this.peers = list.iter().filter_map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned() })).collect();
+                        this.peers_error = None;
+                    }
                     None => this.peers_error = Some(tr("invalid_response")),
                 },
                 Err(error) => this.peers_error = Some(vault_failure(&error)),

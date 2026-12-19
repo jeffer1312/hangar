@@ -13,7 +13,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
-import { keptClear, serverScope, useKept, useKeptPage } from '../config/keptState';
+import { keptClear, keptGet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, Group, Pill, Row, Section, StateRow } from './pageParts';
 import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
@@ -182,9 +182,11 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
   const importNow = async () => {
     if (state.step !== 'review') return;
     setBusy(true);
+    const sent = { markdown, topic };
     try {
       const { batch, imported } = await api.import(source(), state.preview.digest, [...chosen]);
-      keptClear(draft(''));
+      // Só o rascunho que foi importado: o que a pessoa editou enquanto a importação corria fica.
+      if (keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
       onClose();
       onDone();
       toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', {

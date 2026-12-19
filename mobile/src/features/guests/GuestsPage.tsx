@@ -50,9 +50,11 @@ export function GuestsPage() {
     const now = keptTurn(k('load'));
     if (!current) return;
     setLoading(true);
-    setError('');
+    // O erro da última leitura fica à vista até outra responder: voltar à tela não o apaga antes disso.
     listGuests(current).then((rows) => {
-      if (now()) setGuests(rows);
+      if (!now()) return;
+      setGuests(rows);
+      setError('');
     }, (e: unknown) => {
       if (!now()) return;
       const status = (e as { status?: number } | null)?.status;

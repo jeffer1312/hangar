@@ -771,7 +771,8 @@ impl IntegrationsPage {
     /// próxima ação; a resposta de uma em voo ainda chega aqui.
     pub(super) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.items.is_none() { return; }
-        self.reload_items(false, window, cx);
+        // A política pode ter mudado fora daqui: as ferramentas guardadas mostrariam o acesso antigo.
+        self.reload_items(true, window, cx);
         self.load_found(false, window, cx);
         self.load_remote(false, window, cx);
     }

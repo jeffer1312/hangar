@@ -3,7 +3,7 @@ import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { sairConta, apagarConta, accountHolders, accountDeletedNotice, credentialAuth, type AccountHolders, type Credencial, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
-import { ClaudeAccountLogin, useClaudeLoginRunning } from './ClaudeAccountLogin';
+import { ClaudeAccountLogin, useClaudeLoginOpen, useClaudeLoginRunning } from './ClaudeAccountLogin';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ClaudeAccountActionsProps = {
@@ -32,13 +32,15 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
   const [error, setError] = useState('');
   // Login deixado em curso ao sair da tela: a folha volta aberta, relendo o passo.
   const running = useClaudeLoginRunning(server, credential.nome_natural);
+  // Folha da mesma tentativa já montada por outro (a criação da conta): esta linha espera ela fechar.
+  const openElsewhere = useClaudeLoginOpen(server, credential.nome_natural) && !login;
   useEffect(() => {
     ++generation.current; locked.current = false;
     setBusy(false); setLogin(false); setError('');
     return () => { ++generation.current; };
   }, [key]);
   // Reaberta pela tentativa em curso, a folha fica até a pessoa fechar: o fim (conta conectada, tentativa vencida) aparece.
-  useEffect(() => { if (running) setLogin(true); }, [running, key]);
+  useEffect(() => { if (running && !openElsewhere) setLogin(true); }, [running, openElsewhere, key]);
 
   const folder = credential.id.startsWith('claude:') ? credential.id.slice(7).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) : undefined;
   const expired = credential.cota?.estado === 'expirada'
@@ -99,7 +101,7 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
       {removable ? <Pill label={m.comum_apagar()} disabled={busy} onPress={() => confirm(true)} /> : null}
     </View>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-    {login || running ? <ClaudeAccountLogin server={server} label={credential.nome_natural} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
+    {login ? <ClaudeAccountLogin server={server} label={credential.nome_natural} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
   </View>;
 }
 const styles = StyleSheet.create(theme => ({

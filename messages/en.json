@@ -8779,6 +8779,7 @@
   "native_settings_diary_report_diary_failed": "The report went through, but the full usage log didn't. The code still works.",
   "native_settings_diary_report_failed": "Couldn't send ({code}). Try again.",
   "native_settings_diary_report_retry": "Try again",
+  "native_settings_diary_report_new": "New report",
   "native_settings_diary_report_unsupported": "This server can't send reports yet. Use Download log and send the file.",
   "native_settings_diary_report_ungrouped": "The report receiver did not join this machine to the send; its server is fine.",
   "native_settings_diary_report_expired": "The report expired. Send a new report from this machine.",

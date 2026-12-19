@@ -1181,7 +1181,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   expect(container.textContent).toContain('exige loopback');
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet keep="detail-test-19"
+      <IntegrationDetailSheet keep="detail-test-18"
         key="oauth-ready-clear"
         server={srv}
         integration={oauthView({ status: 'ready' })}

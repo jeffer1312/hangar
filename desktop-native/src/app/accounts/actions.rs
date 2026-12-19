@@ -484,7 +484,8 @@ impl Hangar {
             && let Some(mut view) = s.view.take()
         {
             if let Some(frame) = view.frame.take() { cx.drop_image(frame, None); }
-            self.root_focus.focus(window, cx);
+            // A resposta que fecha a transmissão pode chegar com Contas fechada: aí o foco fica onde a pessoa está.
+            if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         }
         cx.notify();
     }

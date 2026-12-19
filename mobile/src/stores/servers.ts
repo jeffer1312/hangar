@@ -4,6 +4,7 @@ import { esquecerRota, mergeImportedMachines, reconcilePairEntries, registrarDia
 import type { ExternalPair, InviteRedeemResult, LanInfo, PairAttach, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { readIdentifier } from '../features/machines/api';
+import { keptServerSwitched } from '../features/config/keptState';
 
 const KEY = 'cp_servers_v1';
 
@@ -389,7 +390,10 @@ export const useServers = create<ServersState>((set, get) => {
     }));
   },
   setActive(id) {
-    change((p) => ({ ...p, activeId: resolveId(id) }));
+    const next = resolveId(id);
+    // A troca pela pessoa zera as páginas de Configurações, também as fechadas, e encerra o que ficou de pé no anterior.
+    if (get().activeId !== null && get().activeId !== next) keptServerSwitched();
+    change((p) => ({ ...p, activeId: next }));
   },
   active() {
     return get().servers.find((s) => s.id === get().activeId) ?? null;

@@ -1231,7 +1231,7 @@ impl Hangar {
             AccountsReply::Renamed(seq, result) => {
                 let Some(rename) = accounts.rename.as_mut().filter(|r| r.seq == seq) else { return };
                 match result {
-                    Ok(_) => { accounts.rename = None; self.root_focus.focus(window, cx); }
+                    Ok(_) => { accounts.rename = None; if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); } }
                     Err(error) => (rename.saving, rename.error) = (false, Some(if error.uncertain { tr("accounts_rename_uncertain") } else { Self::failure(&error) })),
                 }
                 // Deu certo, falhou ou ficou incerto: a lista relida mostra o nome que o servidor guardou.

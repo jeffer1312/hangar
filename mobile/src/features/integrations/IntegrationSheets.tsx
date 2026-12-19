@@ -24,7 +24,7 @@ import {
   type Server,
 } from '@hangar/core';
 import { MachineSheet, Notice } from '../machines/parts';
-import { keptGet, keptSet, useKept } from '../config/keptState';
+import { keptGet, keptSet, keptSince, useKept } from '../config/keptState';
 import { InfoNotice } from '../config/InfoNotice';
 import { Segmented } from '../config/Segmented';
 import { Disclosure, Toggle, usePalette } from '../assistant/AssistantPageParts';
@@ -108,9 +108,9 @@ export function IntegrationDetailSheet({
   const [desktopOpened, setDesktopOpened] = useKept(`${keep}:desktopOpened`, false);
   const [testSummary, setTestSummary] = useKept(`${keep}:testSummary`, '');
   const [error, setError] = useKept(`${keep}:error`, '');
+  // Ferramentas do último teste: a abertura que estiver na tela quando ele terminar é que as mostra.
+  const [tested, setTested] = useKept<{ n: number; tools: IntegrationToolSummary[] } | null>(`${keep}:tested`, null);
   const [allTools, setAllTools] = useState(false);
-  const [someProjects, setSomeProjects] = useState(integration.projects.length > 0);
-  const [projectsText, setProjectsText] = useState(integration.projects.join('\n'));
   const toolsVersionRef = useRef(0);
   const view = localIntegration.id === integration.id ? localIntegration : integration;
   const p = usePalette();
@@ -122,11 +122,19 @@ export function IntegrationDetailSheet({
     setLocalIntegration(integration);
   }, [integration]);
 
-  // Projetos gravados (ou trocados no servidor) voltam a ser o texto do editor.
+  // Rascunho dos projetos, guardado com a folha; `null` segue o que está gravado.
   const savedProjects = view.projects.join('\n');
+  const [projectsDraft, setProjectsDraft] = useKept<{ some: boolean; text: string } | null>(`${keep}:projects`, null);
+  const someProjects = projectsDraft?.some ?? savedProjects !== '';
+  const projectsText = projectsDraft?.text ?? savedProjects;
+  const setSomeProjects = (some: boolean) => setProjectsDraft({ some, text: projectsText });
+  const setProjectsText = (text: string) => setProjectsDraft({ some: someProjects, text });
+  // Projetos gravados (ou trocados no servidor) voltam a ser o texto do editor; reabrir a folha não apaga o rascunho.
+  const shownProjects = useRef(savedProjects);
   useEffect(() => {
-    setProjectsText(savedProjects);
-    setSomeProjects(savedProjects !== '');
+    if (shownProjects.current === savedProjects) return;
+    shownProjects.current = savedProjects;
+    setProjectsDraft(null);
   }, [savedProjects]);
 
   useEffect(() => {
@@ -184,6 +192,17 @@ export function IntegrationDetailSheet({
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
 
+  // Teste que terminou com esta abertura na tela, mesmo começado em outra: as ferramentas dele valem sobre leituras antigas.
+  const shownTest = useRef(tested?.n);
+  useEffect(() => {
+    if (!tested || tested.n === shownTest.current) return;
+    shownTest.current = tested.n;
+    toolsVersionRef.current += 1;
+    setTools(tested.tools);
+    setToolsLoading(false);
+    setToolsError('');
+  }, [tested]);
+
   const hangarApp = view.auth.kind === 'oauth_hangar_app';
   const googleNotice = googleHint(view, presetGroup);
   const supportsOAuth = supportsIntegrationOAuth(view);
@@ -192,6 +211,8 @@ export function IntegrationDetailSheet({
   const startOAuth = useCallback(async () => {
     if (busy || !supportsOAuth) return;
     const snap = { serverId: server.id, baseUrl: server.baseUrl, id: view.id };
+    // A folha antiga guarda o servidor dela: só a troca de servidor de verdade barra o navegador; sair da tela, não.
+    const sameScope = keptSince(`${keep}:oauth`);
     setBusy(true);
     setOauthOpening(true);
     setOauthStarted(false);
@@ -203,7 +224,7 @@ export function IntegrationDetailSheet({
         origin_client: 'mobile',
         public_base_url: resolveMobilePublicBaseUrl(server),
       });
-      if (!isSameTarget(snap)) return;
+      if (!isSameTarget(snap) || !sameScope()) return;
       if (result.mode === 'open_url') {
         const parsed = new URL(result.authorize_url);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -233,7 +254,7 @@ export function IntegrationDetailSheet({
         setBusy(false);
       }
     }
-  }, [busy, supportsOAuth, server, view.id, view.status]);
+  }, [busy, supportsOAuth, server, view.id, view.status, keep]);
 
   useEffect(() => {
     if (!autoStartOAuth || !supportsOAuth) return;
@@ -279,6 +300,7 @@ export function IntegrationDetailSheet({
         setTools(res.tools);
         setToolsLoading(false);
         setToolsError('');
+        setTested((prev) => ({ n: (prev?.n ?? 0) + 1, tools: res.tools }));
         setOauthStarted(false);
         setHandoff(null);
         setDesktopOpened(false);
@@ -526,7 +548,7 @@ export function IntegrationDetailSheet({
           onChange={(next) => {
             haptic.selection();
             // Voltar para "todos" só muda a escolha depois que o servidor apagou a lista.
-            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] }).then((ok) => { if (ok) setSomeProjects(false); });
+            if (next === 'all' && view.projects.length > 0) void patch({ projects: [] }).then((ok) => { if (ok) setProjectsDraft(null); });
             else setSomeProjects(next === 'some');
           }}
         />

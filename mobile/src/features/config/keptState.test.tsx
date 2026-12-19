@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 import type { Server } from '@hangar/core';
-import { keptGet, keptKey, keptSet, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
+import { keptGet, keptKey, keptOnServerSwitch, keptServerSwitched, keptSet, keptTurn, serverScope, useKept, useKeptPage } from './keptState';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +49,33 @@ describe('keptState', () => {
     await act(async () => first.root.render(createElement(Page, { server: a })));
     expect(first.container.textContent).toBe('|');
     await act(async () => first.root.unmount());
+  });
+
+  it('trocar de servidor zera a página fechada; quem encerra lê antes, e o pedido de antes não escreve na volta', async () => {
+    const keyA = keptKey('page', serverScope(a), 'text');
+    const turn = keptTurn(keptKey('page', serverScope(a), 'turn'));
+    keptSet(keyA, 'de a');
+    const seen: string[] = [];
+    keptOnServerSwitch('login', () => seen.push(keptGet(keyA, 'sumiu')));
+    keptServerSwitched();
+    expect(seen).toEqual(['de a']);
+    expect(turn()).toBe(false);
+    keptSet(keyA, 'atrasada de a');
+    const back = await render(a);
+    expect(back.container.textContent).toBe('|');
+    // Já disparado: a próxima troca não chama de novo.
+    keptServerSwitched();
+    expect(seen).toHaveLength(1);
+    await act(async () => back.root.unmount());
+  });
+
+  it('a vez aberta antes de A→B→A não vale na volta a A', async () => {
+    const page = await render(a);
+    const turn = keptTurn(keptKey('page', serverScope(a), 'turn'));
+    await act(async () => page.root.render(createElement(Page, { server: b })));
+    await act(async () => page.root.render(createElement(Page, { server: a })));
+    expect(turn()).toBe(false);
+    await act(async () => page.root.unmount());
   });
 
   it('a vez de um pedido antigo cai quando outro começa, mesmo de outra tela', () => {

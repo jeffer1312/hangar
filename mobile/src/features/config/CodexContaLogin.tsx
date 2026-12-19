@@ -28,6 +28,8 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
   const [sync, setSync] = useKept<CodexAccount['sync'] | null>(kk('sync'), null);
   const [busy, setBusy] = useKept(kk('busy'), false);
   const [error, setError] = useKept(kk('error'), '');
+  // Falha de leitura, à parte da falha de ação: a leitura seguinte que der certo só apaga a dela.
+  const [readError, setReadError] = useKept(kk('readError'), '');
   const mounted = useRef(true);
   // Voltou com a criação ou o preparo em curso: quando terminarem, começa a ler a tentativa aberta.
   const waitOp = useRef(false);
@@ -49,9 +51,9 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
     try {
       const next = await getCodexAccountLoginForServer(s, id, signal);
       if (!current()) return;
-      setError(''); show(next);
+      setReadError(''); show(next);
       if (next?.status === 'waiting' && mounted.current) timer.current = setTimeout(() => void read(s, id, current, signal), 1000);
-    } catch (e) { if (current()) setError(fail(e)); }
+    } catch (e) { if (current()) setReadError(fail(e)); }
   }
   // "Adicionar conta" com a padrao ainda sem login = entrar NELA, sem nome nem conta extra.
   async function entrarNaPadrao(s: Server, current: () => boolean, signal: AbortSignal) {
@@ -94,14 +96,17 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
   async function start() {
     if (busy) return;
     const s = server, current = stop(), signal = controller.current.signal;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setReadError('');
     try {
       let id = account;
       if (!id) {
         const created = await createCodexAccountForServer(s, name.trim());
-        // A conta já existe no servidor: mesmo sem a vez, o próximo Entrar entra nela em vez de criar outra.
-        id = created.id; setAccount(id);
-        if (!current()) return;
+        // A conta já existe no servidor: mesmo sem a vez, o próximo Entrar entra nela em vez de criar outra, mas não
+        // no lugar da conta que um pedido mais novo já escolheu.
+        id = created.id;
+        const mine = current(), made = id;
+        setAccount((known) => (mine ? made : known ?? made));
+        if (!mine) return;
       }
       const prepared = await prepareAccount(s, id, current, signal);
       if (!prepared || !current()) return;
@@ -178,7 +183,7 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
       {attempt.user_code ? <><Text selectable style={styles.text}>{attempt.user_code}</Text>{button(m.comum_copiar_codigo(), () => void external(true))}</> : null}
       {attempt.verification_url ? button(m.term_abrir_link(), () => void external(false)) : null}
       {button(m.codex_ui_cancel_login(), () => void cancel())}
-      {error ? button(m.novacred_codex_tentar(), () => { if (account) { const current = stop(); void read(server, account, current, controller.current.signal); } }) : null}
+      {error || readError ? button(m.novacred_codex_tentar(), () => { if (account) { const current = stop(); void read(server, account, current, controller.current.signal); } }) : null}
     </> : attempt?.status === 'completed' ? <Text style={styles.text}>{m.novacred_codex_concluido()}</Text> : <>
       {attempt?.error ? <Text accessibilityRole="alert" style={styles.error}>{codexAccountMessage(attempt.error)}</Text> : null}
       {attempt?.status === 'cancelled' ? <Text style={styles.text}>{m.codex_ui_cancelled()}</Text> : null}
@@ -186,6 +191,7 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
       {accountId && account !== 'default' ? button(m.harness_codex_reconciliar(), () => void reconcile()) : null}
     </>}
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    {readError ? <Text accessibilityRole="alert" style={styles.error}>{readError}</Text> : null}
   </View>;
 }
 const styles = StyleSheet.create(theme => ({

@@ -2399,6 +2399,7 @@ impl Hangar {
         let key = self.active_key();
         integration_requests::drop_requests(&mut self.integrations, &key, cx);
         (self.integrations_page, self.plugins_page, self.vault_page) = (None, None, None);
+        self.memory_page_connection_dropped();
         whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         self.close_terminal(false, window, cx);
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.

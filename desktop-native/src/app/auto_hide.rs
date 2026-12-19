@@ -90,6 +90,19 @@ impl AutoHidePage {
 
     fn dirty(&self) -> bool { self.value().is_some_and(|v| Some(v) != self.reference()) }
 
+    /// Resposta de uma máquina; `false` quando ela já saiu da lista. A gravação dela conta mesmo assim, senão a página
+    /// fica ocupada para sempre.
+    fn record(&mut self, key: &str, write: bool, parsed: Result<AutoHide, String>) -> bool {
+        if write { self.saving = self.saving.saturating_sub(1); }
+        let Some(machine) = self.machines.iter_mut().find(|m| m.key == key) else { return false };
+        match (write, parsed) {
+            (true, Ok(value)) => { machine.read = Some(Ok(value)); machine.wrote = Some(Ok(())); }
+            (true, Err(error)) => machine.wrote = Some(Err(error)),
+            (false, parsed) => machine.read = Some(parsed),
+        }
+        true
+    }
+
     /// A página abriu: na mesma conexão ficam o que foi digitado e o resultado de "Salvar em todas", e a gravação em voo
     /// ainda acha a máquina; outra conexão começa do zero. As máquinas seguem a lista de agora.
     fn reopen(&mut self, connection: u64, machines: impl IntoIterator<Item = (String, String)>) {
@@ -161,16 +174,7 @@ impl Hangar {
         let parsed = result.map_err(|error| Self::visibility_failure(&error))
             .and_then(|value| serde_json::from_value::<AutoHide>(value).map_err(|_| tr("invalid_response")));
         let page = &mut self.auto_hide;
-        let Some(machine) = page.machines.iter_mut().find(|m| m.key == key) else { return };
-        if write {
-            page.saving = page.saving.saturating_sub(1);
-            match parsed {
-                Ok(value) => { machine.read = Some(Ok(value)); machine.wrote = Some(Ok(())); }
-                Err(error) => machine.wrote = Some(Err(error)),
-            }
-        } else {
-            machine.read = Some(parsed);
-        }
+        if !page.record(&key, write, parsed) { cx.notify(); return; }
         if !page.edited && let Some(reference) = page.reference() {
             page.draft = Some(reference);
             page.hours_text = hours(reference.after_minutes).to_string();
@@ -349,6 +353,18 @@ mod tests {
         page.reopen(8, [("nb".to_owned(), "nb".to_owned())]);
         assert_ne!(page.generation, 3, "outra conexão descarta as respostas da anterior");
         assert!(!page.edited && page.hours_text.is_empty() && page.machines.iter().all(|m| m.wrote.is_none()));
+    }
+
+    #[test]
+    fn auto_hide_write_reply_of_a_machine_gone_from_the_list_still_frees_the_page() {
+        let on = AutoHide { enabled: true, after_minutes: 180, sleep: None };
+        let mut page = AutoHidePage { generation: 3, connection: 7, machines: vec![machine("nb", Some(Ok(on))), machine("vps", Some(Ok(on)))],
+            saving: 2, ..Default::default() };
+        page.reopen(7, [("nb".to_owned(), "nb".to_owned())]);
+        assert!(!page.record("vps", true, Ok(on)), "a máquina desligada não volta para a lista");
+        assert_eq!(page.saving, 1, "a resposta dela ainda conta");
+        assert!(page.record("nb", true, Err("nb fora".into())));
+        assert_eq!((page.saving, page.machines[0].wrote.clone()), (0, Some(Err("nb fora".into()))));
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub(super) struct Orchestration {
     error: Option<String>,
     reload_required: bool,
     saved: bool,
+    /// A releitura em voo veio da volta à página com o rascunho mudado: ela renova o inventário sem desfazer o rascunho.
+    keep_draft: bool,
 }
 
 pub(super) enum OrchestrationReply {
@@ -77,6 +79,14 @@ pub(super) fn initials(name: &str) -> String {
             .any(|word| part.eq_ignore_ascii_case(word)))
         .take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
     if text.is_empty() { "?".into() } else { text }
+}
+
+/// O rascunho difere da política que o servidor tem para a conta dele.
+fn draft_changed(draft: &Draft, data: &OrchestrationData) -> bool {
+    let current = data.policy.iter().find(|p| p.provider == draft.provider &&
+        policy_account_key(&p.conta) == policy_account_key(&draft.conta));
+    draft.ligada != (data.policy.is_empty() || current.is_some()) || draft.trocar != current.is_none_or(|p| p.trocar)
+        || draft.modelos != current.map_or_else(|| vec!["*".into()], |p| p.modelos.clone())
 }
 
 // ponytail: nomes de contas locais usam acentos latinos; NFKD completo pede dependência fora desta Task.
@@ -102,19 +112,22 @@ fn policy_account_key(value: &str) -> String {
 }
 
 impl Hangar {
-    /// Página aberta: relê a política. Com a gravação em voo ou um rascunho aberto, nada é relido por baixo dele; o aviso
-    /// da última gravação fica até a próxima ação.
+    /// Página aberta: relê a política e as contas. Com a gravação em voo nada é relido; o rascunho mudado e o aviso ou o
+    /// erro da última gravação ficam até a próxima ação.
     pub(super) fn orchestration_opened(&mut self, cx: &mut Context<Self>) {
-        if self.orchestration.saving || self.orchestration.draft.is_some() { return; }
-        let kept = (self.orchestration.saved, self.orchestration.reload_required);
+        if self.orchestration.saving { return; }
+        let edited = self.orchestration.data.ok().zip(self.orchestration.draft.as_ref()).is_some_and(|(data, draft)| draft_changed(draft, data));
+        let kept = (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error.take());
         self.load_orchestration(cx);
-        (self.orchestration.saved, self.orchestration.reload_required) = kept;
+        (self.orchestration.saved, self.orchestration.reload_required, self.orchestration.error) = kept;
+        self.orchestration.keep_draft = edited;
     }
 
     fn load_orchestration(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if self.orchestration.saving { return; }
         self.orchestration.error = None;
+        self.orchestration.keep_draft = false;
         self.orchestration.reload_required = false;
         self.orchestration.saved = false;
         let seq = self.orchestration.data.start();
@@ -241,8 +254,13 @@ impl Hangar {
             OrchestrationReply::Loaded(seq, result) => {
                 let parsed = result.map_err(|e| Self::fetch_failure(&e)).and_then(|v|
                     serde_json::from_value(v).map_err(|_| tr("invalid_response")));
+                // Rascunho mantido: a gravação dele segue com o arquivo da época, e a mudança de outro cliente dá 409 em vez de
+                // ser sobrescrita.
+                let draft_mtime = self.orchestration.keep_draft.then(|| self.orchestration.data.ok().map(|data| data.mtime)).flatten();
                 if !self.orchestration.data.finish(seq, parsed) { return; }
-                if let (Some(draft), Some(data)) = (self.orchestration.draft.as_mut(), self.orchestration.data.ok()) {
+                let keep = std::mem::take(&mut self.orchestration.keep_draft);
+                if let (Some(mtime), Some(Ok(data))) = (draft_mtime, self.orchestration.data.value.as_mut()) { data.mtime = mtime; }
+                if let (Some(draft), Some(data), false) = (self.orchestration.draft.as_mut(), self.orchestration.data.ok(), keep) {
                     if let Some(policy) = data.policy.iter().find(|p| p.provider == draft.provider && policy_account_key(&p.conta) == policy_account_key(&draft.conta)) {
                         (draft.ligada, draft.trocar, draft.modelos) = (true, policy.trocar, policy.modelos.clone());
                     } else { (draft.ligada, draft.trocar, draft.modelos) = (data.policy.is_empty(), true, vec!["*".into()]); }
@@ -353,12 +371,7 @@ impl Hangar {
             return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted())
                 .child(tr("orchestration_empty"))));
         }
-        let draft_dirty = self.orchestration.draft.as_ref().is_some_and(|draft| {
-            let current = data.policy.iter().find(|p| p.provider == draft.provider &&
-                policy_account_key(&p.conta) == policy_account_key(&draft.conta));
-            draft.ligada != (data.policy.is_empty() || current.is_some()) || draft.trocar != current.is_none_or(|p| p.trocar)
-                || draft.modelos != current.map_or_else(|| vec!["*".into()], |p| p.modelos.clone())
-        });
+        let draft_dirty = self.orchestration.draft.as_ref().is_some_and(|draft| draft_changed(draft, data));
         let mut list = div().w(relative(0.5)).min_w(px(300.)).flex_shrink_0().flex().flex_col().gap_2();
         for provider in PROVIDERS {
             let accounts: Vec<_> = data.accounts.iter().filter(|account| account.provider == provider).collect();

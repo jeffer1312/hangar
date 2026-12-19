@@ -28,6 +28,7 @@ vi.mock('./PageHeader', () => ({
 }));
 
 import SyncPage from '../../../app/config/sync';
+import { resetKept } from './keptState';
 
 const off = { enabled: false, registered: true, user: 'ana' } as SyncSetup;
 const on = { enabled: true, registered: true, user: 'ana' } as SyncSetup;
@@ -63,6 +64,21 @@ describe('Sincronização: sair e voltar', () => {
     await act(async () => finish(on));
     const back = await mount();
     expect(back.textContent).toContain(m.native_sync_config_ativada());
+  });
+
+  it('a conferência da gravação que falhou segue na releitura de quem volta no meio dela', async () => {
+    resetKept();
+    calls.setup.mockRejectedValue(new Error('caiu a resposta'));
+    const first = await mount();
+    calls.get.mockReturnValue(new Promise<SyncSetup>(() => {}));
+    await act(async () => button(first, m.native_sync_config_reativar())!.click());
+    await unmountAll();
+
+    // A gravação tinha valido: a releitura de quem volta confirma e tira o erro.
+    calls.get.mockResolvedValue(on);
+    const back = await mount();
+    expect(back.textContent).toContain(m.native_sync_config_ativada());
+    expect(back.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('o erro que chegou com a tela fechada continua à vista ao voltar', async () => {

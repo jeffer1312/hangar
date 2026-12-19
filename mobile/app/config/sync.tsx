@@ -8,7 +8,7 @@ import { PageHeader, Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { keptGet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
+import { keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { useServers } from '../../src/stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -29,19 +29,23 @@ export default function SyncPage() {
   const [done, setDone] = useKept<Write | null>(k('done'), null);
   const [copied, setCopied] = useState(false);
 
-  // `reconcile`: a gravação que falhou pode ter chegado antes da queda; a releitura diz se valeu.
+  // `reconcile`: a gravação que falhou pode ter chegado antes da queda; a releitura diz se valeu. A conferência fica
+  // guardada até uma leitura responder: a releitura de quem sai e volta no meio herda ela.
   const load = useCallback((reconcile?: Write) => {
     const current = keptTurn(k('load'));
     if (!server) return;
+    if (reconcile) keptSet(k('reconcile'), reconcile);
+    const pending = keptGet<Write | null>(k('reconcile'), null);
     setLoading(true);
     setLoadError('');
     getSyncSetupForServer(server)
       .then((next) => {
         if (!current()) return;
         setSetup(next);
-        if (reconcile && next.enabled === (reconcile === 'enable')) {
+        keptSet(k('reconcile'), null);
+        if (pending && next.enabled === (pending === 'enable')) {
           setError('');
-          setDone(reconcile);
+          setDone(pending);
         }
       })
       .catch((cause: unknown) => { if (current()) setLoadError(errorText(cause)); })
@@ -58,6 +62,7 @@ export default function SyncPage() {
     setSaving(true);
     setError('');
     setDone(null);
+    keptSet(k('reconcile'), null);
     (kind === 'enable' ? setupSyncForServer(server) : disableSyncForServer(server))
       .then((next) => {
         keptTurn(k('load'));

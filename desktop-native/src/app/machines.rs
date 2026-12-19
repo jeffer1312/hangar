@@ -724,6 +724,8 @@ pub(in crate::app) struct Machines {
     id_seq: u64,
     id_error: Option<String>,
     id_saved: bool,
+    /// Rascunho digitado quando a última leitura falhou: a próxima leitura boa não o sobrescreve.
+    id_draft_kept: bool,
     announcing: bool,
     announce_seq: u64,
     /// Cada outra máquina avisada do nome desta: (nome, recebeu, motivo).
@@ -793,7 +795,11 @@ impl Machines {
     /// e as medições, refeitas; a resposta de um teste de antes cai pelo `seq`). Reinício, atualização, erros e o
     /// identificador digitado ficam.
     fn reopened(&mut self) {
-        (self.silent_open, self.peer_open, self.peer_advanced) = (false, None, false);
+        // Gravação do detalhe em voo, ou o erro dela, só aparece no detalhe daquela máquina: o painel fica nela.
+        let detail_held = self.peer_busy.as_ref().is_some_and(|(_, spot)| *spot != Spot::Row)
+            || self.peer_error.as_ref().is_some_and(|(_, spot, _)| *spot != Spot::Row);
+        if !detail_held { (self.peer_open, self.peer_advanced) = (None, false); }
+        self.silent_open = false;
         self.checks.clear();
     }
 
@@ -824,6 +830,15 @@ impl Machines {
     fn id_changed(&self, cx: &App) -> bool { self.id.ok().is_some_and(|loaded| *loaded != self.id_value(cx)) }
     /// O identificador salvo no servidor (vazio enquanto não leu).
     fn id_loaded(&self) -> &str { self.id.ok().map(String::as_str).unwrap_or_default() }
+    /// Guarda a leitura do identificador e devolve o valor a pôr no campo: nenhum com rascunho digitado, também quando uma
+    /// releitura que falhou levou a referência boa com que `id_changed` compara.
+    fn id_read(&mut self, seq: u64, parsed: Result<String, String>, changed: bool) -> Option<String> {
+        let typed = changed || self.id_draft_kept;
+        let loaded = parsed.as_ref().ok().cloned();
+        if !self.id.finish(seq, parsed) { return None; }
+        self.id_draft_kept = typed && loaded.is_none();
+        loaded.filter(|_| !typed)
+    }
 
     /// Falha na gravação deixa o valor de antes e mostra o motivo.
     fn web_ui_saved(&mut self, seq: u64, result: Result<Value, Failure>) {
@@ -1116,7 +1131,6 @@ impl Hangar {
     fn load_machine_id(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
         let seq = self.machines.id.start();
-        self.machines.id_error = None;
         let done = self.machines_send_later();
         self.runtime.spawn(async move { done(MachinesReply::Id(seq, api.server_read(&["peers", "identificador"], &[], 15).await)).await });
         cx.notify();
@@ -1125,7 +1139,6 @@ impl Hangar {
     fn load_web_ui(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
         let seq = self.machines.web_ui.start();
-        self.machines.web_ui_error = None;
         let done = self.machines_send_later();
         self.runtime.spawn(async move { done(MachinesReply::WebUi(seq, api.server_read(&["web-ui"], &[], 15).await)).await });
         cx.notify();
@@ -1148,7 +1161,6 @@ impl Hangar {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
         let setting = self.machines.consent(kind);
         let seq = setting.remote.start();
-        setting.error = None;
         let done = self.machines_send_later();
         self.runtime.spawn(async move { done(MachinesReply::ConsentRead(kind, seq, api.server_read(&[kind.path()], &[], 15).await)).await });
         cx.notify();
@@ -1313,7 +1325,8 @@ impl Hangar {
             .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
                 .child(alert(ids.load_error, error))
                 .child(Button::new(ids.retry).outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.load_consent(kind, cx))))))
+                    // A releitura aberta pela página não apaga o erro da última gravação; só o pedido da pessoa.
+                    .on_click(cx.listener(move |this, _, _, cx| { this.machines.consent(kind).error = None; this.load_consent(kind, cx); })))))
             .when_some(setting.error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert(ids.save_error, error)))))
     }
 
@@ -1499,11 +1512,9 @@ impl Hangar {
             MachinesReply::Id(seq, result) => {
                 let parsed = result.map_err(|e| Self::failure(&e))
                     .and_then(|v| v.get("identificador").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| tr("invalid_response")));
-                let loaded = parsed.as_ref().ok().cloned();
                 // O que a pessoa digitou e não salvou não é coberto pela releitura.
-                let typed = self.machines.id_changed(cx);
-                if !self.machines.id.finish(seq, parsed) { return; }
-                if let Some(loaded) = loaded.filter(|_| !typed) { self.show_machine_id(loaded, window, cx); }
+                let changed = self.machines.id_changed(cx);
+                if let Some(loaded) = self.machines.id_read(seq, parsed, changed) { self.show_machine_id(loaded, window, cx); }
             }
             MachinesReply::IdSaved(seq, result) => {
                 let m = &mut self.machines;
@@ -1519,7 +1530,7 @@ impl Hangar {
                         // Mais novo que qualquer leitura em voo: ela passa a ser descartada.
                         let newest = m.id.start();
                         m.id.finish(newest, Ok(saved.clone()));
-                        m.id_saved = true;
+                        (m.id_saved, m.id_draft_kept) = (true, false);
                         self.show_machine_id(saved, window, cx);
                     }
                     // A recusa do backend ("identificador invalido…") chega como veio; o digitado fica no campo.
@@ -2375,7 +2386,7 @@ impl Hangar {
             .when_some(id_read_error, |el, error| el.child(div().flex().items_center().gap(px(10.))
                 .child(settings_alert_banner(theme::Alert::Danger, error).flex_1().id("machines-id-load-error").role(Role::Alert))
                 .child(Button::new("machines-id-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_machine_id(cx))))));
+                    .on_click(cx.listener(|this, _, _, cx| { this.machines.id_error = None; this.load_machine_id(cx); })))));
 
         // Endereços medidos pelo servidor; enquanto a medida não chega, as duas linhas que todo servidor tem aparecem testando.
         let line = |reach: &Reach, a: &Address, n: usize| {
@@ -2529,7 +2540,7 @@ impl Hangar {
                 .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
                     .child(alert("machines-web-ui-load-error", error))
                     .child(Button::new("machines-web-ui-retry").outline().small().label(tr("server_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_web_ui(cx))))))
+                        .on_click(cx.listener(|this, _, _, cx| { this.machines.web_ui_error = None; this.load_web_ui(cx); })))))
                 .when_some(m.web_ui_error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert("machines-web-ui-error", error))))
         });
 
@@ -2717,6 +2728,39 @@ mod tests {
         (m.restart.waiting, m.restart.error) = (false, Some("não voltou em 120 s".into()));
         m.reopened();
         assert_eq!(m.restart.error.as_deref(), Some("não voltou em 120 s"), "o erro que chegou com a página fechada fica");
+    }
+
+    #[test]
+    fn coming_back_keeps_the_detail_that_owns_a_write_or_its_error() {
+        use super::Spot;
+        let mut m = Machines::default();
+        (m.peer_open, m.peer_advanced, m.peer_busy) = (Some("vps".into()), true, Some(("vps".into(), Spot::Scan)));
+        m.reopened();
+        assert_eq!((m.peer_open.as_deref(), m.peer_advanced), (Some("vps"), true), "a gravação em voo segue à vista");
+        (m.peer_busy, m.peer_error) = (None, Some(("vps".into(), Spot::Footer, "recusado".into())));
+        m.reopened();
+        assert_eq!(m.peer_open.as_deref(), Some("vps"), "o erro dela só aparece no detalhe");
+        m.peer_error = Some(("vps".into(), Spot::Row, "recusado".into()));
+        m.reopened();
+        assert_eq!((m.peer_open.as_deref(), m.peer_advanced), (None, false), "o erro da linha aparece na lista");
+    }
+
+    #[test]
+    fn a_failed_reread_does_not_let_the_next_one_overwrite_the_typed_id() {
+        let mut m = Machines::default();
+        let first = m.id.start();
+        assert_eq!(m.id_read(first, Ok("casa".into()), false), Some("casa".into()));
+        let failed = m.id.start();
+        assert_eq!(m.id_read(failed, Err("fixture-unavailable".into()), true), None);
+        let again = m.id.start();
+        assert_eq!(m.id_read(again, Err("fixture-unavailable".into()), false), None, "sem referência boa o rascunho continua marcado");
+        let good = m.id.start();
+        assert_eq!(m.id_read(good, Ok("casa".into()), false), None, "a leitura boa não apaga o que a pessoa digitou");
+        let next = m.id.start();
+        assert_eq!(m.id_read(next, Ok("escritorio".into()), false), Some("escritorio".into()), "sem rascunho o campo segue o servidor");
+        let stale = m.id.start();
+        let _ = m.id.start();
+        assert_eq!(m.id_read(stale, Ok("velho".into()), false), None, "resposta de pedido velho cai");
     }
 
     #[test]

@@ -235,8 +235,11 @@ impl PluginsPage {
         run(&self.runtime, async move { api.server_read(&["plugins"], &[], READ_SECONDS).await }, window, cx, move |this: &mut Self, result, _, _| {
             if seq != this.seq { return; }
             // 404 sem código é servidor que ainda não tem as rotas de plugins.
-            this.state = Some(result.map_err(|e| if e.status == Some(404) && e.code.is_none() { tr("plugins_server_outdated") } else { Hangar::fetch_failure(&e) })
-                .and_then(|v| serde_json::from_value(v).map_err(|_| tr("invalid_response"))));
+            let state: Result<PluginsState, String> = result.map_err(|e| if e.status == Some(404) && e.code.is_none() { tr("plugins_server_outdated") } else { Hangar::fetch_failure(&e) })
+                .and_then(|v| serde_json::from_value(v).map_err(|_| tr("invalid_response")));
+            // Removido por outro cliente enquanto a página estava fechada: deixa de aparecer como instalado no Descobrir.
+            if let Ok(state) = &state { this.installed_now.retain(|id| state.plugins.iter().any(|plugin| &plugin.id == id)); }
+            this.state = Some(state);
         });
         cx.notify();
     }

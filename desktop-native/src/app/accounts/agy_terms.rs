@@ -296,7 +296,7 @@ impl Hangar {
                     self.accounts.terms = None;
                     self.accounts.outcome = Some((terms_tr("done"), false));
                     self.load_accounts(true, cx);
-                    self.root_focus.focus(window, cx);
+                    if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                 }
             }
             TermsReply::Cancelled(turn, result) => {
