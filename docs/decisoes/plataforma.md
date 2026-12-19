@@ -9442,12 +9442,13 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   poucas linhas só se algo falhou ou se o pedido mandou deixar um resultado por escrito. A mesma frase entra como exemplo de `silent` nas instruções do Jev. Motivo: uma tarefa
   de rotina terminou com um resumo de itens processados e limites de espaço, que a triagem leu como alerta, e a conversa
   apareceu ao dono sem precisar.
-- **Desfecho no diário.** Cada desfecho do vigia, e o "Mostrar" do dono (`mostrar_pelo_dono`), grava
-  `tarefa_oculta.desfecho` com `codigo` (`revelada`,
-  `fechada`, `mantida_oculta`, `solta`, `revelacao_falhou`) e `motivo` (o gatilho: `jev_notify`, `jev_falhou`,
-  `notify_owner`, `opcoes_com_letras`, `aguardando_resposta`, `interacao_direta`, `concluiu_em_silencio`,
-  `chave_mudou`, `ja_visivel` e outros), e a triagem grava `tarefa_oculta.triagem` com a escolha e a confiança de
-  `action` e `problem`. Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
+- **Desfecho no diário.** Cada desfecho do vigia, e o "Mostrar" do dono (`shown_by_owner`), grava
+  `scheduled_hidden.outcome` com `codigo` (`revealed`,
+  `closed`, `kept_hidden`, `released`, `reveal_failed`) e `cause` (o gatilho: `jev_notify`, `jev_failed`,
+  `notify_owner`, `lettered_options`, `awaiting_reply`, `direct_interaction`, `settled_silent`,
+  `key_changed`, `already_visible` e outros), e a triagem grava `scheduled_hidden.triage` com a escolha e a confiança de
+  `action` e `problem` (também quando o Jev falha, está desligado ou o texto passa do teto). Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
   Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
-  nem a triagem a cada tique.
+  nem a triagem a cada tique. Exceção: a execução que passa de 12 h sai do acompanhamento mesmo sem a revelação
+  gravar (o push, se pedido, já saiu), para o acompanhamento não ficar preso para sempre.
 

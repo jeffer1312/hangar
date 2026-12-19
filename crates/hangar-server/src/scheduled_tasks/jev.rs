@@ -131,11 +131,11 @@ pub fn decide(answers: &HashMap<String, jev::Pick>) -> Result<bool, &'static str
 /// Veredito da triagem no diário (`tarefa_oculta.triagem`): a escolha e a confiança de cada pergunta,
 /// sem o texto da conversa, para separar falso positivo do Jev de outro gatilho de revelação.
 fn note_verdict(st: &AppState, session: &str, code: &str, answers: Option<&HashMap<String, jev::Pick>>) {
-    let mut line = json!({"evento": "tarefa_oculta.triagem", "nivel": "ok", "sessao": session, "codigo": code});
-    for (question, field, choices) in [("action", "acao", ["silent", "notify"]), ("problem", "problema", ["yes", "no"])] {
+    let mut line = json!({"evento": "scheduled_hidden.triage", "nivel": "ok", "sessao": session, "codigo": code});
+    for (question, field, choices) in [("action", "action", ["silent", "notify"]), ("problem", "problem", ["yes", "no"])] {
         if let Some(pick) = answers.and_then(|answers| answers.get(question)) {
             // Só as chaves dos critérios: o que vier fora delas não leva texto do modelo ao diário.
-            line[field] = json!(if choices.contains(&pick.choice.as_str()) { pick.choice.as_str() } else { "outra" });
+            line[field] = json!(if choices.contains(&pick.choice.as_str()) { pick.choice.as_str() } else { "other" });
             if pick.p.is_finite() {
                 line[format!("{field}_p")] = json!((pick.p * 100.0).round() / 100.0);
             }
@@ -155,10 +155,11 @@ pub async fn triage(
     let cfg = match config(st).await {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
-            note_verdict(st, session, "jev_desligado", None);
+            note_verdict(st, session, "jev_disabled", None);
             return None;
         }
         Err(code) => {
+            note_verdict(st, session, "jev_config", None);
             tracing::warn!(code = "scheduled_jev_failed", session, reason = code, "configuração do Jev ilegível; revelando tarefa oculta por segurança");
             st.diag.report("rust.scheduled_jev_failed", session, code, "configuração do Jev ilegível; tarefa oculta revelada por segurança");
             return Some(Triage::Notify {
@@ -169,7 +170,7 @@ pub async fn triage(
     };
     // Nunca autoriza silêncio depois de descartar parte do pedido ou da resposta: evita até alocar o JSON do Jev.
     if task_prompt.chars().count() > PROMPT_MAX_CHARS || reply.chars().count() > REPLY_TAIL_CHARS {
-        note_verdict(st, session, "texto_longo", None);
+        note_verdict(st, session, "text_too_long", None);
         return Some(Triage::Notify {
             reason: crate::push::watch::summary(Some(reply)),
             failed: false,
@@ -191,6 +192,7 @@ pub async fn triage(
                 })
             }
             Err(code) => {
+                note_verdict(st, session, "jev_incomplete", Some(&answers));
                 tracing::warn!(code = "scheduled_jev_failed", session, reason = code, "triagem Jev da tarefa oculta veio incompleta; revelando por segurança");
                 st.diag.report("rust.scheduled_jev_failed", session, code, "triagem Jev incompleta; tarefa oculta revelada por segurança");
                 Some(Triage::Notify {
@@ -200,6 +202,7 @@ pub async fn triage(
             }
         },
         Ok(Err(err)) => {
+            note_verdict(st, session, if err == "timeout" { "jev_timeout" } else { "jev_error" }, None);
             let diag_code = if err == "timeout" { "scheduled_jev_timeout" } else { "scheduled_jev_failed" };
             tracing::warn!(code = "scheduled_jev_failed", session, reason = %err, "triagem Jev da tarefa oculta falhou; revelando por segurança");
             st.diag.report("rust.scheduled_jev_failed", session, diag_code, "triagem Jev falhou; tarefa oculta revelada por segurança");
@@ -209,6 +212,7 @@ pub async fn triage(
             })
         }
         Err(_) => {
+            note_verdict(st, session, "jev_timeout", None);
             tracing::warn!(code = "scheduled_jev_failed", session, reason = "timeout", "triagem Jev da tarefa oculta estourou o prazo; revelando por segurança");
             st.diag.report("rust.scheduled_jev_failed", session, "scheduled_jev_timeout", "triagem Jev estourou o prazo; tarefa oculta revelada por segurança");
             Some(Triage::Notify {
@@ -247,11 +251,11 @@ mod tests {
         let (diag, reports) = crate::runtime::gateway::tests::diag_sink().await;
         let mut st = crate::telemetry_hooks::test_state(home.path(), false);
         std::sync::Arc::get_mut(&mut st).unwrap().diag = diag;
-        note_verdict(&st, "tarefa", "notify", Some(&picks(("notify", 0.913), ("yes", 0.7))));
-        let rows = crate::diag::test_support::wait_for(reports.path(), |r| r["evento"] == "tarefa_oculta.triagem").await;
-        let line = rows.iter().find(|r| r["evento"] == "tarefa_oculta.triagem").unwrap();
-        assert_eq!((line["codigo"].as_str(), line["acao"].as_str(), line["problema"].as_str()), (Some("notify"), Some("notify"), Some("yes")));
-        assert_eq!((line["acao_p"].as_f64(), line["problema_p"].as_f64()), (Some(0.91), Some(0.7)));
+        note_verdict(&st, "task", "notify", Some(&picks(("notify", 0.913), ("yes", 0.7))));
+        let rows = crate::diag::test_support::wait_for(reports.path(), |r| r["evento"] == "scheduled_hidden.triage").await;
+        let line = rows.iter().find(|r| r["evento"] == "scheduled_hidden.triage").unwrap();
+        assert_eq!((line["codigo"].as_str(), line["action"].as_str(), line["problem"].as_str()), (Some("notify"), Some("notify"), Some("yes")));
+        assert_eq!((line["action_p"].as_f64(), line["problem_p"].as_f64()), (Some(0.91), Some(0.7)));
     }
 
     #[test]
