@@ -219,11 +219,23 @@ fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bo
 /// A mensagem de um envio sem resposta: `ids` são os anexos do compositor que ela levou; `known`, as mensagens já
 /// lidas antes do envio, para uma igual mais antiga não passar por esta.
 /// `owner`: a máquina dona quando o envio saiu; trocada no meio, a confirmação não mexe na conversa da nova.
-struct Sent { text: String, files: Vec<String>, mentions: Vec<SessionMention>, ids: Vec<u64>, known: HashSet<String>, owner: Option<String> }
+struct Sent {
+    wire_text: String,
+    draft_text: String,
+    files: Vec<String>,
+    mentions: Vec<SessionMention>,
+    wire_mentions: Vec<(String, String)>,
+    ids: Vec<u64>,
+    known: HashSet<String>,
+    owner: Option<String>,
+}
 
 impl Sent {
     fn matches(&self, message: &Message) -> bool {
-        message.kind == MessageKind::Owner && message.text == self.text && message.attachments == self.files && !self.known.contains(&message.id)
+        let same_mentions = message.mentions.len() == self.wire_mentions.len()
+            && message.mentions.iter().zip(&self.wire_mentions).all(|(m, (tok, tgt))| m.token == *tok && m.target == *tgt);
+        message.kind == MessageKind::Owner && message.text == self.wire_text && message.attachments == self.files
+            && same_mentions && !self.known.contains(&message.id)
     }
 }
 
@@ -730,7 +742,12 @@ impl Hangar {
                         if !error.uncertain && error.status.is_some_and(|s| (400..500).contains(&s)) {
                             this.forget_assistant_uploads(&ids);
                         }
-                        if error.uncertain { this.confirm_assistant_message(confirm, Sent { text: wire_text, files, mentions, ids, known, owner }, window, cx); }
+                        if error.uncertain {
+                            let wire_mentions = if supports_mentions {
+                                mentions.iter().map(|m| (m.token.clone(), m.target.clone())).collect()
+                            } else { Vec::new() };
+                            this.confirm_assistant_message(confirm, Sent { wire_text, draft_text: text, files, mentions, wire_mentions, ids, known, owner }, window, cx);
+                        }
                         else { this.restore_assistant_text(text, mentions, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error).into());
                         if error.code.as_deref() == Some("assistant_disabled") { this.discover_assistant(cx); }
@@ -754,7 +771,7 @@ impl Hangar {
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
-                } else { this.restore_assistant_text(sent.text, sent.mentions, window, cx); }
+                } else { this.restore_assistant_text(sent.draft_text, sent.mentions, window, cx); }
             });
     }
 

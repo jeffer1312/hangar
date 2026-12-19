@@ -677,6 +677,14 @@ export function Chat({ server, status, onDisabled, onStatus }: {
     };
     let names: string[] | null = null;
     let wireBody = body;
+    let wireMentions: readonly AssistantSessionMention[] = [];
+    const sameMentions = (
+      a: readonly AssistantSessionMention[] | undefined,
+      b: readonly AssistantSessionMention[],
+    ) => {
+      const left = a ?? [];
+      return left.length === b.length && left.every((item, i) => item.token === b[i].token && item.target === b[i].target);
+    };
     try {
       // A mensagem cita os anexos na ordem da escolha.
       names = await mapLimited(files, UPLOADS_AT_ONCE, async (f) => {
@@ -690,7 +698,8 @@ export function Chat({ server, status, onDisabled, onStatus }: {
       const apiLevel = mentions.length ? await getClientApiForServer(server).catch(() => null) : null;
       const supportsMentions = typeof apiLevel === 'number' && apiLevel >= ASSISTANT_MENTIONS_API;
       wireBody = supportsMentions || !mentions.length ? body : expandMentionsForLegacyServer(body, mentions);
-      const sent = await postAssistantMessage(server, wireBody, names, supportsMentions ? mentions : []);
+      wireMentions = supportsMentions ? mentions : [];
+      const sent = await postAssistantMessage(server, wireBody, names, wireMentions);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();
       return true;
@@ -704,7 +713,7 @@ export function Chat({ server, status, onDisabled, onStatus }: {
       // Falha ao subir anexo nunca chegou: a mensagem nem saiu.
       if (names && typeof code !== 'number') {
         const latest = await load();
-        if (latest?.some((x) => x.kind === 'owner' && x.text === wireBody && sameFiles(x.attachments, names!) && !known.has(x.id))) { delivered(); return true; }
+        if (latest?.some((x) => x.kind === 'owner' && x.text === wireBody && sameFiles(x.attachments, names!) && sameMentions(x.mentions, wireMentions) && !known.has(x.id))) { delivered(); return true; }
         haptic.error(); setNotice(m.assistant_send_uncertain()); return false;
       }
       haptic.error(); setNotice(errorText(e)); return false;
