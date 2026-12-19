@@ -314,9 +314,9 @@ fn parse_elevated(out: &str) -> Option<u32> { out.trim().parse().ok().filter(|pi
 
 /// O pid elevado ainda vivo desta execução. Vale só arquivo gravado depois do início do script (`since`, a hora de
 /// início dele) e processo que não nasceu depois do arquivo: um pid reaproveitado nunca recebe o UAC de encerrar. O que
-/// não vale é apagado.
+/// não vale é apagado. `Err`: a conferência não respondeu, e isso não prova que ele saiu.
 #[cfg(windows)]
-pub(crate) fn elevated_alive(since: &str) -> Option<u32> {
+pub(crate) fn elevated_alive(since: &str) -> Result<Option<u32>, String> {
     let file = elevated_pid_file().to_string_lossy().replace('\'', "''");
     let since: u64 = since.parse().unwrap_or(0);
     let script = format!(concat!(
@@ -328,14 +328,17 @@ pub(crate) fn elevated_alive(since: &str) -> Option<u32> {
         "$s = $null; if ($p) {{ try {{ $s = $p.StartTime }} catch {{}} }}; ",
         "if ($p -and -not ($s -and $s -gt $i.LastWriteTime.AddSeconds(5))) {{ $id }} ",
         "else {{ Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; 'none' }}"), file = file, since = since);
-    match super::system::powershell(&script) {
-        Ok(out) => parse_elevated(&out),
-        Err(why) => { crate::log_line(&format!("assistente: elevado não conferido: {why}")); None }
-    }
+    super::system::powershell(&script).map(|out| parse_elevated(&out))
+        .inspect_err(|why| crate::log_line(&format!("assistente: elevado não conferido: {why}")))
 }
 
 #[cfg(not(windows))]
-pub(crate) fn elevated_alive(_: &str) -> Option<u32> { None }
+pub(crate) fn elevated_alive(_: &str) -> Result<Option<u32>, String> { Ok(None) }
+
+/// O número gravado no arquivo, sem conferir o processo: só mantém a trava quando a conferência não respondeu.
+pub(crate) fn elevated_recorded() -> Option<u32> {
+    std::fs::read_to_string(elevated_pid_file()).ok()?.trim().parse().ok().filter(|pid| *pid != 0)
+}
 
 /// "Encerrar com permissão de administrador": um UAC para um PowerShell elevado que confere o processo e só então roda o
 /// `taskkill` da árvore, com prazo (UAC sem resposta não pode prender a tela).
@@ -373,34 +376,56 @@ pub(crate) fn stop(pid: u32, started: &str) { signal(pid, started, false) }
 /// Como `stop`, sem dar escolha ao processo (SIGKILL); no Windows o `taskkill /F` já é isso.
 pub(crate) fn kill(pid: u32, started: &str) { signal(pid, started, true) }
 
-/// Linux: algum processo ainda no grupo `pgid`. O `setsid` fez do agente o líder; um comando dele em andamento sobrevive ao
-/// líder e segue no grupo. No Windows o `taskkill /T` já leva a árvore: sempre `false`.
+/// Linux: algum processo ainda no grupo `pgid` ou na sessão de mesmo número. O `setsid` fez do agente (e do script) o líder
+/// dos dois; um comando dele em andamento sobrevive ao líder e segue no grupo, e o `timeout` dos prazos abre outro grupo
+/// dentro da sessão. No Windows o `taskkill /T` já leva a árvore: sempre `false`.
 pub(crate) fn group_alive(pgid: u32) -> bool {
     #[cfg(target_os = "linux")]
     if let Ok(entries) = std::fs::read_dir("/proc") {
         return entries.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .any(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parse_pgrp(&s)) == Some(pgid));
+            .any(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| parse_pgrp(&s) == Some(pgid) || parse_session(&s) == Some(pgid)));
     }
     let _ = pgid;
     false
 }
 
-/// SIGKILL ao grupo inteiro. Só para um grupo que já se sabe ser do app (o líder foi conferido pela identidade).
+/// SIGKILL ao grupo inteiro e ao resto da sessão dele. Só para um grupo que já se sabe ser do app (o líder foi conferido
+/// pela identidade); enquanto a sessão tem membros, o número dela não volta a ser usado.
 pub(crate) fn kill_group(pgid: u32) {
     #[cfg(target_os = "linux")]
-    if pgid > 1 && pgid <= i32::MAX as u32 { unsafe { libc::kill(-(pgid as i32), libc::SIGKILL); } }
+    if pgid > 1 && pgid <= i32::MAX as u32 {
+        unsafe { libc::kill(-(pgid as i32), libc::SIGKILL); }
+        for member in session_members(pgid) { unsafe { libc::kill(member, libc::SIGKILL); } }
+    }
     let _ = pgid;
+}
+
+/// Linux: os processos da sessão `sid` (os grupos que os prazos do script abriram dentro dela).
+#[cfg(target_os = "linux")]
+fn session_members(sid: u32) -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parse_session(&s)) == Some(sid)).collect()
 }
 
 /// Campo 5 de `/proc/<pid>/stat` (o grupo), contado depois do último `)` como em `parse_start`.
 #[cfg(any(target_os = "linux", test))]
 fn parse_pgrp(stat: &str) -> Option<u32> { stat.rsplit_once(')')?.1.split_whitespace().nth(2)?.parse().ok() }
 
+/// Campo 6 (a sessão), contado como o do grupo.
+#[cfg(any(target_os = "linux", test))]
+fn parse_session(stat: &str) -> Option<u32> { stat.rsplit_once(')')?.1.split_whitespace().nth(3)?.parse().ok() }
+
 fn signal(pid: u32, started: &str, force: bool) {
     let _ = force;
     if !same_process(pid, started) { return; }
     #[cfg(target_os = "linux")]
-    unsafe { libc::kill(-(pid as i32), if force { libc::SIGKILL } else { libc::SIGTERM }); }
+    {
+        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        unsafe { libc::kill(-(pid as i32), sig); }
+        // O `timeout` de cada prazo roda noutro grupo, ainda na sessão do script: o "Parar" também chega a ele.
+        for member in session_members(pid) { unsafe { libc::kill(member, sig); } }
+    }
     #[cfg(windows)]
     { let _ = super::system::hidden(&mut Command::new("taskkill")).args(["/PID", &pid.to_string(), "/T", "/F"]).output(); }
 }
@@ -584,6 +609,32 @@ mod tests {
         assert_eq!(parse_start("garbage"), None);
         assert_eq!(parse_pgrp(&format!("7 (a b) c) S 1 4321 {tail}")), Some(4321));
         assert_eq!(parse_pgrp("garbage"), None);
+        assert_eq!(parse_session(&format!("7 (a b) c) S 1 4321 8765 {tail}")), Some(8765));
+        assert_eq!(parse_session("garbage"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_the_script_reaches_the_group_a_deadline_opened() {
+        use std::io::{BufRead, Read};
+        // O `timeout` dos prazos abre outro grupo na sessão do script: o sinal só ao grupo do script o deixaria vivo, segurando
+        // o cano até o prazo dele.
+        let mut command = Command::new("sh");
+        command.args(["-c", "timeout 600 sh -c 'echo $$; exec sleep 600' & wait"]).stdout(std::process::Stdio::piped());
+        detach(&mut command);
+        let mut child = command.spawn().unwrap();
+        let script = child.id();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", line.trim())).unwrap();
+        assert_ne!(parse_pgrp(&stat), Some(script), "o comando do prazo devia estar noutro grupo");
+        assert_eq!(parse_session(&stat), Some(script));
+        kill_group(script);
+        // O cano só fecha quando sai o último processo que o herdou, o do prazo inclusive.
+        let mut rest = Vec::new();
+        out.read_to_end(&mut rest).unwrap();
+        let _ = child.wait();
     }
 
     #[cfg(target_os = "linux")]

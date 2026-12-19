@@ -815,8 +815,10 @@ impl SetupWizard {
                 // O aviso só aparece depois de começar a digitar: campo vazio não é erro ainda.
                 let typed = !self.password.read(cx).value().is_empty();
                 let problem = self.password_problem(cx).filter(|_| typed);
+                // Depois de começar a senha já foi ao script: editar aqui mostraria uma senha que não é a instalada.
+                let started = self.started;
                 let field = |label: String, input: &Entity<InputState>| div().flex_1().flex().flex_col().gap_1()
-                    .child(div().text_xs().text_color(theme::muted()).child(label.clone())).child(Input::new(input).aria_label(label));
+                    .child(div().text_xs().text_color(theme::muted()).child(label.clone())).child(Input::new(input).disabled(started).aria_label(label));
                 let body = div().flex().flex_col().gap_2()
                     .child(div().flex().gap_3().child(field(tr("setup_password_field"), &self.password)).child(field(tr("setup_password_confirm"), &self.confirm)))
                     .when_some(problem, |el, problem| el.child(div().id("setup-password-problem").role(Role::Alert).text_sm().text_color(theme::warning_text())

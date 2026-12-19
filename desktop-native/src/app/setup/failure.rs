@@ -322,6 +322,14 @@ fn escaped(text: &str) -> String {
     text.chars().fold(String::with_capacity(text.len()), |mut out, c| { if c.is_ascii_punctuation() { out.push('\\'); } out.push(c); out })
 }
 
+/// Pontuação colada no fim da frase não é do endereço; o `)` e o `]` só saem sem par dentro dele (`https://[::1]` fica).
+fn trim_trailing(mut url: &str) -> &str {
+    loop {
+        let unpaired = |close: char, open: char| url.ends_with(close) && url.matches(close).count() > url.matches(open).count();
+        if url.ends_with(['.', ',', ';', ':']) || unpaired(')', '(') || unpaired(']', '[') { url = &url[..url.len() - 1]; } else { return url; }
+    }
+}
+
 fn linked(line: &str) -> String {
     const SCHEME: &str = "https://";
     let (mut out, mut rest) = (String::new(), line);
@@ -329,8 +337,7 @@ fn linked(line: &str) -> String {
         out.push_str(&escaped(&rest[..at]));
         let tail = &rest[at..];
         let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).unwrap_or(tail.len());
-        // Pontuação colada no fim da frase não é do endereço.
-        let url = tail[..end].trim_end_matches(['.', ',', ';', ':', ')', ']']);
+        let url = trim_trailing(&tail[..end]);
         if url.len() > SCHEME.len() { out.push('<'); out.push_str(url); out.push('>'); } else { out.push_str(&escaped(url)); }
         rest = &tail[url.len()..];
     }
@@ -414,6 +421,10 @@ mod tests {
             "http\\:\\/\\/sem\\-tls file\\:\\/\\/\\/etc\\/passwd",
         ].join("  \n"));
         assert_eq!(linked("https://"), "https\\:\\/\\/");
+        // O colchete do host IPv6 e o parêntese com par são do endereço; os de fora, não.
+        assert_eq!(linked("em https://[::1]:8443/x."), "em <https://[::1]:8443/x>\\.");
+        assert_eq!(linked("(veja https://exemplo.dev/a_(b))"), "\\(veja <https://exemplo.dev/a_(b)>\\)");
+        assert_eq!(linked("[https://[::1]]"), "\\[<https://[::1]>\\]");
     }
 
     #[test]

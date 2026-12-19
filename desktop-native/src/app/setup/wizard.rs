@@ -231,6 +231,8 @@ pub(crate) struct SetupWizard {
     pub(super) link: AccountLink,
     pub(super) phone: Option<PhoneOutcome>,
     pub(super) qr: Qr,
+    /// Conta as execuções para o QR: a resposta de um pedido feito antes do `clear_run` não entra na tela.
+    qr_gen: u64,
     /// A conta Tailscale já respondeu `Running` ao `tailscale status`.
     pub(super) tailscale_running: bool,
     tailscale_checking: bool,
@@ -561,7 +563,7 @@ impl SetupWizard {
             opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Choices(Question::Agents), details_open: false, report_open: false, slide: 0,
             slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
             install_since: None, link, phone: None,
-            qr: Qr::Idle, tailscale_running: false, tailscale_checking: false, ticks: 0,
+            qr: Qr::Idle, qr_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
             last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
             launched_here: false, poll_gen: 0, https_ack: false,
             focus: cx.focus_handle(), window: window.window_handle(), _subscriptions: subscriptions,
@@ -1030,8 +1032,9 @@ impl SetupWizard {
             // Lançado agora e ainda sem hora de início lida: o pid é o que o app acabou de abrir.
             let started = if started.is_empty() && ours { run::identity(pid).unwrap_or_default() } else { started };
             let stopped = stop_script(pid, &started);
-            // Sem o arquivo do elevado não há o que conferir: no Windows a conferência abriria um PowerShell à toa.
-            (stopped, run::elevated_pid_file().exists().then(|| run::elevated_alive(&started)).flatten())
+            // Sem o arquivo do elevado não há o que conferir: no Windows a conferência abriria um PowerShell à toa. Conferência
+            // sem resposta não prova que ele saiu: fica a trava com o número do arquivo, e o "Encerrar" confere de novo.
+            (stopped, run::elevated_pid_file().exists().then(|| run::elevated_alive(&started).unwrap_or_else(|_| run::elevated_recorded())).flatten())
         });
         cx.spawn_in(window, async move |this, cx| {
             let (stopped, elevated) = task.await;
@@ -1071,10 +1074,12 @@ impl SetupWizard {
         let since = self.active_run().map(|(_, started)| started).unwrap_or_default();
         let task = cx.background_executor().spawn(async move {
             // Confere antes do UAC: saiu sozinho, libera sem pedir nada; o arquivo já aponta outro pid, este não é mais o nosso.
-            let now = run::elevated_alive(&since);
-            if now != Some(pid) { return (now, false); }
-            if let Err(why) = run::stop_elevated(pid) { crate::log_line(&format!("assistente: elevado {pid} não encerrado: {why}")); }
-            (run::elevated_alive(&since), true)
+            // Sem resposta da conferência, o UAC segue: o elevado confere o processo como administrador antes de encerrar.
+            if let Ok(now) = run::elevated_alive(&since) && now != Some(pid) { return (now, false); }
+            let stopped = run::stop_elevated(pid);
+            if let Err(why) = &stopped { crate::log_line(&format!("assistente: elevado {pid} não encerrado: {why}")); }
+            // A resposta do elevado (saiu ou foi encerrado) prova o fim mesmo com a conferência daqui sem resposta.
+            (run::elevated_alive(&since).unwrap_or(if stopped.is_ok() { None } else { Some(pid) }), true)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (still, asked) = task.await;
@@ -1099,6 +1104,7 @@ impl SetupWizard {
         (self.check_tail, self.install_tail, self.records) = (None, None, (None, None));
         (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
+        self.qr_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
         self.restart_after_elevated = false;
     }
@@ -1767,11 +1773,16 @@ impl SetupWizard {
             Err(why) => { self.qr = Qr::Failed(why); return cx.notify(); }
         };
         self.qr = Qr::Loading;
+        let generation = self.qr_gen;
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = done.send(phone::load(api, access).await); });
         cx.spawn(async move |this, cx| {
             let loaded = result.await.unwrap_or_else(|_| Err(tr("connection_failed")));
             let _ = this.update(cx, |w, cx| {
+                // Outra execução já limpou o QR (e pode ter pedido o dela): esta resposta é velha.
+                if w.qr_gen != generation { return; }
+                // O acesso mudou durante o pedido: o código é do outro; a tela volta a pedir o certo.
+                if w.access != access { w.qr = Qr::Idle; w.want_qr(cx); return cx.notify(); }
                 w.qr = match loaded {
                     Ok(phone::Offer { pairing: Some(pairing), connect }) => Qr::Shown { url: pairing.url, tailscale: pairing.tailscale,
                         image: Arc::new(Image::from_bytes(ImageFormat::Svg, pairing.svg)), connect },

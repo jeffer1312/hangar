@@ -81,15 +81,19 @@ Assert ($pronto -and $p.ExitCode -eq 3) "Start-ElevatedAsync devolve o processo 
 # Dubles do lancador: $script:uacRespondido decide se o Start-Process ja voltou (UAC respondido) e o processo
 # so preenche o ExitCode se o Handle foi lido antes, como o Start-Process -PassThru do PowerShell 5.1.
 $script:uacRespondido = $true
+# Com $script:rodaElevado o processo elevado roda de verdade o comando que recebeu, enquanto o instalador espera.
+$script:rodaElevado = $false
 function Start-ElevatedAsync {
     param($exe, $argumentos)
     $script:startCalls++
-    $p = [pscustomobject]@{ Id = 4242; HandleRead = $false }
+    $script:ultimoComando = @($argumentos)[-1]
+    $p = [pscustomobject]@{ Id = 4242; HandleRead = $false; Ran = $false }
     $p | Add-Member ScriptProperty Handle { $this.HandleRead = $true; [IntPtr]::Zero }
     $p | Add-Member ScriptProperty ExitCode { if ($this.HandleRead) { 0 } else { $null } }
     $p | Add-Member ScriptMethod WaitForExit {
         param($ms)
         if (Test-Path -LiteralPath $script:pidElevadoTeste) { $script:pidVisto = [IO.File]::ReadAllText($script:pidElevadoTeste) }
+        if ($script:rodaElevado -and -not $this.Ran) { $this.Ran = $true; & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $script:ultimoComando }
         return $script:elevadoSai
     }
     $p | Add-Member ScriptProperty HasExited { $script:elevadoSai }
@@ -122,6 +126,18 @@ Assert ($segundos -lt 10) "-App: UAC aberto nao segura a instalacao alem do praz
 Assert ($script:saida -contains '##HANGAR-VIVO## tailscale-https') '-App: marca de vida sai enquanto o UAC esta aberto'
 Assert (-not (Test-Path -LiteralPath $script:pidElevadoTeste)) '-App: sem processo elevado, nenhum pid gravado'
 Assert ($script:nativoCalls -eq 0) '-App: sem processo elevado, nada a matar'
+# O UAC aprovado depois do prazo nao roda o comando; dentro do prazo, roda.
+$marcaElevado = Join-Path $env:TEMP ('hangar-test-elevado-' + [guid]::NewGuid().ToString('N'))
+$cmdMarca = "[IO.File]::WriteAllText('$($marcaElevado.Replace("'", "''"))', 'rodou')"
+Limpa
+$null = Eleva-E-Roda 'publicar o backend' $cmdMarca $null 1
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $script:ultimoComando
+Assert ($LASTEXITCODE -eq 5 -and -not (Test-Path -LiteralPath $marcaElevado)) "-App: UAC aprovado depois do prazo sai sem rodar o comando (saiu $LASTEXITCODE)"
+$script:uacRespondido = $true; $script:rodaElevado = $true; Limpa
+$okElevado = Eleva-E-Roda 'publicar o backend' $cmdMarca
+$script:rodaElevado = $false
+Assert ($okElevado -and (Test-Path -LiteralPath $marcaElevado)) '-App: UAC aprovado dentro do prazo roda o comando'
+Remove-Item -LiteralPath $marcaElevado -Force -ErrorAction SilentlyContinue
 $script:uacRespondido = $true
 # Comando elevado parado: o prazo devolve a vez, sem -Wait pendurado
 $script:elevadoSai = $false; Limpa
@@ -447,6 +463,18 @@ function Publica-Tailscale { Nota 'tailscale sem nome de no (nao logado?)' }
 $l = Run-Gate $tsCaso5d 'Loga-Tailscale' ("`$antesTs = `$null`n" + $ts5d + "`n" + $tsClose)
 $passosTs = @($l | Where-Object { $_ -like '##HANGAR-PASSO## tailscale *' })
 Assert ($passosTs.Count -and $passosTs[-1] -eq '##HANGAR-PASSO## tailscale pendente') "login da Tailscale sem concluir no 1/8: etapa tailscale pendente (veio: $($passosTs -join '|'))"
+# 5d sem nome de no: a pendencia do login so entra no fim do passo 6, que ainda pode logar e publicar.
+$tsNoNodeIf = Get-If '$script:tsNoNode -and -not $script:tsNodeSeen' 'tailscale-login'
+$semNo = @'
+function Tem($c) { return $true }
+function Read-TailscaleStatus { $script:tsStatusTimedOut = $false; return [pscustomobject]@{ BackendState = 'NeedsLogin' } }
+$portaBack = 8765
+'@
+$l = Run-Gate $semNo 'Publica-Tailscale' $tsNoNodeIf
+$pendLogin = @($l | Where-Object { $_ -eq '##HANGAR-PENDENCIA## tailscale-login login do Tailscale' })
+Assert ($pendLogin.Count -eq 1 -and [array]::IndexOf($l, $pendLogin[0]) -gt [array]::IndexOf($l, 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "5d sem nome de no e sem nova tentativa: pendencia tailscale-login no fim (ultima: $($l[-1]))"
+$l = Run-Gate $semNo 'Publica-Tailscale' ("`$script:tsNodeSeen = `$true`n" + $tsNoNodeIf)
+Assert (-not ($l -contains '##HANGAR-PENDENCIA## tailscale-login login do Tailscale') -and $l[-1] -eq '##HANGAR-FIM## ok') "5d sem nome de no e o passo 6 logou: nenhuma pendencia de login (ultima: $($l[-1]))"
 
 # 7b: o bash ausente deixa o item hangar-send pendente, mesmo sem somar pendencia.
 $iSend = $texto.IndexOf('$sendOk = $true')
@@ -498,7 +526,7 @@ $raizFalsa = Join-Path $env:TEMP ('hangar-test-raiz-' + [guid]::NewGuid().ToStri
 New-Item -ItemType Directory -Path (Join-Path $raizFalsa 'scripts') | Out-Null
 [IO.File]::WriteAllText((Join-Path $raizFalsa 'scripts\hangar-server-command.ps1'), 'exit 0', (New-Object Text.ASCIIEncoding))
 try {
-    $l = Run-Gate ($polCaso + "`n`$SoChecar = `$true; `$raiz = '$raizFalsa'") ($polIf + "`n" + $soChecarIf)
+    $l = Run-Gate ($polCaso + "`n`$SoChecar = `$true; `$raiz = '$($raizFalsa.Replace("'", "''"))'") ($polIf + "`n" + $soChecarIf)
 } finally { Remove-Item -LiteralPath $raizFalsa -Recurse -Force -ErrorAction SilentlyContinue }
 Assert (($l -contains '##HANGAR-PASSO## preparar pendente') -and $l[-1] -eq '##HANGAR-FIM## pendente') "-SoChecar com AllSigned por GPO: preparar e FIM pendente (ultima: $($l[-1]))"
 
@@ -540,7 +568,7 @@ ping -n 120 127.0.0.1 >nul
 '@
 [IO.File]::WriteAllText((Join-Path $fakeDir 'tailscale.cmd'), ($fakeCmd -replace "`r?`n", "`r`n"), (New-Object Text.ASCIIEncoding))
 try {
-    $serveCaso = "`$env:Path = '$fakeDir;' + `$env:Path`n`$portaBack = 8765`n`$envFile = Join-Path `$env:TEMP 'hangar-test-nao-existe.env'"
+    $serveCaso = "`$env:Path = '$($fakeDir.Replace("'", "''"));' + `$env:Path`n`$portaBack = 8765`n`$envFile = Join-Path `$env:TEMP 'hangar-test-nao-existe.env'"
     $serveCorpo = "`$t0 = Get-Date`nMark-Step 'tailscale' 'fazendo'`nPublica-Tailscale`nWrite-Host ('SEGUNDOS ' + [int]((Get-Date) - `$t0).TotalSeconds)"
     $l = Run-Gate $serveCaso $serveCorpo
     $linkServe = 'https://login.tailscale.com/f/serve?node=teste123'

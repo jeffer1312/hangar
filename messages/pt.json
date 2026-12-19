@@ -12111,7 +12111,7 @@
   "native_setup_phone_account_title": "Agora, o celular.",
   "native_setup_phone_account_lead": "Entre com a mesma conta no celular. Sem código QR e sem endereço pra digitar.",
   "native_setup_phone_account_install": "Instale o app Hangar",
-  "native_setup_phone_account_install_hint": "Android: Play Store. iPhone: abra hangar.dev.br no Safari.",
+  "native_setup_phone_account_install_hint": "Android: neste app, Configurações › Instalar no celular. iPhone: App Store.",
   "native_setup_phone_account_sign_in": "Toque em Entrar com o Hangar Connect",
   "native_setup_phone_account_sign_in_hint": "Use a mesma conta que você criou aqui.",
   "native_setup_phone_account_release": "Libere o celular",

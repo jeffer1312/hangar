@@ -1,7 +1,7 @@
 //! Conferência prévia no app, antes do clone e sem mexer em nada (spec "Conferência prévia", etapa 1): git, curl (Linux),
 //! internet até o GitHub, espaço livre no destino, winget (Windows), gerenciador de pacotes e sudo (Linux).
 use std::{path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
-use super::system::{find_program, hidden, output_within, refreshed_path};
+use super::system::{find_program, hidden, output_within, output_within_input, refreshed_path};
 
 pub(crate) const GB: u64 = 1024 * 1024 * 1024;
 /// Clone, venv, node_modules e agentes. ponytail: número de folga, subir quando a instalação crescer.
@@ -9,6 +9,8 @@ pub(crate) const MIN_FREE: u64 = 2 * GB;
 const HOSTS: [&str; 2] = ["https://github.com", "https://raw.githubusercontent.com"];
 /// O winget e o gerenciador de pacotes podem esperar uma trava ou uma rede parada sem fim; o assistente não.
 const GIT_INSTALL_LIMIT: Duration = Duration::from_secs(600);
+/// A senha da janela só autentica (`sudo -v`): um PAM que espera outra coisa (a digital) não segura a tela.
+const SUDO_AUTH_LIMIT: Duration = Duration::from_secs(60);
 /// Mesma ordem do `sugere_git` do `bootstrap.sh`, sem o brew (macOS fica fora).
 const PKG_MANAGERS: [(&str, &[&str]); 5] = [
     ("pacman", &["pacman", "-S", "--needed", "--noconfirm", "git"]),
@@ -140,16 +142,13 @@ fn free_space(_: &Path) -> Result<u64, String> { Err("unsupported".into()) }
 
 /// Linux: a senha da janela autentica o sudo à parte (`-v`, stdin), e o comando roda com `sudo -n` e stdin nulo: com regra
 /// NOPASSWD a senha nunca viraria entrada do comando. Os dois são filhos do app, então o cache do sudo vale. Sem senha, só o
-/// `sudo -n`. O prazo mata a árvore.
+/// `sudo -n`. Os dois têm prazo, que mata a árvore; a autenticação que estoura nem chega ao `sudo -n`.
 fn sudo_run(password: Option<&str>, args: &[&str], limit: Duration) -> Result<Output, String> {
-    use std::io::Write;
     let path = refreshed_path();
     let sudo = find_program("sudo", &path).ok_or("sudo")?;
     if let Some(password) = password {
-        let mut child = hidden(&mut Command::new(&sudo)).args(["-S", "-p", "", "-v"]).env("PATH", &path)
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-        if let Some(mut stdin) = child.stdin.take() { let _ = writeln!(stdin, "{password}"); }
-        let auth = child.wait_with_output().map_err(|e| e.to_string())?;
+        let auth = output_within_input(hidden(&mut Command::new(&sudo)).args(["-S", "-p", "", "-v"]).env("PATH", &path),
+            Some(format!("{password}\n").as_bytes()), SUDO_AUTH_LIMIT)?;
         if !auth.status.success() { return Err(String::from_utf8_lossy(&auth.stderr).trim().to_owned()); }
     }
     output_within(hidden(&mut Command::new(&sudo)).arg("-n").args(args).env("PATH", &path), limit)

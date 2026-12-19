@@ -445,7 +445,7 @@ TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
 expect_line "sudo-app: tenta a credencial guardada antes" "$S/log/calls" '^sudo -n true$'
 expect_line "sudo-app: o auxiliar recebe o motivo" "$S/log/calls" '^askpass instalar o tmux$'
 expect_line "sudo-app: a senha só autentica" "$S/log/calls" '^sudo -S -p +-v$'
-expect_line "sudo-app: pacote pelo sudo -n, com prazo, sem pergunta e esperando a trava" "$S/log/calls" '^sudo -n timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
+expect_line "sudo-app: pacote pelo sudo -n, com prazo, sem pergunta e esperando a trava" "$S/log/calls" '^sudo -n timeout -k 10 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_line "sudo-app: tmux instalado" "$S/out" '^##HANGAR-ITEM## tmux ok tmux$'
 expect_no "sudo-app: a senha fica fora da saída" "$S/out" 's3nha-certa'
 expect_no "sudo-app: auxiliar e código fora do ambiente dos outros programas" "$S/log/vazou" 'HANGAR_ASKPASS'
@@ -530,7 +530,7 @@ echo 'apt-get install -y libmpv2' > "$S/libmpv-cmd"
 fake sudo "$SUDO_APP"; fake apt-get 'exit 0'; askpass_says 'echo s3nha-certa'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
 expect_line "libmpv-app: o auxiliar recebe o motivo" "$S/log/calls" '^askpass instalar a libmpv'
-expect_line "libmpv-app: pacote pelo sudo -n" "$S/log/calls" '^sudo -n apt-get install -y libmpv2$'
+expect_line "libmpv-app: pacote pelo sudo -n" "$S/log/calls" '^sudo -n timeout -k 10 900 apt-get install -y libmpv2$'
 expect_no "libmpv-app: instalada não vira falta" "$S/out" 'a libmpv não instalou'
 
 # --- Caso: o pacote da libmpv falha: só avisa, com o comando, e a instalação vai até o fim ---
@@ -573,14 +573,14 @@ expect_eq "sem-askpass: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falh
 new_sandbox credencial
 rm -f "$B/tmux"; apt_installs_tmux; fake sudo "$SUDO_EXEC"; askpass_says 'echo s3nha-certa'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
-expect_line "credencial: o pacote vai pelo sudo -n" "$S/log/calls" '^sudo -n timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
+expect_line "credencial: o pacote vai pelo sudo -n" "$S/log/calls" '^sudo -n timeout -k 10 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_no "credencial: sem pedido de senha" "$S/log/calls" '^askpass '
 
 # --- Caso: fora do --app o sudo é o de sempre ---
 new_sandbox sudo-terminal
 rm -f "$B/tmux"; apt_installs_tmux; fake sudo "$SUDO_EXEC"; askpass_says 'echo s3nha-certa'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --yes --tailscale=nao --no-frontend
-expect_line "sudo-terminal: sudo direto" "$S/log/calls" '^sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
+expect_line "sudo-terminal: sudo direto" "$S/log/calls" '^sudo timeout --foreground -k 10 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_no "sudo-terminal: sem auxiliar" "$S/log/calls" '^askpass '
 
 # --- Caso: Tailscale — login pela app_sudo, link do login e HTTPS desligado ---
@@ -608,7 +608,7 @@ chmod +x "$B/tailscale"
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
 expect_line "tailscale: link do login" "$S/out" '^##HANGAR-LINK## tailscale-login https://login\.tailscale\.com/a/abc123$'
 expect_line "tailscale: motivo do login" "$S/log/calls" '^askpass entrar na conta Tailscale$'
-expect_line "tailscale: login pelo sudo -n" "$S/log/calls" '^sudo -n timeout 300 (.*/)?tailscale up$'
+expect_line "tailscale: login pelo sudo -n" "$S/log/calls" '^sudo -n timeout -k 10 300 (.*/)?tailscale up$'
 expect_line "tailscale: conta conectada" "$S/out" '^##HANGAR-ITEM## tailscale-conta ok '
 expect_line "tailscale: HTTPS vira pendência" "$S/out" '^##HANGAR-PENDENCIA## tailscale-https '
 expect_line "tailscale: etapa pendente" "$S/out" '^##HANGAR-PASSO## tailscale pendente$'
@@ -619,7 +619,7 @@ new_sandbox ts-instala
 fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
 fake curl 'echo "echo instalador-da-tailscale"'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
-expect_line "ts-instala: sh -c pelo sudo -n, com prazo" "$S/log/calls" '^sudo -n timeout 600 sh -c curl -fsSL --speed-limit 1024 --speed-time 60 https://tailscale\.com/install\.sh \| sh$'
+expect_line "ts-instala: sh -c pelo sudo -n, com prazo" "$S/log/calls" '^sudo -n timeout -k 10 600 sh -c curl -fsSL --speed-limit 1024 --speed-time 60 https://tailscale\.com/install\.sh \| sh$'
 expect_line "ts-instala: o script rodou" "$S/out" '^instalador-da-tailscale$'
 expect_line "ts-instala: sem o comando, item falhou" "$S/out" '^##HANGAR-ITEM## tailscale falhou Tailscale$'
 
@@ -644,7 +644,7 @@ chmod +x "$B/tailscale"
 inicio=$SECONDS
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
 dur=$((SECONDS - inicio))
-expect_line "serve-espera: serve com prazo de 60 s" "$S/log/calls" '^sudo -n timeout 60 (.*/)?tailscale serve --bg 8765$'
+expect_line "serve-espera: serve com prazo de 60 s" "$S/log/calls" '^sudo -n timeout -k 10 60 (.*/)?tailscale serve --bg 8765$'
 expect_line "serve-espera: link do HTTPS" "$S/out" '^##HANGAR-LINK## tailscale-https https://login\.tailscale\.com/f/serve\?node=abc123$'
 expect_line "serve-espera: marca de vida enquanto espera" "$S/out" '^##HANGAR-VIVO## tailscale-https$'
 if before "$S/out" '^##HANGAR-LINK## tailscale-https ' '^##HANGAR-VIVO## tailscale-https$'; then pass "serve-espera: link sai na hora"; else flunk "serve-espera: link sai na hora" "$S/out"; fi
@@ -684,7 +684,7 @@ fake tailscale 'case "$1" in status) exec sleep 300 ;; esac; exit 0'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
 expect_eq "ts-status-parado: tailscale-prazo uma vez só" "$(grep -ac '^##HANGAR-PENDENCIA## tailscale-prazo ' "$S/out")" 1
 expect_no "ts-status-parado: não vira falta de login" "$S/out" '^##HANGAR-PENDENCIA## tailscale-login '
-expect_no "ts-status-parado: não tenta o tailscale up" "$S/log/calls" '^(sudo -n timeout 300 )?tailscale up'
+expect_no "ts-status-parado: não tenta o tailscale up" "$S/log/calls" '^(sudo -n timeout -k 10 300 )?tailscale up'
 expect_no "ts-status-parado: publicar não espera o status de novo" "$S/log/calls" '^tailscale status --json'
 expect_line "ts-status-parado: item tailscale pendente" "$S/out" '^##HANGAR-ITEM## tailscale pendente Tailscale$'
 expect_eq "ts-status-parado: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
@@ -697,7 +697,7 @@ fake tailscale 'case "$1 $2" in "status --json") echo "{\"Self\":{\"DNSName\":\"
 inicio=$SECONDS
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
 dur=$((SECONDS - inicio))
-expect_line "ts-operador-parado: set --operator com prazo de 15 s" "$S/log/calls" '^sudo -n timeout 15 (.*/)?tailscale set --operator='
+expect_line "ts-operador-parado: set --operator com prazo de 15 s" "$S/log/calls" '^sudo -n timeout -k 10 15 (.*/)?tailscale set --operator='
 expect_line "ts-operador-parado: pendência tailscale-prazo" "$S/out" '^##HANGAR-PENDENCIA## tailscale-prazo .*set --operator'
 expect_line "ts-operador-parado: etapa pendente" "$S/out" '^##HANGAR-PASSO## tailscale pendente$'
 expect_eq "ts-operador-parado: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'

@@ -315,7 +315,7 @@ function Start-ElevatedAsync([string]$exe, [string[]]$argumentos,
 # Na instalacao comum, pede UAC apenas para o comando que precisa de admin.
 # O prazo conta do pedido do UAC: um UAC sem resposta ou um comando elevado travado nao seguram a
 # instalacao. O UAC sem resposta nao tem como ser fechado daqui e segue aberto; a etapa vira pendencia
-# e, se a pessoa aceitar depois, o comando roda sem ninguem esperando.
+# e, se a pessoa aceitar depois, o processo elevado sai sem rodar o comando.
 # Com $OnLine, o comando elevado grava a saida num arquivo que este processo acompanha linha a linha
 # (a janela elevada e oculta e o cano dela nao chega aqui), entao o link do Tailscale tambem aparece.
 # $script:elevatedTimedOut diz se parou pelo prazo; $script:elevatedOutput guarda as linhas.
@@ -333,6 +333,16 @@ function Eleva-E-Roda($descricao, $comando, [scriptblock]$OnLine, [int]$Prazo = 
         $alvo = $arquivo.Replace("'", "''")
         # Sem aspas duplas: o Start-Process junta os argumentos sem escapar, e o powershell.exe as comeria.
         $comando = "& { $comando } 2>&1 | ForEach-Object { [IO.File]::AppendAllText('$alvo', ([string]`$_ + [Environment]::NewLine)) }; exit `$LASTEXITCODE"
+    }
+    # O UAC que ficou aberto alem do prazo nao pode rodar o comando depois: o elevado so segue se pegar
+    # (apagar) este arquivo, e quem desiste da espera o apaga antes. Sem o arquivo, sai 5 sem mexer em nada.
+    $bilhete = Join-Path $env:TEMP ('hangar-elevado-' + [guid]::NewGuid().ToString('N') + '.ok')
+    try {
+        [IO.File]::WriteAllText($bilhete, '')
+        $comando = "try { Remove-Item -LiteralPath '$($bilhete.Replace("'", "''"))' -ErrorAction Stop } catch { exit 5 }; $comando"
+    } catch {
+        Nota "nao gravei o arquivo que libera o comando elevado ($($_.Exception.Message)); segue sem ele"
+        $bilhete = $null
     }
     $pidElevado = $null
     $leitor = $null
@@ -404,6 +414,7 @@ function Eleva-E-Roda($descricao, $comando, [scriptblock]$OnLine, [int]$Prazo = 
         . $lerNovas
         return ($p.ExitCode -eq 0)
     } finally {
+        if ($bilhete) { Remove-Item -LiteralPath $bilhete -Force -ErrorAction SilentlyContinue }
         if ($leitor) { $leitor.Dispose() }
         if ($arquivo) { Remove-Item -LiteralPath $arquivo -Force -ErrorAction SilentlyContinue }
         # Elevado que sobreviveu ao kill fica no arquivo: so o app, com o UAC dele, ainda o encerra.
@@ -2117,10 +2128,12 @@ function Publica-Tailscale {
                 }
             } elseif (-not $dns) {
                 Nota 'tailscale sem nome de no (nao logado?) - rode `tailscale up` e re-rode este instalador'
-                # Sem nome de no nada e publicado: a etapa nao pode fechar ok.
+                # Sem nome de no nada e publicado: a etapa nao pode fechar ok. A pendencia so entra no fim do
+                # passo 6: sem IP de rede local ele tenta o login e a publicacao de novo, e uma pendencia ja
+                # anunciada nao sai mais da tela nem do resultado.
                 if (-not $Update) {
                     Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
-                    Add-AppPending 'login do Tailscale' 'tailscale-login'
+                    $script:tsNoNode = $true
                 }
             } else {
                 $script:tsNodeSeen = $true
@@ -2142,100 +2155,94 @@ function Publica-Tailscale {
                     # que derrubaria o slot do preview de projeto e o que o dono tenha feito a mao.
                     Falta "tailscale ja publica '$proxy443' na raiz - NAO vou sobrescrever; ajuste na mao se quiser o backend ali"
                 } else {
-                  # Laco: HTTPS desligado no tailnet e resolvido no SITE, e a pessoa volta aqui e
-                  # aperta Enter - nunca "rode o instalador de novo". Permissao vai por UAC pontual.
-                  $tentativa = 0
+                  # HTTPS desligado no tailnet e resolvido no SITE: a etapa vira pendencia com o link, e o
+                  # instalador rodado de novo confere. Permissao vai por UAC pontual.
                   $jaAvisou = $false
-                  do {
-                    $tentativa++
-                    $repetir = $false
-                    # Com HTTPS ou Serve desligado no tailnet o serve imprime o link de habilitar e fica
-                    # esperando: prazo de 60 s, a saida na hora (o link vai ao app) e o estouro vira pendencia.
-                    Mark-Item 'tailscale-https' 'fazendo' 'endereco seguro (HTTPS)'
-                    $mostraServe = { param($l) Nota "  $l"; Send-ServeLink $l }
-                    $rServe = Invoke-NativeLines 60 tailscale @('serve', '--bg', '--https=443', "localhost:$portaBack") $mostraServe 'tailscale-https'
-                    $saida = ($rServe.Saida -join "`n")
-                    $rcServe = $rServe.Rc
-                    $servePrazo = ($null -eq $rcServe)
-                    if (-not $servePrazo -and $rcServe -ne 0 -and $saida -match '(?i)permission|access|denied|acesso|operator' -and $tentativa -eq 1) {
-                        if (Eleva-E-Roda 'publicar o backend no Tailscale (tailscale serve)' "tailscale serve --bg --https=443 localhost:$portaBack" $mostraServe 120 'tailscale-https') {
-                            $rcServe = 0; $saida = ''
-                        } elseif ($script:elevatedTimedOut) {
-                            $servePrazo = $true
-                        } elseif ($script:elevatedOutput.Count) {
-                            # A causa do serve elevado (HTTPS desligado, por exemplo) e a que vale agora.
-                            $saida = ($script:elevatedOutput -join "`n")
-                        }
-                    }
-                    $falha = $null
-                    if ($servePrazo) {
-                        $falha = 'o tailscale serve ficou esperando o HTTPS ou o Serve ser habilitado no tailnet e foi parado'
-                        if ($script:serveLink) { $falha += "; habilite em $($script:serveLink)" }
-                    } elseif ($rcServe -ne 0) {
-                        $falha = $saida.Trim()
-                    } else {
-                        # EVIDENCIA POSITIVA, como no build do front: exit 0 e necessario mas nao
-                        # basta. A prova e o status relido mostrando a raiz do :443 na nossa porta.
-                        $proxyProva = Get-Proxy443
-                        $portaProva = $null
-                        if ($proxyProva -match ':(\d+)/?$') { $portaProva = [int]$Matches[1] }
-                        if ($portaProva -eq $portaBack) {
-                            Ok "tailscale publicando o backend (localhost:$portaBack)"
-                            Mark-Item 'tailscale-https' 'ok' 'endereco seguro (HTTPS)'
-                            $script:cpPublicUrl = "https://$dns"
-                        } elseif ($null -eq $proxyProva) {
-                            # Get-Proxy443 engole excecao (catch vazio): nulo aqui pode ser leitura
-                            # transitoria, nao serve errado — a mensagem nao pode afirmar o que
-                            # nao foi medido, senao um serve BOM vira "falha" por causa do parse.
-                            $falha = 'o serve aceitou o comando, mas nao consegui reler o status pra provar; confira com: tailscale serve status'
-                        } else {
-                            $falha = "o serve aceitou o comando, mas o status mostra a raiz do :443 em '$proxyProva', nao na porta $portaBack"
-                        }
-                    }
-                    if ($falha -and $falha -match '(?i)https' -and -not $Update -and $script:Interativo) {
-                        Falta "tailscale serve falhou: $falha"
-                        Write-Host '  O HTTPS do seu tailnet esta desligado. Vou abrir a pagina certa; la:'
-                        Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
-                        Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme;'
-                        Write-Host '    3. volte aqui.'
-                        # O link que o serve imprimiu leva direto ao botao; sem ele, a pagina de DNS.
-                        $paginaHttps = if ($script:serveLink) { $script:serveLink } else { 'https://login.tailscale.com/admin/dns' }
-                        try { Start-Process $paginaHttps | Out-Null } catch { }
-                        $r = Read-Host "  Quando tiver habilitado o HTTPS, aperte Enter pra eu tentar de novo (ou 'p' pra pular)"
-                        if ($r -notmatch '^[Pp]') { $repetir = $true; continue }
-                        $jaAvisou = $true
-                    }
-                    if ($falha) {
-                        # A saida diz a causa real (permissao, HTTPS nao habilitado no tailnet); sem ela
-                        # sobraria chutar numa lista de tres.
-                        if (-not $jaAvisou) { Falta "tailscale serve falhou: $falha" }
-                        if ($falha -match '(?i)https' -and -not $jaAvisou) {
-                            Nota 'HTTPS nao esta habilitado no tailnet: entre em https://login.tailscale.com/admin/dns,'
-                            Nota 'ligue o MagicDNS, clique "Enable HTTPS" e rode este instalador de novo.'
-                        }
-                        # A falha ENTRA no $pendencias, e o portao do fim responde "NAO terminou":
-                        # instalacoes inteiras sairam "Pronto" com o serve quebrado porque isto so
-                        # imprimia amarelo no meio da tela. No -Update nao: falhar ali derrubaria a
-                        # atualizacao do app por causa de um extra; a marca ##HANGAR-AVISO## leva o
-                        # aviso pra tela do Atualizar.
-                        if ($Update) {
-                            # O motivo vai JUNTO: quem atualiza pelo botao nao ve o terminal, e a
-                            # frase sozinha manda a pessoa procurar entre permissao, HTTPS do tailnet
-                            # e handler alheio. Uma linha so, porque o atualizar.py casa a marca por
-                            # LINHA (_MARCA_AVISO), e cortado pra nao empurrar a tela pro lado.
-                            $motivo = ($falha -replace '\s+', ' ').Trim()
-                            if ($motivo.Length -gt 200) { $motivo = $motivo.Substring(0, 200) + '...' }
-                            # O link de habilitar nunca sai cortado: e o que a pessoa precisa abrir.
-                            if ($script:serveLink -and -not $motivo.Contains($script:serveLink)) { $motivo += " (habilite em $($script:serveLink))" }
-                            Write-Host "##HANGAR-AVISO## o backend nao foi publicado no Tailscale: $motivo"
-                        } else {
-                            $codigoServe = 'outro'
-                            if ($falha -match '(?i)https') { $codigoServe = 'tailscale-https' }
-                            Add-AppPending 'tailscale serve' $codigoServe
-                            Mark-Item 'tailscale-https' 'pendente' 'endereco seguro (HTTPS)'
-                        }
-                    }
-                  } while ($repetir)
+                  # Com HTTPS ou Serve desligado no tailnet o serve imprime o link de habilitar e fica
+                  # esperando: prazo de 60 s, a saida na hora (o link vai ao app) e o estouro vira pendencia.
+                  Mark-Item 'tailscale-https' 'fazendo' 'endereco seguro (HTTPS)'
+                  $mostraServe = { param($l) Nota "  $l"; Send-ServeLink $l }
+                  $rServe = Invoke-NativeLines 60 tailscale @('serve', '--bg', '--https=443', "localhost:$portaBack") $mostraServe 'tailscale-https'
+                  $saida = ($rServe.Saida -join "`n")
+                  $rcServe = $rServe.Rc
+                  $servePrazo = ($null -eq $rcServe)
+                  if (-not $servePrazo -and $rcServe -ne 0 -and $saida -match '(?i)permission|access|denied|acesso|operator') {
+                      if (Eleva-E-Roda 'publicar o backend no Tailscale (tailscale serve)' "tailscale serve --bg --https=443 localhost:$portaBack" $mostraServe 120 'tailscale-https') {
+                          $rcServe = 0; $saida = ''
+                      } elseif ($script:elevatedTimedOut) {
+                          $servePrazo = $true
+                      } elseif ($script:elevatedOutput.Count) {
+                          # A causa do serve elevado (HTTPS desligado, por exemplo) e a que vale agora.
+                          $saida = ($script:elevatedOutput -join "`n")
+                      }
+                  }
+                  $falha = $null
+                  if ($servePrazo) {
+                      $falha = 'o tailscale serve ficou esperando o HTTPS ou o Serve ser habilitado no tailnet e foi parado'
+                      if ($script:serveLink) { $falha += "; habilite em $($script:serveLink)" }
+                  } elseif ($rcServe -ne 0) {
+                      $falha = $saida.Trim()
+                  } else {
+                      # EVIDENCIA POSITIVA, como no build do front: exit 0 e necessario mas nao
+                      # basta. A prova e o status relido mostrando a raiz do :443 na nossa porta.
+                      $proxyProva = Get-Proxy443
+                      $portaProva = $null
+                      if ($proxyProva -match ':(\d+)/?$') { $portaProva = [int]$Matches[1] }
+                      if ($portaProva -eq $portaBack) {
+                          Ok "tailscale publicando o backend (localhost:$portaBack)"
+                          Mark-Item 'tailscale-https' 'ok' 'endereco seguro (HTTPS)'
+                          $script:cpPublicUrl = "https://$dns"
+                      } elseif ($null -eq $proxyProva) {
+                          # Get-Proxy443 engole excecao (catch vazio): nulo aqui pode ser leitura
+                          # transitoria, nao serve errado — a mensagem nao pode afirmar o que
+                          # nao foi medido, senao um serve BOM vira "falha" por causa do parse.
+                          $falha = 'o serve aceitou o comando, mas nao consegui reler o status pra provar; confira com: tailscale serve status'
+                      } else {
+                          $falha = "o serve aceitou o comando, mas o status mostra a raiz do :443 em '$proxyProva', nao na porta $portaBack"
+                      }
+                  }
+                  # No terminal os passos e o link saem na tela e a etapa termina como pendencia: esperar um Enter
+                  # nao tem prazo. O instalador rodado de novo confere.
+                  if ($falha -and $falha -match '(?i)https' -and -not $Update -and $script:Interativo) {
+                      Falta "tailscale serve falhou: $falha"
+                      # O link que o serve imprimiu leva direto ao botao; sem ele, a pagina de DNS.
+                      $paginaHttps = if ($script:serveLink) { $script:serveLink } else { 'https://login.tailscale.com/admin/dns' }
+                      Write-Host "  O HTTPS do seu tailnet esta desligado. Em $paginaHttps"
+                      Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
+                      Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme;'
+                      Write-Host '    3. rode este instalador de novo.'
+                      $jaAvisou = $true
+                  }
+                  if ($falha) {
+                      # A saida diz a causa real (permissao, HTTPS nao habilitado no tailnet); sem ela
+                      # sobraria chutar numa lista de tres.
+                      if (-not $jaAvisou) { Falta "tailscale serve falhou: $falha" }
+                      if ($falha -match '(?i)https' -and -not $jaAvisou) {
+                          Nota 'HTTPS nao esta habilitado no tailnet: entre em https://login.tailscale.com/admin/dns,'
+                          Nota 'ligue o MagicDNS, clique "Enable HTTPS" e rode este instalador de novo.'
+                      }
+                      # A falha ENTRA no $pendencias, e o portao do fim responde "NAO terminou":
+                      # instalacoes inteiras sairam "Pronto" com o serve quebrado porque isto so
+                      # imprimia amarelo no meio da tela. No -Update nao: falhar ali derrubaria a
+                      # atualizacao do app por causa de um extra; a marca ##HANGAR-AVISO## leva o
+                      # aviso pra tela do Atualizar.
+                      if ($Update) {
+                          # O motivo vai JUNTO: quem atualiza pelo botao nao ve o terminal, e a
+                          # frase sozinha manda a pessoa procurar entre permissao, HTTPS do tailnet
+                          # e handler alheio. Uma linha so, porque o atualizar.py casa a marca por
+                          # LINHA (_MARCA_AVISO), e cortado pra nao empurrar a tela pro lado.
+                          $motivo = ($falha -replace '\s+', ' ').Trim()
+                          if ($motivo.Length -gt 200) { $motivo = $motivo.Substring(0, 200) + '...' }
+                          # O link de habilitar nunca sai cortado: e o que a pessoa precisa abrir.
+                          if ($script:serveLink -and -not $motivo.Contains($script:serveLink)) { $motivo += " (habilite em $($script:serveLink))" }
+                          Write-Host "##HANGAR-AVISO## o backend nao foi publicado no Tailscale: $motivo"
+                      } else {
+                          $codigoServe = 'outro'
+                          if ($falha -match '(?i)https') { $codigoServe = 'tailscale-https' }
+                          Add-AppPending 'tailscale serve' $codigoServe
+                          Mark-Item 'tailscale-https' 'pendente' 'endereco seguro (HTTPS)'
+                      }
+                  }
                 }
                 if ($script:cpPublicUrl) {
                     # E isto que conserta o QR do BACKEND tambem: com public_url preenchido, pairing_url
@@ -2421,6 +2428,7 @@ if ($script:skipTailscale) {
         Publica-Tailscale
     }
 }
+if ($script:tsNoNode -and -not $script:tsNodeSeen) { Add-AppPending 'login do Tailscale' 'tailscale-login' }
 if ($null -ne $antesTs) {
     if (@($script:pendencias).Count -gt $antesTs -or $script:tsLoginPending) { Mark-Step 'tailscale' 'pendente' } else { Mark-Step 'tailscale' 'ok' }
 }

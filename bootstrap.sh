@@ -150,17 +150,33 @@ mesma_origem() {
 
 # git sem esperar teclado nem senha (o repositório é público) e sem ficar parado numa conexão que não
 # anda: menos de 1 KB/s por 60 s desiste. Pelo ambiente, como o bootstrap.ps1, só nesta chamada.
+# O lowSpeed não limita a duração: o prazo total (1 h, um clone lento ainda cabe) mata o git com os filhos.
+# Mesmo prazo do install.sh, repetido porque aqui o repositório ainda não existe: no macOS, sem `timeout`,
+# o perl roda o comando num grupo próprio e sai 124 no prazo.
+# No terminal, --foreground deixa o Ctrl+C chegar ao git (fora do grupo do terminal ele seguiria baixando).
+if command -v timeout >/dev/null; then
+  if [ -t 0 ]; then PRAZO_GIT='timeout --foreground -k 10 3600'; else PRAZO_GIT='timeout -k 10 3600'; fi
+else PRAZO_GIT='perl -e$s=shift;$p=fork;defined($p)||exit(127);if(!$p){setpgrp;exec(@ARGV);exit(127)}$SIG{ALRM}=sub{kill(-15,$p);for(1..10){waitpid($p,1)>0&&last;sleep(1)}kill(-9,$p);exit(124)};$SIG{INT}=$SIG{TERM}=sub{kill(-15,$p);exit(130)};alarm($s);waitpid($p,0);$c=${^CHILD_ERROR_NATIVE};exit(($c&127)&&128+($c&127)||$c>>8) 3600'; fi
 git_net() {
+  # shellcheck disable=SC2086  # de propósito: o prazo são palavras fixas
   GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 \
     GIT_CONFIG_KEY_0=http.lowSpeedLimit GIT_CONFIG_VALUE_0=1000 \
     GIT_CONFIG_KEY_1=http.lowSpeedTime GIT_CONFIG_VALUE_1=60 \
     GIT_CONFIG_KEY_2=credential.interactive GIT_CONFIG_VALUE_2=never \
-    git "$@"
+    $PRAZO_GIT git "$@"
+}
+# Código da falha de rede do git: sem internet, ou o prazo total que estourou (124; 137 = o KILL depois do TERM).
+git_code() { # git_code <rc do git_net>
+  local c; c=$(net_code)
+  if [ -z "$c" ]; then case $1 in 124|137) c=download-parado ;; esac; fi
+  printf '%s' "$c"
 }
 
 clona() {
   say "Clonando em $DEST"
-  git_net clone --branch "$RAMO" "$REPO_URL" "$DEST" || fail_with "$(net_code)" "git clone falhou"
+  local rc=0
+  git_net clone --branch "$RAMO" "$REPO_URL" "$DEST" || rc=$?
+  [ "$rc" = 0 ] || fail_with "$(git_code "$rc")" "git clone falhou"
   ok "clonado"
 }
 
@@ -184,16 +200,20 @@ pelo_git() {
     fail "$DEST existe e não é uma pasta — escolha outro destino"
   elif mesma_origem "$DEST"; then
     ok "$DEST já é este repositório — atualizando em vez de clonar"
-    # No --app o pull não roda o hook post-merge: ele faria um --update inteiro, sem marcas, antes do
+    # No --app o merge não roda o hook post-merge: ele faria um --update inteiro, sem marcas, antes do
     # ##HANGAR-PROTOCOLO##; o install.sh --app logo abaixo já faz o mesmo trabalho.
     sem_hooks=''; [ "$APP" = 1 ] && sem_hooks='-c core.hooksPath=/dev/null'
+    # O pull em duas partes: só a rede (fetch) tem o prazo do git; o merge é local e o hook dele é o
+    # install.sh --update, cujos comandos já têm prazo próprio.
+    local rc=0
+    git_net -C "$DEST" fetch origin "$RAMO" || rc=$?
     # shellcheck disable=SC2086  # de propósito: vazio some, cheio vira dois argumentos
-    if ! git_net $sem_hooks -C "$DEST" pull --ff-only origin "$RAMO"; then
-      # Mudança local é o caso comum, e tem frase e botão próprios no app.
-      if [ -n "$(git -C "$DEST" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    if [ "$rc" != 0 ] || ! git $sem_hooks -C "$DEST" merge --ff-only FETCH_HEAD; then
+      # Mudança local é o caso comum, e tem frase e botão próprios no app; só quando a rede respondeu.
+      if [ "$rc" = 0 ] && [ -n "$(git -C "$DEST" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
         fail_with checkout-sujo "git pull falhou em $DEST: há mudança local — resolva na mão e rode de novo"
       fi
-      fail_with "$(net_code)" "git pull falhou em $DEST — resolva na mão e rode de novo"
+      fail_with "$(git_code "$rc")" "git pull falhou em $DEST — resolva na mão e rode de novo"
     fi
     ok "atualizado"
   elif [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
@@ -238,7 +258,8 @@ set -E
 trap 'ERR_LINE=$LINENO; ERR_CMD=$BASH_COMMAND' ERR
 on_exit() {
   local rc=$?
-  limpa_tmp
+  # Sob o `set -e`, um rm que falha aqui encerraria a saída antes das marcas.
+  limpa_tmp || true
   [ "$rc" != 0 ] && [ "$FAIL_SHOWN" = 0 ] || return 0
   echo "##HANGAR-ERRO## inesperado"
   if [ -n "$ERR_LINE" ]; then

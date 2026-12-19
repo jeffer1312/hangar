@@ -1,6 +1,6 @@
 //! O que o assistente pede ao sistema: o PATH refeito antes de cada chamada (spec "PATH"), achar programa nele e rodar sem
 //! janela. O PATH do próprio app nunca muda: cada `Command` recebe o seu.
-use std::{path::{Path, PathBuf}, process::{Command, Output, Stdio}, sync::{Arc, Mutex, mpsc}, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, process::{Command, Output, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant}};
 
 /// Agentes que o instalador conhece (`TODOS_AGENTES` do `install.sh`, `$todosAgentes` do `install.ps1`): id e nome.
 pub(crate) const AGENTS: [(&str, &str); 6] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"),
@@ -101,7 +101,12 @@ pub(crate) fn powershell_within(script: &str, limit: Duration) -> Result<String,
 /// `windows.md`; no Linux vai o grupo do filho) e volta erro. A leitura dos canos também tem prazo: um neto que os herdou
 /// não prende quem chamou.
 pub(crate) fn output_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
-    let ran = bounded_output(command, limit)?;
+    output_within_input(command, None, limit)
+}
+
+/// O `output_within` com uma entrada (a senha do `sudo -S`), escrita e fechada antes da espera.
+pub(crate) fn output_within_input(command: &mut Command, input: Option<&[u8]>, limit: Duration) -> Result<Output, String> {
+    let ran = bounded(command, input, limit)?;
     let status = ran.status.ok_or_else(|| crate::i18n::tr("setup_command_timeout").replace("{s}", &limit.as_secs().to_string()))?;
     Ok(Output { status, stdout: ran.stdout, stderr: ran.stderr })
 }
@@ -111,10 +116,15 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration) -> Result<Ou
 pub(crate) struct Bounded { pub status: Option<std::process::ExitStatus>, pub stdout: Vec<u8>, pub stderr: Vec<u8>, pub cut: bool }
 
 /// O `output_within` que também devolve a saída de quem estourou o prazo: o relatório mostra até onde o doctor chegou.
-pub(crate) fn bounded_output(command: &mut Command, limit: Duration) -> Result<Bounded, String> {
+pub(crate) fn bounded_output(command: &mut Command, limit: Duration) -> Result<Bounded, String> { bounded(command, None, limit) }
+
+fn bounded(command: &mut Command, input: Option<&[u8]>, limit: Duration) -> Result<Bounded, String> {
     #[cfg(target_os = "linux")]
     { use std::os::unix::process::CommandExt; command.process_group(0); }
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    // Entrada pequena: cabe no cano sem esperar leitura. Fechada logo, o filho vê o fim dela.
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) { let _ = std::io::Write::write_all(&mut pipe, input); }
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let deadline = Instant::now() + limit;
     let status = loop {
@@ -129,28 +139,31 @@ pub(crate) fn bounded_output(command: &mut Command, limit: Duration) -> Result<B
     Ok(Bounded { status, stdout, stderr, cut: out_cut || err_cut })
 }
 
-type Drained = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+type Drained = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>, Arc<AtomicBool>);
 
 /// Um fio por cano: encher um deles sem ninguém ler travaria o filho antes do prazo.
 fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> Drained {
-    let (buf, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
-    let shared = Arc::clone(&buf);
+    let (buf, (tx, rx), stop) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel(), Arc::new(AtomicBool::new(false)));
+    let (shared, stopped) = (Arc::clone(&buf), Arc::clone(&stop));
     std::thread::spawn(move || {
         if let Some(mut pipe) = pipe {
             let mut chunk = [0u8; 4096];
             while let Ok(n) = pipe.read(&mut chunk) {
-                if n == 0 { break; }
+                // Depois do corte ninguém mais lê o buffer: o fio sai na próxima leitura e fecha o cano. Um neto calado que
+                // segura o cano deixa o fio parado no `read` até ele morrer; o comando principal já voltou, e é só esse fio.
+                if n == 0 || stopped.load(Ordering::SeqCst) { break; }
                 shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
             }
         }
         let _ = tx.send(());
     });
-    (buf, rx)
+    (buf, rx, stop)
 }
 
-/// O que o cano deu; `true` quando a leitura não terminou no prazo (um neto ainda o segura).
-fn collect((buf, done): Drained) -> (Vec<u8>, bool) {
+/// O que o cano deu; `true` quando a leitura não terminou no prazo (um neto ainda o segura) e foi cortada ali.
+fn collect((buf, done, stop): Drained) -> (Vec<u8>, bool) {
     let cut = done.recv_timeout(Duration::from_secs(2)).is_err();
+    if cut { stop.store(true, Ordering::SeqCst); }
     (std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner())), cut)
 }
 
@@ -194,6 +207,15 @@ mod tests {
         let out = output_within(Command::new("sh").args(["-c", "echo ok; echo erro >&2"]), Duration::from_secs(120)).unwrap();
         assert!(out.status.success());
         assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"ok\n"[..], &b"erro\n"[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_input_reaches_the_command_and_ends_there() {
+        // A senha do `sudo -S -v` vai pela entrada, e o fim dela não deixa o comando esperando mais.
+        let out = output_within_input(&mut Command::new("cat"), Some(b"s3nha\n"), Duration::from_secs(120)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"s3nha\n");
     }
 
     #[test]

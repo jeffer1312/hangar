@@ -119,7 +119,8 @@ function Invoke-WithDeadline([int]$segundos, [string]$programa, [string]$argumen
 }
 # git sem esperar teclado nem janela de credencial (o repositorio e publico) e sem ficar parado numa
 # conexao que nao anda: menos de 1 KB/s por 60 s desiste. Pelo ambiente (GIT_CONFIG_*), so nesta
-# chamada: sob irm | iex o ambiente e o do terminal de quem rodou.
+# chamada: sob irm | iex o ambiente e o do terminal de quem rodou. O lowSpeed nao limita a duracao: o
+# prazo total (1 h, um clone lento ainda cabe) mata a arvore do git. Devolve o codigo, $null no prazo.
 function Invoke-GitNetwork([string[]]$gitArgs) {
     $vars = [ordered]@{
         GIT_TERMINAL_PROMPT = '0'; GIT_CONFIG_COUNT = '3'
@@ -132,8 +133,19 @@ function Invoke-GitNetwork([string[]]$gitArgs) {
         $antes[$nome] = [Environment]::GetEnvironmentVariable($nome)
         [Environment]::SetEnvironmentVariable($nome, $vars[$nome])
     }
-    try { & git @gitArgs }
+    # Uma linha de comando so: caminho com espaco ou aspas vai entre aspas, como o argv do Windows espera.
+    $linha = (@($gitArgs) | ForEach-Object {
+        if ($_ -and $_ -notmatch '[\s"]') { $_ }
+        else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+    }) -join ' '
+    try { return Invoke-WithDeadline 3600 git $linha }
     finally { foreach ($nome in $vars.Keys) { [Environment]::SetEnvironmentVariable($nome, $antes[$nome]) } }
+}
+# Codigo da falha de rede do git: sem internet, ou o prazo total que estourou ($null).
+function Get-GitCode($rc) {
+    $codigo = Get-NetworkCode
+    if (-not $codigo -and $null -eq $rc) { $codigo = 'download-parado' }
+    return $codigo
 }
 # 'sem-internet' quando o github.com nao responde; vazio = a falha e de outra coisa. Mesma conta do
 # install.ps1, repetida porque aqui o repositorio ainda nao existe.
@@ -179,8 +191,8 @@ function EhEsteRepo($pasta) {
 
 function Clona {
     Titulo "Clonando em $destino"
-    Invoke-GitNetwork @('clone', '--branch', $ramo, $repoUrl, $destino)
-    if ($LASTEXITCODE -ne 0) { Stop-Bootstrap 'git clone falhou' (Get-NetworkCode) }
+    $rc = Invoke-GitNetwork @('clone', '--branch', $ramo, $repoUrl, $destino)
+    if ($rc -ne 0) { Stop-Bootstrap 'git clone falhou' (Get-GitCode $rc) }
     Ok 'clonado'
 }
 
@@ -250,16 +262,21 @@ function Install-FromGit {
         Clona
     } elseif (EhEsteRepo $destino) {
         Ok "$destino ja e este repositorio - atualizando em vez de clonar"
-        # No -App o pull nao roda o hook post-merge: ele faria um -Update inteiro, sem marcas, antes do
+        # No -App o merge nao roda o hook post-merge: ele faria um -Update inteiro, sem marcas, antes do
         # ##HANGAR-PROTOCOLO##; o install.ps1 -App logo abaixo ja faz o mesmo trabalho.
         $semHooks = @()
         if ($App) { $semHooks = @('-c', ('core.hooksPath=' + (Join-Path $env:TEMP 'hangar-sem-hooks'))) }
-        Invoke-GitNetwork (@($semHooks) + @('-C', $destino, 'pull', '--ff-only', 'origin', $ramo))
-        if ($LASTEXITCODE -ne 0) {
+        # O pull em duas partes: so a rede (fetch) tem o prazo do git; o merge e local e o hook dele e o
+        # install.ps1 -Update, cujos comandos ja tem prazo proprio.
+        $rcFetch = Invoke-GitNetwork @('-C', $destino, 'fetch', 'origin', $ramo)
+        $rcMerge = $null
+        if ($rcFetch -eq 0) { & git @semHooks -C $destino merge --ff-only FETCH_HEAD; $rcMerge = $LASTEXITCODE }
+        if ($rcMerge -ne 0) {
             # Mudanca local e o caso comum, e tem frase e botao proprios no app.
-            $mudancas = & git -C $destino status --porcelain --untracked-files=no 2>$null
+            $mudancas = $null
+            if ($rcFetch -eq 0) { $mudancas = & git -C $destino status --porcelain --untracked-files=no 2>$null }
             if ($mudancas) { Stop-Bootstrap "git pull falhou em $destino (ha mudanca local) - resolva na mao e rode de novo" 'checkout-sujo' }
-            Stop-Bootstrap "git pull falhou em $destino - resolva na mao e rode de novo" (Get-NetworkCode)
+            Stop-Bootstrap "git pull falhou em $destino - resolva na mao e rode de novo" (Get-GitCode $rcFetch)
         }
         Ok 'atualizado'
     } elseif (Get-ChildItem -Force -LiteralPath $destino -ErrorAction SilentlyContinue) {

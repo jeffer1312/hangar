@@ -302,7 +302,10 @@ $falhou = @()
 # criacao da proxima sessao - e aviso, nao erro.
 $sondaServidor = $null
 if (Get-Command tmux -ErrorAction SilentlyContinue) { $sondaServidor = Invoke-Nativo tmux @('show', '-g', 'mouse') }
-if ($sondaServidor -ne $null -and $global:UltimoExit -ne 0) {
+# O tmux que nao respondeu no prazo tambem sai != 0, mas nao prova servidor ausente: a conferencia parou.
+if ($script:nativoTravou['tmux']) {
+    Write-Bad 'o tmux nao respondeu - a config foi escrita, mas esta execucao nao conseguiu conferir o servidor.'
+} elseif ($sondaServidor -ne $null -and $global:UltimoExit -ne 0) {
     Write-Warn 'sem servidor psmux de pe - nada a ler agora; a config vale na PROXIMA sessao que abrir.'
 } elseif (Get-Command tmux -ErrorAction SilentlyContinue) {
     foreach ($k in $esperado.Keys) {
@@ -326,7 +329,7 @@ if ($problemasAntes.Count -gt 0) {
     Write-Bad "A config foi escrita, MAS o ambiente tem $($problemasAntes.Count) problema(s) que ela NAO conserta:"
     foreach ($p in $problemasAntes) { Write-Host "    - $p" }
     Write-Host '    Sem resolver isso, o scroll continua sem funcionar mesmo com a config certa.'
-} else {
+} elseif (-not $script:nativoTravou['tmux']) {
     Write-Step 'Pronto. Ambiente e config conferidos.'
 }
 Write-Host '    Teste final: abra o Claude Code numa sessao NOVA e role a roda do mouse.'
@@ -340,5 +343,5 @@ Write-Host '    Teste final: abra o Claude Code numa sessao NOVA e role a roda d
 # Contrato daqui pra frente, o que o install.ps1 ja espera: 0 = ambiente e config OK; 1 = a config
 # foi escrita mas ALGO nao esta bom (ambiente que a config nao conserta, ou opcao que nao pegou no
 # servidor). Nao ha ramo de "erro fatal" separado: falha dura ja aborta via throw.
-if ($problemasAntes.Count -gt 0 -or $falhou.Count -gt 0) { exit 1 }
+if ($problemasAntes.Count -gt 0 -or $falhou.Count -gt 0 -or $script:nativoTravou['tmux']) { exit 1 }
 exit 0

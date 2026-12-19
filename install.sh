@@ -125,6 +125,7 @@ vivo_stop() {
 com_vivo() { # com_vivo <item> <comando…>
   local item=$1 rc=0
   shift
+  PRAZO_T0=$SECONDS
   vivo_start "$item"
   "$@" || rc=$?
   vivo_stop
@@ -200,11 +201,24 @@ mark_item_since() { # mark_item_since <id> <antes> <texto>
   [ "${#PROBLEMAS[@]}" -gt "$2" ] && st=pendente
   mark_item "$1" "$st" "$3"
 }
-# O macOS não tem `timeout`; o perl do sistema faz o mesmo (alarm + exec, mesmo pid). Sem espaço no
-# código de propósito: o prazo entra sem aspas, e passa pelo sudo como um comando comum.
-if command -v timeout >/dev/null; then PRAZO=timeout; else PRAZO='perl -ealarm(shift);exec(@ARGV)||exit(127)'; fi
-# 124 é o timeout; 142, o alarme do perl no macOS.
-prazo_estourou() { [ "$1" = 124 ] || [ "$1" = 142 ]; }
+# No prazo vai TERM e, 10 s depois, KILL: um comando que ignora o TERM não segura a etapa. O macOS não tem
+# `timeout`; o perl do sistema faz o mesmo com o grupo inteiro do comando (o alarme sozinho só matava o
+# processo direto, e os filhos seguiam instalando) e sai 124 também quando precisou do KILL. Sem espaço nem
+# `?` no código de propósito: o prazo entra sem aspas, e passa pelo sudo como um comando comum.
+PRAZO_PL='-e$s=shift;$p=fork;defined($p)||exit(127);if(!$p){setpgrp;exec(@ARGV);exit(127)}$SIG{ALRM}=sub{kill(-15,$p);for(1..10){waitpid($p,1)>0&&last;sleep(1)}kill(-9,$p);exit(124)};alarm($s);waitpid($p,0);$c=${^CHILD_ERROR_NATIVE};exit(($c&127)&&128+($c&127)||$c>>8)'
+# PRAZO_FG: o comando fica no grupo do terminal e pode perguntar (só o processo direto morre no prazo).
+if command -v timeout >/dev/null; then PRAZO='timeout -k 10'; PRAZO_FG='timeout --foreground -k 10'
+else PRAZO="perl $PRAZO_PL"; PRAZO_FG='perl -ealarm(shift);exec(@ARGV)||exit(127)'; fi
+# 124 é o prazo; 142, o alarme do PRAZO_FG no macOS. 137 é o KILL do `timeout -k` e só conta como prazo quando
+# o comando durou o prazo inteiro desde PRAZO_T0 (o com_vivo marca): um KILL de fora não é prazo.
+PRAZO_T0=0
+prazo_estourou() { # prazo_estourou <código> [segundos do prazo]
+  case $1 in
+    124|142) return 0 ;;
+    137) [ -n "${2:-}" ] && [ $((SECONDS - PRAZO_T0)) -ge "$2" ] ;;
+    *) return 1 ;;
+  esac
+}
 # Vazio quando a internet responde: aí a falha é de outra coisa.
 net_code() {
   command -v curl >/dev/null || return 0
@@ -633,7 +647,7 @@ precisa_home() { # precisa_home <rótulo> <cmd> <comando de instalação> <pra q
   erro "$rotulo continua faltando"; mark_item "$cmd" falhou "$rotulo"
   # Código do primeiro que faltou: prazo estourado é download parado; agente tem frase própria; o resto
   # quase sempre é download que não veio.
-  if prazo_estourou "$rc"; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
+  if prazo_estourou "$rc" 900; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
   elif [ "$cmd" = claude ]; then DEPS_ERROR=${DEPS_ERROR:-agente-nao-instalou}
   else DEPS_ERROR=${DEPS_ERROR:-$(net_code)}; fi
   PENDENTE+=("$rotulo"); return 1
@@ -653,20 +667,22 @@ precisa_root() { # precisa_root <rótulo> <cmd> <pacote> <pra quê>
   if [ "$UPDATE" = 1 ]; then erro "$rotulo faltando (--update não instala dependência)"; PENDENTE+=("$rotulo"); return 1; fi
   if ask_senha "Rodar esse comando?"; then
     mark_item "$cmd" fazendo "$rotulo"
-    # O sudo do gerenciador passa pela app_sudo. A saída também vai para um arquivo: é dela que sai
-    # o código da falha para o app. O prazo só vale no --app: no terminal o gerenciador pode perguntar,
-    # e o timeout (outro grupo de processos) pararia a leitura do teclado.
-    local prazo='' saida rc=0
+    # O sudo do gerenciador passa pela app_sudo, e o prazo vale depois da senha. A saída também vai para
+    # um arquivo: é dela que sai o código da falha para o app. No terminal o gerenciador pode perguntar:
+    # o prazo de lá deixa o comando no grupo do terminal (outro grupo pararia a leitura do teclado).
+    local prazo="$PRAZO_FG 900" saida rc=0
     [ "$APP" = 1 ] && prazo="$PRAZO 900"
     # Sem aspas de propósito: o gerenciador e o prazo são palavras fixas, sem espaço dentro de nenhuma.
     local -a instala=($prazo $PKG)
     [ "${PKG%% *}" = sudo ] && instala=(app_sudo "instalar o $rotulo" $prazo ${PKG#sudo })
     saida=$(mktemp)
+    # O com_vivo roda no subshell do cano: o início do prazo é marcado aqui.
+    PRAZO_T0=$SECONDS
     com_vivo "$cmd" "${instala[@]}" $pacote 2>&1 | tee "$saida" || rc=$?
     if [ "$rc" = 0 ]; then
       rm -f "$saida"; ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0
     fi
-    if prazo_estourou "$rc"; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
+    if prazo_estourou "$rc" 900; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
     else DEPS_ERROR=${DEPS_ERROR:-$(sudo_error_code "$saida")}; fi
     rm -f "$saida"
   fi
@@ -805,7 +821,7 @@ if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ] && ! command -v tailscale >/de
     if [ "$TS_RC" = 0 ] && command -v tailscale >/dev/null; then
       ok "Tailscale instalado"; mark_item tailscale ok Tailscale
     else
-      if prazo_estourou "$TS_RC"; then
+      if prazo_estourou "$TS_RC" 600; then
         anota_problema "instalação do Tailscale passou de 10 min e foi parada — rode ./install.sh de novo" tailscale-prazo
       else
         anota_problema "instalação do Tailscale falhou"
@@ -818,11 +834,11 @@ if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ] && ! command -v tailscale >/de
   fi
 fi
 if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ]; then
-  TS_RC=0
+  TS_RC=0; PRAZO_T0=$SECONDS
   $PRAZO 15 tailscale status >/dev/null 2>&1 || TS_RC=$?
   if [ "$TS_RC" = 0 ]; then
     mark_item tailscale-conta ok "conta Tailscale"
-  elif prazo_estourou "$TS_RC"; then
+  elif prazo_estourou "$TS_RC" 15; then
     # Travado não é falta de login: um `tailscale up` agora só esperaria os 5 min.
     anota_ts "$TS_SEM_RESPOSTA" tailscale-prazo
     TS_TRAVADO=1; TS_STATE=pendente; mark_item tailscale pendente Tailscale
@@ -867,7 +883,7 @@ case "$RUST_RC" in
   pacote) ok "hangar-server e hangar-cano: vieram no pacote"; mark_item rust ok "servidor rápido" ;;
   0) ok "hangar-server e hangar-cano em ~/.hangar/bin"; mark_item rust ok "servidor rápido" ;;
   2) anota_problema "sem binários Rust para esta máquina — sem eles a tela web e o ditado não funcionam"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
-  *) if prazo_estourou "$RUST_RC"; then
+  *) if prazo_estourou "$RUST_RC" 900; then
        anota_problema "binários Rust não baixaram (o download passou de 15 min e foi parado) — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)" download-parado
      else
        anota_problema "binários Rust não baixaram — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)"
@@ -895,7 +911,7 @@ for a in $AGENTES_NOVOS; do
       anota_problema "$(nome_agente "$a") instalou, mas o comando $(programa_agente "$a") não aparece no PATH — abra outro terminal e rode ./install.sh de novo" agente-nao-instalou
       mark_item "$a" falhou "$(nome_agente "$a")"
     fi
-  elif prazo_estourou "$AG_RC"; then
+  elif prazo_estourou "$AG_RC" 900; then
     anota_problema "$(nome_agente "$a") não instalou em 15 min e foi parado — instale pelo painel Harnesses do app" agente-nao-instalou
     mark_item "$a" falhou "$(nome_agente "$a")"
   else
@@ -1027,7 +1043,7 @@ if [ -n "$LIBMPV_CMD" ] && [ "$UPDATE" = 0 ]; then
   nota "sudo $LIBMPV_CMD     <- precisa de senha de administrador"
   if ask_senha "Rodar esse comando?"; then
     # $LIBMPV_CMD sem aspas de propósito: só palavras fixas, sem espaço dentro de nenhuma.
-    com_vivo nativo app_sudo "instalar a libmpv, que toca os vídeos dentro do app" $LIBMPV_CMD \
+    com_vivo nativo app_sudo "instalar a libmpv, que toca os vídeos dentro do app" $PRAZO 900 $LIBMPV_CMD \
       || falta "a libmpv não instalou — os vídeos abrem no player do sistema (tente: sudo $LIBMPV_CMD)"
   else
     falta "sem a libmpv os vídeos abrem no player do sistema (depois: sudo $LIBMPV_CMD)"
@@ -1041,7 +1057,8 @@ if [ "$SEM_NATIVO" = 1 ]; then
   # native-latest por cima do binário aberto.
   ok "pulado (--sem-nativo): o app já está nesta máquina"
   mark_item nativo ok "app do Hangar"
-  com_vivo nativo ./scripts/install-libmpv.sh || true
+  # Folga sobre o prazo de 900 s do brew lá dentro.
+  com_vivo nativo $PRAZO 960 ./scripts/install-libmpv.sh </dev/null || true
 else
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) NATIVO_APP="$HOME/.local/bin/hangar-native" ;;
@@ -1065,7 +1082,7 @@ else
     falta "a release ainda não tem o app nativo deste sistema; o instalado continua na versão de antes"
     mark_item nativo ok "app do Hangar (versão anterior)"
     echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
-  elif prazo_estourou "$NATIVO_RC"; then
+  elif prazo_estourou "$NATIVO_RC" 900; then
     anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)" download-parado
     mark_item nativo pendente "app do Hangar"
   else
@@ -1186,8 +1203,9 @@ serve_aponta_porta() {
 publica_tailscale() { # grava CP_PUBLIC_URL com o https do tailnet; o serve precisa de root (ou operator)
   local nome saida rc=0 link st_rc=0
   [ "$TS_TRAVADO" = 0 ] || return 1
+  PRAZO_T0=$SECONDS
   nome=$($PRAZO 15 tailscale status --json 2>/dev/null | "$SRV" tailscale-dns-name 2>/dev/null; exit "${PIPESTATUS[0]}") || st_rc=$?
-  if prazo_estourou "$st_rc"; then
+  if prazo_estourou "$st_rc" 15; then
     anota_ts "$TS_SEM_RESPOSTA" tailscale-prazo
     TS_TRAVADO=1; TS_STATE=pendente; mark_item tailscale pendente Tailscale; return 1
   fi
@@ -1212,7 +1230,7 @@ publica_tailscale() { # grava CP_PUBLIC_URL com o https do tailnet; o serve prec
     anota_problema "o HTTPS da Tailscale está desligado — habilite em ${link:-https://login.tailscale.com/admin/dns} e rode ./install.sh de novo" tailscale-https
   elif [ "$rc" = 0 ]; then
     anota_problema "tailscale serve terminou, mas o 443 não aponta para a porta $PORTA_FIM — confira com: tailscale serve status"
-  elif prazo_estourou "$rc"; then
+  elif prazo_estourou "$rc" 60; then
     # Mesmo código do Windows: o serve que não volta é, quase sempre, o HTTPS ou o Serve desligado no tailnet.
     anota_problema "o tailscale serve ficou esperando o HTTPS ou o Serve ser habilitado no tailnet e foi parado em 60 s — habilite em https://login.tailscale.com/admin/dns e rode ./install.sh de novo" tailscale-https
   else
@@ -1229,9 +1247,10 @@ operador_tailscale() {
   command -v tailscale >/dev/null || return 0
   sudo -n true 2>/dev/null || ask_senha "Liberar o Funnel para compartilhar sessão (vai pedir a senha)?" \
     || { nota "pulado — para compartilhar sessão: sudo tailscale set --operator=$u"; return 0; }
+  PRAZO_T0=$SECONDS
   app_sudo "liberar o compartilhamento de sessão" $PRAZO 15 "$(ts_bin)" set --operator="$u" >/dev/null 2>&1 || rc=$?
   if [ "$rc" = 0 ]; then ok "Tailscale: $u pode ligar o Funnel (compartilhar sessão)"
-  elif prazo_estourou "$rc"; then
+  elif prazo_estourou "$rc" 15; then
     anota_ts "tailscale set --operator não respondeu em 15 s — compartilhar sessão vai pedir: sudo tailscale set --operator=$u" tailscale-prazo
     TS_STATE=pendente
   else anota_problema "tailscale set --operator falhou — compartilhar sessão vai pedir: sudo tailscale set --operator=$u"; TS_STATE=pendente; fi
@@ -1259,7 +1278,7 @@ run_services_setup() { # run_services_setup [quieto]: a falha e o prazo estourad
   local only='' rc=0
   [ "$FRONTEND" = 0 ] && only=--backend-only
   com_vivo servicos quiet_if "${1:-}" $PRAZO 900 ./scripts/services-setup.sh $only </dev/null || rc=$?
-  if prazo_estourou "$rc"; then anota_problema "services-setup.sh passou de 15 min e foi parado"
+  if prazo_estourou "$rc" 900; then anota_problema "services-setup.sh passou de 15 min e foi parado"
   elif [ "$rc" != 0 ]; then anota_problema "services-setup.sh falhou (exit $rc)"; fi
 }
 # macOS: o serviço é um LaunchAgent (scripts/services-launchd.sh); o backend serve a interface.
@@ -1343,7 +1362,7 @@ run_hangar_send() { # run_hangar_send <frase da falha> <frase do ok, vazia = nad
     wait_note="o servidor não terminou de subir em 120 s"
     erro "$wait_note; o registro segue assim mesmo"
   fi
-  com_vivo hangar-send quiet_if "${3:-}" env HANGAR_SERVER_OLD_WARNS="$SERVER_OLD_WARNS" ./scripts/install-hangar-send.sh 2>"$err" || SEND_RC=$?
+  com_vivo hangar-send quiet_if "${3:-}" $PRAZO 600 env HANGAR_SERVER_OLD_WARNS="$SERVER_OLD_WARNS" ./scripts/install-hangar-send.sh 2>"$err" || SEND_RC=$?
   cat "$err" >&2
   motivo=$(lines_of erro 4 "$err")
   if [ -z "$motivo" ] && [ "$SEND_RC" != 0 ]; then
@@ -1358,7 +1377,8 @@ run_hangar_send() { # run_hangar_send <frase da falha> <frase do ok, vazia = nad
     0) if [ -n "$wait_note" ]; then anota_problema "hangar-send: $wait_note" hangar-send
        elif [ -n "$2" ]; then ok "$2"; fi ;;
     3) anota_problema "hangar-send + skills: parte ficou pendente: ${extra:-veja os avisos acima}" hangar-send ;;
-    *) anota_problema "$1 (exit $SEND_RC)${extra:+: $extra}" hangar-send ;;
+    *) if prazo_estourou "$SEND_RC" 600; then anota_problema "$1: o registro passou de 10 min e foi parado${extra:+; $extra}" hangar-send
+       else anota_problema "$1 (exit $SEND_RC)${extra:+: $extra}" hangar-send; fi ;;
   esac
 }
 
