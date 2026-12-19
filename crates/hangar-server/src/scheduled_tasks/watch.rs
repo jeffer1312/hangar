@@ -11,7 +11,7 @@ use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use hangar_api::chat::ChatKind;
+use hangar_api::chat::{ChatEvent, ChatKind};
 use hangar_api::session::SessionRow;
 use hangar_scheduled_tasks::Visibility;
 use serde::{Deserialize, Serialize};
@@ -625,21 +625,24 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
             limit: Some(HISTORY_LIMIT),
             tail_window: TAIL_WINDOW,
         };
-        let events = merged_history_capped(&req, MAX_HISTORY_BYTES)?;
-        // Sem o pedido na janela, o começo do turno pode ter ficado de fora (e um alerta com ele).
-        let Some(after_user) = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map(|idx| idx + 1) else {
-            return Err(io::Error::other("o começo do turno não está na janela do histórico"));
-        };
-        let texts: Vec<&str> = events[after_user..]
-            .iter()
-            .filter(|ev| ev.kind == ChatKind::AssistantMsg)
-            .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
-            .collect();
-        if !texts.is_empty() {
-            return Ok(Some(texts.join("\n\n")));
-        }
+        // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
+        return turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?);
     }
     Ok(row.last_reply.clone().filter(|t| !t.trim().is_empty()))
+}
+
+/// O texto do assistente depois do último pedido. Sem o pedido na janela, o começo do turno pode ter
+/// ficado de fora (e um alerta com ele): a leitura não serve para autorizar silêncio.
+fn turn_reply(events: &[ChatEvent]) -> io::Result<Option<String>> {
+    let Some(after_user) = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map(|idx| idx + 1) else {
+        return Err(io::Error::other("o começo do turno não está na janela do histórico"));
+    };
+    let texts: Vec<&str> = events[after_user..]
+        .iter()
+        .filter(|ev| ev.kind == ChatKind::AssistantMsg)
+        .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
+        .collect();
+    Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
 }
 
 fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
@@ -1072,6 +1075,17 @@ async fn step_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_reply_needs_the_prompt_in_the_window_and_ignores_older_turns() {
+        let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
+        assert!(turn_reply(&[]).is_err());
+        assert!(turn_reply(&[ev(ChatKind::AssistantMsg, "tudo certo")]).is_err());
+        let old = ev(ChatKind::AssistantMsg, "turno anterior");
+        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]).unwrap(), None);
+        let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]).unwrap();
+        assert_eq!(reply.as_deref(), Some("feito"));
+    }
 
     #[test]
     fn wrap_prompt_adds_directive_only_for_hidden_notify() {
