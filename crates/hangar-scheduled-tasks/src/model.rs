@@ -22,6 +22,26 @@ pub enum Target {
     },
 }
 
+/// Como a conversa executada pela tarefa aparece na lista do dono.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    #[default]
+    Visible,
+    /// Roda oculta na lista (sem push de "terminou"); conversa nova fecha sozinha ao concluir em silêncio.
+    Hidden,
+    /// Roda oculta e aparece com push só quando precisar falar com o dono (tool, sinais determinísticos ou Jev).
+    HiddenNotify,
+}
+impl Visibility {
+    pub fn is_visible(&self) -> bool {
+        matches!(self, Self::Visible)
+    }
+    pub fn is_hidden(self) -> bool {
+        !matches!(self, Self::Visible)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskInput {
@@ -30,6 +50,8 @@ pub struct TaskInput {
     pub enabled: bool,
     pub schedule: Schedule,
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Visibility::is_visible")]
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +111,7 @@ pub struct TaskPatch {
     pub enabled: Option<bool>,
     pub schedule: Option<Schedule>,
     pub target: Option<Target>,
+    pub visibility: Option<Visibility>,
 }
 impl TaskPatch {
     pub fn apply(self, base: TaskInput) -> TaskInput {
@@ -98,6 +121,7 @@ impl TaskPatch {
             enabled: self.enabled.unwrap_or(base.enabled),
             schedule: self.schedule.unwrap_or(base.schedule),
             target: self.target.unwrap_or(base.target),
+            visibility: self.visibility.unwrap_or(base.visibility),
         }
     }
 }
@@ -109,6 +133,7 @@ impl From<TaskInput> for TaskPatch {
             enabled: Some(input.enabled),
             schedule: Some(input.schedule),
             target: Some(input.target),
+            visibility: Some(input.visibility),
         }
     }
 }

@@ -1,0 +1,1173 @@
+//! Acompanhamento das execuções ocultas das tarefas agendadas (`hidden` e `hidden_notify`) e rota
+//! `POST /api/sessions/{name}/notify-owner` (usada pela tool MCP `notify_owner` e `hangar-send --avisar`).
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::body::to_bytes;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use hangar_api::chat::{ChatEvent, ChatKind};
+use hangar_api::session::SessionRow;
+use hangar_scheduled_tasks::Visibility;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::Notify;
+
+use super::jev::{self, Triage};
+use crate::routes::{AppState, cors, gate};
+use crate::session_write::{detail_body, json_response, session_name};
+use crate::state::monitor::wall_now;
+use crate::transcript::history::merged_history_capped;
+use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
+
+const TICK: Duration = Duration::from_secs(2);
+/// Espera padrão de estabilização após `idle` antes de decidir (evita pegar pausa entre turnos).
+const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
+/// Limite máximo de guarda de uma execução em memória/disco (evita vazamento se a sessão travar para sempre).
+const MAX_RUN_AGE_SECS: f64 = 12.0 * 3600.0;
+/// Janela inicial para aguardar a sessão recém-aberta aparecer na lista antes de considerá-la encerrada.
+const APPEAR_GRACE_SECS: f64 = 45.0;
+const HISTORY_LIMIT: usize = 120;
+const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
+const REASON_MAX_CHARS: usize = 240;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackedRun {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_name: String,
+    pub task_prompt: String,
+    pub session_name: String,
+    pub session_key: String,
+    pub visibility: Visibility,
+    /// `true` em `Target::New`: se concluir silenciosa sem precisar avisar, encerra a sessão (fica no Arquivo).
+    pub auto_close_on_silent: bool,
+    pub started_at: f64,
+    /// Última resposta já existente antes deste disparo (em `Target::Session`), para não confundir turno antigo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_reply_at: Option<f64>,
+    #[serde(default)]
+    pub saw_working: bool,
+    /// Revelação pedida e ainda não gravada: o vigia repete só ela, nunca fecha em silêncio.
+    #[serde(default)]
+    pub reveal_pending: bool,
+}
+
+const PENDING_REVEAL_TTL_SECS: f64 = 60.0;
+const CLOSE_RETRY_BACKOFF_SECS: [u64; 4] = [10, 30, 90, 270];
+
+#[derive(Default)]
+struct TrackerState {
+    runs: HashMap<String, TrackedRun>,
+    /// Pedidos de revelação (`vault_request`, `whatsapp_draft`) recebidos antes de o despacho terminar o registro,
+    /// indexados por nome da sessão -> instante `wall_now()`.
+    pending_reveals: HashMap<String, f64>,
+    /// `run_id` que já disparou push `Notice::Scheduled` (evita tempestade de push a cada 2s em erro de disco).
+    push_sent: HashSet<String>,
+}
+
+#[derive(Default)]
+pub struct Tracker {
+    state: Arc<Mutex<TrackerState>>,
+    /// Serializa a gravação no disco para que snapshots concorrentes nunca sobrescrevam estado mais novo.
+    disk_lock: Arc<Mutex<()>>,
+    wake: Notify,
+}
+
+impl Tracker {
+    pub fn load(&self, home: &Path) -> io::Result<()> {
+        let mut loaded = read_runs(home)?;
+        if loaded.is_empty() {
+            return Ok(());
+        }
+        // Aplica a mesma regra de uma execução por sessão: entradas mais novas vencem e nunca sobrescrevem
+        // uma execução já registrada em memória para a mesma sessão.
+        loaded.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for run in loaded {
+            let clash = guard
+                .runs
+                .values()
+                .any(|existing| existing.session_key == run.session_key || existing.session_name == run.session_name);
+            if !clash {
+                guard.runs.entry(run.run_id.clone()).or_insert(run);
+            }
+        }
+        drop(guard);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Verifica atomicamente se a sessão já está acompanhada; se não estiver, registra o instante do pedido de
+    /// revelação sob a mesma trava (consumido por `register` só se `marked_at >= run.started_at`).
+    pub fn check_or_note_pending_reveal(&self, session_name: &str) -> bool {
+        let now = wall_now();
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tracked = false;
+        for run in guard.runs.values_mut().filter(|run| run.session_name == session_name) {
+            run.reveal_pending = true;
+            tracked = true;
+        }
+        if tracked {
+            return true;
+        }
+        guard
+            .pending_reveals
+            .retain(|_, at| now - *at < PENDING_REVEAL_TTL_SECS);
+        guard.pending_reveals.insert(session_name.to_owned(), now);
+        false
+    }
+
+    /// Marca push já enviado para o run ativo desta sessão; devolve `true` apenas na primeira vez.
+    fn claim_push(&self, session_name: &str, session_key: Option<&str>) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let run_id = guard
+            .runs
+            .iter()
+            .find(|(_, run)| match session_key {
+                Some(key) if !key.is_empty() => run.session_key == key,
+                _ => run.session_name == session_name,
+            })
+            .map(|(id, _)| id.clone());
+        match run_id {
+            Some(id) => guard.push_sent.insert(id),
+            None => true,
+        }
+    }
+
+    async fn persist(&self, home: &Path) {
+        let home = home.to_owned();
+        let state = self.state.clone();
+        let disk_lock = self.disk_lock.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let _disk = disk_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let snapshot: Vec<TrackedRun> = state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .runs
+                .values()
+                .cloned()
+                .collect();
+            write_runs(&home, &snapshot)
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(code = "scheduled_hidden_store_failed", %error, "execuções ocultas agendadas não gravadas");
+            }
+            Err(_) => {
+                tracing::warn!(code = "scheduled_hidden_store_failed", "tarefa de persistência das execuções ocultas falhou");
+            }
+        }
+    }
+
+    /// Registra o acompanhamento atomicamente e devolve `true` se já havia pedido de revelação
+    /// recebido durante este despacho (`marked_at >= run.started_at`).
+    pub async fn register(&self, home: &Path, mut run: TrackedRun) -> bool {
+        let now = wall_now();
+        let pending = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .pending_reveals
+                .retain(|_, at| now - *at < PENDING_REVEAL_TTL_SECS);
+            let pending = guard
+                .pending_reveals
+                .remove(&run.session_name)
+                .is_some_and(|marked_at| marked_at >= run.started_at);
+            // Revelação ainda devida pelo acompanhamento substituído passa para o novo.
+            let owed = guard.runs.values().any(|existing| {
+                existing.reveal_pending
+                    && (existing.session_key == run.session_key || existing.session_name == run.session_name)
+            });
+            // Substitui acompanhamento antigo da mesma sessão (ex.: novo disparo na mesma `Target::Session`).
+            let replaced: Vec<String> = guard
+                .runs
+                .iter()
+                .filter(|(_, existing)| existing.session_key == run.session_key || existing.session_name == run.session_name)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for old_id in replaced {
+                guard.runs.remove(&old_id);
+                guard.push_sent.remove(&old_id);
+            }
+            run.reveal_pending |= pending || owed;
+            guard.runs.insert(run.run_id.clone(), run);
+            pending
+        };
+        self.persist(home).await;
+        self.wake.notify_one();
+        pending
+    }
+
+    pub fn is_silencing_finished(&self, session_name: &str) -> bool {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.runs.values().any(|run| run.session_name == session_name)
+    }
+
+    pub fn has_runs(&self) -> bool {
+        !self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.is_empty()
+    }
+
+    pub fn contains(&self, run_id: &str) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.contains_key(run_id)
+    }
+
+    /// Acompanhada e sem revelação pendente: só assim o fechamento silencioso pode seguir.
+    fn closable(&self, run_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .runs
+            .get(run_id)
+            .is_some_and(|run| !run.reveal_pending)
+    }
+
+    async fn mark_reveal_pending(&self, home: &Path, run_id: &str) {
+        let changed = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.runs.get_mut(run_id) {
+                Some(run) if !run.reveal_pending => {
+                    run.reveal_pending = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.persist(home).await;
+        }
+    }
+
+    pub fn session_key_of(&self, session_name: &str) -> Option<String> {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .runs
+            .values()
+            .find(|run| run.session_name == session_name)
+            .map(|run| run.session_key.clone())
+    }
+
+    pub fn snapshot(&self) -> Vec<TrackedRun> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.values().cloned().collect()
+    }
+
+    pub async fn mark_working(&self, home: &Path, run_id: &str) {
+        let changed = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.runs.get_mut(run_id) {
+                Some(run) if !run.saw_working => {
+                    run.saw_working = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.persist(home).await;
+        }
+    }
+
+    pub async fn remove(&self, home: &Path, run_id: &str) -> Option<TrackedRun> {
+        let removed = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.push_sent.remove(run_id);
+            guard.runs.remove(run_id)?
+        };
+        self.persist(home).await;
+        Some(removed)
+    }
+
+    /// Remove acompanhamento ativo da sessão: quando `session_key` é informada, casa só pela chave
+    /// (evita remover uma sessão nova que reutilizou o mesmo nome); cai no nome apenas sem chave.
+    pub async fn remove_session(&self, home: &Path, session_name: &str, session_key: Option<&str>) -> Option<TrackedRun> {
+        let removed = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let id = guard
+                .runs
+                .iter()
+                .find(|(_, run)| match session_key {
+                    Some(key) if !key.is_empty() => run.session_key == key,
+                    _ => run.session_name == session_name,
+                })
+                .map(|(id, _)| id.clone())?;
+            guard.push_sent.remove(&id);
+            guard.runs.remove(&id)?
+        };
+        self.persist(home).await;
+        Some(removed)
+    }
+}
+
+/// Instrução curta acrescentada ao pedido despachado (nunca salva no SQLite) no modo `hidden_notify`.
+pub(crate) fn wrap_prompt(prompt: &str, visibility: Visibility) -> String {
+    if visibility != Visibility::HiddenNotify {
+        return prompt.to_owned();
+    }
+    format!(
+        "{prompt}\n\n\
+        [Hangar — execução oculta: esta tarefa está rodando oculta para o dono. \
+        Se concluir sem nada que precise da atenção do dono, responda brevemente e NÃO chame `notify_owner`. \
+        Se encontrar problema, alerta, informação importante ou precisar de decisão do dono, \
+        chame a tool MCP `notify_owner` (ou `hangar-send --avisar \"motivo\"`) com um resumo curto.]"
+    )
+}
+
+fn runs_path(home: &Path) -> PathBuf {
+    home.join(".hangar").join("scheduled-hidden-runs.json")
+}
+
+fn read_runs(home: &Path) -> io::Result<Vec<TrackedRun>> {
+    let path = runs_path(home);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    match crate::runtime::queue::read_replaced(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_runs(home: &Path, runs: &[TrackedRun]) -> io::Result<()> {
+    let path = runs_path(home);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::runtime::queue::atomic_write(&path, &serde_json::to_vec(runs)?)
+}
+
+fn settle_duration() -> Duration {
+    std::env::var("HANGAR_SCHEDULED_SETTLE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_SETTLE)
+}
+
+fn clean_reason(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= REASON_MAX_CHARS {
+        return Some(trimmed);
+    }
+    let clipped: String = trimmed.chars().take(REASON_MAX_CHARS - 1).collect();
+    Some(format!("{}…", clipped.trim_end()))
+}
+
+fn list_home(st: &AppState) -> PathBuf {
+    st.list
+        .env()
+        .dirs
+        .as_ref()
+        .map(|dirs| dirs.home.clone())
+        .unwrap_or_else(|| st.accounts.env.home.clone())
+}
+
+fn send_scheduled_push(st: &Arc<AppState>, session_name: &str, reason: Option<String>) {
+    crate::push::watch::suppress_finished(session_name);
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.scheduled_notice(session_name, reason),
+        Err(error) => {
+            tracing::warn!(code = "scheduled_push_unavailable", session = session_name, %error, "push de tarefa agendada oculta indisponível");
+            st.diag.report("rust.scheduled_tasks", session_name, "scheduled_push_unavailable", "push de tarefa agendada oculta indisponível");
+        }
+    }
+}
+
+/// Revela a sessão na lista do dono, encerra o acompanhamento silencioso somente após gravar no disco
+/// e (se pedido) manda push — inclusive se a gravação no disco falhar, para o dono não ficar sem aviso.
+pub(crate) async fn reveal_session(
+    st: &Arc<AppState>,
+    session_name: &str,
+    session_key: Option<String>,
+    reason: Option<String>,
+    send_push: bool,
+) -> Result<bool, &'static str> {
+    let home = list_home(st);
+    let key = match session_key {
+        Some(key) if !key.is_empty() => Some(key),
+        _ => {
+            let lifecycle = st
+                .list
+                .find_row(session_name)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| row.lifecycle_id);
+            crate::dictation::rename_suggestion::key_of(st, session_name, lifecycle.as_deref())
+                .await
+                .or_else(|| st.scheduled_tasks.tracker.session_key_of(session_name))
+        }
+    };
+    let mut revealed = false;
+    if let Some(key_ref) = key.as_ref() {
+        let now = wall_now();
+        let (home_write, key_write) = (home.clone(), key_ref.clone());
+        let write_result = tokio::task::spawn_blocking(move || {
+            if crate::session_visibility::registered(&home_write, &key_write)? {
+                crate::session_visibility::store::set_hidden(&home_write, &key_write, false, now)?;
+                Ok::<_, io::Error>(true)
+            } else {
+                Ok(false)
+            }
+        })
+        .await;
+        match write_result {
+            Ok(Ok(done)) => {
+                revealed = done;
+                if done {
+                    crate::session_visibility::fill::forget(session_name);
+                    st.list.invalidate();
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(code = "session_hidden_store_failed", session = session_name, %error, "falha ao revelar sessão oculta");
+                st.diag.report("rust.scheduled_tasks", session_name, "session_hidden_store_failed", "falha ao revelar sessão oculta");
+                if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
+                    send_scheduled_push(st, session_name, reason);
+                }
+                // Guarda a revelação pendente marcada só em memória, para sobreviver a um reinício.
+                st.scheduled_tasks.tracker.persist(&home).await;
+                return Err("session_hidden_store_failed");
+            }
+            Err(_) => {
+                tracing::warn!(code = "session_hidden_store_failed", session = session_name, "tarefa de revelação da sessão oculta falhou");
+                st.diag.report("rust.scheduled_tasks", session_name, "session_hidden_store_failed", "tarefa de revelação da sessão oculta falhou");
+                if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
+                    send_scheduled_push(st, session_name, reason);
+                }
+                // Guarda a revelação pendente marcada só em memória, para sobreviver a um reinício.
+                st.scheduled_tasks.tracker.persist(&home).await;
+                return Err("session_hidden_store_failed");
+            }
+        }
+    }
+    let should_push = send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref());
+    st.scheduled_tasks
+        .tracker
+        .remove_session(&home, session_name, key.as_deref())
+        .await;
+    if should_push {
+        send_scheduled_push(st, session_name, reason);
+    }
+    Ok(revealed)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct NotifyOwnerBody {
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+fn refuse(status: StatusCode, code: &str, msg: &str) -> Response {
+    json_response(status, detail_body(code, msg, json!({})))
+}
+
+/// `POST /api/sessions/{name}/notify-owner`: revela a sessão oculta na lista do dono e envia push.
+pub async fn notify_owner_route(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let headers = req.headers().clone();
+    let mut response = match gate(&st, peer, &req).await {
+        Err(e) => crate::auth::unavailable(e),
+        Ok((_, false)) => refuse(
+            StatusCode::FORBIDDEN,
+            "session_hidden_owner_only",
+            "só o dono pode revelar ou avisar a partir desta sessão",
+        ),
+        Ok((_, true)) => match session_name(req.uri().path()) {
+            None => StatusCode::NOT_FOUND.into_response(),
+            Some(name) => handle_notify_owner(&st, &name, req).await,
+        },
+    };
+    cors(&headers, response.headers_mut());
+    response
+}
+
+async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Response {
+    let bytes = match to_bytes(req.into_body(), 4 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "erro_corpo_invalido",
+                "o motivo do aviso ultrapassa 4 KiB",
+            );
+        }
+    };
+    let parsed: NotifyOwnerBody = if bytes.is_empty() {
+        NotifyOwnerBody::default()
+    } else {
+        match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(_) => {
+                return refuse(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "erro_corpo_invalido",
+                    "corpo inválido; informe {\"reason\": \"...\"}",
+                );
+            }
+        }
+    };
+    let row = match st.list.find_row(name).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return refuse(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "a sessão não existe"),
+        Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, e.code, e.detail),
+    };
+    let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
+    let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));
+    match reveal_session(st, name, key, reason.clone(), true).await {
+        Ok(revealed) => json_response(
+            StatusCode::OK,
+            json!({"ok": true, "session": name, "revealed": revealed, "reason": reason}),
+        ),
+        Err(code) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            code,
+            "não foi possível revelar a sessão",
+        ),
+    }
+}
+
+/// Inicia a vigia das execuções ocultas agendadas. Dorme sem assinatura da lista quando não há nenhuma ativa.
+pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        st.startup.wait().await;
+        let home = list_home(&st);
+        let tracker = st.scheduled_tasks.tracker.clone();
+        let home_load = home.clone();
+        let tracker_load = tracker.clone();
+        match tokio::task::spawn_blocking(move || tracker_load.load(&home_load)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(code = "scheduled_hidden_store_unreadable", %error, "execuções ocultas agendadas ilegíveis no disco");
+                st.diag.report("rust.scheduled_tasks", "scheduled_tasks", "scheduled_hidden_store_unreadable", "execuções ocultas agendadas ilegíveis no disco");
+            }
+            Err(_) => {
+                tracing::warn!(code = "scheduled_hidden_store_unreadable", "tarefa de carga das execuções ocultas falhou");
+                st.diag.report("rust.scheduled_tasks", "scheduled_tasks", "scheduled_hidden_store_unreadable", "tarefa de carga das execuções ocultas falhou");
+            }
+        }
+        let settle = settle_duration();
+        let mut idle_since: HashMap<String, (Instant, Option<f64>)> = HashMap::new();
+        let mut close_retries: HashMap<String, CloseRetry> = HashMap::new();
+        loop {
+            if !tracker.has_runs() {
+                idle_since.clear();
+                close_retries.clear();
+                tracker.wake.notified().await;
+                continue;
+            }
+            let sub = st.hub.subscribe_internal(&st.list, &st.devices, &st.diag);
+            while tracker.has_runs() {
+                tokio::time::sleep(TICK).await;
+                let Some(rows) = sub.rows() else {
+                    idle_since.clear();
+                    continue;
+                };
+                let runs = tracker.snapshot();
+                for run in runs {
+                    step_run(&st, &home, &run, &rows, settle, &mut idle_since, &mut close_retries).await;
+                }
+            }
+            idle_since.clear();
+            close_retries.clear();
+        }
+    })
+}
+
+fn find_row<'a>(rows: &'a [SessionRow], run: &TrackedRun) -> Option<&'a SessionRow> {
+    rows.iter()
+        .find(|row| {
+            crate::list::links::runtime_key(row.lifecycle_id.as_deref()) == Some(run.session_key.as_str())
+        })
+        .or_else(|| rows.iter().find(|row| row.name == run.session_name))
+}
+
+fn is_still_hidden(home: &Path, key: &str) -> io::Result<bool> {
+    let marks = crate::session_visibility::store::read(home)?;
+    Ok(marks.get(key).is_some_and(|mark| mark.hidden))
+}
+
+fn has_new_reply(run: &TrackedRun, row: &SessionRow) -> bool {
+    if let Some(reply_at) = row.last_reply_at {
+        return match run.baseline_reply_at {
+            Some(base) => reply_at > base,
+            None if !run.auto_close_on_silent => reply_at >= run.started_at || run.saw_working,
+            None => true,
+        };
+    }
+    run.saw_working && row.last_reply.is_some()
+}
+
+fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
+    let jsonl = row.jsonl.as_deref().filter(|p| !p.is_empty());
+    let provider = Provider::parse(&row.provider);
+    if let (Some(jsonl), Some(provider)) = (jsonl, provider) {
+        let req = HistoryRequest {
+            provider,
+            jsonl: PathBuf::from(jsonl),
+            queue: None,
+            limit: Some(HISTORY_LIMIT),
+            tail_window: TAIL_WINDOW,
+        };
+        // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
+        return turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?);
+    }
+    Ok(row.last_reply.clone().filter(|t| !t.trim().is_empty()))
+}
+
+/// O texto do assistente depois do último pedido. Sem o pedido na janela, o começo do turno pode ter
+/// ficado de fora (e um alerta com ele): a leitura não serve para autorizar silêncio.
+fn turn_reply(events: &[ChatEvent]) -> io::Result<Option<String>> {
+    let Some(after_user) = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map(|idx| idx + 1) else {
+        return Err(io::Error::other("o começo do turno não está na janela do histórico"));
+    };
+    let texts: Vec<&str> = events[after_user..]
+        .iter()
+        .filter(|ev| ev.kind == ChatKind::AssistantMsg)
+        .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
+        .collect();
+    Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
+}
+
+fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
+    if row.provider != "claude" {
+        return Ok(false);
+    }
+    let Some(jsonl) = row.jsonl.as_deref().filter(|p| !p.is_empty()) else {
+        return Ok(false);
+    };
+    crate::push::watch::scan(Path::new(jsonl), now).map(|scan| scan.open > 0)
+}
+
+fn needs_direct_interaction(row: &SessionRow) -> bool {
+    row.state == "awaiting_input" || row.pending_questions > 0
+}
+
+fn runtime_failed(row: &SessionRow) -> bool {
+    row.limited || row.stalled || row.state == "dead" || row.problema.as_deref() == Some("headless_nao_subiu")
+}
+
+async fn handle_runtime_failure(st: &Arc<AppState>, home: &Path, run: &TrackedRun, row: &SessionRow) {
+    if run.visibility == Visibility::HiddenNotify {
+        let launch_failed = row.problema.as_deref() == Some("headless_nao_subiu");
+        let dead = row.state == "dead";
+        let send_push = launch_failed || dead;
+        let reason = if launch_failed {
+            Some("a sessão não conseguiu iniciar".to_owned())
+        } else if dead {
+            Some("a sessão foi encerrada inesperadamente".to_owned())
+        } else {
+            None
+        };
+        let _ = reveal_session(st, &row.name, Some(run.session_key.clone()), reason, send_push).await;
+    } else {
+        st.scheduled_tasks.tracker.remove(home, &run.run_id).await;
+    }
+}
+
+struct CloseRetry {
+    reply_at: Option<f64>,
+    attempts: u32,
+    next_at: Instant,
+}
+
+async fn finish_settled_run(
+    st: &Arc<AppState>,
+    home: &Path,
+    run: &TrackedRun,
+    row: &SessionRow,
+    close_retries: &mut HashMap<String, CloseRetry>,
+) {
+    let tracker = &st.scheduled_tasks.tracker;
+    let live_name = row.name.clone();
+    if !tracker.contains(&run.run_id) {
+        close_retries.remove(&run.run_id);
+        return;
+    }
+    let already_authorized_close = close_retries
+        .get(&run.run_id)
+        .is_some_and(|retry| retry.reply_at == row.last_reply_at);
+    if !already_authorized_close {
+        close_retries.remove(&run.run_id);
+        let row_read = row.clone();
+        let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read)).await;
+        let reply = match reply_result {
+            Ok(Ok(Some(text))) => text,
+            Ok(Ok(None)) => {
+                if run.visibility == Visibility::HiddenNotify && row.jsonl.as_deref().is_some_and(|p| !p.is_empty()) {
+                    tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "resposta final vazia na tarefa oculta; revelando por segurança");
+                    st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "resposta final vazia na tarefa oculta; revelada por segurança");
+                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true).await;
+                    return;
+                }
+                String::new()
+            }
+            Ok(Err(error)) => {
+                if run.visibility == Visibility::HiddenNotify {
+                    tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, %error, "falha ao ler resposta final da tarefa oculta; revelando por segurança");
+                    st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "falha ao ler resposta final da tarefa oculta; revelada por segurança");
+                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true).await;
+                    return;
+                }
+                String::new()
+            }
+            Err(_) => {
+                if run.visibility == Visibility::HiddenNotify {
+                    tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "tarefa de leitura da resposta final falhou; revelando por segurança");
+                    st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "tarefa de leitura da resposta final falhou; revelada por segurança");
+                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true).await;
+                    return;
+                }
+                String::new()
+            }
+        };
+        if run.visibility == Visibility::HiddenNotify {
+            if !reply.is_empty() && hangar_api::lettered::awaits_reply(&reply) {
+                if tracker.contains(&run.run_id) {
+                    let reason = crate::push::watch::summary(Some(&reply));
+                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true).await;
+                }
+                return;
+            }
+            if !reply.is_empty()
+                && let Some(Triage::Notify { reason, .. }) =
+                    jev::triage(st, &live_name, &run.task_name, &run.task_prompt, &reply).await
+            {
+                if tracker.contains(&run.run_id) {
+                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true).await;
+                }
+                return;
+            }
+        }
+    }
+    // Antes de fechar silenciosamente, revalida identidade (headless e terminal), visibilidade e estado `idle` —
+    // preservando o acompanhamento com backoff limitado até confirmar o fechamento sem repetir Jev.
+    if run.auto_close_on_silent {
+        match st.list.find_row(&live_name).await {
+            Ok(Some(fresh)) => {
+                let fresh_key =
+                    crate::dictation::rename_suggestion::key_of(st, &live_name, fresh.lifecycle_id.as_deref()).await;
+                match fresh_key.as_deref() {
+                    // Chave não lida (ex.: tmux sem resposta) não prova que o nome mudou de dono.
+                    None => {
+                        retry_close_or_reveal(st, home, run, row, close_retries, "session_key_unreadable").await;
+                        return;
+                    }
+                    // O nome agora pertence a outra sessão; nunca fecha uma conversa fora desta execução.
+                    Some(key) if key != run.session_key => {
+                        close_retries.remove(&run.run_id);
+                        tracker.remove(home, &run.run_id).await;
+                        return;
+                    }
+                    Some(_) => {}
+                }
+                if fresh.state != "idle"
+                    || fresh.queue_waiting > 0
+                    || needs_direct_interaction(&fresh)
+                    || fresh.awaiting_reply
+                    || fresh.last_reply_at != row.last_reply_at
+                {
+                    close_retries.remove(&run.run_id);
+                    return;
+                }
+            }
+            Ok(None) => {
+                close_retries.remove(&run.run_id);
+                tracker.remove(home, &run.run_id).await;
+                return;
+            }
+            Err(_) => {
+                retry_close_or_reveal(st, home, run, row, close_retries, "list_unavailable").await;
+                return;
+            }
+        }
+        // Reconfirma imediatamente antes de encerrar que a sessão continua acompanhada e oculta no disco.
+        if !tracker.contains(&run.run_id) {
+            close_retries.remove(&run.run_id);
+            return;
+        }
+        let (home_check, key_check) = (home.to_owned(), run.session_key.clone());
+        let still_hidden = match tokio::task::spawn_blocking(move || is_still_hidden(&home_check, &key_check)).await {
+            Ok(Ok(hidden)) => hidden,
+            Ok(Err(error)) => {
+                tracing::warn!(code = "scheduled_hidden_store_unreadable", session = %live_name, %error, "falha ao conferir visibilidade antes de fechar tarefa oculta");
+                retry_close_or_reveal(st, home, run, row, close_retries, "visibility_unreadable").await;
+                return;
+            }
+            Err(_) => {
+                retry_close_or_reveal(st, home, run, row, close_retries, "visibility_unreadable").await;
+                return;
+            }
+        };
+        if !still_hidden {
+            close_retries.remove(&run.run_id);
+            tracker.remove(home, &run.run_id).await;
+            return;
+        }
+        crate::push::watch::suppress_finished(&live_name);
+        crate::push::watch::suppress_dead(&live_name, row.jsonl.as_deref().map(crate::locate::session_key));
+        let guard = close_guard(st, &live_name, &run.session_key, home, &run.run_id);
+        match crate::session_write::bridge::close_session_guarded(st, &live_name, true, None, Some(&guard)).await {
+            Ok(_) => {
+                crate::push::watch::finish_suppressed_dead(&live_name);
+                close_retries.remove(&run.run_id);
+                tracker.remove(home, &run.run_id).await;
+            }
+            Err(error) if error.code == "erro_sessao_inexistente" => {
+                crate::push::watch::clear_suppressed_dead(&live_name);
+                close_retries.remove(&run.run_id);
+                tracker.remove(home, &run.run_id).await;
+            }
+            Err(error) => {
+                crate::push::watch::clear_suppressed_dead(&live_name);
+                retry_close_or_reveal(st, home, run, row, close_retries, &error.code).await;
+            }
+        }
+    } else {
+        // Segue oculta e aberta: o "Terminou" deste turno sairia depois que o acompanhamento some.
+        crate::push::watch::suppress_finished(&live_name);
+        close_retries.remove(&run.run_id);
+        tracker.remove(home, &run.run_id).await;
+    }
+}
+
+/// Falha passageira no fechamento silencioso: guarda a autorização (o Jev não roda de novo) e tenta outra
+/// vez com backoff; esgotadas as tentativas, revela a conversa em vez de deixá-la oculta e aberta.
+async fn retry_close_or_reveal(
+    st: &Arc<AppState>,
+    home: &Path,
+    run: &TrackedRun,
+    row: &SessionRow,
+    close_retries: &mut HashMap<String, CloseRetry>,
+    reason: &str,
+) {
+    let live_name = row.name.as_str();
+    let prev_attempts = close_retries.get(&run.run_id).map_or(0, |r| r.attempts);
+    if let Some(&delay_secs) = CLOSE_RETRY_BACKOFF_SECS.get(prev_attempts as usize) {
+        if prev_attempts == 0 {
+            tracing::warn!(
+                code = "scheduled_hidden_close_failed",
+                session = %live_name,
+                reason = %reason,
+                "sessão oculta silenciosa não fechou automaticamente; tentará novamente com backoff"
+            );
+            st.diag.report("rust.scheduled_tasks", live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa não fechou automaticamente");
+        }
+        close_retries.insert(
+            run.run_id.clone(),
+            CloseRetry {
+                reply_at: row.last_reply_at,
+                attempts: prev_attempts + 1,
+                next_at: Instant::now() + Duration::from_secs(delay_secs),
+            },
+        );
+        return;
+    }
+    tracing::warn!(
+        code = "scheduled_hidden_close_failed",
+        session = %live_name,
+        reason = %reason,
+        attempts = prev_attempts + 1,
+        "sessão oculta silenciosa esgotou tentativas de fechamento automático; revelando"
+    );
+    st.diag.report("rust.scheduled_tasks", live_name, "scheduled_hidden_close_failed", "sessão oculta silenciosa esgotou tentativas de fechamento automático; revelada");
+    close_retries.remove(&run.run_id);
+    st.scheduled_tasks.tracker.mark_reveal_pending(home, &run.run_id).await;
+    let send_push = run.visibility == Visibility::HiddenNotify;
+    let why = Some("a tarefa oculta terminou, mas a conversa não fechou sozinha".to_owned());
+    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() {
+        schedule_reveal_retry(close_retries, run, row);
+    }
+}
+
+/// Revelação que não gravou: tenta de novo com o mesmo backoff, sem fechar nem chamar o Jev.
+fn schedule_reveal_retry(close_retries: &mut HashMap<String, CloseRetry>, run: &TrackedRun, row: &SessionRow) {
+    let attempts = close_retries.get(&run.run_id).map_or(0, |r| r.attempts);
+    let last = CLOSE_RETRY_BACKOFF_SECS.len() - 1;
+    let delay_secs = CLOSE_RETRY_BACKOFF_SECS[(attempts as usize).min(last)];
+    close_retries.insert(
+        run.run_id.clone(),
+        CloseRetry {
+            reply_at: row.last_reply_at,
+            attempts: attempts + 1,
+            next_at: Instant::now() + Duration::from_secs(delay_secs),
+        },
+    );
+}
+
+/// Revalida, também com o nome reservado pelo fechamento, que a vida é a da execução, que ela segue
+/// acompanhada sem revelação pendente (o Mostrar tira o acompanhamento) e que continua oculta no disco.
+fn close_guard(
+    st: &Arc<AppState>,
+    name: &str,
+    key: &str,
+    home: &Path,
+    run_id: &str,
+) -> impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + use<> {
+    let (st, name, key, home, run_id) = (st.clone(), name.to_owned(), key.to_owned(), home.to_owned(), run_id.to_owned());
+    move || {
+        let (st, name, key, home, run_id) = (st.clone(), name.clone(), key.clone(), home.clone(), run_id.clone());
+        Box::pin(async move {
+            if !st.scheduled_tasks.tracker.closable(&run_id) {
+                return false;
+            }
+            let life = match st.list.find_row(&name).await {
+                Ok(Some(row)) => row.lifecycle_id,
+                _ => return false,
+            };
+            if crate::dictation::rename_suggestion::key_of(&st, &name, life.as_deref()).await.as_deref() != Some(key.as_str()) {
+                return false;
+            }
+            matches!(tokio::task::spawn_blocking(move || is_still_hidden(&home, &key)).await, Ok(Ok(true)))
+        })
+    }
+}
+
+async fn step_run(
+    st: &Arc<AppState>,
+    home: &Path,
+    run: &TrackedRun,
+    rows: &[SessionRow],
+    settle: Duration,
+    idle_since: &mut HashMap<String, (Instant, Option<f64>)>,
+    close_retries: &mut HashMap<String, CloseRetry>,
+) {
+    let now = wall_now();
+    let tracker = &st.scheduled_tasks.tracker;
+    if now - run.started_at > MAX_RUN_AGE_SECS {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        tracing::warn!(code = "scheduled_hidden_expired", session = %run.session_name, "acompanhamento da tarefa agendada oculta expirou após 12h");
+        st.diag.report("rust.scheduled_tasks", &run.session_name, "scheduled_hidden_expired", "acompanhamento da tarefa agendada oculta expirou após 12h");
+        if run.visibility == Visibility::HiddenNotify {
+            let _ = reveal_session(
+                st,
+                &run.session_name,
+                Some(run.session_key.clone()),
+                Some("a tarefa oculta excedeu o tempo de acompanhamento".to_owned()),
+                true,
+            )
+            .await;
+        }
+        // Expirou: sai do acompanhamento mesmo se a revelação não gravou (o push, se pedido, já saiu).
+        tracker.remove(home, &run.run_id).await;
+        return;
+    }
+    let Some(row) = find_row(rows, run) else {
+        // Sessão ainda nascendo ou já encerrada manualmente.
+        if now - run.started_at > APPEAR_GRACE_SECS {
+            idle_since.remove(&run.run_id);
+            close_retries.remove(&run.run_id);
+            tracker.remove(home, &run.run_id).await;
+        }
+        return;
+    };
+    let live_name = row.name.clone();
+    if run.reveal_pending {
+        idle_since.remove(&run.run_id);
+        if close_retries.get(&run.run_id).is_some_and(|retry| Instant::now() < retry.next_at) {
+            return;
+        }
+        let send_push = run.visibility == Visibility::HiddenNotify;
+        if reveal_session(st, &live_name, Some(run.session_key.clone()), None, send_push).await.is_err() {
+            schedule_reveal_retry(close_retries, run, row);
+        }
+        return;
+    }
+    // Sinais de interação e falha (ex.: `stalled`, que só ocorre em `working`) prevalecem sobre trabalho normal.
+    if needs_direct_interaction(row) {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), None, false).await;
+        return;
+    }
+    if runtime_failed(row) {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        handle_runtime_failure(st, home, run, row).await;
+        return;
+    }
+    if row.state == "working" || row.queue_waiting > 0 {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        tracker.mark_working(home, &run.run_id).await;
+        return;
+    }
+    if row.state != "idle" || !has_new_reply(run, row) {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        return;
+    }
+    if row.awaiting_reply {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        let send_push = run.visibility == Visibility::HiddenNotify;
+        let reason = send_push.then(|| crate::push::watch::summary(row.last_reply.as_deref())).flatten();
+        let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, send_push).await;
+        return;
+    }
+    if let Some(retry) = close_retries.get(&run.run_id) {
+        if retry.reply_at == row.last_reply_at {
+            if Instant::now() < retry.next_at {
+                return;
+            }
+            finish_settled_run(st, home, run, row, close_retries).await;
+            return;
+        }
+        close_retries.remove(&run.run_id);
+    }
+    let row_bg = row.clone();
+    match tokio::task::spawn_blocking(move || claude_background_open(&row_bg, now)).await {
+        Ok(Ok(true)) => {
+            idle_since.remove(&run.run_id);
+            return;
+        }
+        Ok(Ok(false)) => {}
+        Ok(Err(error)) => {
+            idle_since.remove(&run.run_id);
+            tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, %error, "falha ao verificar tarefas em segundo plano do Claude");
+            if run.visibility == Visibility::HiddenNotify {
+                st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "falha ao verificar tarefas em segundo plano; revelada por segurança");
+                let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true).await;
+            }
+            return;
+        }
+        Err(_) => {
+            idle_since.remove(&run.run_id);
+            tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "tarefa de verificação de segundo plano do Claude falhou");
+            if run.visibility == Visibility::HiddenNotify {
+                st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "tarefa de verificação de segundo plano falhou; revelada por segurança");
+                let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true).await;
+            }
+            return;
+        }
+    }
+    let entry = idle_since
+        .entry(run.run_id.clone())
+        .or_insert_with(|| (Instant::now(), row.last_reply_at));
+    if entry.1 != row.last_reply_at {
+        *entry = (Instant::now(), row.last_reply_at);
+        return;
+    }
+    if entry.0.elapsed() < settle {
+        return;
+    }
+    idle_since.remove(&run.run_id);
+    finish_settled_run(st, home, run, row, close_retries).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_reply_needs_the_prompt_in_the_window_and_ignores_older_turns() {
+        let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
+        assert!(turn_reply(&[]).is_err());
+        assert!(turn_reply(&[ev(ChatKind::AssistantMsg, "tudo certo")]).is_err());
+        let old = ev(ChatKind::AssistantMsg, "turno anterior");
+        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]).unwrap(), None);
+        let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]).unwrap();
+        assert_eq!(reply.as_deref(), Some("feito"));
+    }
+
+    #[test]
+    fn wrap_prompt_adds_directive_only_for_hidden_notify() {
+        assert_eq!(wrap_prompt("Revise logs.", Visibility::Visible), "Revise logs.");
+        assert_eq!(wrap_prompt("Revise logs.", Visibility::Hidden), "Revise logs.");
+        let wrapped = wrap_prompt("Revise logs.", Visibility::HiddenNotify);
+        assert!(wrapped.starts_with("Revise logs."));
+        assert!(wrapped.contains("notify_owner"));
+        assert!(wrapped.contains("hangar-send --avisar"));
+    }
+
+    #[tokio::test]
+    async fn tracker_persists_replaces_same_session_and_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = Tracker::default();
+        let first = TrackedRun {
+            run_id: "r1".into(),
+            task_id: "t1".into(),
+            task_name: "Backup".into(),
+            task_prompt: "Verifique o backup".into(),
+            session_name: "backup".into(),
+            session_key: "a".repeat(32),
+            visibility: Visibility::HiddenNotify,
+            auto_close_on_silent: true,
+            started_at: 100.0,
+            baseline_reply_at: None,
+            saw_working: false,
+            reveal_pending: false,
+        };
+        tracker.register(dir.path(), first.clone()).await;
+        assert!(tracker.is_silencing_finished("backup"));
+
+        let reloaded = Tracker::default();
+        reloaded.load(dir.path()).unwrap();
+        assert_eq!(reloaded.snapshot(), vec![first]);
+        assert!(reloaded.remove_session(dir.path(), "backup", None).await.is_some());
+        assert!(!reloaded.has_runs());
+        assert!(read_runs(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn has_new_reply_ignores_baseline_and_detects_new_turn() {
+        let mut run = TrackedRun {
+            run_id: "r1".into(),
+            task_id: "t1".into(),
+            task_name: "Backup".into(),
+            task_prompt: "Verifique".into(),
+            session_name: "backup".into(),
+            session_key: "a".repeat(32),
+            visibility: Visibility::HiddenNotify,
+            auto_close_on_silent: false,
+            started_at: 100.0,
+            baseline_reply_at: Some(90.0),
+            saw_working: false,
+            reveal_pending: false,
+        };
+        let mut row: SessionRow = serde_json::from_value(json!({
+            "name": "backup", "state": "idle", "last_reply_at": 90.0, "last_reply": "antiga"
+        }))
+        .unwrap();
+        assert!(!has_new_reply(&run, &row));
+        row.last_reply_at = Some(105.0);
+        assert!(has_new_reply(&run, &row));
+        // Sem baseline em Target::Session, resposta anterior a started_at não dispara.
+        run.baseline_reply_at = None;
+        row.last_reply_at = Some(95.0);
+        assert!(!has_new_reply(&run, &row));
+        row.last_reply_at = Some(105.0);
+        assert!(has_new_reply(&run, &row));
+        row.last_reply_at = None;
+        assert!(!has_new_reply(&run, &row));
+        run.saw_working = true;
+        assert!(has_new_reply(&run, &row));
+    }
+
+    #[test]
+    fn clean_reason_normalizes_whitespace_and_clips() {
+        assert_eq!(clean_reason(Some("   \n  ")), None);
+        assert_eq!(clean_reason(Some("  erro\nno   backup  ")), Some("erro no backup".into()));
+        let long = "a".repeat(REASON_MAX_CHARS + 50);
+        let clipped = clean_reason(Some(&long)).unwrap();
+        assert_eq!(clipped.chars().count(), REASON_MAX_CHARS);
+        assert!(clipped.ends_with('…'));
+    }
+}

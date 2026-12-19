@@ -61,12 +61,17 @@ async fn set(st: &AppState, name: &str, hidden: bool) -> Response {
     };
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
     let now = crate::state::monitor::wall_now();
-    let written = blocking(move || match key {
-        Some(key) if registered(&home, &key)? => store::set_hidden(&home, &key, hidden, now).map(|()| true),
+    let home_write = home.clone();
+    let key_write = key.clone();
+    let written = blocking(move || match key_write {
+        Some(key) if registered(&home_write, &key)? => store::set_hidden(&home_write, &key, hidden, now).map(|()| true),
         _ => Ok(false),
     }).await;
     match written {
         Ok(true) => {
+            if !hidden {
+                st.scheduled_tasks.tracker.remove_session(&home, name, key.as_deref()).await;
+            }
             fill::forget(name);
             st.list.invalidate();
             StatusCode::NO_CONTENT.into_response()

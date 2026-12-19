@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::model::unbind_clear;
-use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch};
+use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Visibility};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -107,6 +107,13 @@ impl Engine {
     /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
     pub async fn create_as(&self, mut input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
         let (request_id, guest) = (request_id.map(str::to_owned), guest.map(str::to_owned));
+        if guest.is_some() && input.visibility != Visibility::Visible {
+            return Err(Error {
+                status: 403,
+                code: "scheduled_visibility_owner_only",
+                message: "Só o dono pode agendar tarefas ocultas.".into(),
+            });
+        }
         if let Some(request_id) = request_id.clone()
             && let Some(task) = self.blocking(move |store| store.find_request(&request_id)).await?
         {
@@ -136,6 +143,13 @@ impl Engine {
         // de um convidado removido continua editável pelo dono.
         let retarget = patch.target.is_some();
         let mut input = patch.apply(stored.input);
+        if stored.guest.is_some() && input.visibility != Visibility::Visible {
+            return Err(Error {
+                status: 403,
+                code: "scheduled_visibility_owner_only",
+                message: "Só o dono pode agendar tarefas ocultas.".into(),
+            });
+        }
         // Sem destino, o `Store::update` usa o gravado na hora da escrita.
         if retarget {
             self.prepare(&mut input, stored.guest.as_deref()).await?;

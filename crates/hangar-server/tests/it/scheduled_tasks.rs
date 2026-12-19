@@ -625,6 +625,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
                 worktree: false,
                 base: None,
             },
+            visibility: hangar_scheduled_tasks::Visibility::Visible,
         })
         .await
         .unwrap();

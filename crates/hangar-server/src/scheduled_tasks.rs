@@ -1,4 +1,7 @@
 //! Ligação do agendador com a identidade do dono e os serviços de sessão do servidor.
+pub mod jev;
+pub mod watch;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -40,6 +43,7 @@ pub struct Service {
     /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
     automatic: std::sync::OnceLock<bool>,
     opened: Mutex<Opened>,
+    pub(crate) tracker: Arc<watch::Tracker>,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
@@ -55,7 +59,25 @@ impl Service {
             dispatch: std::sync::OnceLock::new(),
             automatic: std::sync::OnceLock::new(),
             opened: Mutex::default(),
+            tracker: Arc::default(),
         }
+    }
+
+    pub(crate) fn is_silencing_finished(&self, session_name: &str) -> bool {
+        self.tracker.is_silencing_finished(session_name)
+    }
+
+    /// Pedido interativo (cofre, rascunho de WhatsApp) numa execução oculta a revela e cancela o fechamento silencioso.
+    /// Se chegar durante a janela entre abrir/enviar e registrar o acompanhamento, guarda o pedido atomicamente
+    /// sob a mesma trava para aplicar no registro.
+    pub(crate) fn reveal_if_tracked(&self, st: &Arc<AppState>, session_name: &str) {
+        if !self.tracker.check_or_note_pending_reveal(session_name) {
+            return;
+        }
+        let (st, name) = (st.clone(), session_name.to_owned());
+        tokio::spawn(async move {
+            let _ = watch::reveal_session(&st, &name, None, None, false).await;
+        });
     }
 
     /// A última lista de tarefas que o motor leu; `None` antes de ele abrir.
@@ -332,34 +354,128 @@ impl Host for SessionHost {
                 }
             }
             let message = MessageContext::automation(&state, guest.is_none());
+            let visibility = attempt.task.input.visibility;
+            let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
+            let list_home = state
+                .list
+                .env()
+                .dirs
+                .as_ref()
+                .map(|dirs| dirs.home.clone())
+                .unwrap_or_else(|| state.accounts.env.home.clone());
             match &attempt.task.input.target {
                 Target::Session {
                     name,
                     session_key: Some(key),
                     conversation,
                 } => {
-                    let (name, current_key) = match follow(&state, guest.is_some(), name, key, conversation.as_deref()).await {
+                    let started_at = crate::state::monitor::wall_now();
+                    let followed_res = if visibility.is_hidden() {
+                        crate::session_open::open::START_HIDDEN
+                            .scope((), follow_with_resume_flag(&state, guest.is_some(), name, key, conversation.as_deref()))
+                            .await
+                    } else {
+                        follow_with_resume_flag(&state, guest.is_some(), name, key, conversation.as_deref()).await
+                    };
+                    let (name, current_key, resumed_from_archive) = match followed_res {
                         Ok(found) => found,
                         Err(outcome) => return outcome,
                     };
                     let name = &name;
+                    let (baseline_reply_at, hid_by_us) = if visibility.is_hidden() {
+                        let baseline = state
+                            .list
+                            .find_row(name)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|row| row.last_reply_at)
+                            .or(Some(started_at));
+                        let (home_mark, key_mark, now) = (list_home.clone(), current_key.clone(), started_at);
+                        // `None`: a sessão não tem registro e não pode ser ocultada.
+                        let marked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<bool>> {
+                            if !crate::session_visibility::registered(&home_mark, &key_mark)? {
+                                return Ok(None);
+                            }
+                            let was_hidden = crate::session_visibility::store::read(&home_mark)?
+                                .get(&key_mark)
+                                .is_some_and(|mark| mark.hidden);
+                            crate::session_visibility::store::set_hidden(&home_mark, &key_mark, true, now)?;
+                            Ok(Some(!was_hidden))
+                        })
+                        .await;
+                        crate::session_visibility::fill::forget(name);
+                        state.list.invalidate();
+                        let hid_by_us = match marked {
+                            Ok(Ok(Some(changed))) => changed || resumed_from_archive,
+                            other => {
+                                let reason = match &other {
+                                    Ok(Ok(_)) => "sessão sem registro".to_owned(),
+                                    Ok(Err(error)) => error.to_string(),
+                                    Err(_) => "tarefa interrompida".to_owned(),
+                                };
+                                tracing::warn!(code = "scheduled_hidden_mark_failed", session = %name, %reason, "sessão não ocultada; envio agendado oculto cancelado");
+                                state.diag.report("rust.scheduled_tasks", name, "scheduled_hidden_mark_failed", "sessão não ocultada; envio agendado oculto cancelado");
+                                // A retomada do Arquivo já a ocultou: volta visível, como em qualquer falha antes do envio.
+                                if resumed_from_archive {
+                                    reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, None, false).await;
+                                }
+                                return failed("Não foi possível ocultar a sessão de destino; nada foi enviado.", false, Some(name.clone()));
+                            }
+                        };
+                        (baseline, hid_by_us)
+                    } else {
+                        (None, false)
+                    };
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
                         &state,
                         name,
                         &current_key,
                         None,
-                        &attempt.task.input.prompt,
+                        &dispatched_prompt,
                     ))
                     .await;
+                    let uncertain = body["uncertain"] == true;
                     if status.is_success() {
                         let current = current_conversation(&state, name).await.ok().flatten();
                         let followed = session_target(name.clone(), current_key.clone(), Some(key), conversation.clone(), current);
                         if followed != attempt.task.input.target {
                             rebind(&state, &attempt.task.id, attempt.task.input.target.clone(), followed).await;
                         }
+                        if visibility.is_hidden() && !uncertain {
+                            let pending_reveal = state
+                                .scheduled_tasks
+                                .tracker
+                                .register(
+                                    &list_home,
+                                    watch::TrackedRun {
+                                        run_id: attempt.id.clone(),
+                                        task_id: attempt.task.id.clone(),
+                                        task_name: attempt.task.input.name.clone(),
+                                        task_prompt: attempt.task.input.prompt.clone(),
+                                        session_name: name.clone(),
+                                        session_key: current_key.clone(),
+                                        visibility,
+                                        auto_close_on_silent: false,
+                                        started_at,
+                                        baseline_reply_at,
+                                        saw_working: false,
+                                        reveal_pending: false,
+                                    },
+                                )
+                                .await;
+                            if pending_reveal {
+                                let _ = watch::reveal_session(&state, name, Some(current_key.clone()), None, false).await;
+                            }
+                        }
                     }
-                    if body["uncertain"] == true {
+                    if visibility.is_hidden() && (uncertain || !status.is_success()) && (hid_by_us || uncertain) {
+                        let reason = uncertain.then(|| "entrega não confirmada; confira a conversa".to_owned());
+                        let send_push = uncertain && visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
+                        reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, reason, send_push).await;
+                    }
+                    if uncertain {
                         failed(
                             "A entrada foi conservada, mas a entrega não foi confirmada. Confira a conversa antes de repetir.",
                             true,
@@ -403,7 +519,7 @@ impl Host for SessionHost {
                     request.name = None;
                     request.name_base = Some(attempt.session_name.clone());
                     request.scheduled_task = Some(attempt.task.id.clone());
-                    request.initial_prompt = Some(attempt.task.input.prompt.clone());
+                    request.initial_prompt = Some(dispatched_prompt);
                     request.remember_provider = false;
                     request.take_reserved_name = false;
                     if *worktree {
@@ -436,7 +552,20 @@ impl Host for SessionHost {
                             (decision, _) => decision,
                         }
                     };
-                    match message.scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided)).await {
+                    let started_at = crate::state::monitor::wall_now();
+                    let opened_decision = if visibility.is_hidden() {
+                        message
+                            .scope(crate::session_open::open::SCHEDULED_OPEN.scope(
+                                (),
+                                crate::session_open::open::START_HIDDEN.scope((), decided),
+                            ))
+                            .await
+                    } else {
+                        message
+                            .scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided))
+                            .await
+                    };
+                    match opened_decision {
                         crate::session_open::server::Decision::Opened(opened) => {
                             state.scheduled_tasks.remember_opened(&opened.key, &attempt.task.id);
                             let name = opened.body["name"]
@@ -447,12 +576,52 @@ impl Host for SessionHost {
                                 .as_array()
                                 .is_some_and(|warnings| !warnings.is_empty())
                             {
+                                if visibility.is_hidden() {
+                                    let send_push = visibility == hangar_scheduled_tasks::Visibility::HiddenNotify;
+                                    reveal_or_track(
+                                        &state,
+                                        &list_home,
+                                        &attempt,
+                                        &name,
+                                        &opened.key,
+                                        started_at,
+                                        Some("conversa criada com aviso; confira se recebeu o pedido".to_owned()),
+                                        send_push,
+                                    )
+                                    .await;
+                                }
                                 failed(
                                     "A conversa foi criada com um aviso. Confira se recebeu o pedido antes de repetir.",
                                     true,
                                     Some(name),
                                 )
                             } else {
+                                if visibility.is_hidden() {
+                                    let pending_reveal = state
+                                        .scheduled_tasks
+                                        .tracker
+                                        .register(
+                                            &list_home,
+                                            watch::TrackedRun {
+                                                run_id: attempt.id.clone(),
+                                                task_id: attempt.task.id.clone(),
+                                                task_name: attempt.task.input.name.clone(),
+                                                task_prompt: attempt.task.input.prompt.clone(),
+                                                session_name: name.clone(),
+                                                session_key: opened.key.clone(),
+                                                visibility,
+                                                auto_close_on_silent: true,
+                                                started_at,
+                                                baseline_reply_at: None,
+                                                saw_working: false,
+                                                reveal_pending: false,
+                                            },
+                                        )
+                                        .await;
+                                    if pending_reveal {
+                                        let _ = watch::reveal_session(&state, &name, Some(opened.key.clone()), None, false).await;
+                                    }
+                                }
                                 Outcome {
                                     status: Status::Sent,
                                     error: None,
@@ -498,8 +667,43 @@ fn failed(message: &str, uncertain: bool, session: Option<String>) -> Outcome {
         disable: false,
     }
 }
+/// Revela; se o disco não gravar, a execução fica acompanhada com a revelação pendente para o vigia repetir.
+#[allow(clippy::too_many_arguments)]
+async fn reveal_or_track(
+    state: &Arc<AppState>,
+    home: &std::path::Path,
+    attempt: &hangar_scheduled_tasks::Attempt,
+    name: &str,
+    key: &str,
+    started_at: f64,
+    reason: Option<String>,
+    send_push: bool,
+) {
+    if watch::reveal_session(state, name, Some(key.to_owned()), reason, send_push).await.is_ok() {
+        return;
+    }
+    let run = watch::TrackedRun {
+        run_id: attempt.id.clone(),
+        task_id: attempt.task.id.clone(),
+        task_name: attempt.task.input.name.clone(),
+        task_prompt: attempt.task.input.prompt.clone(),
+        session_name: name.to_owned(),
+        session_key: key.to_owned(),
+        visibility: attempt.task.input.visibility,
+        auto_close_on_silent: false,
+        started_at,
+        baseline_reply_at: None,
+        saw_working: false,
+        reveal_pending: true,
+    };
+    state.scheduled_tasks.tracker.register(home, run).await;
+}
 /// A abertura recusada; o terminal que talvez tenha ficado de pé leva o nome, para a pessoa conferir.
 fn refused(error: &crate::session_open::OpenError) -> Outcome {
+    // A marca falhou antes de existir sidecar ou pane: nada foi lançado, então pode repetir.
+    if error.code == Some("scheduled_hidden_mark_failed") {
+        return failed(&error.msg, false, None);
+    }
     if error.params["cleanup"] == false
         && let Some(name) = error.params["session"].as_str()
     {
@@ -567,9 +771,21 @@ async fn current_conversation(state: &AppState, name: &str) -> Result<Option<Str
 /// `/clear` ou outra vida com o mesmo nome inclusive); sem ela, a da chave gravada que foi renomeada; sem
 /// nenhuma, a conversa gravada volta pelo Arquivo com o nome gravado. O convidado só alcança a do nome.
 pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, conversation: Option<&str>) -> Result<(String, String), Outcome> {
+    follow_with_resume_flag(state, guest, name, key, conversation)
+        .await
+        .map(|(name, key, _)| (name, key))
+}
+
+async fn follow_with_resume_flag(
+    state: &Arc<AppState>,
+    guest: bool,
+    name: &str,
+    key: &str,
+    conversation: Option<&str>,
+) -> Result<(String, String, bool), Outcome> {
     let not_sent = |error: Error| failed(&error.message, false, Some(name.to_owned()));
     if let Some(found) = live_key(state, name).await.map_err(not_sent)? {
-        return Ok((name.to_owned(), found));
+        return Ok((name.to_owned(), found, false));
     }
     if guest {
         return Err(failed(&missing_session().message, false, None));
@@ -585,7 +801,7 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
         && spec.name != name
         && live_key(state, &spec.name).await.map_err(not_sent)?.as_deref() == Some(key)
     {
-        return Ok((spec.name.clone(), key.to_owned()));
+        return Ok((spec.name.clone(), key.to_owned(), false));
     }
     let Some(spec) = recorded else {
         return Err(failed(&missing_session().message, false, None));
@@ -611,10 +827,37 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
     if let Err(error) = crate::session_open::server::resume_archived(state, "-", &conversation, body).await {
         return Err(refused(&error));
     }
-    // Retomada que ainda não atende fica para a nova tentativa: nada foi enviado.
-    match live_key(state, name).await.map_err(not_sent)? {
-        Some(found) => Ok((name.to_owned(), found)),
-        None => Err(failed("A conversa foi retomada, mas a sessão ainda não recebe o pedido.", false, Some(name.to_owned()))),
+    let started_hidden = crate::session_open::open::START_HIDDEN.try_with(|()| true).unwrap_or(false);
+    // Retomada que ainda não atende fica para a nova tentativa: nada foi enviado; se ocultamos na retomada,
+    // desfazemos usando a chave do registro vivo em disco (a lista pode ainda não enxergar a sessão).
+    match live_key(state, name).await {
+        Ok(Some(found)) => Ok((name.to_owned(), found, true)),
+        Ok(None) => {
+            if started_hidden {
+                let (home_key, name_key) = (state.accounts.env.home.clone(), name.to_owned());
+                let resumed_key = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home_key, &name_key))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(|spec| spec.key);
+                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
+            }
+            Err(failed("A conversa foi retomada, mas a sessão ainda não recebe o pedido.", false, Some(name.to_owned())))
+        }
+        Err(error) => {
+            if started_hidden {
+                let (home_key, name_key) = (state.accounts.env.home.clone(), name.to_owned());
+                let resumed_key = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home_key, &name_key))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(|spec| spec.key);
+                let _ = watch::reveal_session(state, name, resumed_key, None, false).await;
+            }
+            Err(not_sent(error))
+        }
     }
 }
 
