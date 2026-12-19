@@ -299,7 +299,15 @@ async fn update_third_dropped_download_in_a_row_holds_and_reports() {
     let (base, server) = scripted(replies).await;
     let release = Release { base_url: base, channel: "latest".into() };
     let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
+    struct Spawned;
+    impl super::executor::Spawner for Spawned {
+        fn spawn(&self, _: &[String]) -> std::io::Result<u32> { Ok(4242) }
+    }
+    let args = super::executor::Args { task: super::executor::Task::Update { channel: None, origin: super::executor::Origin::Auto },
+        listen: "127.0.0.1:8765".parse().unwrap() };
     for (round, delivered, codigo, quedas) in rounds {
+        // O lançador de verdade, que zera o `codigo` antes de o executor rodar.
+        super::executor::start(machine.home.path(), &machine.home.path().join(".claude"), &args, &Spawned, Some(OLD), false).unwrap();
         let mut job = machine.job(&release);
         // Prazo curto demais para esperar entre tentativas: uma tentativa por rodada.
         job.settings.download_deadline = Duration::from_secs(6);
@@ -312,6 +320,36 @@ async fn update_third_dropped_download_in_a_row_holds_and_reports() {
         let state = machine.state();
         assert_eq!((state["codigo"].as_str(), state.get("quedas_download").and_then(Value::as_u64)), (Some(codigo), Some(quedas)), "rodada {round}");
     }
+    server.await.unwrap();
+}
+
+/// Conexão que para de mandar o pacote no meio cai pelo tempo sem dados, como rede, antes do prazo da rodada.
+#[tokio::test]
+async fn update_download_stalled_mid_body_is_unreachable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 { break; }
+            request.extend_from_slice(&chunk[..n]);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc").await.unwrap();
+        // A conexão fica aberta e muda até o teste soltar.
+        let _ = released.await;
+    });
+    let client = crate::http_client().no_proxy().build().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+
+    let error = super::download(&client, &base, &dest.path().join("pacote"), Duration::from_secs(60), Duration::from_secs(1)).await.unwrap_err();
+
+    assert_eq!(error.code(), "update_download_unreachable");
+    release.send(()).unwrap();
     server.await.unwrap();
 }
 
@@ -343,7 +381,7 @@ async fn update_download_server_error_is_unreachable_but_missing_asset_is_not() 
     let client = crate::http_client().no_proxy().build().unwrap();
     let dest = tempfile::tempdir().unwrap();
     let file = dest.path().join("pacote");
-    let get = || super::download(&client, &base, &file, Duration::from_secs(30));
+    let get = || super::download(&client, &base, &file, Duration::from_secs(30), Duration::from_secs(30));
 
     assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");
     assert_eq!(get().await.unwrap_err().code(), "update_download_unreachable");

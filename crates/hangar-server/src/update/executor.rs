@@ -396,6 +396,8 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
         "total": super::state::STEPS.len(), "texto": "Começando", "voltou": null, "no_ar": null, "reiniciar_manual": false, "avisos": [], "log": []}));
     // Rodada que não é de pacote zera a `origem` da anterior: o servidor conta só a atualização de pacote.
     fresh["origem"] = match &args.task { Task::Update { origin, .. } => origin.as_str().into(), _ => serde_json::Value::Null };
+    // As falhas passageiras seguidas (WMI, download) se contam pelo desfecho da rodada anterior, que o `codigo` nulo apagaria.
+    fresh["codigo_anterior"] = state.read().get("codigo").cloned().unwrap_or(serde_json::Value::Null);
     fresh["codigo"] = serde_json::Value::Null;
     fresh["duracoes"] = serde_json::Value::Null;
     fresh["canal"] = serde_json::Value::Null;
@@ -807,6 +809,20 @@ mod tests {
         StateFile::new(&super::super::state_dir(&claude)).write(json!({"fase": "pronto", "ok": true}));
         let _held = UpdateLock::try_acquire(&Layout::new(home)).unwrap();
         assert_eq!(start(home, &claude, &args, &spawner, PACKAGED, false), Err(StartError::Busy));
+    }
+
+    /// O `codigo` nulo da rodada nova não apaga o desfecho da anterior: o executor conta por ele as falhas passageiras seguidas.
+    #[test]
+    fn update_start_keeps_the_previous_code_for_the_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path(), dir.path().join(".claude"));
+        let state = StateFile::new(&super::super::state_dir(&claude));
+        state.write(json!({"fase": "pronto", "ok": false, "codigo": "update_download_unreachable", "quedas_download": 2}));
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Auto }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        start(home, &claude, &args, &FakeSpawner::default(), PACKAGED, false).unwrap();
+        let read = state.read();
+        assert_eq!((read["codigo"].clone(), read["codigo_anterior"].clone(), read["quedas_download"].clone()),
+            (json!(null), json!("update_download_unreachable"), json!(2)));
     }
 
     #[test]

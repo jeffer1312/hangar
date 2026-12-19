@@ -271,8 +271,12 @@ where Fut: Future<Output = Result<T, UpdateError>> {
     }
 }
 
-/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo. `DownloadUnreachable` é a falha da rede.
-async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration) -> Result<String, UpdateError> {
+/// Leitura do pacote parada por mais que isto é conexão travada: cai antes do prazo da rodada, que sobra para tentar de novo.
+const READ_STALL: Duration = Duration::from_secs(60);
+
+/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo. `DownloadUnreachable` é a falha da rede;
+/// `stall` é o tempo máximo sem chegar nenhum byte.
+async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration, stall: Duration) -> Result<String, UpdateError> {
     let fail = |passing: bool, detail: String| if passing { UpdateError::DownloadUnreachable(detail) } else { UpdateError::Download(detail) };
     let mut response = client.get(url).timeout(deadline).send().await
         .map_err(|e| fail(!(e.is_redirect() || e.is_builder()), e.to_string()))?;
@@ -283,7 +287,8 @@ async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Du
     }
     let mut out = std::fs::File::create(dest).map_err(|e| fail(false, e.to_string()))?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
-    while let Some(chunk) = response.chunk().await.map_err(|e| fail(true, e.to_string()))? {
+    let stalled = || fail(true, format!("nenhum byte do pacote em {} s", stall.as_secs()));
+    while let Some(chunk) = tokio::time::timeout(stall, response.chunk()).await.map_err(|_| stalled())?.map_err(|e| fail(true, e.to_string()))? {
         sha.update(&chunk);
         out.write_all(&chunk).map_err(|e| fail(false, e.to_string()))?;
     }
@@ -307,7 +312,7 @@ pub async fn prepare(client: &reqwest::Client, release: &Release, entry: &Platfo
     let result = async {
         let url = release.asset_url(&entry.asset);
         let got = retrying(tokio::time::Instant::now() + deadline, "update_download_retry", |e| matches!(e, UpdateError::DownloadUnreachable(_)),
-            |left| download(client, &url, &archive, left)).await?;
+            |left| download(client, &url, &archive, left, READ_STALL)).await?;
         if !got.eq_ignore_ascii_case(&entry.sha256) {
             return Err(UpdateError::Sha { expected: entry.sha256.clone(), got });
         }
@@ -1007,7 +1012,9 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
     // Falha passageira no meio (índice fora do ar) não zera as recusas seguidas do WMI nem as quedas do download.
     let (refusals, drops) = {
         let last = state.read();
-        let carried = |key: &str| if is_harmless(last.get("codigo").and_then(Value::as_str).unwrap_or("")) { last.get(key).and_then(Value::as_u64).unwrap_or(0) } else { 0 };
+        // Lançada pelo `executor::start`, a rodada chega com o `codigo` nulo e o da anterior em `codigo_anterior`.
+        let previous = last.get("codigo").filter(|c| !c.is_null()).or(last.get("codigo_anterior")).and_then(Value::as_str).unwrap_or("");
+        let carried = |key: &str| if is_harmless(previous) { last.get(key).and_then(Value::as_u64).unwrap_or(0) } else { 0 };
         (carried("recusas_wmi"), carried("quedas_download"))
     };
     if let Err(error)=state.try_write(executor::round_start(executor::TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null,
@@ -1016,7 +1023,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         "pid": std::process::id(), "backend_pid": null, "reiniciar_manual": false, "shell_mudou": false,
         "waiting_for_server_build": false, "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
         "origem": job.origin.map(executor::Origin::as_str), "canal": job.release.channel, "codigo": null, "duracoes": null,
-        "passo_falhou": null, "passo_saida": null, "recusas_wmi": refusals, "quedas_download": drops}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
+        "passo_falhou": null, "passo_saida": null, "recusas_wmi": refusals, "quedas_download": drops, "codigo_anterior": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     for note in &job.notes { state.warn(note); }
 
     timeline.step(&state, "baixar");
