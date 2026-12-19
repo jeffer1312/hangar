@@ -280,7 +280,8 @@ async fn scripted(replies: Vec<(String, Vec<u8>)>) -> (String, tokio::task::Join
 }
 
 /// Pacote que a rede não entrega rodada após rodada: as duas primeiras quedas seguidas não seguram; a terceira
-/// vira download falho, que segura e relata. Depois dela a contagem recomeça.
+/// vira download falho, que segura e relata. Download que deu certo zera a contagem, mesmo com a rodada
+/// terminando noutra falha passageira (WMI), e depois da terceira ela também recomeça.
 #[tokio::test]
 async fn update_third_dropped_download_in_a_row_holds_and_reports() {
     let fake = FakeRelease::new().await;
@@ -289,20 +290,25 @@ async fn update_third_dropped_download_in_a_row_holds_and_reports() {
     fake.publish(NEW, &bytes, None);
     let index = std::fs::read(fake.root.path().join("package-latest/package-latest.json")).unwrap();
     let found = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", index.len());
-    let down = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
-    let (base, server) = scripted((0..4).flat_map(|_| [(found.clone(), index.clone()), (down.clone(), Vec::new())]).collect()).await;
+    let down = ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(), Vec::new());
+    let package = (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()), bytes.clone());
+    let rounds = [(1, false, "update_download_unreachable", 1), (2, false, "update_download_unreachable", 2),
+        (3, true, "update_restart_wmi_unavailable", 0), (4, false, "update_download_unreachable", 1), (5, false, "update_download_unreachable", 2),
+        (6, false, "update_download_failed", 3), (7, false, "update_download_unreachable", 1)];
+    let replies = rounds.iter().flat_map(|&(_, delivered, _, _)| [(found.clone(), index.clone()), if delivered { package.clone() } else { down.clone() }]).collect();
+    let (base, server) = scripted(replies).await;
     let release = Release { base_url: base, channel: "latest".into() };
-    for (round, codigo, quedas) in [(1, "update_download_unreachable", 1), (2, "update_download_unreachable", 2),
-        (3, "update_download_failed", 3), (4, "update_download_unreachable", 1)] {
+    let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
+    for (round, delivered, codigo, quedas) in rounds {
         let mut job = machine.job(&release);
         // Prazo curto demais para esperar entre tentativas: uma tentativa por rodada.
         job.settings.download_deadline = Duration::from_secs(6);
-        let restart = FakeRestart::default();
+        let restart = FakeRestart { fail_first: delivered.then(|| refused.clone()), ..FakeRestart::default() };
         let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(100, OLD)) };
 
         let outcome = run(&job, Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
 
-        assert!(matches!(outcome, Outcome::Failed { voltou: false, .. }), "rodada {round}: {outcome:?}");
+        assert!(matches!(outcome, Outcome::Failed { .. }), "rodada {round}: {outcome:?}");
         let state = machine.state();
         assert_eq!((state["codigo"].as_str(), state.get("quedas_download").and_then(Value::as_u64)), (Some(codigo), Some(quedas)), "rodada {round}");
     }

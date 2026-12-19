@@ -261,7 +261,7 @@ where Fut: Future<Output = Result<T, UpdateError>> {
             Err(error) if passing(&error) => match waits.next()
                 .filter(|wait| end.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
                 Some(wait) => {
-                    tracing::warn!(code, error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "release não lida; tentando de novo");
+                    tracing::warn!(code, error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "falha passageira; tentando de novo");
                     tokio::time::sleep(wait).await;
                 }
                 None => return Err(error),
@@ -1033,7 +1033,10 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
     };
     if let Err(error)=state.try_write(json!({"commit_para": entry.commit, "versao_para": entry.version})) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     let dir = match prepare(job.client, job.release, &entry, job.layout, job.settings.download_deadline).await {
-        Ok(dir) => dir,
+        Ok(dir) => {
+            state.write(json!({"quedas_download": 0}));
+            dir
+        }
         Err(UpdateError::DownloadUnreachable(why)) => {
             let n = drops + 1;
             state.write(json!({"quedas_download": n}));
