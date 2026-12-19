@@ -257,7 +257,14 @@ impl Link {
             if before != encode(live)? {
                 // Aprovação ilegível de outro vínculo não desfaz o lote que a outra máquina já aplicou:
                 // ao gravar sai só o vínculo revogado de fato.
-                book.links.retain(|link| approved(root, link).unwrap_or(true));
+                book.links.retain(|link| match approved(root, link) {
+                    Ok(keep) => keep,
+                    Err(error) => {
+                        tracing::warn!(code = "memory_sync_approval_unreadable", scope = link.local.scope(),
+                            peer = link.local.peer(), ?error, "aprovação de outro vínculo ilegível; o vínculo fica");
+                        true
+                    }
+                });
                 book.save(root)?
             }
             Ok(result)
