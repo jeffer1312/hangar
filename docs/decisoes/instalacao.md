@@ -450,7 +450,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **Pacote que a rede não entregou (`update_download_unreachable`: 5xx, 408, 429, prazo, conexão caída
   no meio do corpo) tenta de novo duas vezes dentro do mesmo prazo e, se ainda falhar, também não segura nem sai
   como relatório** (`update::is_harmless`). Nada foi extraído nem trocado. Pacote ausente (outro 4xx) segue
-  `update_download_failed`, que segura e relata. Origem: relatório `jxfj4bvf` (17/12/2026), `error
+  `update_download_failed`, que segura e relata, e a 3ª queda seguida (`quedas_download` no estado) também
+  vira `update_download_failed`, para link lento demais para o prazo ou proxy que sempre corta não repetir
+  toda hora sem aviso. Origem: relatório `jxfj4bvf` (17/12/2026), `error
   decoding response body` no meio do download segurou a atualização automática de uma máquina Windows por 24 h.
 - **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
   segura nem sai como relatório, e a volta não reinicia nada.** O `windows-tasks.ps1` não lê os
