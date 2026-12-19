@@ -1187,8 +1187,13 @@ mod tests {
         let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
         assert_eq!(turn_reply(&[]), None);
         // Pedido fora da janela: tudo nela é do turno atual, e o fim é a resposta.
-        let long = [ev(ChatKind::ToolUse, "passo"), ev(ChatKind::Thinking, "pensando"), ev(ChatKind::AssistantMsg, SILENT_REPLY)];
-        assert_eq!(turn_reply(&long).as_deref(), Some(SILENT_REPLY));
+        let long = [
+            ev(ChatKind::AssistantMsg, "olhando os logs"),
+            ev(ChatKind::ToolUse, "passo"),
+            ev(ChatKind::Thinking, "pensando"),
+            ev(ChatKind::AssistantMsg, SILENT_REPLY),
+        ];
+        assert_eq!(turn_reply(&long), Some(format!("olhando os logs\n\n{SILENT_REPLY}")));
         let old = ev(ChatKind::AssistantMsg, "turno anterior");
         assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), None);
         let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
