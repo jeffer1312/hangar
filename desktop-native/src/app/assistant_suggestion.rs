@@ -2180,7 +2180,8 @@ mod tests {
     }
 
     fn card(id: &str, body: CardBody, state: CardState, error: Option<&str>) -> Card {
-        Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None, dismissal: None }
+        Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None, dismissal: None,
+            topic_key: None, expires_at: None, superseded_by: None }
     }
 
     #[test]

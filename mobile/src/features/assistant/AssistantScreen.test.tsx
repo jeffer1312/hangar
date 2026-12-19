@@ -132,7 +132,8 @@ beforeEach(() => {
     'GET /api/model-options': () => json({ kind: 'picker', reduced: false, models: [] }),
     'GET /api/claude-configs': () => json([{ path: '/h/.claude-x', label: 'Felizardo', active: true }]),
     'GET /api/cotas': () => json([]),
-    'GET /api/client-api': () => json({ api: 51 }),
+    'GET /api/client-api': () => json({ api: 59 }),
+    'POST /api/assistant/seen': () => json({ seen_seq: 1, open_cards: 0, unseen_cards: 0 }),
   };
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     // `MÉTODO host/caminho` responde só por aquela máquina; sem host, por todas.

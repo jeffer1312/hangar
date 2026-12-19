@@ -17,7 +17,8 @@ usage() {
 Uso: desktop-native/tools/galeria.sh <tela> [opções]
 
 Telas disponíveis:
-  instalador    Assistente de instalação (todos os estados + comparação com o mock)
+  instalador       Assistente de instalação (todos os estados + comparação com o mock)
+  assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -515,9 +516,110 @@ PY
     for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
+run_assistant_cards() {
+    # Formato: "estado_app:preview_name:settle_ms"
+    local specs=(
+        "open:assistant-cards:3600"
+        "selected:assistant-cards-selected:3600"
+        "undo:assistant-cards-undo:3600"
+        "empty:assistant-cards-empty:3600"
+    )
+
+    local mock_dir=""
+    if [[ -n $MOCK_SRC ]]; then
+        if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock precisa ser pasta para assistant-cards: $MOCK_SRC" >&2; exit 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/assistant-cards" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/assistant-cards"
+    fi
+
+    local t0 t1
+    t0=$(date +%s%3N)
+    mkdir -p "$OUT_DIR"
+    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
+        echo "galeria: --mock e --out são a mesma pasta" >&2
+        exit 2
+    fi
+    rm -f "$OUT_DIR"/mock-*.png
+    if [[ -n $mock_dir ]]; then
+        for spec in "${specs[@]}"; do
+            IFS=: read -r st _ _ <<<"$spec"
+            state_selected "$st" || continue
+            if [[ -f "$mock_dir/${st}.png" ]]; then
+                cp "$mock_dir/${st}.png" "$OUT_DIR/mock-${st}.png"
+            elif [[ -f "$mock_dir/mock-${st}.png" ]]; then
+                cp "$mock_dir/mock-${st}.png" "$OUT_DIR/mock-${st}.png"
+            fi
+        done
+    fi
+    t1=$(date +%s%3N)
+    T_MOCK_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    setup_hypr_stage
+    local paired=() extras=() all_app=() selected_states=()
+    for spec in "${specs[@]}"; do
+        IFS=: read -r st preview settle <<<"$spec"
+        state_selected "$st" || continue
+        selected_states+=("$st")
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "HANGAR_NATIVE_PREVIEW='$preview'" "$settle"
+        all_app+=("$OUT_DIR/$st.png")
+        if [[ -s "$OUT_DIR/mock-${st}.png" ]]; then
+            paired+=("$OUT_DIR/mock-${st}.png" "$OUT_DIR/$st.png")
+        else
+            extras+=("$OUT_DIR/$st.png")
+        fi
+    done
+    t1=$(date +%s%3N)
+    T_CAP_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    local sheets=()
+    local i=0 idx=1
+    while ((i < ${#paired[@]})); do
+        local batch=("${paired[@]:i:4}")
+        local generated
+        generated=$(folha "${batch[@]}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' "$idx").png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+        i=$((i + 4))
+        idx=$((idx + 1))
+    done
+    if ((${#all_app[@]} > 0)); then
+        local gen_app
+        gen_app=$(folha "${all_app[@]}" -o "$OUT_DIR")
+        local k=1
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$gen_app"
+    fi
+    t1=$(date +%s%3N)
+    T_SHEET_MS=$((t1 - t0))
+
+    local total_ms=$(($(date +%s%3N) - T_START))
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    LC_ALL=C printf "Tempos: build=%.1fs | mock=%.1fs | captura=%.1fs | folhas=%.1fs | TOTAL=%.1fs\n" \
+        "$(LC_ALL=C awk "BEGIN{print $T_BUILD_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_MOCK_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
 case "$SCREEN" in
     instalador) run_instalador ;;
+    assistant-cards) run_assistant_cards ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards)" >&2
         exit 2 ;;
 esac

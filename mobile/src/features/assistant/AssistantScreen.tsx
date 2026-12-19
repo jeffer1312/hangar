@@ -6,8 +6,8 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
-  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, sendAssistantCard, startAssistantCard, ASSISTANT_MENTIONS_API, type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
+  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant, markAssistantSeen, openCountKind, ownUpdatableServers,
+  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_MENTIONS_API, type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
   resolveAssistantPending, runAssistant, snoozeAssistantPending, uploadAssistantFile,
@@ -30,7 +30,7 @@ import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, pendingBusyKey, type CardHandlers, type PendingAction, type RoundView } from './AssistantMessage';
 import {
-  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, mergeAssistantPendings, patchAssistantDraft, readingNames, useAssistantBeta,
+  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, mergeAssistantPendings, patchAssistantDraft, readingNames, setAssistantCounts, useAssistantBeta,
   useAssistantDraft, useAssistantLive, useAssistantPendings, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
@@ -39,6 +39,7 @@ import { useIdentities } from '../pair/identities';
 import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
 import { SuggestionIdentities, SuggestionIdentitiesLoading, type SuggestionHandlers } from './SuggestionCard';
 import { SuggestionSheets } from './SuggestionSheet';
+import { OpenCardsSheet, type BatchDismissResult } from './OpenCardsSheet';
 import { UndoToast } from './UndoToast';
 import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -179,6 +180,7 @@ export function AssistantScreen() {
   useEffect(() => { if (canIntro && !introSeen()) setIntro(true); }, [canIntro]);
 
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const [cardsInboxOpen, setCardsInboxOpen] = useState(false);
   const on = phase.kind === 'on' ? phase : null;
   const off = phase.kind === 'off' ? phase : null;
   const place = on ?? off;
@@ -188,11 +190,13 @@ export function AssistantScreen() {
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
         <Header phase={phase} names={names} onBack={close}
+          onOpenCards={() => setCardsInboxOpen(true)}
           onSettings={() => router.push('/config/assistant' as never)} onStatus={(status) => on && setPhase({ ...on, status })} />
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
+            cardsInboxOpen={cardsInboxOpen} onCloseCardsInbox={() => setCardsInboxOpen(false)}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
@@ -203,8 +207,8 @@ export function AssistantScreen() {
   );
 }
 
-function Header({ phase, names, onBack, onSettings, onStatus }: {
-  phase: Phase; names: readonly string[]; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+function Header({ phase, names, onBack, onOpenCards, onSettings, onStatus }: {
+  phase: Phase; names: readonly string[]; onBack: () => void; onOpenCards: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
   const focused = useIsFocused();
@@ -212,6 +216,11 @@ function Header({ phase, names, onBack, onSettings, onStatus }: {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
+  const unseenCards = useAssistantLive((s) => {
+    if (!on) return 0;
+    const live = s.byServer[on.server.id];
+    return live ? (live.unseenCards !== undefined ? live.unseenCards : live.openCards) : 0;
+  });
   // Conta pelas mensagens carregadas: o descarte some da contagem na hora, antes do evento da lista.
   const suggestions = useAssistantSnapshot((s) => {
     const list = on ? s.chats[on.server.id]?.messages : undefined;
@@ -236,8 +245,8 @@ function Header({ phase, names, onBack, onSettings, onStatus }: {
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
         <View style={styles.avatar}>
-          {/* Parada é a marca simples; trabalhando ou com cartão esperando, o radar gira. */}
-          <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || openCards > 0} active={focused} pulse={openCards}
+          {/* Parada é a marca simples; trabalhando ou com cartão novo esperando, o radar gira. */}
+          <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || unseenCards > 0} active={focused} pulse={unseenCards}
             breathe={false} />
         </View>
         <View style={styles.headerTexts}>
@@ -246,6 +255,7 @@ function Header({ phase, names, onBack, onSettings, onStatus }: {
         </View>
       </View>
       {on ? <View style={styles.headerActions}>
+        {openCards > 0 ? <Pill label={cardsCountText(openCards)} icon="Lightbulb" onPress={onOpenCards} /> : null}
         <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}
@@ -281,8 +291,8 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-export function Chat({ server, status, onDisabled, onStatus }: {
-  server: Server; status: AssistantStatus; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+export function Chat({ server, status, cardsInboxOpen, onCloseCardsInbox, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatus; cardsInboxOpen: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -319,7 +329,25 @@ export function Chat({ server, status, onDisabled, onStatus }: {
   const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
+  const unseenCards = useAssistantLive((s) => s.byServer[server.id]?.unseenCards);
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
+  const [batchUndo, setBatchUndo] = useState<{ id: number; at: number; dismissal: string; ids: string[] } | null>(null);
+  const seenUnsupported = useRef(false);
+  // Ao abrir o Assistente ou receber cartão novo com a tela aberta, marca visto no servidor (limpa badge em todos os aparelhos).
+  useEffect(() => {
+    if (seenUnsupported.current) return;
+    let active = true;
+    const mark = async () => {
+      try {
+        const res = await markAssistantSeen(server);
+        if (active) setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+      } catch (e) {
+        if (errorStatus(e) === 404) seenUnsupported.current = true;
+      }
+    };
+    if (unseenCards === undefined || unseenCards > 0) void mark();
+    return () => { active = false; };
+  }, [server, unseenCards]);
   const liveReading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const pendingsRev = useAssistantLive((s) => s.byServer[server.id]?.pendingsRev ?? 0);
   const pendings = useAssistantPendings(server.id);
@@ -492,8 +520,10 @@ export function Chat({ server, status, onDisabled, onStatus }: {
       haptic.success();
     } catch (e) {
       const code = errorCode(e);
-      // Já não está aberto (outra tela agiu): vale como feito, e a conversa mostra o estado real.
+      // Já não está aberto (outra tela agiu, venceu ou foi substituído): relê a conversa para mostrar o estado real.
       if (code === 'assistant_card_not_open') void load();
+      else if (code === 'assistant_card_expired') { setNotice(m.assistant_error_card_expired()); void load(); }
+      else if (code === 'assistant_card_superseded') { setNotice(m.assistant_error_card_superseded()); void load(); }
       else if (code === 'assistant_card_stale') { setNotice(m.assistant_card_stale()); void load(); }
       else { haptic.error(); setNotice(errorText(e)); }
     } finally { markBusy(card.id, false); }
@@ -781,8 +811,36 @@ export function Chat({ server, status, onDisabled, onStatus }: {
         </View>
         {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
         {undo ? <UndoToast key={undo.id} restartAt={undo.at} text={undoText(undo)} onUndo={() => void restore()} onDone={() => setUndo(null)} /> : null}
+        {batchUndo ? (
+          <UndoToast
+            key={batchUndo.id}
+            restartAt={batchUndo.at}
+            text={batchUndo.ids.length === 1 ? m.assistant_cards_inbox_ignored_one() : m.assistant_cards_inbox_ignored_many({ count: batchUndo.ids.length })}
+            onUndo={() => {
+              const current = batchUndo;
+              setBatchUndo(null);
+              void restoreAssistantCardsBatch(server, current.ids, current.dismissal)
+                .then((res) => {
+                  setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+                  for (const c of res.cards) applyCard(c);
+                  haptic.success();
+                })
+                .catch((e) => { haptic.error(); setNotice(errorText(e)); });
+            }}
+            onDone={() => setBatchUndo(null)}
+          />
+        ) : null}
         <AssistantComposer server={server} sending={sending} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
+        <OpenCardsSheet
+          open={cardsInboxOpen}
+          server={server}
+          onDismiss={onCloseCardsInbox}
+          onBatchDismissed={(result: BatchDismissResult) => {
+            for (const c of result.cards) applyCard(c);
+            setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });
+          }}
+        />
       </ComposerViewport>
     </SuggestionIdentitiesLoading.Provider></SuggestionIdentities.Provider>
   );

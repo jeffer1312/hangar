@@ -262,9 +262,15 @@ function Piece({ piece, md, muted, indent, cards, handlers, serverId }: {
 
 const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
   started: m.assistant_state_started, hidden: m.assistant_state_hidden, approved: m.assistant_state_approved,
-  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain,
+  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain, expired: m.assistant_state_expired,
 };
-const stateText = (card: AssistantCard) => (card.state === 'failed' ? m.assistant_state_failed({ error: card.error ?? '' }) : STATE_TEXT[card.state]?.());
+const stateText = (card: AssistantCard) => {
+  if (card.state === 'failed') return m.assistant_state_failed({ error: card.error ?? '' });
+  if (card.state === 'superseded') {
+    return card.superseded_by === 'direct' ? m.assistant_state_superseded_direct() : m.assistant_state_superseded();
+  }
+  return STATE_TEXT[card.state]?.();
+};
 const stateColor = (card: AssistantCard, theme: Theme, muted: string) =>
   card.state === 'failed' || card.state === 'uncertain' ? theme.tokens.status.error
     : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : muted;

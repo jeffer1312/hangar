@@ -793,6 +793,28 @@ impl Handler {
                     }
                 }
                 let mut result = result;
+                if failed.is_none() && unsure.is_none() {
+                    let mut keys = Vec::new();
+                    if let Some(key) = hangar_assistant::hangar_action_topic_key(name, &call.arguments) {
+                        keys.push(key);
+                    }
+                    if name == "new_session"
+                        && let Some(target) = value.as_ref().and_then(|v| v.get("target")).and_then(Value::as_str)
+                    {
+                        let (machine, sess) = match target.split_once("::") {
+                            Some((m, n)) => (Some(m), n),
+                            None => (None, target),
+                        };
+                        keys.push(hangar_assistant::session_open_topic_key(machine, sess));
+                    }
+                    if !keys.is_empty() {
+                        let st = self.st.clone();
+                        let _ = off_thread(move || {
+                            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+                            store.supersede_open_by_topic(&keys, None, Utc::now()).map_err(store_error)
+                        }).await;
+                    }
+                }
                 if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| (done.note, done.uncertain) = (note, unsure)).await {
                     result.content.push(ContentBlock::text(warning));
                 }
