@@ -507,16 +507,19 @@ fn resolve_remote_antigravity_account(rows: &[Value], conta: &str, server: &str)
 }
 
 /// Nome amigável da conta usada na sessão criada, para a resposta do `new_session` sempre dizer qual conta abriu
-/// (inclusive a padrão do Antigravity, cujo `config_dir` é `null`).
-fn account_label_from_created(info: &Value) -> Option<String> {
+/// (inclusive a padrão do Antigravity, cujo `config_dir` é `null`, e provedores de conta única).
+fn account_label_from_created(info: &Value) -> String {
     match info["provider"].as_str() {
-        Some("antigravity") => Some(crate::accounts::antigravity::account_name_from_config_dir(info["config_dir"].as_str())),
-        Some("codex") => Some(
-            info["codex_account"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("default").to_owned(),
-        ),
-        Some("claude") => {
+        Some("antigravity") => crate::accounts::antigravity::account_name_from_config_dir(info["config_dir"].as_str()),
+        Some("codex") => info["codex_account"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_owned(),
+        Some("claude" | "pi" | "omp") => {
             let dir = info["config_dir"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let label = match dir {
+            match dir {
                 None => "default".to_owned(),
                 Some(path) => {
                     let clean = path.replace('\\', "/");
@@ -527,10 +530,9 @@ fn account_label_from_created(info: &Value) -> Option<String> {
                         _ => base.to_owned(),
                     }
                 }
-            };
-            Some(label)
+            }
         }
-        _ => None,
+        _ => "default".to_owned(),
     }
 }
 
@@ -538,8 +540,8 @@ fn account_label_from_created(info: &Value) -> Option<String> {
 fn created(info: &Value, server: Option<&str>, asked: bool) -> Outcome {
     let mut out = json!({"name": info["name"], "cwd": info["cwd"], "provider": info["provider"], "headless": info["headless"],
         // Volta na resposta para que herdar errado nunca passe despercebido.
-        "config_dir": info["config_dir"], "account_source": info["account_source"]});
-    if let Some(account) = account_label_from_created(info) { out["account"] = json!(account); }
+        "config_dir": info["config_dir"], "account_source": info["account_source"],
+        "account": account_label_from_created(info)});
     if let Some(server) = server { out["server"] = json!(server); }
     if info["avisos"].as_array().is_some_and(|a| !a.is_empty()) { out["avisos"] = info["avisos"].clone(); }
     if info["placement"].is_object() { out["placement"] = info["placement"].clone(); }
@@ -1407,6 +1409,9 @@ impl Tools {
             }).collect();
             out["antigravity"] = Value::Array(list);
         }
+        if peer.is_some() && !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
         Ok(dict(out))
     }
 
@@ -1732,6 +1737,19 @@ impl Tools {
             guest_stays_here()?;
             match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
                 crate::fleet::ResolveResult::Peer(id) => {
+                    // Com conta explícita e sem `link: true`, vai direto para a API do peer: o `placement` local
+                    // recusa `config_dir`/`codex_account` como campo local.
+                    let has_remote_account = a.conta.as_deref().is_some_and(|c| !c.is_empty())
+                        || a.codex_account.as_deref().is_some_and(|c| !c.is_empty());
+                    if a.link != Some(true) && has_remote_account {
+                        a.machine = None;
+                        if let Some(cwd) = a.cwd.as_deref()
+                            && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&id, cwd).await
+                        {
+                            a.cwd = Some(resolved_cwd);
+                        }
+                        return remote_session(&self.st.peers, &id, a).await;
+                    }
                     a.machine = Some(id);
                 }
                 crate::fleet::ResolveResult::Local => {
@@ -1765,9 +1783,13 @@ impl Tools {
                     resolve_remote_antigravity_account(rows, &raw_conta, peer)
                         .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
                 }
-                None => crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
-                    .map(|dir| dir.map(|p| p.to_string_lossy().into_owned()))
-                    .map_err(|msg| { fail("invalid_antigravity_account"); msg })?,
+                // Escolha explícita de `default` preserva `"default"` até a política para não herdar conta adicional da criadora.
+                None => match crate::accounts::antigravity::resolve_account_arg(&self.home(), &raw_conta)
+                    .map_err(|msg| { fail("invalid_antigravity_account"); msg })?
+                {
+                    Some(dir) => Some(dir.to_string_lossy().into_owned()),
+                    None => Some(crate::accounts::antigravity::DEFAULT_ID.to_owned()),
+                },
             };
         }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
@@ -3008,6 +3030,14 @@ mod tests {
         let claude = json!({"name": "s4", "cwd": "/w", "provider": "claude", "headless": true, "config_dir": "/home/u/.claude-trabalho", "account_source": "explicit"});
         let out = created(&claude, None, false).unwrap().structured_content.unwrap();
         assert_eq!(out["account"], json!("trabalho"));
+
+        let pi = json!({"name": "s5", "cwd": "/w", "provider": "pi", "headless": false, "config_dir": "/home/u/.claude-b", "account_source": "explicit"});
+        let out = created(&pi, None, false).unwrap().structured_content.unwrap();
+        assert_eq!(out["account"], json!("b"));
+
+        let kimi = json!({"name": "s6", "cwd": "/w", "provider": "kimi", "headless": false, "config_dir": null, "account_source": "default"});
+        let out = created(&kimi, None, false).unwrap().structured_content.unwrap();
+        assert_eq!(out["account"], json!("default"));
     }
 
     #[test]

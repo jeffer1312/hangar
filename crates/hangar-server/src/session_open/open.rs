@@ -377,7 +377,7 @@ fn created_body(spec: &SessionSpec, jsonl: Option<&str>, warnings: Vec<String>, 
         "model": spec.model, "effort": spec.effort, "codex_account": codex_account, "pair_peers": null, "pair_external": null, "pair_gid": null, "pair_task": null, "orq_arbiter": null,
         "loop_status": null, "loop_iter": null, "loop_max": null, "plan_name": null, "plan_task": null,
         "plan_task_total": null, "plan_done": null, "plan_total": null, "plan_complete": null, "plan_tasks": null,
-        "plan_hidden": null, "config_dir": spec.account.config_dir(), "account_source": spec.account_source.wire(),
+        "plan_hidden": null, "config_dir": spec.account.config_dir().or_else(|| spec.account.gemini_home()), "account_source": spec.account_source.wire(),
         "provider_source": provider_source,
     });
     let mut body = head;
@@ -1356,6 +1356,12 @@ mod telemetry_tests {
         let claude = SessionSpec { account: Account::Claude { config_dir: "/h/.claude-b".into() }, model: None, effort: None, ..spec() };
         let body = created_body(&claude, None, Vec::new(), None, None, None);
         assert_eq!((&body["config_dir"], &body["codex_account"], &body["model"]), (&json!("/h/.claude-b"), &Value::Null, &Value::Null));
+        let agy_extra = SessionSpec { provider: AgentProvider::Antigravity, account: Account::Antigravity { gemini_home: Some("/h/.antigravity-sec".into()) }, ..spec() };
+        let body = created_body(&agy_extra, None, Vec::new(), None, None, None);
+        assert_eq!(body["config_dir"], json!("/h/.antigravity-sec"));
+        let agy_default = SessionSpec { provider: AgentProvider::Antigravity, account: Account::Antigravity { gemini_home: None }, ..spec() };
+        let body = created_body(&agy_default, None, Vec::new(), None, None, None);
+        assert_eq!(body["config_dir"], Value::Null);
     }
 
     #[test]

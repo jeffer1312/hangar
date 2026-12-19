@@ -995,8 +995,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
   do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz. Com `owner_request`
   conferido, `new_session` abre direto Claude, Codex sem terminal ou Antigravity sem terminal usando o padrão de permissão
-  salvo do dono quando `permissao` é omitida (ou o modo pedido, inclusive bypass — risco aceito: texto de terceiros já presente
-  na conversa pode entrar no pedido de uma sessão em bypass). Sem `owner_request`, continua valendo a trava do modo que
+  salvo do dono quando `permissao` é omitida (inclusive bypass se for o padrão salvo — risco aceito: texto de terceiros já presente
+  na conversa pode entrar no pedido de uma sessão em bypass); `permissao` permissiva explícita só passa quando a própria ordem
+  citada pede esse modo. `assistant_web_read` continua conferindo links apenas nas mensagens do dono da rodada atual. Sem `owner_request`, continua valendo a trava do modo que
   pergunta (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`, Antigravity sem terminal em `manual`,
   `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
   Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação

@@ -19,7 +19,7 @@ const ENTRIES: &[HelpEntry] = &[
         tools: &["new_session", "accounts"],
         doc: r#"# new_session — guia detalhado
 
-- **Provedores:** `claude`, `codex`, `pi`, `omp`, `kimi` e `antigravity` (CLI `agy`, conta padrão `default` ou adicional pelo nome em `conta`; conta adicional do Antigravity exige `headless: true`). Consulte `accounts` para ver os nomes, qual conta é a padrão e o uso/cota de cada provedor. `cwd` vazio abre na home da máquina.
+- **Provedores:** `claude`, `codex`, `pi`, `omp`, `kimi` e `antigravity` (CLI `agy`, conta padrão `default` ou adicional pelo nome em `conta`; conta adicional do Antigravity exige `headless: true`). Consulte `accounts` para ver nomes, qual é a padrão e uso/cota de `claude`, `codex` e `antigravity` (`pi`, `omp` e `kimi` não são listados por `accounts`). `cwd` vazio abre na home da máquina.
 - **Outra máquina (`servidor::nome` ou `machine`):**
   - `nome` como `servidor::nome` abre naquela máquina (`peers.json`), usando contas e padrões salvos de lá; vai apenas o que você passou (`inherit: true` é recusado) e `conta` aceita rótulo ou pasta de lá. Ela abre solta; para nascer filha sua, passe `link: true` (abre pelo servidor daqui, que faz a ligação) ou deixe a máquina com a escolha do servidor (`machine`).
   - Sem `servidor::nome` nem `machine`, o servidor escolhe a máquina (mesma pasta e trabalho não publicado ficam aqui; regras do dono e carga decidem o resto). `machine` com o id traduz a pasta para o mesmo projeto lá.

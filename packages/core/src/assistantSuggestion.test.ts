@@ -63,6 +63,11 @@ describe('buildQuickCreateBody', () => {
     expect(codex).toMatchObject({ provider: 'codex', codex_account: 'jeffer' });
     expect(codex.config_dir).toBeUndefined();
     expect(codex.machine).toBeUndefined();
+    const agyExtra = buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'antigravity', account: '/home/j/.antigravity-sec', machine: null }, { name: 'x' });
+    expect(agyExtra).toMatchObject({ provider: 'antigravity', config_dir: '/home/j/.antigravity-sec' });
+    expect(agyExtra.headless).toBeUndefined();
+    const agyDefault = buildQuickCreateBody(c, { ...launchFromCard(c), provider: 'antigravity', account: 'default', machine: null }, { name: 'x' });
+    expect(agyDefault.config_dir).toBeUndefined();
   });
   it('esforço não vai ao agente sem nível, e agente desconhecido fica de fora', () => {
     const c = card();

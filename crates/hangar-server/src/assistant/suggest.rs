@@ -215,12 +215,14 @@ async fn peer_account(st: &Arc<AppState>, peer: &str, agent: AgentProvider, aske
         let wants_default = trimmed.eq_ignore_ascii_case(crate::accounts::antigravity::DEFAULT_ID)
             || trimmed.eq_ignore_ascii_case("padrao")
             || trimmed.eq_ignore_ascii_case("padrão");
+        if wants_default {
+            return Ok(crate::accounts::antigravity::DEFAULT_ID.to_owned());
+        }
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
             let pasta = row["pasta"].as_str().unwrap_or_default();
             let is_default = row["padrao"] == true;
-            if (wants_default && is_default)
-                || id.eq_ignore_ascii_case(trimmed)
+            if id.eq_ignore_ascii_case(trimmed)
                 || id.eq_ignore_ascii_case(stripped)
                 || (!pasta.is_empty() && pasta == trimmed)
             {
@@ -228,7 +230,7 @@ async fn peer_account(st: &Arc<AppState>, peer: &str, agent: AgentProvider, aske
             }
         }
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-        let avail = if ids.is_empty() { "nenhuma".to_owned() } else { ids.join(", ") };
+        let avail = if ids.is_empty() { crate::accounts::antigravity::DEFAULT_ID.to_owned() } else { ids.join(", ") };
         return Err(format!("assistant_invalid_account: conta '{trimmed}' não existe no Antigravity de {peer} — disponíveis: {avail}"));
     }
     account_in(&list, fields, agent, asked, &format!("de {peer}"))

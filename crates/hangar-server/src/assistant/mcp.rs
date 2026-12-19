@@ -128,12 +128,43 @@ const ASK_MODES: [(&str, &[&str], Option<bool>); 3] = [
     ("antigravity", &["manual", "default", "plan"], Some(true)),
 ];
 
+/// Confere se o trecho da ordem do dono (`quote`) pede explicitamente um modo permissivo (`bypass`, `full access`,
+/// `auto`, `yolo`, `acceptEdits`, etc.), para evitar elevação silenciosa de permissão sem pedido do dono.
+fn owner_asked_permissive(quote: &str, mode: &str) -> bool {
+    let lower = quote.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let padded = format!(" {lower} ");
+    let words: Vec<String> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let single = [
+        "bypass", "bypasspermissions", "yolo", "auto", "acceptedits", "dontask",
+        "autonomo", "autonoma", "autônomo", "autônoma", "automatico", "automático",
+    ];
+    if words.iter().any(|w| single.contains(&w.as_str())) {
+        return true;
+    }
+    let phrases = [
+        " full access ", " full-access ", " sem perguntar", " sem aprova", " sem pedir",
+        " accept edits ", " accept-edits ", " aceitar edic", " aceitar ediç",
+        " approve for me ", " dont ask ", " modo livre",
+    ];
+    if phrases.iter().any(|p| padded.contains(p)) {
+        return true;
+    }
+    let mode_norm = mode.trim().to_lowercase();
+    !mode_norm.is_empty() && padded.contains(&format!(" {mode_norm} "))
+}
+
 /// Prepara uma chamada `new_session` para execução direta ou devolve o motivo real pelo qual ela precisa virar cartão.
-/// - `asked == true` (`owner_request` conferido): usa o padrão salvo do dono quando `permissao` é omitida (ou aceita o modo pedido,
-///   incluindo bypass), e libera Claude, Codex sem terminal e Antigravity sem terminal.
-/// - `asked == false`: sem `owner_request`, mantém a trava do modo que pergunta (`default`/`Ask for approval`/`manual`); outro modo vira cartão.
+/// - `asked_quote == Some(quote)` (`owner_request` conferido): usa o padrão salvo do dono quando `permissao` é omitida;
+///   modo de confirmação explícito sempre passa; modo permissivo explícito (ex.: `bypassPermissions`) só passa se a própria
+///   ordem citada mencionar esse modo.
+/// - `asked_quote == None`: sem `owner_request`, mantém a trava do modo que pergunta (`default`/`Ask for approval`/`manual`);
+///   outro modo vira cartão.
 /// `inherit: true`, `resume` e outros agentes sempre viram cartão.
-fn prepare_direct_new_session(name: &str, mut raw: JsonObject, asked: bool) -> Result<JsonObject, String> {
+fn prepare_direct_new_session(name: &str, mut raw: JsonObject, asked_quote: Option<&str>) -> Result<JsonObject, String> {
     if name != "new_session" {
         return Ok(raw);
     }
@@ -157,8 +188,18 @@ fn prepare_direct_new_session(name: &str, mut raw: JsonObject, asked: bool) -> R
         }
         raw.insert("headless".into(), json!(true));
     }
-    if !asked {
-        match raw.get("permissao").and_then(Value::as_str) {
+    match asked_quote {
+        Some(quote) => {
+            if let Some(mode) = raw.get("permissao").and_then(Value::as_str).filter(|m| !m.is_empty())
+                && !modes.contains(&mode)
+                && !owner_asked_permissive(quote, mode)
+            {
+                return Err(format!(
+                    "não executou direto: o modo de permissão '{mode}' não foi pedido na mensagem citada em `owner_request` — omita `permissao` para usar o padrão salvo do dono, ou cite a ordem dele que pede esse modo. Cite o cartão no assistant_post."
+                ));
+            }
+        }
+        None => match raw.get("permissao").and_then(Value::as_str) {
             Some(mode) if !modes.contains(&mode) => {
                 return Err(format!(
                     "não executou direto: o modo de permissão '{mode}' exige ordem do dono em `owner_request` (sem ela, só {} abre direto); chame de novo com `owner_request` = o trecho exato da mensagem dele ou cite o cartão no assistant_post.",
@@ -169,7 +210,7 @@ fn prepare_direct_new_session(name: &str, mut raw: JsonObject, asked: bool) -> R
             None => {
                 raw.insert("permissao".into(), json!(modes[0]));
             }
-        }
+        },
     }
     Ok(raw)
 }
@@ -608,7 +649,7 @@ impl Handler {
                 // pode levar dado do dono para fora. Só o link que o dono mandou, como ele escreveu.
                 // Antes de buscar: até o erro da página (redirecionamento, status) é texto de terceiros.
                 round.mark_third_party_read();
-                if !owner_sent_link(&a.url, &self.owner_texts(round).await) {
+                if !owner_sent_link(&a.url, &self.round_owner_texts(round).await) {
                     return Err(WEB_NOT_OWNER_LINK.into());
                 }
                 let (url, text) = super::web::read(&a.url).await?;
@@ -698,11 +739,16 @@ impl Handler {
                     }
                 }
                 let asked = matched_order.is_some();
+                // Uma ordem já consumida nunca executa de novo, nem em rodada limpa sem leitura de terceiros.
+                if quote_failure == Some(REASON_OWNER_ORDER_ALREADY_USED) {
+                    return self.propose_hangar(round, name, raw, REASON_OWNER_ORDER_ALREADY_USED).await;
+                }
                 if !asked && round.read_third_party() {
                     let reason = quote_failure.unwrap_or(REASON_THIRD_PARTY_READ);
                     return self.propose_hangar(round, name, raw, reason).await;
                 }
-                let raw = match prepare_direct_new_session(name, raw.clone(), asked) {
+                let asked_quote = asked.then_some(quote).flatten();
+                let raw = match prepare_direct_new_session(name, raw.clone(), asked_quote) {
                     Ok(raw) => raw,
                     Err(reason) => {
                         let note = match quote_failure {
@@ -789,8 +835,31 @@ impl Handler {
         })
     }
 
-    async fn owner_texts(&self, round: &ActiveRound) -> Vec<String> {
-        self.recent_owner_messages(round).await.into_iter().map(|(_, text)| text).collect()
+    /// As mensagens do dono que esta rodada responde (desde a anterior até a última desta rodada), usadas pelo
+    /// `assistant_web_read` para manter a autorização de saída HTTP restrita aos links enviados nesta rodada.
+    async fn round_owner_texts(&self, round: &ActiveRound) -> Vec<String> {
+        if round.trigger != RoundTrigger::Owner {
+            return Vec::new();
+        }
+        let (st, round_id) = (self.st.clone(), round.id.clone());
+        let texts = off_thread(move || {
+            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+            let Some(until) = store.round(&round_id).map_err(store_error)?.last_owner_message else {
+                tracing::warn!(code = "assistant_owner_request_no_message", round = %round_id, "rodada do dono sem mensagem dele gravada");
+                return Ok(Vec::new());
+            };
+            let after = store.answered_owner_message(&round_id).map_err(store_error)?;
+            let mut texts = store.owner_texts(after.as_deref(), &until).map_err(store_error)?;
+            if after.is_none() {
+                texts.truncate(1);
+            }
+            Ok(texts)
+        })
+        .await;
+        texts.unwrap_or_else(|error| {
+            tracing::warn!(code = "assistant_owner_request_unread", round = %round.id, %error, "mensagens do dono ilegíveis; links recusados");
+            Vec::new()
+        })
     }
 
     /// Confere se `owner_request` está nas últimas 10 mensagens do dono (até 1 hora), fala da ação (`words`) e ainda
@@ -1192,20 +1261,32 @@ mod tests {
         let obj = |v: Value| v.as_object().unwrap().clone();
 
         // Antigravity sem terminal entra nos agentes que abrem direto; com owner_request mantém o padrão do dono (sem forçar "manual").
-        let agy_asked = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "provider": "antigravity"})), true).unwrap();
+        let agy_asked = prepare_direct_new_session(
+            "new_session",
+            obj(json!({"nome": "s1", "provider": "antigravity"})),
+            Some("abre uma sessão Antigravity pra mim"),
+        ).unwrap();
         assert_eq!(agy_asked.get("headless"), Some(&json!(true)));
         assert!(agy_asked.get("permissao").is_none(), "com owner_request não força manual: {agy_asked:?}");
 
-        // Com owner_request explícito em bypass também passa direto.
+        // Com owner_request que pede bypass explicitamente, bypassPermissions passa direto.
         let agy_bypass = prepare_direct_new_session(
             "new_session",
             obj(json!({"nome": "s1", "provider": "antigravity", "headless": true, "permissao": "bypassPermissions"})),
-            true,
+            Some("abre uma sessão Antigravity em bypass"),
         ).unwrap();
         assert_eq!(agy_bypass.get("permissao"), Some(&json!("bypassPermissions")));
 
+        // Com owner_request que NÃO pediu modo permissivo, passar bypassPermissions vira cartão (sem elevar privilégio).
+        let err = prepare_direct_new_session(
+            "new_session",
+            obj(json!({"nome": "s1", "provider": "claude", "permissao": "bypassPermissions"})),
+            Some("abre uma sessão pra conferir o autor do PR"),
+        ).unwrap_err();
+        assert!(err.contains("owner_request") && err.contains("omita `permissao`"), "{err}");
+
         // Sem owner_request continua forçando o modo que pergunta ("manual" no Antigravity, "default" no Claude).
-        let agy_unasked = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "provider": "antigravity"})), false).unwrap();
+        let agy_unasked = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "provider": "antigravity"})), None).unwrap();
         assert_eq!(agy_unasked.get("headless"), Some(&json!(true)));
         assert_eq!(agy_unasked.get("permissao"), Some(&json!("manual")));
 
@@ -1213,7 +1294,7 @@ mod tests {
         let err = prepare_direct_new_session(
             "new_session",
             obj(json!({"nome": "s1", "provider": "claude", "permissao": "bypassPermissions"})),
-            false,
+            None,
         ).unwrap_err();
         assert!(err.contains("owner_request"), "{err}");
 
@@ -1221,18 +1302,18 @@ mod tests {
         let err = prepare_direct_new_session(
             "new_session",
             obj(json!({"nome": "s1", "provider": "antigravity", "headless": false})),
-            true,
+            Some("abre uma sessão Antigravity"),
         ).unwrap_err();
         assert!(err.contains("sem terminal"), "{err}");
 
         // Agente fora da lista (ex.: pi) vira cartão dizendo o motivo real.
-        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "provider": "pi"})), true).unwrap_err();
+        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "provider": "pi"})), Some("abre uma sessão pi")).unwrap_err();
         assert!(err.contains("'pi'"), "{err}");
 
         // inherit: true e resume sempre viram cartão com motivo real.
-        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "inherit": true})), true).unwrap_err();
+        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "inherit": true})), Some("abre uma sessão")).unwrap_err();
         assert!(err.contains("inherit"), "{err}");
-        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "resume": "abc"})), true).unwrap_err();
+        let err = prepare_direct_new_session("new_session", obj(json!({"nome": "s1", "resume": "abc"})), Some("abre uma sessão")).unwrap_err();
         assert!(err.contains("resume"), "{err}");
     }
 }

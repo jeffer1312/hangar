@@ -134,7 +134,6 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
         && let Some(dir) = launch.account.as_deref().filter(|a| *a != "default")
     {
         body["config_dir"] = json!(dir);
-        body["headless"] = json!(true);
     }
     body
 }
@@ -143,6 +142,7 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
 /// `conta` = `claude:<dir>`), Codex pelo id da conta (`codex_account`).
 pub(super) fn session_account(session: &SessionInfo) -> Option<String> {
     if session.provider == "codex" { return clean(session.codex_account.as_deref()); }
+    if session.provider == "antigravity" { return clean(session.config_dir.as_deref()); }
     clean(session.config_dir.as_deref()).or_else(|| clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:"))))
 }
 
