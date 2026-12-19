@@ -181,9 +181,12 @@ impl Spec {
     /// Quanto do tempo passou desde `start`, de 0 a 1, sem curva; 0 durante a espera.
     pub fn raw(self, start: Instant) -> f32 { self.raw_at(start, Instant::now()) }
 
-    pub fn raw_at(self, start: Instant, now: Instant) -> f32 {
+    pub fn raw_at(self, start: Instant, now: Instant) -> f32 { self.raw_after(now.saturating_duration_since(start)) }
+
+    /// `raw_at` para quem conta o tempo desde o começo em vez de guardar o `Instant`.
+    pub fn raw_after(self, elapsed: Duration) -> f32 {
         let (delay, span) = (self.delay as f32 / 1000. * scale(), self.duration().as_secs_f32() * scale());
-        ((now.saturating_duration_since(start).as_secs_f32() - delay) / span).clamp(0., 1.)
+        ((elapsed.as_secs_f32() - delay) / span).clamp(0., 1.)
     }
 }
 

@@ -2,6 +2,7 @@
 //! entradas lidas de arquivo (`.env`, `.claude.json`, `config.toml`, cabeçalho do agente) sob proptest.
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use hangar_registration::{Invocation, agents_install, claude_md_block, mcp_headers, mcp_register, toml_string};
 use proptest::prelude::*;
@@ -503,4 +504,41 @@ fn agy_with_a_broken_config_is_skipped_and_the_others_still_register() {
     assert!(err.contains("mcp_config.json não é JSON válido — pulado"), "{err}");
     assert_eq!(std::fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap(), "{ quebrado");
     assert!(std::fs::read_to_string(home.join(".codex/config.toml")).unwrap().contains("[mcp_servers.hangar]"));
+}
+
+/// O servidor subindo grava o `.claude.json` e o `settings.json` com a trava do Claude Code: com a trava de
+/// outro, o registro não grava por cima e sai com `erro:` sem esperar a do instalador (prazo zero:
+/// uma tentativa só); livre, grava e não deixa trava.
+#[test]
+fn register_respects_the_claude_code_lock_and_leaves_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    let files = [home.join(".claude.json"), home.join(".claude").join("settings.json")];
+    for file in &files {
+        write(file, "{}");
+    }
+    let inv = invocation(home, "");
+    let register = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = mcp_register::run_with_lock_wait(&inv, &mut out, &mut err, Duration::ZERO);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    };
+    let held = files.clone().map(|file| hangar_core::config_lock::lock_config(&file).unwrap());
+    let (code, out, err) = register();
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    let busy = hangar_core::config_lock::BUSY;
+    assert!(err.contains(&format!("erro: {}: MCP hangar não registrado: {busy}\n", files[0].display())), "{err}");
+    assert!(err.contains(&format!("erro: {}: liberação do recado não gravada: {busy}\n", files[1].display())), "{err}");
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "{}", "gravou com a trava de outro: {}", file.display());
+    }
+    drop(held);
+    let (code, _, err) = register();
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read_to_string(&files[0]).unwrap().contains("headersHelper"));
+    assert!(std::fs::read_to_string(&files[1]).unwrap().contains("mcp__hangar__send"));
+    for file in &files {
+        assert!(!hangar_core::config_lock::lock_path(file).exists(), "trava ficou: {}", file.display());
+    }
 }

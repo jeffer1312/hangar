@@ -36,7 +36,7 @@ impl Failure {
 
 /// O que o painel pede ao assistente (`SetupWizard::failure_action`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FailureAction { ToggleDetails, Fix(Fix), ToggleSend, SendAgain(u64), Dismiss(u64), AskAgent(Agent), StopAgent }
+pub(crate) enum FailureAction { ToggleDetails, ToggleReport, Fix(Fix), ToggleSend, SendAgain(u64), Dismiss(u64), AskAgent(Agent), StopAgent }
 
 pub(crate) type OnFailureAction = Rc<dyn Fn(FailureAction, &mut Window, &mut App)>;
 
@@ -63,6 +63,8 @@ pub(crate) struct PanelView<'a> {
     /// `None` enquanto monta (o doctor leva alguns segundos).
     pub report: Option<&'a str>,
     pub send: bool,
+    /// "Ver o que é enviado" aberto: o texto exato do relatório aparece.
+    pub report_open: bool,
     /// Já foi entregue à fila de envio (ou a pessoa saiu do painel): a caixa não muda mais.
     pub locked: bool,
     /// "Atualizar e tentar de novo" rodando o `apt-get update`.
@@ -125,7 +127,9 @@ fn fix_button(id: String, fix: Fix, primary: bool, on_action: OnFailureAction) -
     if primary { button.primary() } else { button.outline() }
 }
 
-pub(crate) fn failure_panel(failure: &Failure, details_open: bool, lines: &[String], on_action: OnFailureAction) -> AnyElement {
+/// O painel da falha (mock "Travou num ponto"): numa caixa só, a frase do código em linguagem comum com o código técnico no
+/// canto, os botões do código, a ajuda do agente, o envio do relatório e, no fim, "Ver detalhes técnicos".
+pub(crate) fn failure_panel(failure: &Failure, details_open: bool, lines: &[String], view: &PanelView, on_action: OnFailureAction) -> AnyElement {
     let sentence = failure.code.as_deref().and_then(codes::sentence);
     let code_line = match (&failure.code, &sentence) {
         (Some(code), Some(_)) => tr("setup_failure_code").replace("{code}", code),
@@ -137,18 +141,24 @@ pub(crate) fn failure_panel(failure: &Failure, details_open: bool, lines: &[Stri
         .filter(|t| !t.is_empty() && *t != tr("setup_failure_title"));
     let buttons: Vec<Button> = failure.fixes.iter().enumerate()
         .map(|(n, fix)| fix_button(format!("setup-fix-{}", fix.id()), *fix, n == 0, on_action.clone())).collect();
-    let toggle = on_action;
-    div().id("setup-failure").role(Role::Alert).flex().flex_col().gap_3().p_4().rounded_lg().border_1()
+    let section = || div().pt_4().border_t_1().border_color(theme::border());
+    let toggle = on_action.clone();
+    div().id("setup-failure").role(Role::Alert).flex().flex_col().gap_4().p_5().rounded_xl().border_1()
         .border_color(theme::danger().opacity(0.4)).bg(theme::danger().opacity(0.06))
-        .child(div().flex().items_center().gap_2().child(chrome::small_icon(IconName::CircleAlert, 16., theme::danger()))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("setup_failure_title"))))
-        .child(div().text_base().whitespace_normal().child(sentence.unwrap_or_else(|| failure.text.clone())))
-        .when_some(support, |el, text| el.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text)))
-        .child(meta(code_line))
+        .child(div().flex().items_start().gap_3()
+            .child(div().size_7().flex_shrink_0().rounded_full().bg(theme::danger().opacity(0.14)).flex().items_center().justify_center()
+                .child(chrome::small_icon(IconName::CircleAlert, 14., theme::danger())))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(sentence.unwrap_or_else(|| failure.text.clone())))
+                .when_some(support, |el, text| el.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))))
+            .child(meta(code_line).flex_shrink_0()))
         .when_some(failure.help.clone(), |el, help| el.child(div().id("setup-failure-help").p_3().rounded_md().bg(theme::inset())
             .text_sm().whitespace_normal().child(help)))
         .when(!buttons.is_empty(), |el| el.child(div().flex().flex_wrap().gap_2().children(buttons)))
-        .child(details("setup-failure-details", details_open, lines, move |_, window, cx| toggle(FailureAction::ToggleDetails, window, cx)))
+        .children(agent_block(view, on_action.clone()).map(|block| section().child(block)))
+        .child(section().child(report_block(view, on_action)))
+        .child(details("setup-failure-details", details_open, lines, tr("setup_failure_details"),
+            move |_, window, cx| toggle(FailureAction::ToggleDetails, window, cx)))
         .into_any_element()
 }
 
@@ -162,16 +172,20 @@ pub(crate) fn agent_block(view: &PanelView, on_action: OnFailureAction) -> Optio
     let Some(panel) = &view.agent else {
         if view.agents.is_empty() { return None; }
         let ready = view.report.is_some();
-        let buttons: Vec<Button> = view.agents.iter().enumerate().map(|(n, agent)| {
+        let buttons: Vec<Button> = view.agents.iter().map(|agent| {
             let (agent, on_action) = (*agent, on_action.clone());
-            let button = Button::new(SharedString::from(format!("setup-agent-ask-{}", agent.id()))).small().disabled(!ready)
+            // O primário do painel é o botão do código: pedir ajuda vem depois dele.
+            Button::new(SharedString::from(format!("setup-agent-ask-{}", agent.id()))).small().outline().disabled(!ready)
                 .label(tr("setup_agent_ask").replace("{agente}", agent.name()))
-                .on_click(move |_, window, cx| on_action(FailureAction::AskAgent(agent), window, cx));
-            if n == 0 { button.primary() } else { button.outline() }
+                .on_click(move |_, window, cx| on_action(FailureAction::AskAgent(agent), window, cx))
         }).collect();
-        return Some(div().id("setup-agent-offer").flex().flex_col().gap_2()
-            .child(div().flex().flex_wrap().gap_2().children(buttons))
-            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_agent_hint")))
+        let first = view.agents[0];
+        return Some(div().id("setup-agent-offer").flex().items_start().gap_3()
+            .child(chrome::provider_glyph(first.id(), 28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("setup_agent_offer_title").replace("{agente}", first.name())))
+                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_agent_hint")))
+                .child(div().flex().flex_wrap().gap_2().pt_1().children(buttons)))
             .into_any_element());
     };
     let name = panel.agent.name();
@@ -209,7 +223,7 @@ pub(crate) fn agent_block(view: &PanelView, on_action: OnFailureAction) -> Optio
 }
 
 fn report_block(view: &PanelView, on_action: OnFailureAction) -> Stateful<Div> {
-    let toggle = on_action;
+    let (toggle, open) = (on_action.clone(), on_action);
     // O estado do envio mora em `outbox_lines`, visível em qualquer etapa; aqui só o aviso de quando sai.
     // Com o agente chamado, o relatório espera ele terminar e a caixa não muda até lá.
     let waiting = view.agent.as_ref().filter(|p| !matches!(p.phase, AgentPhase::Done { .. } | AgentPhase::Failed(_)));
@@ -222,18 +236,21 @@ fn report_block(view: &PanelView, on_action: OnFailureAction) -> Stateful<Div> {
             .text_sm().text_color(theme::muted())
             .child(chrome::Spinner::new(SharedString::from("setup-packages-refreshing-spin"), IconName::LoaderCircle, px(14.), theme::muted()))
             .child(tr("setup_packages_refreshing"))))
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("setup_report_title")))
         .child(Checkbox::new("setup-report-send").label(tr("setup_report_send")).checked(view.send).disabled(view.locked || waiting.is_some())
             .on_click(move |_, window, cx| toggle(FailureAction::ToggleSend, window, cx)))
         .when_some(status, |el, status| el.child(div().id("setup-report-status").role(Role::Status).text_xs()
             .text_color(theme::muted()).whitespace_normal().child(status)))
-        .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_report_hint")))
-        .child(match view.report {
-            None => div().id("setup-report-building").role(Role::Status).text_sm().text_color(theme::muted()).child(tr("setup_report_building")),
-            Some(text) => div().id("setup-report-preview").max_h_64().overflow_y_scroll().rounded_md().border_1().border_color(theme::border())
-                .bg(theme::inset()).p_2()
-                .child(TextView::markdown("setup-report-text", crate::conversation::fenced(text)).selectable(true).scrollable(false)),
-        })
+        // O texto exato que sai fica a um clique, antes de a pessoa decidir.
+        .child(div().child(Button::new("setup-report-open").ghost().xsmall().icon(if view.report_open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .label(tr("setup_report_show")).toggled(view.report_open).on_click(move |_, window, cx| open(FailureAction::ToggleReport, window, cx))))
+        .when(view.report_open, |el| el
+            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_report_hint")))
+            .child(match view.report {
+                None => div().id("setup-report-building").role(Role::Status).text_sm().text_color(theme::muted()).child(tr("setup_report_building")),
+                Some(text) => div().id("setup-report-preview").max_h_64().overflow_y_scroll().rounded_md().border_1().border_color(theme::border())
+                    .bg(theme::inset()).p_2()
+                    .child(TextView::markdown("setup-report-text", crate::conversation::fenced(text)).selectable(true).scrollable(false)),
+            }))
 }
 
 /// Uma linha por relatório entregue, em qualquer etapa: enviando, enviado ou o erro com "Enviar de novo".
@@ -278,19 +295,54 @@ pub(crate) fn pending_row(code: &str, text: &str, on_action: OnFailureAction) ->
     let buttons: Vec<Button> = codes::pending_buttons(code).into_iter().enumerate()
         .map(|(n, fix)| fix_button(format!("setup-pending-{code}-{}", fix.id()), fix, n == 0, on_action.clone())).collect();
     super::screens::row(&format!("pending-{code}"), super::screens::RowMark::Warn, name, detail,
-        Some(div().flex_shrink_0().flex().gap_2().children(buttons).into_any_element()))
+        // Com as saídas da Tailscale são quatro botões: quebram em duas linhas em vez de espremer a frase.
+        Some(div().flex_shrink_0().max_w(rems(26.)).flex().flex_wrap().justify_end().gap_2().children(buttons).into_any_element()))
 }
 
-/// "Ver detalhes" recolhido: as últimas linhas cruas do script (e, com o agente, os comandos dele).
-pub(crate) fn details(id: &'static str, open: bool, lines: &[String], on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+/// "Ver detalhes" recolhido: as últimas linhas cruas do script (e, com o agente, os comandos dele). Texto selecionável e
+/// link `https://` clicável: o link que o instalador imprime (o da Tailscale, por exemplo) precisa sair daqui.
+pub(crate) fn details(id: &'static str, open: bool, lines: &[String], show: String, on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let shown = &lines[lines.len().saturating_sub(200)..];
     div().flex().flex_col().gap_2()
         .child(div().child(Button::new(id).ghost().small().icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-            .label(if open { tr("setup_details_hide") } else { tr("setup_details_show") }).toggled(open).on_click(on_toggle)))
+            .label(if open { tr("setup_details_hide") } else { show }).toggled(open).on_click(on_toggle)))
         .when(open, |el| el.child(div().id(SharedString::from(format!("{id}-log"))).max_h_40().overflow_y_scroll().p_3().rounded_md()
             .bg(theme::inset()).border_1().border_color(theme::border()).font_family(theme::MONO).text_xs().text_color(theme::muted())
             .map(|el| if shown.is_empty() { el.child(tr("setup_details_empty")) }
-                else { el.children(shown.iter().map(|line| div().whitespace_normal().child(line.clone()))) })))
+                else { el.child(TextView::markdown(SharedString::from(format!("{id}-text")), details_markdown(shown)).selectable(true).scrollable(false)
+                    .on_link_click(|url, _, _, cx| cx.open_url(url))) })))
+}
+
+/// As linhas cruas como markdown que mostra o texto como está: toda pontuação ASCII escapada, só o `https://` vira link.
+pub(crate) fn details_markdown(lines: &[String]) -> String {
+    lines.iter().map(|line| linked(line.trim_start())).collect::<Vec<_>>().join("  \n")
+}
+
+fn escaped(text: &str) -> String {
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| { if c.is_ascii_punctuation() { out.push('\\'); } out.push(c); out })
+}
+
+/// Pontuação colada no fim da frase não é do endereço; o `)` e o `]` só saem sem par dentro dele (`https://[::1]` fica).
+fn trim_trailing(mut url: &str) -> &str {
+    loop {
+        let unpaired = |close: char, open: char| url.ends_with(close) && url.matches(close).count() > url.matches(open).count();
+        if url.ends_with(['.', ',', ';', ':']) || unpaired(')', '(') || unpaired(']', '[') { url = &url[..url.len() - 1]; } else { return url; }
+    }
+}
+
+fn linked(line: &str) -> String {
+    const SCHEME: &str = "https://";
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some(at) = rest.find(SCHEME) {
+        out.push_str(&escaped(&rest[..at]));
+        let tail = &rest[at..];
+        let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).unwrap_or(tail.len());
+        let url = trim_trailing(&tail[..end]);
+        if url.len() > SCHEME.len() { out.push('<'); out.push_str(url); out.push('>'); } else { out.push_str(&escaped(url)); }
+        rest = &tail[url.len()..];
+    }
+    out.push_str(&escaped(rest));
+    out
 }
 
 #[cfg(test)]
@@ -300,7 +352,7 @@ mod tests {
     use core::prelude::v1::test;
     use super::super::report::{self, Outcome};
 
-    fn payload(code: &str) -> Payload { report::payload(Screen::Prepare, Some(code.into()), Outcome::Aberto, None, "r".into()) }
+    fn payload(code: &str) -> Payload { report::payload(Screen::Install, Some(code.into()), Outcome::Aberto, None, "r".into()) }
     fn states(outbox: &Outbox) -> Vec<SendState> { outbox.items.iter().map(|(_, s, _)| s.clone()).collect() }
 
     #[test]
@@ -356,6 +408,23 @@ mod tests {
         let (name, _) = pending_text("disco-cheio", " ", "/x");
         assert_eq!(name, tr("setup_failure_unexpected"));
         assert_ne!(name, "disco-cheio");
+    }
+
+    #[test]
+    fn details_show_the_text_as_is_and_link_only_https() {
+        let lines = ["abra https://login.tailscale.com/f/serve?node=abc.".to_owned(), "# não é título_e_nem *negrito*".to_owned(),
+            "   - nem lista".to_owned(), "http://sem-tls file:///etc/passwd".to_owned()];
+        assert_eq!(details_markdown(&lines), [
+            "abra <https://login.tailscale.com/f/serve?node=abc>\\.",
+            "\\# não é título\\_e\\_nem \\*negrito\\*",
+            "\\- nem lista",
+            "http\\:\\/\\/sem\\-tls file\\:\\/\\/\\/etc\\/passwd",
+        ].join("  \n"));
+        assert_eq!(linked("https://"), "https\\:\\/\\/");
+        // O colchete do host IPv6 e o parêntese com par são do endereço; os de fora, não.
+        assert_eq!(linked("em https://[::1]:8443/x."), "em <https://[::1]:8443/x>\\.");
+        assert_eq!(linked("(veja https://exemplo.dev/a_(b))"), "\\(veja <https://exemplo.dev/a_(b)>\\)");
+        assert_eq!(linked("[https://[::1]]"), "\\[<https://[::1]>\\]");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 ﻿# Bootstrap do primeiro servidor; o executor Rust assume as trocas seguintes.
 param([switch]$NeverFail, [switch]$Fetch)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'install-download.ps1')
 function Install-ServerBinaries {
     if ($env:HANGAR_UPDATE_OWNS_RUST -eq '1') {
         Write-Host 'binários Rust: quem baixa é o Atualizar, pelo commit escolhido'
@@ -59,7 +60,7 @@ function Install-ServerBinaries {
             if ($current -ne $sha) {
                 $tmp = Join-Path $stage $name
                 try {
-                    Invoke-WebRequest -UseBasicParsing -Uri "$url/$($entry.name)" -OutFile $tmp -TimeoutSec 200
+                    Get-Download "$url/$($entry.name)" $tmp 900
                     if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'o sha256 não confere com a release; o binário anterior ficou' }
                     if ($name -eq 'hangar-cano') {
                         & node $publisher install-cano $platform $dest $manifestFile $stage | Out-Host

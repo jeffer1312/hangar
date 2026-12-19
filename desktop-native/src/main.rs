@@ -55,7 +55,7 @@ mod markdown_streaming_tests;
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
 use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
+gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, Mail, QrCode, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
     Activity, Contrast, Droplet, Image, Keyboard, Layers, Lightbulb, List, Mic, Monitor, RefreshCw, Server, SlidersHorizontal, Type, Users,
     SquarePen, FilePlus, Wrench, Circle, CircleDashed, ChartColumn, Table, ListChecks, Download, Clock, Languages, Banknote,
     Zap, Rocket, MessageCircle, Key, Pencil, GripVertical, AudioLines, Volume2, VolumeX, Hash, LogOut, Smartphone, FolderTree, ChevronsDownUp, FileCode,
