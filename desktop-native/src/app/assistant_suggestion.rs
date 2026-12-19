@@ -130,6 +130,11 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
         _ => {}
     }
     if launch.machine.as_deref().is_some_and(|m| Some(m) != own) { put("machine", &launch.machine); }
+    if launch.provider.as_deref() == Some("antigravity")
+        && let Some(dir) = launch.account.as_deref().filter(|a| *a != "default")
+    {
+        body["config_dir"] = json!(dir);
+    }
     body
 }
 
@@ -137,6 +142,7 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
 /// `conta` = `claude:<dir>`), Codex pelo id da conta (`codex_account`).
 pub(super) fn session_account(session: &SessionInfo) -> Option<String> {
     if session.provider == "codex" { return clean(session.codex_account.as_deref()); }
+    if session.provider == "antigravity" { return clean(session.config_dir.as_deref()); }
     clean(session.config_dir.as_deref()).or_else(|| clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:"))))
 }
 
@@ -372,7 +378,7 @@ pub(super) struct Created { session: String, opened: Opened, owner: String }
 fn sent_launch(body: &Value) -> Launch {
     let text = |key: &str| clean(body.get(key).and_then(Value::as_str));
     let provider = text("provider");
-    let account = match provider.as_deref().unwrap_or("claude") { "claude" => text("config_dir"), "codex" => text("codex_account"), _ => None };
+    let account = match provider.as_deref().unwrap_or("claude") { "claude" | "antigravity" => text("config_dir"), "codex" => text("codex_account"), _ => None };
     Launch { machine: None, cwd: text("cwd"), provider, model: text("model"), effort: text("effort"), account }
 }
 

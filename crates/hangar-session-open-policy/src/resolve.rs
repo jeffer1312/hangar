@@ -286,8 +286,10 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         }
         None => request,
     };
+    let explicit_default_antigravity = provider == AgentProvider::Antigravity
+        && request.config_dir.as_deref().is_some_and(|dir| dir.trim().eq_ignore_ascii_case("default"));
     let explicit_account = request.config_dir.is_some();
-    let mut config_dir = request.config_dir.clone();
+    let mut config_dir = if explicit_default_antigravity { None } else { request.config_dir.clone() };
     let mut codex_account = request.codex_account.clone();
     let mut headless = request.headless;
     // `default` é o nome que o Claude Code dá ao manual (`claude --permission-mode default`).
@@ -310,7 +312,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                 let claude_account = |p| matches!(p, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp);
                 let inherit_config_dir = (claude_account(provider) && claude_account(info.provider) && !truthy(&request.omp_profile))
                     || (provider == AgentProvider::Antigravity && info.provider == AgentProvider::Antigravity);
-                if config_dir.is_none() && inherit_config_dir {
+                if config_dir.is_none() && !explicit_default_antigravity && inherit_config_dir {
                     // Nascer na padrão calado gastaria a cota de quem ninguém escolheu.
                     config_dir = info.config_dir.clone().map_err(|()| OpenError::new(409, "erro_conta_criadora", format!(
                         "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;

@@ -23,6 +23,10 @@ pub struct RoundOutcome {
     pub cost_usd: Option<f64>,
 }
 
+/// Janela máxima da ordem do dono (`owner_request`): últimas 10 mensagens do dono em até 1 hora.
+pub const OWNER_REQUEST_WINDOW_LIMIT: usize = 10;
+pub const OWNER_REQUEST_MAX_AGE_SECS: i64 = 3600;
+
 /// Integrações que o dono pode tirar do Assistente.
 const EXCLUDED_MAX: usize = 64;
 /// Mensagens lidas para os números da semana: mais que isso em 7 dias, as mais velhas ficam de fora.
@@ -89,6 +93,7 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS consumed_owner_orders (message_id TEXT NOT NULL, action TEXT NOT NULL, used_at TEXT NOT NULL, PRIMARY KEY (message_id, action));
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -751,6 +756,68 @@ impl Store {
         let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), params![cursor, upto], |row| row.get(0))?;
         let left_out = usize::try_from(pending).unwrap_or(0).saturating_sub(messages.len());
         Ok((messages, left_out))
+    }
+
+    /// As últimas `limit` mensagens do dono (até `until`, quando informada) dentro da janela de `max_age_secs`
+    /// a contar de `now`, mais novas primeiro: usadas para validar `owner_request` e links enviados pelo dono.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `until` não é uma mensagem gravada, ou `assistant_unavailable` em erro do banco.
+    pub fn recent_owner_messages(
+        &self,
+        until: Option<&str>,
+        now: DateTime<Utc>,
+        limit: usize,
+        max_age_secs: i64,
+    ) -> Result<Vec<Message>, Error> {
+        let connection = self.lock()?;
+        let upto = match until {
+            Some(id) => message_seq(&connection, id)?,
+            None => i64::MAX,
+        };
+        let messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq <= ?1 AND json_extract(body, '$.kind') = 'owner' ORDER BY seq DESC LIMIT ?2",
+            params![upto, i64::try_from(limit).unwrap_or(i64::MAX)],
+        )?;
+        let cutoff = now - chrono::Duration::seconds(max_age_secs.max(0));
+        Ok(messages
+            .into_iter()
+            .filter(|message| crate::parse_stamp(&message.at).is_some_and(|ts| ts >= cutoff && ts <= now + chrono::Duration::seconds(60)))
+            .collect())
+    }
+
+    /// Diz se a ordem do dono da mensagem `message_id` para `action` já foi consumida anteriormente.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn is_owner_order_used(&self, message_id: &str, action: &str) -> Result<bool, Error> {
+        let connection = self.lock()?;
+        let found: Option<i64> = connection
+            .query_row(
+                "SELECT 1 FROM consumed_owner_orders WHERE message_id = ?1 AND action = ?2",
+                params![message_id, action],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Consome uma única vez a ordem do dono (`message_id`, `action`). Devolve `true` se foi consumida agora,
+    /// ou `false` se já havia sido usada antes.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn consume_owner_order(&self, message_id: &str, action: &str, now: DateTime<Utc>) -> Result<bool, Error> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "INSERT OR IGNORE INTO consumed_owner_orders (message_id, action, used_at) VALUES (?1, ?2, ?3)",
+            params![message_id, action, stamp(now)],
+        )?;
+        Ok(changed > 0)
     }
 
     /// O texto das mensagens do dono depois de `after` e até `until` (inclusive), as que a rodada dele responde: com elas

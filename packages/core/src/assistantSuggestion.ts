@@ -76,6 +76,7 @@ export function buildQuickCreateBody(card: AssistantTaskCard, choice: AssistantL
     ...(effort && (agent === 'codex' || agent === 'antigravity' || EFFORT_LEVELS[agent]) ? { effort } : {}),
     ...(account && agent === 'claude' ? { config_dir: account } : {}),
     ...(account && agent === 'codex' ? { codex_account: account } : {}),
+    ...(account && agent === 'antigravity' && account !== 'default' ? { config_dir: account } : {}),
     ...(machine && machine !== opts.ownMachine ? { machine } : {}),
   };
 }
@@ -98,6 +99,7 @@ export type CreatedSessionInfo = Pick<SessionInfo, 'cwd' | 'provider' | 'model' 
  * `claude:<dir>` da lista), Codex pelo id da conta. `null` quando a resposta não diz. */
 export function sessionAccount(session: Pick<CreatedSessionInfo, 'provider' | 'codex_account' | 'conta' | 'config_dir'>): string | null {
   if (session.provider === 'codex') return clean(session.codex_account);
+  if (session.provider === 'antigravity') return clean(session.config_dir);
   const listed = session.conta?.startsWith('claude:') ? clean(session.conta.slice('claude:'.length)) : null;
   return (session.provider ?? 'claude') === 'claude' ? clean(session.config_dir) ?? listed : listed;
 }
