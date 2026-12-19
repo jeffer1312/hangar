@@ -81,12 +81,21 @@ pub(super) fn connect() -> Button { CONNECT.shortcut() }
 /// O carrossel da instalação, na ordem do desenho: primeira conversa, Connect, instalação.
 const SETUP_VIDEOS: [&Tutorial; 3] = [&CHAT, &CONNECT, &INSTALL];
 
-/// A capa do `n`-ésimo vídeo do carrossel da instalação, que abre o vídeo.
-pub(super) fn setup_video(n: usize) -> Button {
+/// Só a capa 16:9 com a pílula de duração no canto inferior esquerdo (mock `.vid .cv` / `.carousel .cv`).
+pub(super) fn setup_video_cover(n: usize) -> Button {
     let tutorial = SETUP_VIDEOS[n % SETUP_VIDEOS.len()];
     let title = tutorial.label();
-    Button::new(SharedString::from(format!("setup-{}", tutorial.anchor))).ghost().w_full().min_w_0().h_auto().p_0()
-        .accessibility_label(format!("{title} · {}", tutorial.duration)).child(tutorial.tile(false))
+    let cover = Arc::clone(&tutorial.cover);
+    let pill = div().absolute().left_3().bottom_3().flex().items_center().gap(px(7.))
+        .rounded_full().bg(gpui::black().opacity(0.67)).pl(px(7.)).pr(px(11.)).py(px(5.))
+        .child(div().size(px(20.)).rounded_full().bg(gpui::white()).flex().items_center().justify_center().pl(px(1.))
+            .child(chrome::small_icon(IconName::Play, 10., gpui::black())))
+        .child(div().text_xs().text_color(gpui::white()).child(tutorial.duration));
+    let picture = div().relative().w_full().aspect_ratio(16. / 9.).overflow_hidden()
+        .child(img(cover).absolute().size_full().object_fit(ObjectFit::Cover))
+        .child(pill);
+    Button::new(SharedString::from(format!("setup-cover-{}-{}", n, tutorial.anchor))).ghost().w_full().min_w_0().h_auto().p_0()
+        .accessibility_label(format!("{title} · {}", tutorial.duration)).child(picture)
         .on_click(move |_, window, cx| tutorial.play(window, cx))
 }
 

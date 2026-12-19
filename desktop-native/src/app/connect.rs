@@ -133,6 +133,14 @@ pub(super) struct Device {
 impl Device {
     pub(super) fn id(&self) -> &str { &self.device_id }
     pub(super) fn name(&self) -> &str { &self.name }
+    pub(super) fn install_code(&self) -> Option<&str> { self.install_code.as_deref() }
+    pub(super) fn created_at(&self) -> f64 { self.created_at }
+    pub(super) fn is_machine(&self) -> bool { self.kind == DeviceKind::Machine }
+    #[cfg(debug_assertions)]
+    pub(super) fn demo_pending(id: &str, name: &str, code: &str, created_at: f64) -> Self {
+        Self { device_id: id.into(), name: name.into(), status: DeviceStatus::Pending, kind: DeviceKind::Device, created_at,
+            approved_at: None, install_code: Some(code.into()), last_used: None, city: None, test: false }
+    }
 }
 
 pub(super) fn parse_devices(value: Value) -> Result<Vec<Device>, String> {
@@ -164,6 +172,9 @@ fn account_groups(devices: &[Device]) -> AccountGroups<'_> {
 /// Os pedidos de acesso da conta, celulares e computadores esperando: os mesmos da faixa da página.
 pub(super) fn account_requests(devices: &[Device]) -> Vec<&Device> { account_groups(devices).requests }
 
+/// Os celulares já liberados na conta (não inclui PCs nem emuladores de teste).
+pub(super) fn account_approved_phones(devices: &[Device]) -> Vec<&Device> { account_groups(devices).phones }
+
 /// Sem uso conhecido conta como o mais antigo.
 fn used_at(device: &Device) -> f64 { device.last_used.unwrap_or(f64::MIN) }
 
@@ -186,6 +197,23 @@ pub(super) struct LocalDevice {
     #[serde(default)] peers_checked: bool,
     /// Desde quando o servidor grava o uso; servidor antigo não manda.
     #[serde(default)] tracked_since: Option<u64>,
+}
+
+impl LocalDevice {
+    pub(super) fn id(&self) -> &str { &self.device_id }
+    pub(super) fn name(&self) -> &str { &self.name }
+    pub(super) fn install_code(&self) -> Option<&str> { self.install_code.as_deref() }
+    pub(super) fn created_at(&self) -> Option<f64> { self.created_at.map(|ts| ts as f64) }
+    pub(super) fn is_pending(&self) -> bool { self.status == LocalStatus::Pending }
+    pub(super) fn is_approved_app(&self) -> bool { self.status == LocalStatus::Approved && self.peers_checked && self.peer.is_none() }
+}
+
+/// Todos os aparelhos desta máquina, inclusive os que entraram pré-aprovados pela conta (usado pelo assistente).
+pub(super) fn parse_all_local_devices(value: Value) -> Result<Vec<LocalDevice>, String> {
+    let mut all: Vec<LocalDevice> = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
+    all.retain(|device| device.status != LocalStatus::Denied);
+    all.sort_by_key(|device| device.status != LocalStatus::Pending);
+    Ok(all)
 }
 
 /// Só os que não vieram pela conta; recusado só fica guardado para o aparelho ler a recusa. Pendente primeiro.
@@ -457,6 +485,15 @@ pub(super) async fn read_status(api: &Api) -> Result<Value, Failure> { api.serve
 
 /// Os aparelhos da conta, com os pedidos de acesso (`GET /api/connect/account-devices`).
 pub(super) async fn read_account_devices(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect", "account-devices"], &[], 10).await }
+
+/// Os aparelhos desta máquina (`GET /api/connect/devices`): pedidos locais e celulares que já conectaram aqui.
+pub(super) async fn read_local_devices(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect", "devices"], &[], 10).await }
+
+/// Libera ou recusa um pedido local desta máquina (`POST /api/connect/devices/{id}/approve` ou `DELETE`).
+pub(super) async fn answer_local_device_api(api: &Api, device: &str, approve: bool) -> Result<Value, Failure> {
+    if approve { api.server_send(reqwest::Method::POST, &["connect", "devices", device, "approve"], None, 15).await }
+        else { api.server_send(reqwest::Method::DELETE, &["connect", "devices", device], None, 15).await }
+}
 
 /// Recusa conhecida na língua da pessoa; o resto, a frase do servidor.
 pub(super) fn failure_text(error: &Failure) -> String {

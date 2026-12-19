@@ -30,6 +30,13 @@ pub(crate) use report::{Secrets, scrub};
 /// lê o `.env`: só fora da janela.
 pub(crate) fn local_token() -> Option<String> { local::find_install().and_then(|install| install.token) }
 
+/// Porta e `CP_AUTH_TOKEN` da instalação desta máquina: vincula a recuperação automática de 401 à porta local certa,
+/// nunca a um túnel loopback apontando para outro servidor.
+pub(crate) fn local_install_token() -> Option<(u16, String)> {
+    let install = local::find_install()?;
+    Some((install.port, install.token?))
+}
+
 /// O assistente existe onde há script de instalação com modo `--app`.
 pub(super) fn supported() -> bool { cfg!(any(target_os = "linux", target_os = "windows")) }
 

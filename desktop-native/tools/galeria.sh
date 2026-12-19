@@ -1,0 +1,523 @@
+#!/usr/bin/env bash
+# Galeria de estados de uma tela do hangar-native:
+#   desktop-native/tools/galeria.sh <tela> [--no-build] [--no-video] [--states s1,s2] [--out <pasta>] [--mock <html|pasta>]
+#
+# Compila o app uma vez (scripts/cargo-pinned), abre cada estado com dados falsos
+# (HANGAR_SETUP_DEMO, setup-fake-bootstrap.sh, fixtures *_fixture.py, HANGAR_NATIVE_UI_MAP),
+# tira print PNG e vídeo curto da animação, e monta as folhas (lado a lado com o mock quando houver)
+# usando o comando `folha`. Saída padrão em /tmp/galeria/<tela>/.
+set -euo pipefail
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
+source "$SCRIPT_DIR/ui_map.sh"
+
+usage() {
+    cat <<'EOF'
+Uso: desktop-native/tools/galeria.sh <tela> [opções]
+
+Telas disponíveis:
+  instalador    Assistente de instalação (todos os estados + comparação com o mock)
+
+Opções:
+  --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
+  --no-video          Não grava vídeo curto (gera só PNGs e folhas)
+  --states a,b,c      Captura apenas os estados listados (separados por vírgula)
+  --out <pasta>       Pasta de saída (padrão: /tmp/galeria/<tela>)
+  --mock <caminho>    HTML do mock ou pasta com prints mock-<estado>.png / <estado>.png
+  -h, --help          Mostra esta ajuda
+
+Variáveis de ambiente:
+  UI_MAP_WS           Workspace dedicado no Hyprland (padrão: 21)
+  GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
+  GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
+  GALERIA_WIDTH       Largura da janela (padrão: 1280)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760)
+EOF
+}
+
+SCREEN=""
+DO_BUILD=1
+DO_VIDEO=1
+ONLY_STATES=""
+OUT_DIR=""
+MOCK_SRC=""
+
+while (($# > 0)); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --no-build) DO_BUILD=0 ;;
+        --no-video) DO_VIDEO=0 ;;
+        --states) ONLY_STATES=${2:?--states precisa da lista}; shift ;;
+        --out) OUT_DIR=${2:?--out precisa da pasta}; shift ;;
+        --mock) MOCK_SRC=${2:?--mock precisa do caminho}; shift ;;
+        -*) echo "galeria: opção desconhecida: $1" >&2; usage >&2; exit 2 ;;
+        *)
+            if [[ -z $SCREEN ]]; then SCREEN=$1
+            else echo "galeria: argumento extra: $1" >&2; usage >&2; exit 2; fi ;;
+    esac
+    shift
+done
+
+[[ -n $SCREEN ]] || { usage >&2; exit 2; }
+
+OUT_DIR=${OUT_DIR:-/tmp/galeria/$SCREEN}
+WIN_W=${GALERIA_WIDTH:-1280}
+WIN_H=${GALERIA_HEIGHT:-760}
+VIDEO_SECS=${GALERIA_VIDEO_SECS:-1.8}
+UI_MAP_WS=${UI_MAP_WS:-21}
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || { echo "galeria: comando obrigatório ausente: $1" >&2; exit 1; }
+}
+need hyprctl
+need grim
+need jq
+need folha
+if ((DO_VIDEO)); then need wf-recorder; fi
+
+mkdir -p "$OUT_DIR"
+rm -f "$OUT_DIR"/folha-*.png "$OUT_DIR"/folha-*.txt
+
+T_START=$(date +%s%3N)
+T_BUILD_MS=0
+T_MOCK_MS=0
+T_CAP_MS=0
+T_SHEET_MS=0
+
+# 1. Compilação única pelo scripts/cargo-pinned
+if ((DO_BUILD)); then
+    echo "galeria: compilando hangar-native via scripts/cargo-pinned..."
+    t0=$(date +%s%3N)
+    (cd "$REPO_ROOT" && scripts/cargo-pinned build --manifest-path ../desktop-native/Cargo.toml)
+    t1=$(date +%s%3N)
+    T_BUILD_MS=$((t1 - t0))
+fi
+
+BINARY=""
+for cand in \
+    "$REPO_ROOT/crates/target/debug/hangar-native" \
+    "${CARGO_TARGET_DIR:-$HOME/.cache/cargo/target}/debug/hangar-native"; do
+    if [[ -x $cand ]]; then BINARY=$cand; break; fi
+done
+[[ -n $BINARY ]] || { echo "galeria: binário hangar-native não encontrado; rode sem --no-build" >&2; exit 1; }
+
+# Descobre Chromium (Playwright ou sistema) para renderizar mock HTML quando fornecido.
+find_chrome() {
+    local c
+    for c in chromium google-chrome google-chrome-stable; do
+        if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+    done
+    c=$(ls -1d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -n 1 || true)
+    if [[ -n $c && -x $c ]]; then echo "$c"; return 0; fi
+    return 1
+}
+
+# Renderiza um estado específico do mock HTML autocontido em exatamente WIN_W x WIN_H.
+render_mock_html_state() {
+    local html=$1 mock_key=$2 dest=$3 chrome=$4
+    local tmp_html="$OUT_DIR/.mock-${mock_key}.html"
+    local budget=1200
+    [[ $mock_key == "cn1" ]] && budget=450
+    [[ $mock_key == "fim" ]] && budget=1800
+    python3 - "$html" "$mock_key" "$tmp_html" "$WIN_W" "$WIN_H" <<'PY'
+import sys, pathlib
+src, key, out, w, h = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+html = pathlib.Path(src).read_text(encoding="utf-8")
+inject = f"""
+<style>
+html,body{{margin:0!important;padding:0!important;overflow:hidden!important;background:#07080a!important;width:{w}px!important;height:{h}px!important}}
+.bar{{display:none!important}}
+.fr{{width:{w}px!important;height:{h}px!important;border:0!important;border-radius:0!important;aspect-ratio:auto!important}}
+#stage{{width:{w}px!important;height:{h}px!important;transform:none!important}}
+</style>
+<script>
+(function(){{
+  const k = {key!r};
+  if (typeof LIVE !== 'undefined' && LIVE) {{ clearInterval(LIVE); LIVE = null; }}
+  const st = document.getElementById('stage');
+  if (k === 'inst' && typeof inst === 'function') {{
+    st.innerHTML = '<div class="app ray">' + inst() + '</div>';
+  }} else if (typeof go === 'function') {{
+    go(k);
+  }}
+  if (typeof fit === 'function') fit();
+  st.style.transform = 'none';
+}})();
+</script>
+"""
+pathlib.Path(out).write_text(html + inject, encoding="utf-8")
+PY
+    "$chrome" \
+        --headless=new \
+        --no-sandbox \
+        --disable-gpu-sandbox \
+        --hide-scrollbars \
+        --force-device-scale-factor=1 \
+        --window-size="${WIN_W},${WIN_H}" \
+        --virtual-time-budget="$budget" \
+        --screenshot="$dest" \
+        "file://${tmp_html}" >/dev/null 2>&1 || echo "galeria: aviso: o Chromium falhou no print do mock '$mock_key'" >&2
+    rm -f "$tmp_html"
+    [[ -s $dest ]] || echo "galeria: aviso: o mock '$mock_key' não gerou print; o estado fica sem comparação" >&2
+}
+
+# Prepara monitor secundário (sem foco) no Hyprland para nunca puxar o mouse nem o teclado do usuário.
+STAGE_MON=""
+STAGE_WS=""
+ACTIVE_PID=""
+REC_PID=""
+TMP_ROOT=$(mktemp -d /tmp/galeria-work-XXXXXX)
+HYPR_LUA=0
+
+hypr_detect() {
+    if hyprctl eval 'return true' >/dev/null 2>&1; then HYPR_LUA=1; fi
+}
+
+hypr_exec_floating_silent() {
+    local ws=$1 w=$2 h=$3 cmd=$4
+    local spec="[workspace ${ws} silent; float; noinitialfocus; nodim; size ${w} ${h}; center] ${cmd}"
+    if ((HYPR_LUA)); then
+        local escaped
+        escaped=$(python3 -c 'import sys, json; print(json.dumps(sys.argv[1]))' "$spec")
+        hyprctl eval "hl.dispatch(hl.dsp.exec_cmd(${escaped}))" >/dev/null
+    else
+        hyprctl dispatch exec "$spec" >/dev/null
+    fi
+}
+
+cleanup() {
+    if [[ -n $REC_PID ]] && kill -0 "$REC_PID" 2>/dev/null; then
+        kill -INT "$REC_PID" 2>/dev/null || true
+        wait "$REC_PID" 2>/dev/null || true
+    fi
+    if [[ -n $ACTIVE_PID ]] && kill -0 "$ACTIVE_PID" 2>/dev/null; then
+        kill "$ACTIVE_PID" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$ACTIVE_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -9 "$ACTIVE_PID" 2>/dev/null || true
+    fi
+    rm -rf "$TMP_ROOT"
+}
+trap cleanup EXIT INT TERM
+
+setup_hypr_stage() {
+    hypr_detect
+    local mons
+    mons=$(hyprctl monitors -j)
+    if [[ -n ${GALERIA_MONITOR:-} ]]; then
+        STAGE_MON=$GALERIA_MONITOR
+    else
+        # Prefere monitor sem foco e com sdrSaturation == 1 (evita distorção de saturação e nunca pega o mouse do usuário).
+        STAGE_MON=$(jq -r '
+            ([.[] | select(.focused == false and (.sdrSaturation // 1) == 1 and .scale == 1)] | first.name)
+            // ([.[] | select(.focused == false and (.sdrSaturation // 1) == 1)] | first.name)
+            // ([.[] | select(.focused == false)] | first.name)
+            // (.[0].name)
+        ' <<<"$mons")
+    fi
+    # Usa o workspace já visível naquele monitor: não chama focusmonitor nem focus workspace.
+    STAGE_WS=$(jq -r --arg mon "$STAGE_MON" '.[] | select(.name == $mon) | .activeWorkspace.id' <<<"$mons")
+    echo "galeria: capturando no monitor $STAGE_MON (workspace $STAGE_WS, sem roubar foco/mouse)"
+}
+
+# Abre o hangar-native isolado em XDG_CONFIG_HOME temporário, espera renderizar, grava vídeo curto e tira PNG.
+capture_app_state() {
+    local state=$1 env_extra=$2 settle_ms=${3:-450}
+    local cfg="$TMP_ROOT/cfg-$state"
+    local map="$TMP_ROOT/uimap-$state.json"
+    local log="$TMP_ROOT/stderr-$state.log"
+    local png="$OUT_DIR/$state.png"
+    local mp4="$OUT_DIR/$state.mp4"
+    mkdir -p "$cfg"
+
+    local before_pids
+    before_pids=$(hyprctl clients -j | jq -c '[.[] | select(.class == "com.hangar.native") | .pid]')
+
+    local cmd="sh -c \"XDG_CONFIG_HOME='$cfg' HANGAR_NATIVE_UI_MAP='$map' $env_extra '$BINARY' 2>'$log'\""
+    hypr_exec_floating_silent "$STAGE_WS" "$WIN_W" "$WIN_H" "$cmd"
+
+    # Espera a nova janela aparecer no workspace do monitor secundário e captura seu PID + geometria.
+    local client="" deadline=$((SECONDS + 20))
+    while ((SECONDS < deadline)); do
+        client=$(hyprctl clients -j | jq -c --argjson ws "$STAGE_WS" --argjson before "$before_pids" '
+            map(select(.workspace.id == $ws and .class == "com.hangar.native" and (.pid as $p | $before | index($p) | not))) | last // empty
+        ')
+        if [[ -n $client ]]; then break; fi
+        if grep -q "panicked at" "$log" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if [[ -z $client ]]; then
+        echo "galeria: janela do estado '$state' não abriu no monitor $STAGE_MON (workspace $STAGE_WS)" >&2
+        if [[ -s $log ]]; then tail -n 20 "$log" >&2; fi
+        return 1
+    fi
+
+    ACTIVE_PID=$(jq -r '.pid' <<<"$client")
+    export UI_MAP="$map"
+    export UI_MAP_PID="$ACTIVE_PID"
+
+    # Aguarda primeiro quadro no UI map (garante que GPUI terminou o primeiro paint).
+    local map_deadline=$((SECONDS + 15))
+    while ((SECONDS < map_deadline)); do
+        if [[ -s $map ]] && jq -e '.seq >= 1' "$map" >/dev/null 2>&1; then break; fi
+        sleep 0.05
+    done
+
+    # Relê geometria final (o compositor pode ter centralizado/ajustado após mapear).
+    client=$(hyprctl clients -j | jq -c --argjson pid "$ACTIVE_PID" 'map(select(.pid == $pid)) | first // empty')
+    local wx wy ww wh geom
+    read -r wx wy ww wh < <(jq -r '"\(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' <<<"$client")
+    geom="${wx},${wy} ${ww}x${wh}"
+
+    # Vídeo curto da animação em RGB lossless (evita lavagem cinza de yuvj420p do wf-recorder) e depois BT.709 fiel.
+    if ((DO_VIDEO)); then
+        local raw_vid="$TMP_ROOT/raw-$state.mkv"
+        rm -f "$mp4" "$raw_vid"
+        wf-recorder -g "$geom" -c libx264rgb -p crf=0 -p preset=ultrafast -f "$raw_vid" >/dev/null 2>&1 &
+        REC_PID=$!
+        sleep "$VIDEO_SECS"
+        kill -INT "$REC_PID" 2>/dev/null || true
+        wait "$REC_PID" 2>/dev/null || true
+        REC_PID=""
+        if [[ -s $raw_vid ]]; then
+            ffmpeg -y -v error -i "$raw_vid" \
+                -vf "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p" \
+                -c:v libx264 -preset veryfast -crf 18 \
+                -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+                -movflags +faststart -an "$mp4"
+            rm -f "$raw_vid"
+        fi
+    else
+        python3 -c "import time; time.sleep(${settle_ms}/1000.0)"
+    fi
+
+    # Se o estado tem animação de entrada mais longa (ex.: celebração), garante conclusão antes do PNG.
+    if ((settle_ms > 500)); then
+        ui_map_settle 250 5 >/dev/null 2>&1 || true
+    fi
+
+    grim -g "$geom" "$png"
+
+    kill "$ACTIVE_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        kill -0 "$ACTIVE_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -9 "$ACTIVE_PID" 2>/dev/null || true
+    ACTIVE_PID=""
+}
+
+state_selected() {
+    local s=$1
+    [[ -z $ONLY_STATES ]] && return 0
+    [[ ",$ONLY_STATES," == *",$s,"* ]]
+}
+
+# ==============================================================================
+# Definição das telas
+# ==============================================================================
+run_instalador() {
+    # Formato: "estado_app:chave_mock:settle_ms:fake_scenario"
+    # chave_mock vazia = estado sem par direto no mock HTML (vai na folha de extras).
+    local specs=(
+        "q1:q1:500:ok"
+        "q2:q2:500:ok"
+        "q3:q3:500:ok"
+        "install:inst:600:ok"
+        "slow:slow:500:ok"
+        "error:err:500:erro"
+        "connect:cn0:500:ok"
+        "connect-linking:cn1:500:ok"
+        "connect-ready:cn2:500:ok"
+        "tailscale:ts:500:tailscale"
+        "phone:cel:500:ok"
+        "done-pending:fim:1100:pendencia"
+        "ja-instalado::500:erro"
+        "phone-pending::500:ok"
+        "done::1100:ok"
+    )
+
+    local mock_html=""
+    local mock_dir=""
+    if [[ -n $MOCK_SRC ]]; then
+        if [[ -f $MOCK_SRC ]]; then mock_html=$MOCK_SRC
+        elif [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock não existe: $MOCK_SRC" >&2; exit 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/instalador" ]]; then
+        # Regra do repositório: prints aprovados versionados têm prioridade; HTML entra só por --mock explícito.
+        mock_dir="$REPO_ROOT/desktop-native/mocks/instalador"
+    fi
+
+    # Passo A: invalida mocks anteriores na saída (mudança de --mock, pasta ou dimensões) e gera/copia os atuais.
+    local t0 t1
+    t0=$(date +%s%3N)
+    mkdir -p "$OUT_DIR"
+    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
+        echo "galeria: --mock e --out são a mesma pasta; a limpeza apagaria os prints de referência" >&2
+        exit 2
+    fi
+    rm -f "$OUT_DIR"/mock-*.png
+    local chrome=""
+    if [[ -n $mock_html ]]; then
+        chrome=$(find_chrome || true)
+        if [[ -n $chrome ]]; then
+            echo "galeria: gerando prints de referência do mock HTML..."
+            for spec in "${specs[@]}"; do
+                IFS=: read -r st mkey _ _ <<<"$spec"
+                state_selected "$st" || continue
+                [[ -n $mkey ]] || continue
+                render_mock_html_state "$mock_html" "$mkey" "$OUT_DIR/mock-${st}.png" "$chrome"
+            done
+        else
+            echo "galeria: aviso: Chromium não encontrado; pulando prints do mock HTML" >&2
+        fi
+    elif [[ -n $mock_dir ]]; then
+        for spec in "${specs[@]}"; do
+            IFS=: read -r st _ _ _ <<<"$spec"
+            state_selected "$st" || continue
+            # Aceita os dois formatos anunciados na ajuda, priorizando `<estado>.png` sobre `mock-<estado>.png`.
+            if [[ -f "$mock_dir/${st}.png" ]]; then
+                cp "$mock_dir/${st}.png" "$OUT_DIR/mock-${st}.png"
+            elif [[ -f "$mock_dir/mock-${st}.png" ]]; then
+                cp "$mock_dir/mock-${st}.png" "$OUT_DIR/mock-${st}.png"
+            else
+                echo "galeria: aviso: sem print aprovado para '$st' em $mock_dir; o estado fica sem comparação" >&2
+            fi
+        done
+    fi
+    t1=$(date +%s%3N)
+    T_MOCK_MS=$((t1 - t0))
+
+    # Passo B: captura todos os estados reais no hangar-native.
+    t0=$(date +%s%3N)
+    setup_hypr_stage
+    local fake_bs="$SCRIPT_DIR/setup-fake-bootstrap.sh"
+    local paired=()
+    local extras=()
+    local all_app=()
+    local selected_states=()
+
+    for spec in "${specs[@]}"; do
+        IFS=: read -r st mkey settle sc <<<"$spec"
+        state_selected "$st" || continue
+        selected_states+=("$st")
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "HANGAR_SETUP_DEMO='$st' HANGAR_SETUP_BOOTSTRAP='$fake_bs' FAKE_SCENARIO='$sc'" "$settle"
+        all_app+=("$OUT_DIR/$st.png")
+        if [[ -s "$OUT_DIR/mock-${st}.png" ]]; then
+            paired+=("$OUT_DIR/mock-${st}.png" "$OUT_DIR/$st.png")
+        else
+            extras+=("$OUT_DIR/$st.png")
+        fi
+    done
+    t1=$(date +%s%3N)
+    T_CAP_MS=$((t1 - t0))
+
+    # Passo C: monta as folhas com `folha`.
+    # 4 imagens por folha (2 pares mock × app) -> `folha` cria grade 2x2 (mock à esquerda, app à direita).
+    t0=$(date +%s%3N)
+    local sheets=()
+    local i=0 idx=1
+    while ((i < ${#paired[@]})); do
+        local batch=("${paired[@]:i:4}")
+        local generated
+        generated=$(folha "${batch[@]}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' "$idx").png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+        i=$((i + 4))
+        idx=$((idx + 1))
+    done
+
+    if ((${#extras[@]} > 0)); then
+        local gen_extra
+        gen_extra=$(folha "${extras[@]}" -o "$OUT_DIR")
+        local k=1
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-extras-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$gen_extra"
+    fi
+
+    # Folha só do app (útil para visão geral rápida de todas as telas)
+    if ((${#all_app[@]} > 0)); then
+        local gen_app
+        gen_app=$(folha "${all_app[@]}" -o "$OUT_DIR")
+        local k=1
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$gen_app"
+    fi
+    t1=$(date +%s%3N)
+    T_SHEET_MS=$((t1 - t0))
+
+    # Passo D: quando gravou vídeos curtos, junta apenas os estados selecionados nesta rodada num vídeo compilado.
+    local compiled_video=""
+    if ((DO_VIDEO && ${#selected_states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
+        compiled_video="$OUT_DIR/${SCREEN}-galeria.mp4"
+        python3 - "$OUT_DIR" "$compiled_video" "${selected_states[@]}" <<'PY'
+import sys, pathlib, subprocess
+out_dir = pathlib.Path(sys.argv[1])
+dest = pathlib.Path(sys.argv[2])
+states = sys.argv[3:]
+w, h = 1280, 760
+segs = []
+for st in states:
+    src = out_dir / f"{st}.mp4"
+    if not src.exists():
+        continue
+    seg = out_dir / f".seg-{st}.mp4"
+    esc = st.replace(":", "\\:").replace("'", "\\'")
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-i", str(src),
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#121013,fps=30,drawbox=x=12:y=12:w=260:h=34:color=black@0.75:t=fill,drawtext=text='{esc}':x=22:y=20:fontsize=18:fontcolor=white,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-an", str(seg),
+    ], check=True)
+    segs.append(seg)
+if segs:
+    lst = out_dir / ".concat.txt"
+    lst.write_text("\n".join(f"file '{s}'" for s in segs) + "\n")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+        "-c", "copy", "-movflags", "+faststart", str(dest)], check=True)
+    lst.unlink(missing_ok=True)
+    for s in segs:
+        s.unlink(missing_ok=True)
+PY
+    fi
+
+    local total_ms=$(($(date +%s%3N) - T_START))
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    LC_ALL=C printf "Tempos: build=%.1fs | mock=%.1fs | captura=%.1fs | folhas=%.1fs | TOTAL=%.1fs\n" \
+        "$(LC_ALL=C awk "BEGIN{print $T_BUILD_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_MOCK_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
+        "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
+    if [[ -n $compiled_video && -s $compiled_video ]]; then
+        echo "Vídeo compilado:"
+        echo "  $compiled_video"
+    fi
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
+case "$SCREEN" in
+    instalador) run_instalador ;;
+    *)
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador)" >&2
+        exit 2 ;;
+esac

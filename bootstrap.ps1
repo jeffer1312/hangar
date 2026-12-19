@@ -356,7 +356,7 @@ function Install-FromPackage {
         Invoke-PackageInstaller
     }
     # Checkout instalado e nunca iniciado nao deixa tarefa nem anotacao para o install-package ver.
-    if (EhEsteRepo $destino) { Stop-Bootstrap "o Hangar esta em $destino, pelo git; $jaInstalado" }
+    if (EhEsteRepo $destino) { Stop-Bootstrap "o Hangar esta em $destino, pelo git; $jaInstalado" 'ja-instalado' }
     if ("$env:PROCESSOR_ARCHITEW6432$env:PROCESSOR_ARCHITECTURE" -notmatch 'AMD64') {
         Install-WithoutPackage "sem pacote para Windows $env:PROCESSOR_ARCHITECTURE"
     }
@@ -415,7 +415,12 @@ function Install-FromPackage {
         0 { }
         # 3 = o indice nao tem pacote para este sistema; a ultima linha e o motivo.
         3 { Install-WithoutPackage (@($linhas | Where-Object { "$_".Trim() }) | Select-Object -Last 1) }
-        4 { Stop-Bootstrap $jaInstalado }
+        4 {
+            $motivo = (@($linhas | Where-Object { "$_".Trim() }) | Select-Object -Last 1)
+            Nota $jaInstalado
+            if ($motivo) { Stop-Bootstrap $motivo 'ja-instalado' }
+            Stop-Bootstrap $jaInstalado 'ja-instalado'
+        }
         default { Stop-Bootstrap 'a instalacao do pacote parou (motivo acima)' }
     }
     # Instalacao criada agora: o marcador fica ate o install.ps1 marcar os passos como ja aplicados.

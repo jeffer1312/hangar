@@ -194,6 +194,7 @@ pub(crate) fn status(screen: Screen, v: &View) -> Status {
         },
         // O backend não registra a entrada do celular (spec, tela 5): só a pessoa fecha este passo.
         Screen::Phone => match (v.phone, v.runs.end()) {
+            (Some(PhoneOutcome::Skipped), _) => Status::NeedsYou,
             (Some(_), _) => Status::Done,
             (None, Some(End::Ok | End::Pending)) => Status::Doing,
             _ => Status::Pending,
@@ -657,5 +658,8 @@ mod tests {
         let v = View { phone: Some(PhoneOutcome::Skipped), ..view(&runs) };
         assert_eq!(status(Screen::Done, &v), Status::Done);
         assert!(primary_enabled(Screen::Done, &v, false));
+        // Celular pulado fica marcado como pendente na barra lateral, não como feito.
+        assert_eq!(status(Screen::Phone, &v), Status::NeedsYou);
+        assert_eq!(status(Screen::Phone, &View { phone: Some(PhoneOutcome::Connected), ..v }), Status::Done);
     }
 }
