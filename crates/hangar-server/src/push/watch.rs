@@ -612,13 +612,14 @@ impl Watch {
             }
             self.sender.notify(&name, notice);
         }
-        // Sem `sid` conhecido, só a presença do nome resta para reconhecer a vida nova.
+        // Só uma vida com outro `sid` conhecido descarta a marca; sem identidade, ela fica até o aviso ou o TTL.
         suppressed_dead()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|name, (in_flight, at, sid)| {
                 at.elapsed() < SUPPRESS_DEAD_TTL
-                    && (*in_flight || !rows.iter().any(|r| r.0 == *name && (sid.is_none() || r.1 != *sid)))
+                    && (*in_flight
+                        || !rows.iter().any(|r| r.0 == *name && sid.is_some() && r.1.is_some() && r.1 != *sid))
             });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));

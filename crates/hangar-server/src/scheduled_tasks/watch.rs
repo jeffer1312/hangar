@@ -180,6 +180,11 @@ impl Tracker {
                 .pending_reveals
                 .remove(&run.session_name)
                 .is_some_and(|marked_at| marked_at >= run.started_at);
+            // Revelação ainda devida pelo acompanhamento substituído passa para o novo.
+            let owed = guard.runs.values().any(|existing| {
+                existing.reveal_pending
+                    && (existing.session_key == run.session_key || existing.session_name == run.session_name)
+            });
             // Substitui acompanhamento antigo da mesma sessão (ex.: novo disparo na mesma `Target::Session`).
             let replaced: Vec<String> = guard
                 .runs
@@ -191,7 +196,7 @@ impl Tracker {
                 guard.runs.remove(&old_id);
                 guard.push_sent.remove(&old_id);
             }
-            run.reveal_pending |= pending;
+            run.reveal_pending |= pending || owed;
             guard.runs.insert(run.run_id.clone(), run);
             pending
         };
@@ -430,6 +435,8 @@ pub(crate) async fn reveal_session(
                 if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
                     send_scheduled_push(st, session_name, reason);
                 }
+                // Guarda a revelação pendente marcada só em memória, para sobreviver a um reinício.
+                st.scheduled_tasks.tracker.persist(&home).await;
                 return Err("session_hidden_store_failed");
             }
             Err(_) => {
@@ -438,6 +445,8 @@ pub(crate) async fn reveal_session(
                 if send_push && st.scheduled_tasks.tracker.claim_push(session_name, key.as_deref()) {
                     send_scheduled_push(st, session_name, reason);
                 }
+                // Guarda a revelação pendente marcada só em memória, para sobreviver a um reinício.
+                st.scheduled_tasks.tracker.persist(&home).await;
                 return Err("session_hidden_store_failed");
             }
         }
@@ -618,10 +627,8 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<Option<String>> {
         };
         let events = merged_history_capped(&req, MAX_HISTORY_BYTES)?;
         // Sem o pedido na janela, o começo do turno pode ter ficado de fora (e um alerta com ele).
-        let after_user = match events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg) {
-            Some(idx) => idx + 1,
-            None if events.is_empty() => 0,
-            None => return Err(io::Error::other("o começo do turno ficou fora da janela do histórico")),
+        let Some(after_user) = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg).map(|idx| idx + 1) else {
+            return Err(io::Error::other("o começo do turno não está na janela do histórico"));
         };
         let texts: Vec<&str> = events[after_user..]
             .iter()
@@ -954,9 +961,9 @@ async fn step_run(
                 true,
             )
             .await;
-        } else {
-            tracker.remove(home, &run.run_id).await;
         }
+        // Expirou: sai do acompanhamento mesmo se a revelação não gravou (o push, se pedido, já saiu).
+        tracker.remove(home, &run.run_id).await;
         return;
     }
     let Some(row) = find_row(rows, run) else {
