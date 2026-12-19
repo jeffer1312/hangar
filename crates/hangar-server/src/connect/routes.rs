@@ -608,8 +608,13 @@ fn failed(headers: &HeaderMap, failure: ConnectError) -> Response {
 async fn account_devices_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let started_gen = st.connect_supervisor.account_refusal_gen();
     match account_devices::list(&linked).await {
-        Ok(rows) => reply(&headers, StatusCode::OK, json!(rows)),
+        Ok(rows) => {
+            // Máquina recém-liberada: destrava os aparelhos da conta na hora, sem esperar os 60 s do laço periódico.
+            st.connect_supervisor.note_account_devices(&rows, started_gen).await;
+            reply(&headers, StatusCode::OK, json!(rows))
+        }
         Err(failure) => failed(&headers, failure.into()),
     }
 }

@@ -195,3 +195,26 @@ it('tarefa nova: trocar a máquina limpa o destino, lista as sessões da outra e
   await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_create())!.click());
   expect(saved).toEqual([{ server: 'o', input: expect.objectContaining({ name: 'tarefa', prompt: 'pedido', target: { kind: 'session', name: 'remota' } }) }]);
 });
+
+it('envia visibility quando o dono escolhe oculta ou oculta com aviso e omite quando padrão', async () => {
+  const saved: ScheduledTaskInput[] = [];
+  await act(async () => root.render(createElement(TaskEditor, {
+    server, timezone: 'America/Sao_Paulo', onSave: async (input) => { saved.push(input); },
+    onClose: () => {}, onReload: async () => {},
+  })));
+  await act(async () => {
+    for (const [label, value] of [[m.scheduled_name(), 'backup'], [m.scheduled_prompt(), 'confira o backup']]) {
+      const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+      field.value = value; field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  await pick(m.scheduled_where(), m.scheduled_target_session());
+  await pick(m.scheduled_session(), 'destino');
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_create())!.click());
+  expect(saved[0]).not.toHaveProperty('visibility');
+  const notifyBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_visibility_hidden_notify())!;
+  expect(notifyBtn).toBeTruthy();
+  await act(async () => notifyBtn.click());
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_create())!.click());
+  expect(saved[1]).toEqual(expect.objectContaining({ name: 'backup', visibility: 'hidden_notify' }));
+});

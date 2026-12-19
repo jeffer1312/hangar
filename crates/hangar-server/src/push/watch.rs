@@ -38,6 +38,71 @@ fn turns() -> &'static broadcast::Sender<TurnEvent> {
 /// 256 perde as mais velhas (`Lagged`).
 pub fn subscribe() -> broadcast::Receiver<TurnEvent> { turns().subscribe() }
 
+const SUPPRESS_DEAD_TTL: Duration = Duration::from_secs(120);
+const SUPPRESS_FINISHED_MAX_AGE_SECS: f64 = 24.0 * 3600.0;
+
+/// `(closing_in_flight, Instant, sid)`: enquanto `close_session` roda, a marca fica mesmo com a sessão viva;
+/// depois, só uma vida diferente com o mesmo nome (outro `sid`) a descarta: a lista atrasada ainda mostra a
+/// vida fechada e não pode liberar o "Caiu" dela.
+fn suppressed_dead() -> &'static Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>> {
+    static MAP: OnceLock<Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+/// Instante (`wall_now`) em que a sessão recebeu `Notice::Scheduled`; suprime "Terminou" da série
+/// iniciada antes desse instante (mesmo que o turno leve horas), e libera assim que começar uma série nova.
+fn suppressed_finished() -> &'static Mutex<HashMap<String, f64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+/// Sessão encerrada de propósito pelo servidor (ex.: tarefa agendada oculta silenciosa) não gera push "Caiu".
+/// Expira após `SUPPRESS_DEAD_TTL` para nunca engolir quedas futuras de outra execução com o mesmo nome.
+pub(crate) fn suppress_dead(name: &str, sid: Option<String>) {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.insert(name.to_owned(), (true, std::time::Instant::now(), sid));
+}
+
+/// Sinaliza que `close_session` concluiu; a marca segue ativa até o `Notice::Dead` ser consumido ou
+/// outra vida com o mesmo nome aparecer viva em `sweep_once`.
+pub(crate) fn finish_suppressed_dead(name: &str) {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((in_flight, at, _)) = map.get_mut(name) {
+        *in_flight = false;
+        *at = std::time::Instant::now();
+    }
+}
+
+/// Cancela a supressão quando o fechamento automático falha.
+pub(crate) fn clear_suppressed_dead(name: &str) {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+}
+
+fn take_suppressed_dead(name: &str) -> bool {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.remove(name).is_some()
+}
+
+/// Sessão já notificada como tarefa agendada oculta (`Notice::Scheduled`) não envia "Terminou" duplicado no mesmo turno.
+pub(crate) fn suppress_finished(name: &str) {
+    let now = crate::state::monitor::wall_now();
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| now - *at < SUPPRESS_FINISHED_MAX_AGE_SECS);
+    map.insert(name.to_owned(), now);
+}
+
+/// `true` quando o aviso `Scheduled` aconteceu durante ou após o início desta série (`started`),
+/// consumindo a marca; se a série atual começou depois do aviso, descarta a marca antiga e devolve `false`.
+pub(super) fn take_suppressed_finished(name: &str, started: f64) -> bool {
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(marked_at) = map.remove(name) else {
+        return false;
+    };
+    marked_at >= started
+}
+
 /// Uma linha da varredura: (nome, chave, travada, limite com o horário de volta).
 pub type SweepRow = (String, Option<String>, bool, Option<Option<String>>);
 
@@ -451,6 +516,11 @@ impl Watch {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
         }
+        if self.st.scheduled_tasks.is_silencing_finished(&row.name)
+            || take_suppressed_finished(&row.name, started)
+        {
+            return;
+        }
         self.sender.notify(&row.name, Notice::Finished(summary(reply.as_deref())));
     }
 
@@ -536,7 +606,21 @@ impl Watch {
         let notices = self.memory.lock().unwrap_or_else(|e| e.into_inner()).sweep(&rows, s.notify_dead);
         self.persist();
         for (name, reset) in resume_candidates(&rows, &notices, first) { self.auto_resume(s, &name, &reset, armed); }
-        for (name, notice) in notices { self.sender.notify(&name, notice); }
+        for (name, notice) in notices {
+            if matches!(notice, Notice::Dead) && take_suppressed_dead(&name) {
+                continue;
+            }
+            self.sender.notify(&name, notice);
+        }
+        // Só uma vida com outro `sid` conhecido descarta a marca; sem identidade, ela fica até o aviso ou o TTL.
+        suppressed_dead()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|name, (in_flight, at, sid)| {
+                at.elapsed() < SUPPRESS_DEAD_TTL
+                    && (*in_flight
+                        || !rows.iter().any(|r| r.0 == *name && sid.is_some() && r.1.is_some() && r.1 != *sid))
+            });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
         true

@@ -285,7 +285,7 @@ pelo_pacote() {
     roda_instalador_do_pacote "$@"
   fi
   # Checkout instalado e nunca iniciado (--no-services) não deixa unit nem anotação para o install-package ver.
-  if [ -d "$DEST" ] && mesma_origem "$DEST"; then fail "o Hangar está em $DEST, pelo git; $JA_INSTALADO"; fi
+  if [ -d "$DEST" ] && mesma_origem "$DEST"; then fail_with "ja-instalado" "o Hangar está em $DEST, pelo git; $JA_INSTALADO"; fi
   plat=$(plataforma)
   [ -n "$plat" ] || sem_pacote "sem pacote para $(uname -s) $(uname -m)" "$@"
   command -v curl >/dev/null || fail "curl é obrigatório para baixar o pacote"
@@ -336,7 +336,12 @@ pelo_pacote() {
     0) ;;
     # 3 = o índice não tem pacote para este sistema; a última linha é o motivo.
     3) local motivo; motivo=$(tail -n 1 "$TMP/saida"); limpa_tmp; sem_pacote "$motivo" "$@" ;;
-    4) fail "$JA_INSTALADO" ;;
+    4)
+      local motivo; motivo=$(tail -n 1 "$TMP/saida" | tr -d '\r')
+      limpa_tmp
+      nota "$JA_INSTALADO"
+      fail_with "ja-instalado" "${motivo:-$JA_INSTALADO}"
+      ;;
     *) fail "a instalação do pacote parou (motivo acima)" ;;
   esac
   limpa_tmp

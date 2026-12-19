@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use hangar_scheduled_tasks::{
     Attempt, Clock, Engine, Error, Host, HostFuture, Outcome, Schedule, Status, Store, Target, TaskInput, TaskPatch,
+    Visibility,
 };
 
 fn at(s: &str) -> DateTime<Utc> {
@@ -16,6 +17,7 @@ fn new_conversation(schedule: Schedule) -> TaskInput {
         enabled: true,
         schedule,
         target: Target::New { launch: serde_json::json!({"cwd":"/project"}), worktree: false, base: None },
+        visibility: Visibility::Visible,
     }
 }
 
@@ -298,4 +300,55 @@ async fn dispatcher_panicking_host_releases_the_reservation_as_uncertain() {
     // Sem reserva presa: a próxima execução manual é aceita.
     handle.run_now(&task.id).await.unwrap();
     worker.abort();
+}
+
+#[tokio::test]
+async fn visibility_defaults_updates_and_refuses_guests() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&directory.path().join("tasks.sqlite")).unwrap());
+    let engine = Engine::new(
+        store,
+        chrono_tz::UTC,
+        Arc::new(PanickingHost),
+        Arc::new(FixedClock(Mutex::new(at("2026-11-12T12:00:00Z")))),
+    );
+    let mut hidden_input = new_conversation(Schedule::Interval { minutes: 10 });
+    hidden_input.visibility = Visibility::HiddenNotify;
+    let err = engine.create_as(hidden_input.clone(), None, Some("guest-1")).await.unwrap_err();
+    assert_eq!((err.status, err.code), (403, "scheduled_visibility_owner_only"));
+
+    let created = engine.create(hidden_input).await.unwrap();
+    assert_eq!(created.input.visibility, Visibility::HiddenNotify);
+    let unchanged = engine
+        .update(
+            &created.id,
+            TaskPatch { name: Some("Revisão 2".into()), ..Default::default() },
+            created.revision,
+        )
+        .await
+        .unwrap();
+    assert_eq!(unchanged.input.visibility, Visibility::HiddenNotify);
+    let switched = engine
+        .update(
+            &unchanged.id,
+            TaskPatch { visibility: Some(Visibility::Hidden), ..Default::default() },
+            unchanged.revision,
+        )
+        .await
+        .unwrap();
+    assert_eq!(switched.input.visibility, Visibility::Hidden);
+
+    // Idempotência: mesmo request_id com visibility diferente dá conflito 409, e convidado leva 403 antes do atalho.
+    let visible_input = new_conversation(Schedule::Interval { minutes: 15 });
+    let first = engine.create_as(visible_input.clone(), Some("req-vis-1"), None).await.unwrap();
+    let repeat_same = engine.create_as(visible_input.clone(), Some("req-vis-1"), None).await.unwrap();
+    assert_eq!(repeat_same.id, first.id);
+    let mut diff_vis = visible_input.clone();
+    diff_vis.visibility = Visibility::HiddenNotify;
+    let conflict = engine.create_as(diff_vis.clone(), Some("req-vis-1"), None).await.unwrap_err();
+    assert_eq!((conflict.status, conflict.code), (409, "scheduled_request_conflict"));
+    let guest_first = engine.create_as(visible_input, Some("req-guest-1"), Some("guest-1")).await.unwrap();
+    assert_eq!(guest_first.input.visibility, Visibility::Visible);
+    let guest_err = engine.create_as(diff_vis, Some("req-guest-1"), Some("guest-1")).await.unwrap_err();
+    assert_eq!((guest_err.status, guest_err.code), (403, "scheduled_visibility_owner_only"));
 }

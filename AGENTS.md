@@ -159,6 +159,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
   ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
   `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
+- **Mock de tela nativa é a folha da galeria (`desktop-native/tools/galeria.sh`); HTML só na primeira direção.**
+  Prints aprovados ficam em `desktop-native/mocks/<tela>/<estado>.png`; PR que muda tela com mock aprovado traz a folha mock × app.
+  [Regra](docs/decisoes/frontend.md#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Guia](desktop-native/tools/galeria.md).
 
 **Antes de mexer numa tela** (`desktop-native/`, `mobile/`, `frontend/`, `packages/core`, `messages/`):
 **leia em "Regras vigentes" de `docs/decisoes/frontend.md` a parte dela** — [Todas as interfaces](docs/decisoes/frontend.md#todas-as-interfaces)

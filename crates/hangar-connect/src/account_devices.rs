@@ -165,7 +165,13 @@ pub async fn vouch(linked: &Linked, id: &str, secret: &str) -> Result<(), Failur
 /// Aplica a lista inteira de revogados a cada leitura: bilhete pré-aprovado resgatado depois da leitura
 /// anterior nasce aprovado mesmo com o aparelho já revogado na conta.
 pub async fn apply_revocations(linked: &Linked, devices: &Arc<Store>) -> Result<(), Failure> {
-    let revoked: Vec<String> = list(linked).await?.into_iter().filter(AccountDevice::is_revoked).map(|d| d.device_id).collect();
+    let rows = list(linked).await?;
+    apply_revocations_from(&rows, devices).await
+}
+
+/// Aplica os revogados de uma lista já lida da conta, sem nova consulta ao serviço.
+pub async fn apply_revocations_from(rows: &[AccountDevice], devices: &Arc<Store>) -> Result<(), Failure> {
+    let revoked: Vec<String> = rows.iter().filter(|d| d.is_revoked()).map(|d| d.device_id.clone()).collect();
     if revoked.is_empty() {
         return Ok(());
     }

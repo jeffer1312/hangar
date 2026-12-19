@@ -1132,8 +1132,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`. A conversa nova leva
   o nome da tarefa (`-2`… em uso) e o id dela no spec; a linha do dono mostra `scheduled`. O destino
   Sessão segue a sessão (`/clear`, outra vida no nome, retomada pelo Arquivo) e regrava o vínculo.
+  O campo opcional `visibility` (`visible` | `hidden` | `hidden_notify`, só do dono) marca a conversa como oculta já na
+  abertura (`START_HIDDEN`), silencia o push rotineiro de "terminou" e fecha automaticamente conversas novas que
+  terminam sem precisar avisar; em `hidden_notify`, três camadas decidem se a conversa sobe à lista com push: sinais
+  determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
+  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
+  (que, se configurada e falhar, revela por segurança).
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
-  [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026).
+  [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
+  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
 - **Paleta e papel de parede da máquina são do Rust (`hangar-desktop-theme`).** O SCSS Material
   You e o ponteiro do wallpaper são relidos a cada pedido; no Windows, o ponteiro vem do registro
   do usuário. As duas rotas `/api/desktop/*` exigem o dono e cliente efetivo local. A imagem
@@ -9404,3 +9411,30 @@ título serifado, "Em uma frase", texto corrido). Cada ação de memória ganhou
 glifo da Memória (guardou, atualizou, consultou, leu, esqueceu). A revisão achou que comparar a pasta
 da sessão com o `path` do projeto falha em toda worktree do Hangar (o servidor junta worktrees no
 projeto da raiz do git): por isso o resultado passou a trazer `project`.
+
+## Tarefas agendadas ocultas e aviso sob demanda (18/12/2026)
+
+Tarefas recorrentes (como checar backups ou logs) poluíam a lista principal mesmo quando tudo estava em ordem, e o
+push de "Terminou" interrompia o dono sem necessidade. Por outro lado, confiar só numa instrução de prompt para a IA
+avisar falha quando o modelo esquece de chamar uma ferramenta.
+
+- **Três modos em `TaskInput::visibility` (`visible` padrão, `hidden`, `hidden_notify`), só do dono.** Convidado com
+  login continua restrito a `visible` (403 `scheduled_visibility_owner_only`), coerente com `session-visibility.json`
+  ser só do dono. Clientes omitem `visibility` quando no padrão `visible` para manter compatibilidade com servidores
+  antigos (`deny_unknown_fields`).
+- **Nasce oculta sem piscar e sem push de "Terminou".** `START_HIDDEN` grava a marca em `session-visibility.json` logo
+  após `record::write`, antes do sidecar ou do pane existir. `push::watch` suprime `Notice::Finished` enquanto a linha
+  estiver oculta ou em execução oculta acompanhada.
+- **Três camadas em `hidden_notify`:**
+  1. **Determinística:** `awaiting_input`, `pending_questions`, `awaiting_reply` (também desocultado em `session_visibility/fill.rs`),
+     cofre/WhatsApp e falhas (`limited`, `stalled`, `dead`) revelam imediatamente e cancelam o fechamento silencioso.
+  2. **Explícita:** o prompt despachado (nunca gravado no SQLite) instrui o agente a chamar a tool MCP `notify_owner`
+     (ou `hangar-send --avisar`), que aciona `POST /api/sessions/{name}/notify-owner`, desoculta e envia `Notice::Scheduled`.
+  3. **Rede de segurança via Jev (`scheduled_tasks/jev.rs`):** ao assentar `idle` sem `notify_owner`, se o servidor
+     tiver Jev configurado, o servidor classifica pedido + resposta final (`action = silent` com `p >= 0,80` e veto
+     `problem = no` com `p >= 0,60`). Erro ou timeout do Jev revela por segurança (fail-open). Sem Jev configurado,
+     valem as camadas 1 e 2.
+- **Fechamento silencioso em conversa nova:** em `Target::New`, conclusão silenciosa chama `push::watch::suppress_dead`
+  (evitando push "Caiu" falso) e fecha a sessão via `session_write::bridge::close_session`, preservando o histórico no
+  Arquivo e liberando a próxima ocorrência de intervalo. Em `Target::Session`, a sessão nunca fecha sozinha.
+

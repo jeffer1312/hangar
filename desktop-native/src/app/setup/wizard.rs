@@ -72,9 +72,15 @@ pub(super) struct AccountLink {
     pub(super) deferred: bool,
     /// Os pedidos de acesso da conta, lidos na etapa do celular.
     pub(super) requests: Option<Result<Vec<connect::Device>, String>>,
+    /// Esta máquina acabou de entrar numa conta existente e espera liberação noutro aparelho.
+    pub(super) machine_pending: bool,
     requests_loading: bool,
     /// Numera as leituras de pedidos: a que saiu antes do Liberar não desfaz a de depois.
     requests_seq: u64,
+    /// Os aparelhos locais desta máquina (`GET /api/connect/devices`): pedidos locais e celulares já conectados aqui.
+    pub(super) local_devices: Option<Result<Vec<connect::LocalDevice>, String>>,
+    local_loading: bool,
+    local_seq: u64,
     /// O pedido com Liberar ou "Não sou eu" em voo, e (pedido, frase) da última resposta que falhou.
     pub(super) answering: Option<String>,
     pub(super) device_error: Option<(String, String)>,
@@ -106,9 +112,25 @@ impl AccountLink {
     }
 
     /// Só a leitura mais nova vale; a resposta de uma anterior chega e é descartada.
-    fn requests_read(&mut self, seq: u64, requests: Result<Vec<connect::Device>, String>) {
+    fn requests_read(&mut self, seq: u64, machine_pending: bool, requests: Result<Vec<connect::Device>, String>) {
         if seq != self.requests_seq { return; }
-        (self.requests_loading, self.requests) = (false, Some(requests));
+        (self.requests_loading, self.machine_pending, self.requests) = (false, machine_pending, Some(requests));
+    }
+
+    fn begin_local_devices(&mut self) -> u64 {
+        self.local_loading = true;
+        self.local_seq += 1;
+        self.local_seq
+    }
+
+    fn invalidate_local_devices(&mut self) {
+        self.local_loading = false;
+        self.local_seq = self.local_seq.wrapping_add(1);
+    }
+
+    fn local_devices_read(&mut self, seq: u64, devices: Result<Vec<connect::LocalDevice>, String>) {
+        if seq != self.local_seq { return; }
+        (self.local_loading, self.local_devices) = (false, Some(devices));
     }
 
     /// Recusou a senha guardada (o `.env` trocou): a próxima chamada lê o `.env` e monta o servidor de novo.
@@ -574,7 +596,18 @@ impl SetupWizard {
             Origin::Menu => {}
             Origin::Resume(state) => wizard.resume(state, window, cx),
         }
-        if !wizard.started { wizard.recheck(window, cx); }
+        let demo_fixture = {
+            #[cfg(debug_assertions)]
+            {
+                let mode = std::env::var("HANGAR_SETUP_DEMO").unwrap_or_default();
+                !mode.is_empty() && mode != "1" && !mode.starts_with("start")
+            }
+            #[cfg(not(debug_assertions))]
+            { false }
+        };
+        if !wizard.started && !demo_fixture { wizard.recheck(window, cx); }
+        #[cfg(debug_assertions)]
+        wizard.apply_demo_screen(window, cx);
         wizard.focus.focus(window, cx);
         wizard
     }
@@ -1106,6 +1139,8 @@ impl SetupWizard {
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
         self.qr_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        self.link.invalidate_local_devices();
+        (self.link.machine_pending, self.link.requests, self.link.local_devices) = (false, None, None);
         self.restart_after_elevated = false;
     }
 
@@ -1250,7 +1285,24 @@ impl SetupWizard {
         self.runtime.spawn(async move { let _ = done.send(report::send(payload).await); });
         cx.spawn(async move |this, cx| {
             let outcome = result.await.unwrap_or_else(|_| Err(String::new()));
-            let _ = this.update(cx, |w, cx| { w.outbox.finish(id, outcome); cx.notify(); });
+            let ok = outcome.is_ok();
+            let auto_clear = this.update(cx, |w, cx| {
+                w.outbox.finish(id, outcome);
+                // Erro já resolvido ou já fora da tela de instalação: o "Erro enviado" não fica grudado nas telas seguintes.
+                if ok && w.failure.is_none() && (w.finished || w.viewing != Screen::Install) {
+                    w.outbox.clear_sent();
+                    cx.notify();
+                    return false;
+                }
+                cx.notify();
+                ok && w.failure.is_none()
+            }).unwrap_or(false);
+            if auto_clear {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |w, cx| {
+                    if w.failure.is_none() { w.outbox.dismiss(id); cx.notify(); }
+                });
+            }
         }).detach();
         cx.notify();
     }
@@ -1284,6 +1336,8 @@ impl SetupWizard {
             return;
         }
         if self.agent.as_ref().is_some_and(|run| run.phase == AgentPhase::Rechecking) { self.finish_agent(report::Recheck::Passed, cx); }
+        // Instalação concluída: relatório já enviado de erro antigo não fica grudado nas próximas etapas.
+        self.outbox.clear_sent();
         // Reaberto com o fim já lido: não copia nem conecta duas vezes nesta abertura.
         if self.finished { return; }
         self.finished = true;
@@ -1343,8 +1397,9 @@ impl SetupWizard {
     fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Sem agente a caminho da reconferência, a senha de administrador guardada para o relatório dele sai da memória.
         if self.agent.is_none() { self.report_secrets.clear(); }
-        // Sair da falha por qualquer botão de tentar de novo entrega o relatório dela.
+        // Sair da falha por qualquer botão de tentar de novo entrega o relatório dela e limpa envios antigos já concluídos.
         self.send_before_leaving(cx);
+        self.outbox.clear_sent();
         let before = self.frontier_now();
         self.clear_run();
         (self.started, self.install_since) = (true, Some(SystemTime::now()));
@@ -1733,6 +1788,7 @@ impl SetupWizard {
 
     pub(super) fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.viewing = screen;
+        if self.failure.is_none() && screen != Screen::Install { self.outbox.clear_sent(); }
         // A tela 5 pede o QR ao abrir, só depois do fim da instalação (o backend está de pé).
         self.want_qr(cx);
         self.want_connect(true, cx);
@@ -1846,14 +1902,15 @@ impl SetupWizard {
         }).detach();
     }
 
-    /// Uma volta: ligando, relê o estado a cada segundo; no celular pela conta, procura o pedido de acesso.
+    /// Uma volta: ligando, relê o estado a cada segundo; no celular pela conta, procura pedidos da conta e locais.
     fn connect_tick(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.on_account_screen() { self.link.polling = false; return false; }
         self.link.ticks = self.link.ticks.wrapping_add(1);
         let linking = self.link.saving || matches!(self.connect_view(), flow::ConnectView::Linking(_));
         if self.viewing == Screen::Outside && linking && !self.link.reading { self.read_connect(cx); }
-        if self.viewing == Screen::Phone && self.link.ready() && self.link.ticks % REQUESTS_EVERY == 0 && !self.link.requests_loading {
-            self.read_requests(cx);
+        if self.viewing == Screen::Phone {
+            if !self.link.ready() && !self.link.reading && self.link.ticks % REQUESTS_EVERY == 0 { self.read_connect(cx); }
+            if self.link.ready() && self.link.ticks % REQUESTS_EVERY == 0 && !self.link.requests_loading { self.read_requests(cx); }
         }
         true
     }
@@ -1876,14 +1933,31 @@ impl SetupWizard {
         });
     }
 
-    fn read_requests(&mut self, cx: &mut Context<Self>) {
-        let Ok(api) = self.local_api() else { return };
+    pub(super) fn read_requests(&mut self, cx: &mut Context<Self>) {
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => {
+                let seq = self.link.begin_requests();
+                self.link.requests_read(seq, false, Err(why));
+                return cx.notify();
+            }
+        };
         let seq = self.link.begin_requests();
-        self.on_runtime(async move { connect::read_account_devices(&api).await }, cx, move |w, result, cx| {
+        let api_account = api.clone();
+        self.on_runtime(async move { connect::read_account_devices(&api_account).await }, cx, move |w, result, cx| {
             w.link.forget_refused(&result);
-            w.link.requests_read(seq, result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_devices));
+            let machine_pending = matches!(&result, Err(error) if error.code.as_deref() == Some("connect_account_machine_pending"));
+            w.link.requests_read(seq, machine_pending, result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_devices));
             cx.notify();
         });
+        if !self.link.local_loading {
+            let local_seq = self.link.begin_local_devices();
+            self.on_runtime(async move { connect::read_local_devices(&api).await }, cx, move |w, result, cx| {
+                w.link.forget_refused(&result);
+                w.link.local_devices_read(local_seq, result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_all_local_devices));
+                cx.notify();
+            });
+        }
     }
 
     /// Liberar vale para todas as máquinas da conta: a mesma confirmação da página do Connect.
@@ -1895,6 +1969,38 @@ impl SetupWizard {
                 let _ = this.update(cx, |w, cx| w.answer_request(device.clone(), true, cx));
                 true
             });
+    }
+
+    /// Liberar um pedido local (só deste computador): mesma confirmação da página do Connect.
+    pub(super) fn confirm_local_release(&mut self, device: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let machine = super::super::invite::computer_name().unwrap_or_else(|| tr("connect_this_machine"));
+        chrome::confirm_alert(window, cx, tr("connect_local_approve_title").replace("{name}", &name),
+            tr("connect_local_approve_body").replace("{machine}", &machine), crate::i18n::tr_shared("connect_device_approve", &[]),
+            ButtonVariant::Primary, move |_, cx| {
+                let _ = this.update(cx, |w, cx| w.answer_local_request(device.clone(), true, cx));
+                true
+            });
+    }
+
+    /// Liberar ou "Não sou eu" no pedido local desta máquina (`POST /api/connect/devices/{id}/approve` ou `DELETE`).
+    pub(super) fn answer_local_request(&mut self, device: String, approve: bool, cx: &mut Context<Self>) {
+        if self.link.answering.is_some() { return; }
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.device_error = Some((device, why)); return cx.notify(); }
+        };
+        (self.link.answering, self.link.device_error) = (Some(device.clone()), None);
+        self.on_runtime(async move { connect::answer_local_device_api(&api, &device, approve).await }, cx, |w, result, cx| {
+            w.link.forget_refused(&result);
+            let device = w.link.answering.take().unwrap_or_default();
+            w.link.device_error = result.err().map(|error| (device, connect::failure_text(&error)));
+            // Invalida qualquer GET local em voo antes de pedir o estado atualizado pós-mutação.
+            w.link.invalidate_local_devices();
+            w.read_requests(cx);
+            cx.notify();
+        });
+        cx.notify();
     }
 
     /// Liberar ou "Não sou eu" no pedido do celular: a mesma chamada da página do Connect.
@@ -2077,11 +2183,18 @@ impl SetupWizard {
     fn auto_slide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.slides_wanted() { self.sliding = false; return false; }
         let now = super::screens::clock();
-        let showing = self.failure.is_none() && chrome::motion_allowed(cx);
+        // Uma troca a cada 4,4 s é leve demais para parar em GPU por software (WARP/VM).
+        let showing = self.failure.is_none() && !cx.reduce_motion() && chrome::window_active();
         if !showing || !super::screens::slide_due(self.slide_at, now) { return true; }
         (self.slide, self.slide_at) = ((self.slide + 1) % 3, now);
         cx.notify();
         true
+    }
+
+    /// "Ver a animação de novo" na tela "Tudo pronto" (mock `.replay`).
+    pub(super) fn replay_celebration(&mut self, cx: &mut Context<Self>) {
+        self.celebration.replay(super::screens::clock());
+        cx.notify();
     }
 
     pub(super) fn press_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2249,6 +2362,110 @@ impl SetupWizard {
         }
         cx.notify();
     }
+
+    /// Só para provar telas contra o mock (`HANGAR_SETUP_DEMO=<tela>`): preenche o estado da tela pedida sem rodar script.
+    #[cfg(debug_assertions)]
+    fn apply_demo_screen(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let mode = std::env::var("HANGAR_SETUP_DEMO").unwrap_or_default();
+        if mode.is_empty() || mode == "1" || mode.starts_with("start") { return; }
+        let feed = |lines: &[&str]| { let mut p = Progress::default(); for l in lines { p.feed(l); } p };
+        self.agents = vec!["claude", "codex"];
+        self.installed = vec!["claude", "codex", "omp", "antigravity"];
+        self.agents_touched = true;
+        self.precheck = Some(Vec::new());
+        match mode.as_str() {
+            "q1" => { self.viewing = Screen::Choices(Question::Agents); }
+            "q2" => { self.access = Access::Connect; self.viewing = Screen::Choices(Question::Access); }
+            "q3" => { self.access = Access::Connect; self.viewing = Screen::Choices(Question::Summary); }
+            "install" | "slow" => {
+                self.started = true;
+                self.access = Access::Connect;
+                self.install_since = Some(SystemTime::now() - Duration::from_secs(120));
+                self.runs.install = Some(feed(&[
+                    "##HANGAR-PASSO## preparar fazendo", "##HANGAR-ITEM## git ok git", "##HANGAR-PASSO## preparar ok",
+                    "##HANGAR-PASSO## instalar fazendo", "##HANGAR-ITEM## backend ok servidor",
+                    "##HANGAR-ITEM## claude ok Claude Code", "##HANGAR-ITEM## codex fazendo Codex",
+                    "##HANGAR-PASSO## instalar ok",
+                ]));
+                if mode == "slow" { self.stall_shown = true; }
+                self.viewing = Screen::Install;
+                self.want_slides(cx);
+            }
+            "error" | "ja-instalado" => {
+                self.started = true;
+                self.access = Access::Connect;
+                let (code, text) = if mode == "ja-instalado" {
+                    ("ja-instalado", "já existe o serviço do Hangar (C:\\Users\\demo\\AppData\\Local\\hangar\\hangar-backend.vbs); confira a instalação que ele sobe antes de instalar outra")
+                } else {
+                    ("agente-nao-instalou", "Não deu pra baixar o Codex. Confira se o computador está conectado e tente de novo.")
+                };
+                let mut f = Failure::app(Some(code), text.into(), Screen::Install);
+                f.fixes = codes::buttons(Some(code), true);
+                self.failure = Some(f);
+                self.report = Some("relatório de demonstração".into());
+                self.agents_ready = vec![Agent::Claude];
+                self.viewing = Screen::Install;
+            }
+            "connect" | "connect-linking" | "connect-ready" => {
+                self.started = true;
+                self.finished = true;
+                self.access = Access::Connect;
+                self.runs.install = Some(feed(&["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok", "##HANGAR-PASSO## final ok", "##HANGAR-FIM## ok"]));
+                self.link.status = Some(Ok(match mode.as_str() {
+                    "connect-linking" => connect::Shown::Steps { at: 3, download: None },
+                    "connect-ready" => connect::Shown::Ready,
+                    _ => connect::Shown::Unlinked,
+                }));
+                self.viewing = Screen::Outside;
+            }
+            "tailscale" => {
+                self.started = true;
+                self.access = Access::Tailscale;
+                self.runs.install = Some(feed(&[
+                    "##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok",
+                    "##HANGAR-PASSO## tailscale fazendo",
+                    "##HANGAR-ITEM## tailscale ok Tailscale instalada",
+                    "##HANGAR-ITEM## tailscale-conta ok Conta conectada",
+                    "##HANGAR-ITEM## tailscale-https fazendo HTTPS",
+                    "##HANGAR-LINK## tailscale-https https://login.tailscale.com/f/serve?node=nDemo123",
+                    "##HANGAR-PENDENCIA## tailscale-https HTTPS desligado",
+                    "##HANGAR-PASSO## tailscale pendente",
+                    "##HANGAR-PASSO## final ok", "##HANGAR-FIM## pendente",
+                ]));
+                self.viewing = Screen::Outside;
+            }
+            "phone" | "phone-pending" => {
+                self.started = true;
+                self.finished = true;
+                self.access = Access::Connect;
+                self.runs.install = Some(feed(&["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok", "##HANGAR-PASSO## final ok", "##HANGAR-FIM## ok"]));
+                self.link.status = Some(Ok(connect::Shown::Ready));
+                if mode == "phone-pending" {
+                    self.link.machine_pending = true;
+                    self.link.requests = Some(Err(tr("setup_phone_machine_pending_body")));
+                } else {
+                    let now = super::super::side::now_seconds();
+                    self.link.requests = Some(Ok(vec![connect::Device::demo_pending("dev-1", "iPhone", "K7P-4MX", now - 20.)]));
+                }
+                self.viewing = Screen::Phone;
+            }
+            "done" | "done-pending" => {
+                self.started = true;
+                self.finished = true;
+                self.access = Access::Connect;
+                self.link.status = Some(Ok(connect::Shown::Ready));
+                self.app_copy = Some(AppCopy::Done);
+                self.phone = Some(PhoneOutcome::Connected);
+                self.runs.install = Some(feed(if mode == "done-pending" {
+                    &["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok", "##HANGAR-PENDENCIA## agente-nao-instalou o Kimi Code não instalou", "##HANGAR-PASSO## final ok", "##HANGAR-FIM## pendente"]
+                } else {
+                    &["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok", "##HANGAR-PASSO## final ok", "##HANGAR-FIM## ok"]
+                }));
+                self.viewing = Screen::Done;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// O corpo da janela de senha: o motivo, o campo e os dois botões.
@@ -2344,16 +2561,17 @@ mod tests {
         // A velha chega depois da nova: descartada.
         let mut link = AccountLink::default();
         let (before, after) = (link.begin_requests(), link.begin_requests());
-        link.requests_read(after, Ok(Vec::new()));
-        link.requests_read(before, Err("velha".to_owned()));
+        link.requests_read(after, false, Ok(Vec::new()));
+        link.requests_read(before, true, Err("velha".to_owned()));
         assert!(matches!(&link.requests, Some(Ok(list)) if list.is_empty()));
+        assert!(!link.machine_pending);
         assert!(!link.requests_loading);
         // A velha chega antes: descartada, e a nova segue esperada.
         let mut link = AccountLink::default();
         let (before, after) = (link.begin_requests(), link.begin_requests());
-        link.requests_read(before, Err("velha".to_owned()));
-        assert!(link.requests.is_none() && link.requests_loading);
-        link.requests_read(after, Ok(Vec::new()));
+        link.requests_read(before, true, Err("velha".to_owned()));
+        assert!(link.requests.is_none() && link.requests_loading && !link.machine_pending);
+        link.requests_read(after, false, Ok(Vec::new()));
         assert!(!link.requests_loading && link.requests.is_some());
     }
 

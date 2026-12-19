@@ -255,6 +255,13 @@ struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NotifyOwner {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ThemeArgs { action: String, #[serde(default)] id: Option<String>, #[serde(default)] theme: Option<Value>,
     #[serde(default)] fonts: Option<Map<String, Value>>, #[serde(default)] path: Option<String>, #[serde(default)] apply: Option<bool>,
     #[serde(default)] server: Option<String> }
@@ -889,6 +896,7 @@ impl Tools {
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
+            "notify_owner" => match args(name, raw) { Ok(a) => self.notify_owner(headers, a).await, Err(e) => Err(e) },
             "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
             "session_rename" => match args(name, raw) { Ok(a) => self.session_rename(headers, a).await, Err(e) => Err(e) },
@@ -1468,6 +1476,20 @@ impl Tools {
         let (method, path, body) = scheduled_request(a, &me, voice)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         self.answer(Some(&me), method, &path, body, coded).await.map(dict)
+    }
+
+    /// Revela esta sessão oculta na lista do dono e envia push (`POST /notify-owner`).
+    async fn notify_owner(&self, headers: &HeaderMap, a: NotifyOwner) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if voice {
+            return Err("notify_owner só pode ser chamado de dentro de uma sessão".into());
+        }
+        let path = format!("/api/sessions/{}/notify-owner", segment(&me));
+        let body = match a.reason {
+            Some(reason) => json!({"reason": reason}),
+            None => json!({}),
+        };
+        self.ok_from(Some(&me), Method::POST, &path, Some(body)).await.map(dict)
     }
 
     /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
@@ -2760,8 +2782,8 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 38] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
-            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
+        const OWNER_ONLY: [&str; 39] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "notify_owner", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
             "remote_read", "remote_list", "remote_status"];
