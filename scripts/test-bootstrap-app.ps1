@@ -17,7 +17,7 @@ Set-Content -Encoding ASCII -Path (Join-Path $fakeBin 'git.cmd') -Value @'
 @echo off
 >>"%FAKE_LOG%" echo git %*
 if defined HANGAR_TOKEN >>"%FAKE_LOG%" echo git viu o segredo
-echo %* | findstr /c:"pull --ff-only" >nul && exit /b %FAKE_PULL_RC%
+echo %* | findstr /c:"merge --ff-only" >nul && exit /b %FAKE_PULL_RC%
 if "%~3"=="remote" (echo https://github.com/jeffer1312/hangar.git& exit /b 0)
 if "%~3"=="status" goto status
 if "%~1"=="clone" exit /b %FAKE_CLONE_RC%
@@ -62,7 +62,8 @@ $env:HANGAR_TOKEN = 'segredo-123'; $env:HANGAR_ASKPASS = 'C:\x\askpass'
 $out = Run-Bootstrap @('-Destino', $d, '-App')
 Remove-Item Env:HANGAR_TOKEN, Env:HANGAR_ASKPASS
 $gitLog = Get-Content (Join-Path $raiz 'git.log') -Raw
-Assert ($gitLog -match 'core\.hooksPath=.*pull --ff-only') 'hook: -App puxa sem hooks'
+Assert ($gitLog -match 'core\.hooksPath=.*merge --ff-only') 'hook: -App puxa sem hooks'
+Assert ($gitLog -match 'fetch origin main') 'hook: a rede vai pelo fetch'
 Assert ($gitLog -notmatch 'git viu o segredo') 'hook: git nao ve a senha'
 Assert ((Get-Content (Join-Path $d 'tok.txt')) -eq 'tok=segredo-123') 'hook: install.ps1 recebe a senha'
 Remove-Item (Join-Path $raiz 'git.log')

@@ -14,7 +14,7 @@ use hangar_api::session::SessionRow;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::list::plan::{PIN_NONE, Plan, plans_dir, safe_stem};
+use crate::list::plan::{PIN_NONE, Plan, PlanDirs, plans_dirs, safe_stem};
 use crate::plans::files::{self, WriteError};
 use crate::routes::{AppState, cors, gate, pass};
 use crate::session_write::{busy_body, detail_body, json_response, session_name, too_large};
@@ -204,31 +204,31 @@ async fn write(st: &Arc<AppState>, name: &str, tail: &str, bytes: &[u8]) -> Resp
     let op = match parse_write(tail, bytes) { Ok(op) => op, Err(msg) => return unprocessable_body(&msg) };
     let cwd = match session_cwd(st, name).await { Ok(cwd) => cwd, Err(r) => return r };
     let at = cwd.clone();
-    let Some(root) = (match blocking(move || plans_dir(&at)).await { Ok(root) => root, Err(r) => return r }) else { return no_plans_dir() };
+    let Some(dirs) = (match blocking(move || plans_dirs(&at)).await { Ok(dirs) => dirs, Err(r) => return r }) else { return no_plans_dir() };
     match op {
-        WriteOp::Pin(body) => pin(st, root, body.stem).await,
-        WriteOp::Step(body) => step(st, root, cwd, body).await,
-        WriteOp::Archive(body) => archive(st, root, body.stem).await,
+        WriteOp::Pin(body) => pin(st, dirs, body.stem).await,
+        WriteOp::Step(body) => step(st, dirs, cwd, body).await,
+        WriteOp::Archive(body) => archive(st, dirs, body.stem).await,
     }
 }
 
-async fn pin(st: &AppState, root: PathBuf, stem: Option<String>) -> Response {
-    // Só um plano que existe nesta pasta: senão o stem do cliente viraria nome de arquivo. A
+async fn pin(st: &AppState, dirs: PlanDirs, stem: Option<String>) -> Response {
+    // Só um plano que existe nas pastas de planos: senão o stem do cliente viraria nome de arquivo. A
     // guarda de separador vem antes do `is_file`, que já diria se existe `.md` fora da pasta.
     if let Some(stem) = stem.as_deref().filter(|s| *s != PIN_NONE) {
         let params = json!({"nome": stem});
         if !safe_stem(stem) {
             return refused(StatusCode::BAD_REQUEST, "erro_nome_plano_invalido", &format!("nome de plano inválido: {stem}"), params);
         }
-        let candidate = root.join(format!("{stem}.md"));
-        if !matches!(blocking(move || candidate.is_file()).await, Ok(true)) {
+        let (at, wanted) = (dirs.clone(), stem.to_owned());
+        if !matches!(blocking(move || at.find(&wanted).is_some()).await, Ok(true)) {
             return refused(StatusCode::NOT_FOUND, "erro_plano_nao_encontrado", &format!("plano não encontrado: {stem}"), params);
         }
     }
-    let (written, at) = (stem.clone(), root.clone());
-    match blocking(move || files::write_pin(&at, written.as_deref())).await {
+    let (written, repo) = (stem.clone(), dirs.repo.clone());
+    match blocking(move || files::write_pin(&dirs, written.as_deref())).await {
         Ok(Ok(())) => {
-            st.list.forget_plans(root);
+            st.list.forget_plans(repo);
             json_response(StatusCode::OK, json!({"pinned": stem}))
         }
         Ok(Err(WriteError(e))) => refused(StatusCode::INTERNAL_SERVER_ERROR, "erro_gravar_pin", &format!("não deu pra gravar o pin: {e}"), json!({"erro": e})),
@@ -236,8 +236,8 @@ async fn pin(st: &AppState, root: PathBuf, stem: Option<String>) -> Response {
     }
 }
 
-async fn step(st: &AppState, root: PathBuf, cwd: PathBuf, body: StepBody) -> Response {
-    let marked = blocking(move || files::plan_path(&root, &body.stem).and_then(|path| files::mark_step(&path, body.idx, body.done))).await;
+async fn step(st: &AppState, dirs: PlanDirs, cwd: PathBuf, body: StepBody) -> Response {
+    let marked = blocking(move || files::plan_path(&dirs, &body.stem).and_then(|path| files::mark_step(&path, body.idx, body.done))).await;
     match marked {
         Ok(Ok(())) => {}
         // 409: o arquivo mudou ou não serve, não é falha do servidor; a tela mostra o texto.
@@ -251,11 +251,11 @@ async fn step(st: &AppState, root: PathBuf, cwd: PathBuf, body: StepBody) -> Res
     }
 }
 
-async fn archive(st: &AppState, root: PathBuf, stem: String) -> Response {
-    let at = root.clone();
-    let moved = blocking(move || files::archive(&at, &stem)).await;
+async fn archive(st: &AppState, dirs: PlanDirs, stem: String) -> Response {
+    let repo = dirs.repo.clone();
+    let moved = blocking(move || files::archive(&dirs, &stem)).await;
     // Mesmo parcial, o `.md` pode já ter saído: a descoberta não pode descrever o antes.
-    st.list.forget_plans(root);
+    st.list.forget_plans(repo);
     match moved {
         Ok(Ok(moved)) => json_response(StatusCode::OK, json!({"moved": moved})),
         Ok(Err(WriteError(e))) => refused(StatusCode::CONFLICT, "erro_arquivar_plano", &format!("não deu pra arquivar: {e}"), json!({"erro": e})),

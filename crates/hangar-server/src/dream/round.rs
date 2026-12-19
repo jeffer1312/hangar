@@ -59,6 +59,7 @@ pub struct RunRecord {
     pub project: String,
     pub at: DateTime<Utc>,
     pub cost_usd: f64,
+    #[serde(default)]
     pub places: Vec<PlaceChange>,
     /// Até onde cada sessão lida tinha sido lida antes (`None` = nunca): o Desfazer devolve, senão o
     /// próximo sonho não relê o que foi desfeito.
@@ -86,16 +87,22 @@ impl Drop for Running {
     }
 }
 
-fn begin() -> Result<(String, Running), String> {
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if running.is_some() {
-        return Err("dream_running".into());
-    }
-    progress::STOP.send_replace(false);
-    let suffix: u16 = rand_u16();
-    let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
-    *running = Some(run_id.clone());
-    Ok((run_id, Running))
+async fn begin() -> Result<(String, Running), String> {
+    // A rota que já conferiu "sem rodada" termina de gravar o estado antes desta marcar. A trava fica
+    // presa durante a gravação dela: a espera não pode ocupar a thread do runtime.
+    tokio::task::spawn_blocking(|| super::with_state_lock(|| {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Err("dream_running".into());
+        }
+        progress::STOP.send_replace(false);
+        let suffix: u16 = rand_u16();
+        let run_id = format!("{}-{suffix:04x}", Utc::now().format("%Y%m%d-%H%M%S"));
+        *running = Some(run_id.clone());
+        Ok((run_id, Running))
+    }))
+    .await
+    .map_err(|_| "dream_io".to_string())?
 }
 
 fn rand_u16() -> u16 {
@@ -104,8 +111,8 @@ fn rand_u16() -> u16 {
 }
 
 /// "Sonhar agora": marca a rodada e a roda em segundo plano.
-pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, guard) = begin()?;
+pub(crate) async fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
+    let (run_id, guard) = begin().await?;
     let st = st.clone();
     let id = run_id.clone();
     tokio::spawn(async move {
@@ -118,19 +125,28 @@ pub(crate) fn start(st: &Arc<AppState>, opts: Options) -> Result<String, String>
 }
 
 pub(crate) async fn run(st: &Arc<AppState>, opts: Options) -> Result<String, String> {
-    let (run_id, _guard) = begin()?;
+    let (run_id, _guard) = begin().await?;
     execute(st, &opts, &run_id).await?;
     Ok(run_id)
 }
 
 async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(), String> {
     let me = this_machine(st);
-    let config = load_config(st)?;
+    // Configuração e estado lidos juntos, na ordem da troca do padrão dos projetos novos: o padrão novo
+    // só chega com os projetos de antes já congelados.
+    let app = st.clone();
+    let (config, state) = tokio::task::spawn_blocking(move || {
+        super::with_config_lock(|| {
+            load_config(&app).map(|config| (config, super::with_state_lock(|| load_state(&app))))
+        })
+    })
+    .await
+    .map_err(|_| "dream_io".to_string())??;
     if config.machine != me {
         return Err("dream_not_dreamer".into());
     }
     let paths = Paths::of(st);
-    let mut state = load_state(st)?;
+    let mut state = state?;
     let now = Utc::now();
     // "Sonhar agora" é quem confere a chave recarregada sem esperar os dias da marca.
     if opts.forced {
@@ -144,7 +160,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let memory = hangar_memory::settings::read(&st.hangar_dir).map_err(|_| "dream_io")?;
     let generation = memory.generation;
     if memory.enabled {
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &[], account_dirs: &[], scrub: &scrub, paths: &paths, generation };
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &[], fallback: &[], account_dirs: &[], scrub: &scrub, paths: &paths, generation };
         return private::execute(&ctx, &mut state, opts, generation).await;
     }
 
@@ -180,8 +196,8 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
             continue;
         }
         let ps = state.projects.entry(pid.clone()).or_default().clone();
-        let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
+        let (accounts, fallback) = night(st, &week_start).await;
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, fallback: &fallback, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         progress::project(idx, |p| p.status = Status::Reading);
         match dream_one(&ctx, &mut state, &pid, &ps, list, opts.forced, idx).await {
             Ok(Some(notes)) => {
@@ -208,8 +224,8 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     }
     let user_idx = user_listed.then(|| progress::PROGRESS.borrow().as_ref().map_or(0, |p| p.projects.len() - 1));
     if let Some(idx) = user_idx {
-        let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
+        let (accounts, fallback) = night(st, &week_start).await;
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, fallback: &fallback, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         if progress::stopping() {
             progress::project(idx, |p| p.status = Status::Stopped);
         } else if dreamt || (opts.forced && opts.project.is_none()) {
@@ -242,6 +258,8 @@ struct Ctx<'a> {
     run_id: &'a str,
     now: DateTime<Utc>,
     accounts: &'a [(PathBuf, f64)],
+    /// `accounts` com a Pro: ela só paga depois que as maiores recusam.
+    fallback: &'a [(PathBuf, f64)],
     account_dirs: &'a [PathBuf],
     scrub: &'a (dyn Fn(&str) -> String + Sync),
     paths: &'a Paths,
@@ -313,29 +331,43 @@ fn group(state: &State, sessions: Vec<(String, SessionRef)>) -> BTreeMap<String,
     out
 }
 
-/// As contas com folga agora, fora as que já gastaram a parte da noite.
-async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
-    let now = weekly(st).await;
+/// As contas com folga agora, fora as que já gastaram a parte da noite: as preferidas (a Pro só entra sem
+/// nenhuma maior que o sonho possa usar) e todas, para quando as maiores recusarem no meio da rodada.
+async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> (Vec<(PathBuf, f64)>, Vec<(PathBuf, f64)>) {
+    let rows = weekly_rows(st).await;
+    let now: Vec<(PathBuf, f64)> = rows.iter().map(|(dir, pct, _)| (dir.clone(), *pct)).collect();
     let room = budget::night_room(start, &now);
     if room.len() < now.len() {
         st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "accounts": now.len() - room.len()}));
     }
-    room
+    (without_small_plans(room.clone(), &rows), room)
 }
 
-/// Conta Claude e o `pct` da semana; conta sem leitura boa da janela de 7 dias fica de fora.
+/// Tira a Pro quando uma conta maior também paga: `budget::decide` só usa conta abaixo de
+/// `FALLBACK_MAX_WEEK_PCT`, e uma maior acima disso não pode empurrar a Pro para fora.
+fn without_small_plans(room: Vec<(PathBuf, f64)>, rows: &[(PathBuf, f64, bool)]) -> Vec<(PathBuf, f64)> {
+    let small = |dir: &PathBuf| rows.iter().any(|(d, _, s)| d == dir && *s);
+    let larger = room.iter().any(|(dir, pct)| !small(dir) && *pct < budget::FALLBACK_MAX_WEEK_PCT);
+    room.into_iter().filter(|(dir, _)| !larger || !small(dir)).collect()
+}
+
+/// Conta Claude e o `pct` da semana, a Pro inclusive: a foto do começo da rodada guarda todas, senão
+/// a Pro que entra depois escaparia do teto da noite.
 pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
+    weekly_rows(st).await.into_iter().map(|(dir, pct, _)| (dir, pct)).collect()
+}
+
+/// `weekly` e se a conta é Pro; conta sem leitura boa da janela de 7 dias fica de fora.
+async fn weekly_rows(st: &AppState) -> Vec<(PathBuf, f64, bool)> {
     let bridge = crate::accounts::http::bridge(st).ok();
     let Ok(rows) = st.accounts.quotas(bridge, false, false).await else { return Vec::new() };
-    rows.as_array()
-        .into_iter()
-        .flatten()
+    rows.as_array().into_iter().flatten()
         // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
         .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
             let pct = r["janelas"].as_array()?.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).reduce(f64::max)?;
-            Some((PathBuf::from(dir), pct))
+            Some((PathBuf::from(dir), pct, hangar_quota_priority::is_small_plan_row(r)))
         })
         .collect()
 }
@@ -488,8 +520,8 @@ async fn dream_one(
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("run-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = ctx.model();
-    let accounts = ctx.accounts.to_vec();
-    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
+    let (accounts, all) = (ctx.accounts.to_vec(), ctx.fallback.to_vec());
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid), workdir.path(), idx);
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
@@ -675,6 +707,93 @@ pub(crate) fn load_records(paths: &Paths, run_id: &str) -> Result<Vec<RunRecord>
     Ok(out)
 }
 
+/// Notas mexidas numa rodada, somadas nos projetos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunNotes {
+    pub new: usize,
+    pub changed: usize,
+    pub removed: usize,
+}
+
+impl RunNotes {
+    pub fn total(&self) -> usize {
+        self.new + self.changed + self.removed
+    }
+
+    fn add(&mut self, counts: NoteCounts) {
+        self.new += counts.new;
+        self.changed += counts.changed;
+        self.removed += counts.removed;
+    }
+}
+
+/// Uma rodada para a página da memória. `at` em segundos Unix: o último projeto gravado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub run_id: String,
+    pub at: i64,
+    pub projects: usize,
+    pub cost_usd: f64,
+    pub notes: RunNotes,
+}
+
+/// As rodadas guardadas desde `since` (segundos Unix), a mais nova primeiro. Como no detalhe, só
+/// entram registros do acervo em uso; registro ilegível fica de fora e o detalhe mostra o erro.
+pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> Result<Vec<RunSummary>, String> {
+    let entries = match std::fs::read_dir(paths.runs()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("dream_io: {e}")),
+    };
+    let cutoff = u64::try_from(since).ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Some(run_id) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !run::valid_input_name(&run_id) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // A pasta muda a cada registro gravado nela: mais velha que o corte, nenhum registro entra.
+        if cutoff.is_some_and(|cut| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut)) {
+            continue;
+        }
+        let records: Vec<RunRecord> =
+            readable_records(&entry.path()).into_iter().filter(|r| private::project_id(&r.project).is_some() == private_memory).collect();
+        let Some(at) = records.iter().map(|r| r.at.timestamp()).max() else { continue };
+        if at < since {
+            continue;
+        }
+        let mut notes = RunNotes::default();
+        for record in &records {
+            add_record_notes(&mut notes, record);
+        }
+        let cost_usd = records.iter().map(|r| r.cost_usd).sum();
+        out.push(RunSummary { run_id, at, projects: records.len(), cost_usd, notes });
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.run_id.cmp(&a.run_id)));
+    Ok(out)
+}
+
+fn readable_records(dir: &Path) -> Vec<RunRecord> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+        .collect()
+}
+
+/// Só a pasta gravada conta; a mesma memória copiada em várias máquinas conta uma vez.
+fn add_record_notes(total: &mut RunNotes, record: &RunRecord) {
+    let mut seen: Vec<(&BTreeMap<String, String>, &BTreeMap<String, String>)> = Vec::new();
+    for place in record.places.iter().filter(|p| p.written) {
+        if seen.contains(&(&place.before, &place.after)) {
+            continue;
+        }
+        seen.push((&place.before, &place.after));
+        total.add(NoteCounts::between(&place.before, &place.after));
+    }
+}
+
 /// A memória de antes fica 30 dias, para o Desfazer. Devolve quantas pastas velhas não saíram.
 fn prune_runs(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
@@ -749,8 +868,8 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("user-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = ctx.model();
-    let accounts = ctx.accounts.to_vec();
-    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
+    let (accounts, all) = (ctx.accounts.to_vec(), ctx.fallback.to_vec());
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, progress::USER_PROJECT), workdir.path(), idx);
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
@@ -801,4 +920,37 @@ fn user_notes(projects: &Path, skip: &HashSet<String>) -> Vec<(String, String)> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn the_pro_stays_out_only_while_a_larger_account_can_pay() {
+        let (max, pro) = (PathBuf::from("/max"), PathBuf::from("/pro"));
+        let rows = vec![(max.clone(), 50.0, false), (pro.clone(), 10.0, true)];
+        let both = vec![(max.clone(), 50.0), (pro.clone(), 10.0)];
+        assert_eq!(without_small_plans(both, &rows), vec![(max.clone(), 50.0)]);
+        let busy = vec![(max.clone(), 80.0, false), (pro.clone(), 10.0, true)];
+        let room = vec![(max.clone(), 80.0), (pro.clone(), 10.0)];
+        assert_eq!(without_small_plans(room.clone(), &busy), room, "a maior acima do teto do sonho não tira a Pro");
+    }
+
+    #[test]
+    fn the_night_cap_holds_for_a_pro_that_enters_later() {
+        let start = vec![(PathBuf::from("/max"), 50.0), (PathBuf::from("/pro"), 10.0)];
+        let now = vec![(PathBuf::from("/pro"), 14.0)];
+        assert!(budget::night_room(&start, &now).is_empty(), "a Pro na foto do começo segue o teto da noite");
+    }
+
+    #[test]
+    fn the_pro_pays_after_the_larger_account_refuses() {
+        let (max, pro) = (PathBuf::from("/max"), PathBuf::from("/pro"));
+        let preferred = vec![(max.clone(), 50.0)];
+        let all = vec![(max.clone(), 50.0), (pro.clone(), 55.0)];
+        let pick = |refused: &[PathBuf]| next_account(&preferred, refused).or_else(|| next_account(&all, refused));
+        assert_eq!(pick(&[]), Some(Auth::Account(max.clone())), "a maior primeiro");
+        assert_eq!(pick(&[max.clone()]), Some(Auth::Account(pro)), "recusada a maior, a Pro paga");
+    }
 }

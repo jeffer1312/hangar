@@ -12,7 +12,12 @@ import {
   createIntegration,
   deleteIntegration,
   formatCommandArgs,
+  hangarAppIntegrationInput,
+  isGoogleHangarApp,
+  presetIntegrationInput,
+  isUnknownIntegration,
   integrationFailureText,
+  supportsIntegrationOAuth,
   isValidHeaderName,
   isValidIntegrationUrl,
   listCatalog,
@@ -34,6 +39,34 @@ import {
   type IntegrationPreset,
   type IntegrationToolSummary,
   type IntegrationView,
+  type RemoteIntegration,
+  type RemoteMachine,
+  copyIntegration,
+  copyIntegrationHere,
+  copyRecordText,
+  copyResultOk,
+  copyResultText,
+  hasLoginCopy,
+  integrationIsLocalOnly,
+  integrationRotatesToken,
+  listRemoteIntegrations,
+  remoteIntegrationPill,
+  remoteMachineStatusText,
+  setRemoteHidden,
+  shareIncludes,
+  toggleShare,
+} from './integrations';
+import {
+  catalogCategories,
+  catalogGridPresets,
+  googleCardPresets,
+  groupIntegrations,
+  integrationNeedsAttention,
+  presetConnection,
+  presetGroup,
+  suggestIntegrationId,
+  youtubeThumbnailUrl,
+  youtubeVideoId,
 } from './integrations';
 
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
@@ -169,7 +202,7 @@ describe('clientes HTTP de integrações', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'auth_expired', params: {}, msg: 'token expirado' } }), { status: 424 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'integration_disabled', params: {}, msg: 'desabilitada' } }), { status: 409 }));
 
-    await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'ready', tools: [tool] });
+    await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'ready', tools: [tool], account_label: null });
     await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'auth_required', tools: [], reason: 'precisa autenticar' });
     await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'auth_expired', tools: [], reason: 'token expirado' });
     await expect(testIntegration(server, 'notion')).rejects.toMatchObject({ status: 409, code: 'integration_disabled' });
@@ -570,5 +603,331 @@ describe('MCPs achados nos agentes', () => {
     expect(next.servers[1]).not.toBe(b);
     expect(next.unreadable).toBe(prev.unreadable);
     expect(keepSameAgentMcpScan(null, prev)).toBe(prev);
+  });
+});
+
+describe('integração pelo app do Hangar', () => {
+  it('Slack pelo app do Hangar é criado com transporte nativo e login sem segredo', () => {
+    expect(hangarAppIntegrationInput({
+      id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com', hangar_app: { service: 'slack' },
+    }, 'slack-app-2')).toEqual({
+      id: 'slack-app-2',
+      name: 'Slack',
+      preset: 'slack-app',
+      transport: { kind: 'builtin', service: 'slack' },
+      auth: { kind: 'oauth_hangar_app' },
+    });
+  });
+
+  it('Google pelo app do Hangar (sem hangar_app no catálogo) é criado no MCP remoto do preset', () => {
+    const url = 'https://gmailmcp.googleapis.com/mcp/v1self';
+    expect(hangarAppIntegrationInput({ id: 'google-gmail-app', name: 'Gmail', auth_kind: 'oauth_hangar_app', url }, 'google-gmail-app')).toEqual({
+      id: 'google-gmail-app',
+      name: 'Gmail',
+      preset: 'google-gmail-app',
+      transport: { kind: 'remote_http', url },
+      auth: { kind: 'oauth_hangar_app' },
+    });
+  });
+
+  it('preset que não é do app do Hangar não vira criação de um clique', () => {
+    expect(hangarAppIntegrationInput({ id: 'google-gmail', name: 'Gmail', auth_kind: 'oauth_manual_client', url: 'https://x' }, 'google-gmail')).toBeNull();
+  });
+
+  it('app do Hangar sem hangar_app fora do Google fica sem criar (servidor mais novo)', () => {
+    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com' }, 'slack-app')).toBeNull();
+  });
+
+  it('Google pelo projeto próprio leva o Client ID digitado ou as credenciais de outra integração', () => {
+    const own = { id: 'google-gmail', name: 'Gmail (projeto próprio)', url: 'https://gmailmcp.googleapis.com/mcp/v1self', default_scopes: ['a', 'b'] };
+    const base = {
+      id: 'google-gmail-2',
+      name: 'Gmail (projeto próprio)',
+      preset: 'google-gmail',
+      transport: { kind: 'remote_http', url: own.url, header_names: [] },
+      policy: 'read_free_ask_write',
+      pinned: false,
+      projects: [],
+    };
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: ' 123.apps ', clientSecret: ' GOCSPX ' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '123.apps', scopes: ['a', 'b'] },
+      secrets: { oauth_client_secret: 'GOCSPX' },
+    });
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: '123.apps', clientSecret: '  ' })).not.toHaveProperty('secrets');
+    expect(presetIntegrationInput(own, 'google-gmail-2', { reuseFrom: 'google-drive' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '', scopes: ['a', 'b'] },
+      reuse_google_credentials_from: 'google-drive',
+    });
+  });
+
+  it('Google pelo app do Hangar só quando o login é o do app', () => {
+    expect(isGoogleHangarApp('google-gmail-app', 'oauth_hangar_app')).toBe(true);
+    expect(isGoogleHangarApp('google-gmail', 'oauth_manual_client')).toBe(false);
+    expect(isGoogleHangarApp('slack-app', 'oauth_hangar_app')).toBe(false);
+  });
+
+  it('só OAuth de MCP remoto e o app do Hangar abrem login', () => {
+    const view = (transport: string, auth: string) =>
+      ({ transport: { kind: transport }, auth: { kind: auth } }) as unknown as IntegrationView;
+    expect(supportsIntegrationOAuth(view('builtin', 'oauth_hangar_app'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_hangar_app'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_dcr'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_manual_client'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'bearer'))).toBe(false);
+    expect(supportsIntegrationOAuth(view('local_stdio', 'none'))).toBe(false);
+    expect(supportsIntegrationOAuth(view('websocket', 'oauth_dcr'))).toBe(false);
+  });
+
+  it('transporte ou login de tipo que este app não conhece marcam a integração como desconhecida', () => {
+    const slack = { ...sampleView(), transport: { kind: 'builtin', service: 'slack' }, auth: { kind: 'oauth_hangar_app' } } as IntegrationView;
+    expect(isUnknownIntegration(slack)).toBe(false);
+    expect(isUnknownIntegration(sampleView())).toBe(false);
+    expect(isUnknownIntegration({ ...slack, transport: { kind: 'websocket' } } as unknown as IntegrationView)).toBe(true);
+    expect(isUnknownIntegration({ ...slack, auth: { kind: 'passkey' } } as unknown as IntegrationView)).toBe(true);
+  });
+
+  it('testIntegration repassa o rótulo da conta que o teste leu', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'ready', tools: [], account_label: 'Hangar Teste · contato' })));
+    await expect(testIntegration(server, 'slack-app')).resolves.toEqual({
+      status: 'ready',
+      tools: [],
+      account_label: 'Hangar Teste · contato',
+    });  });
+});
+
+
+const view = (id: string, extra: Partial<IntegrationView> = {}): IntegrationView => ({
+  id, name: id, preset: id, enabled: true, transport: { kind: 'builtin', service: id }, auth: { kind: 'oauth_hangar_app' },
+  policy: 'read_free_ask_write', pinned: false, projects: [], allowed_tools: [], created_at: 1, updated_at: 1, status: 'ready', ...extra,
+});
+const preset = (id: string, category: string, extra: Partial<IntegrationPreset> = {}): IntegrationPreset => ({
+  id, name: id, category, description: `about ${id}`, url: 'https://x.test/mcp', url_editable: false, auth_kind: 'oauth_dcr',
+  default_scopes: [], requires_loopback_redirect: false, ...extra,
+});
+
+describe('página de integrações', () => {
+  it('agrupa Google primeiro, depois as categorias, e deixa sem título o que não tem rótulo', () => {
+    const presets = [
+      preset('slack-app', 'productivity'), preset('linear', 'dev'), preset('odd', 'future'),
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-drive', 'productivity', { group: 'google' }),
+    ];
+    const groups = groupIntegrations([
+      view('linear'), view('google-gmail-app'), view('custom', { preset: null }), view('slack-app'), view('odd'), view('google-drive'),
+    ], presets);
+    expect(groups.map((g) => [g.key, g.items.map((i) => i.id)])).toEqual([
+      ['google', ['google-gmail-app', 'google-drive']],
+      ['productivity', ['slack-app']],
+      ['dev', ['linear']],
+      [null, ['custom', 'odd']],
+    ]);
+    expect(groups[0].label).toBe(m.integrations_google_title());
+    expect(groups[1].label).toBe(m.integrations_category_productivity());
+    expect(groups[3].label).toBeNull();
+  });
+
+  it('grupo do preset vem do servidor e, sem ele, reconhece os seis do Google pelo id', () => {
+    expect(presetGroup({ id: 'google-gmail', group: 'outro' })).toBe('outro');
+    for (const id of ['google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app']) {
+      expect(presetGroup({ id })).toBe('google');
+    }
+    expect(presetGroup({ id: 'google-photos' })).toBeNull();
+    expect(presetGroup({ id: 'notion', group: null })).toBeNull();
+  });
+
+  it('pede atenção no login vencido e no login pendente com falha registrada, não no erro de conexão', () => {
+    expect(integrationNeedsAttention(view('a', { status: 'auth_expired' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'error' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'error', last_error: 'connection refused' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required' }))).toBe(false);
+    expect(integrationNeedsAttention(view('a', { status: 'auth_required', last_error: 'oauth discovery' }))).toBe(true);
+    expect(integrationNeedsAttention(view('a', { status: 'disabled', last_error: 'x' }))).toBe(false);
+  });
+
+  it('grade do catálogo tira o Google e os escondidos e filtra por busca e categoria', () => {
+    const presets = [
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-gmail', 'productivity', { group: 'google' }),
+      preset('slack', 'productivity', { hidden: true }),
+      preset('notion', 'productivity'), preset('linear', 'dev'), preset('figma', 'design'),
+    ];
+    expect(catalogGridPresets(presets).map((p) => p.id)).toEqual(['notion', 'linear', 'figma']);
+    expect(catalogGridPresets(presets, { category: 'dev' }).map((p) => p.id)).toEqual(['linear']);
+    expect(catalogGridPresets(presets, { query: ' NOTI ' }).map((p) => p.id)).toEqual(['notion']);
+    expect(catalogCategories(presets)).toEqual(['productivity', 'dev', 'design']);
+  });
+
+  it('cartão do Google usa os de um clique e, sem eles, os de projeto próprio, na ordem do catálogo', () => {
+    const own = ['google-gmail', 'google-drive', 'google-calendar'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_manual_client' }));
+    const app = ['google-gmail-app', 'google-drive-app'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app' }));
+    const hidden = preset('google-calendar-app', 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app', hidden: true });
+    expect(googleCardPresets([...own, ...app, hidden])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
+    expect(googleCardPresets(own)).toMatchObject({ mode: 'own', presets: [{ id: 'google-gmail' }, { id: 'google-drive' }, { id: 'google-calendar' }] });
+    // Servidor antigo sem `group`: o id reconhece os do Google.
+    expect(googleCardPresets([preset('google-gmail-app', 'productivity', { auth_kind: 'oauth_hangar_app' })]))
+      .toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }] });
+    expect(googleCardPresets([preset('notion', 'productivity')])).toBeNull();
+  });
+
+  it('serviço conectado vence o login pendente, que vence o desligado', () => {
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' })]).kind).toBe('off');
+    expect(presetConnection('gmail', [view('x', { preset: 'gmail', status: 'disabled' }), view('y', { preset: 'gmail', status: 'auth_required' })]))
+      .toMatchObject({ kind: 'needs_login', integration: { id: 'y' } });
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('z', { preset: 'gmail' })]))
+      .toMatchObject({ kind: 'connected', integration: { id: 'z' } });
+    expect(presetConnection('gmail', []).kind).toBe('none');
+    expect(presetConnection('gmail', [view('y', { preset: 'gmail', status: 'auth_expired' }), view('e', { preset: 'gmail', status: 'error' })]))
+      .toMatchObject({ kind: 'broken', integration: { id: 'e' } });
+    expect(presetConnection('gmail', [view('f', { preset: 'gmail', status: 'auth_required', last_error: 'oauth discovery' })]).kind).toBe('broken');
+    expect(presetConnection('gmail', [view('e', { preset: 'gmail', status: 'error' }), view('z', { preset: 'gmail' })]).kind).toBe('connected');
+    expect(suggestIntegrationId('gmail', ['gmail', 'gmail-2'])).toBe('gmail-3');
+  });
+
+  it('tira o id e a miniatura só de link de vídeo do YouTube', () => {
+    expect(youtubeVideoId('https://youtu.be/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://www.youtube.com/watch?v=SbOWaGgGjTw&t=3')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('https://youtube.com/shorts/SbOWaGgGjTw')).toBe('SbOWaGgGjTw');
+    expect(youtubeVideoId('http://youtu.be/SbOWaGgGjTw')).toBeNull();
+    expect(youtubeVideoId('https://hangar.dev.br/video.mp4')).toBeNull();
+    expect(youtubeVideoId('https://youtu.be/curto')).toBeNull();
+    expect(youtubeThumbnailUrl('https://youtu.be/SbOWaGgGjTw')).toBe('https://i.ytimg.com/vi/SbOWaGgGjTw/hqdefault.jpg');
+  });
+});
+
+describe('integrações entre máquinas', () => {
+  const machine = (extra: Partial<RemoteMachine> = {}): RemoteMachine => ({
+    server_id: 'srv-nb',
+    name: 'notebook',
+    online: true,
+    last_seen: null,
+    outdated: false,
+    integrations: [],
+    ...extra,
+  });
+  const remote = (extra: Partial<RemoteIntegration> = {}): RemoteIntegration => ({
+    id: 'gmail',
+    name: 'Gmail',
+    status: 'ready',
+    policy: 'read_free_ask_write',
+    hidden_here: false,
+    ...extra,
+  });
+
+  it('clientes de C7, C3b, C4 e copiar daqui usam as rotas e corpos do contrato', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify([machine({ integrations: [remote()] })])))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ remote_hidden: ['gmail@srv-nb'] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ server_id: 'srv-nb', status: 'queued' }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ server_id: 'srv-me', status: 'copied' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true })));
+
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([machine({ integrations: [remote()] })]);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/integrations/remote');
+
+    await expect(setRemoteHidden(server, 'gmail@srv-nb', true)).resolves.toEqual(['gmail@srv-nb']);
+    expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/integrations/remote/hidden');
+    expect(fetchMock.mock.calls[1][1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ key: 'gmail@srv-nb', hidden: true });
+
+    await expect(copyIntegration(server, 'a/b', ['srv-nb'])).resolves.toEqual([{ server_id: 'srv-nb', status: 'queued' }]);
+    expect(fetchMock.mock.calls[2][0]).toBe('https://a.test/api/integrations/a%2Fb/copy');
+    expect(fetchMock.mock.calls[2][1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ to: ['srv-nb'] });
+
+    await expect(copyIntegrationHere(server, 'srv-nb', 'gmail')).resolves.toEqual([{ server_id: 'srv-me', status: 'copied' }]);
+    expect(fetchMock.mock.calls[3][0]).toBe('https://a.test/api/integrations/remote/copy-here');
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({ server_id: 'srv-nb', id: 'gmail' });
+
+    // Servidor sem a rota nova responde outra forma: a lista fica vazia, sem quebrar a tela.
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
+  });
+
+  it.each([404, 405])('servidor antigo responde %i à lista das outras máquinas: lista vazia', async (status) => {
+    const detail = { detail: { code: 'method_not_allowed', params: {}, msg: 'método não aceito nesta rota' } };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(detail), { status }));
+    await expect(listRemoteIntegrations(server)).resolves.toEqual([]);
+  });
+
+  it('erros das máquinas viram frase', () => {
+    expect(integrationFailureText({ code: 'integration_owner_offline' })).toBe(m.integrations_err_owner_offline());
+    expect(integrationFailureText({ code: 'integration_owner_outdated' })).toBe(m.integrations_err_owner_outdated());
+    expect(integrationFailureText({ code: 'integration_machine_unknown' })).toBe(m.integrations_err_machine_unknown());
+  });
+
+  it('repasse: desligar uma de "todas" vira "só" as outras; religar a última volta a "todas"; esvaziar vira "nenhuma"', () => {
+    const known = ['a', 'b', 'c'];
+    expect(shareIncludes(undefined, 'a')).toBe(true);
+    expect(shareIncludes({ mode: 'none', machines: ['a'] }, 'a')).toBe(false);
+    expect(shareIncludes({ mode: 'only', machines: ['a'] }, 'a')).toBe(true);
+    expect(toggleShare(undefined, 'b', false, known)).toEqual({ mode: 'only', machines: ['a', 'c'] });
+    expect(toggleShare({ mode: 'only', machines: ['a', 'c'] }, 'b', true, known)).toEqual({ mode: 'all', machines: [] });
+    expect(toggleShare({ mode: 'only', machines: ['a'] }, 'a', false, known)).toEqual({ mode: 'none', machines: [] });
+    expect(toggleShare({ mode: 'none', machines: [] }, 'c', true, known)).toEqual({ mode: 'only', machines: ['c'] });
+    // Máquina que saiu da frota continua na lista: só a escolhida muda.
+    expect(toggleShare({ mode: 'only', machines: ['velha', 'a'] }, 'b', true, known)).toEqual({ mode: 'only', machines: ['velha', 'a', 'b'] });
+  });
+
+  it('só local: comando nesta máquina ou endereço de loopback', () => {
+    const local = (transport: IntegrationView['transport']) => integrationIsLocalOnly({ ...sampleView(), transport });
+    expect(local({ kind: 'local_stdio', command: ['npx', 'x'], env_keys: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://localhost:3000/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://api.localhost/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://127.0.0.2:9/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::1]:9/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://0.0.0.0/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://localhost./mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:127.0.0.1]/mcp', header_names: [] })).toBe(true);
+    expect(local({ kind: 'remote_http', url: 'http://[::ffff:192.168.0.1]/mcp', header_names: [] })).toBe(false);
+    expect(local({ kind: 'remote_http', url: 'https://mcp.notion.com/mcp', header_names: [] })).toBe(false);
+    expect(local({ kind: 'builtin', service: 'slack' })).toBe(false);
+  });
+
+  it('estado da máquina: online, antiga, desligada com e sem visto por último', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-17T12:00:00Z'));
+    expect(remoteMachineStatusText(machine())).toBe(m.integrations_remote_online());
+    expect(remoteMachineStatusText(machine({ outdated: true }))).toBe(m.integrations_remote_outdated());
+    expect(remoteMachineStatusText(machine({ online: false }))).toBe(m.integrations_remote_offline());
+    expect(remoteMachineStatusText(machine({ online: false, last_seen: '2026-12-17T10:00:00Z' })))
+      .toBe(m.integrations_remote_offline_seen({ ago: m.tempo_h_atras({ n: 2 }) }));
+  });
+
+  it('pílula da integração remota: escondida, fora do ar e o estado na dona', () => {
+    expect(remoteIntegrationPill(machine(), remote())).toEqual({ text: m.integrations_remote_available(), tone: 'ok' });
+    expect(remoteIntegrationPill(machine(), remote({ hidden_here: true })).text).toBe(m.integrations_remote_hidden());
+    expect(remoteIntegrationPill(machine({ online: false }), remote()).text).toBe(m.integrations_remote_offline_pill());
+    expect(remoteIntegrationPill(machine(), remote({ status: 'auth_expired' })))
+      .toEqual({ text: m.integrations_remote_needs_login({ machine: 'notebook' }), tone: 'warning' });
+    expect(remoteIntegrationPill(machine(), remote({ status: 'disabled' })).text).toBe(m.integrations_remote_disabled({ machine: 'notebook' }));
+    expect(remoteIntegrationPill(machine(), remote({ status: 'error' })))
+      .toEqual({ text: m.integrations_remote_error({ machine: 'notebook' }), tone: 'danger' });
+  });
+
+  it('resultado e registro da cópia por máquina', () => {
+    expect(copyResultText({ server_id: 'x', status: 'copied' }, 'pc', 'gmail')).toBe(m.integrations_copy_result_copied({ machine: 'pc' }));
+    expect(copyResultText({ server_id: 'x', status: 'conflict' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_conflict({ machine: 'pc', id: 'gmail' }));
+    expect(copyResultText({ server_id: 'x', status: 'failed', message: 'rede' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_failed({ machine: 'pc', message: 'rede' }));
+    expect(copyResultOk({ server_id: 'x', status: 'queued' })).toBe(true);
+    expect(copyResultOk({ server_id: 'x', status: 'old_version' })).toBe(false);
+    expect(copyRecordText({ server_id: 'x', status: 'copied', at: 'z' }, 'pc', 'gmail')).toBeNull();
+    expect(copyRecordText({ server_id: 'x', status: 'queued', at: 'z' }, 'pc', 'gmail')).toBe(m.integrations_copies_queued({ machine: 'pc' }));
+    expect(copyRecordText({ server_id: 'x', status: 'failed', message: 'rede', at: 'z' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copies_failed({ machine: 'pc', message: 'rede' }));
+    expect(copyRecordText({ server_id: 'x', status: 'preset_unavailable', at: 'z' }, 'pc', 'gmail'))
+      .toBe(m.integrations_copy_result_preset_unavailable({ machine: 'pc' }));
+  });
+
+  it('a cópia existe quando a máquina está entre os membros do login ou a última cópia para ela deu certo', () => {
+    expect(hasLoginCopy({ ...sampleView(), login_members: ['me', 'srv-nb'] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'copied', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(true);
+    expect(hasLoginCopy({ ...sampleView(), copies: [{ server_id: 'srv-nb', status: 'queued', at: '2026-12-17T18:00:00Z' }] }, 'srv-nb')).toBe(false);
+    expect(hasLoginCopy(sampleView(), 'srv-nb')).toBe(false);
+  });
+
+  it('só o Slack troca o acesso a cada renovação', () => {
+    expect(integrationRotatesToken({ ...sampleView(), transport: { kind: 'builtin', service: 'slack' } })).toBe(true);
+    expect(integrationRotatesToken(sampleView())).toBe(false);
   });
 });

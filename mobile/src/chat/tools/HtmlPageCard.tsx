@@ -1,35 +1,58 @@
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Linking, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useRouter } from 'expo-router';
-import { frameHeight, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
+import { frameHeight, localSiteTarget, localSiteUrl, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
+import { useServers } from '../../stores/servers';
+import { useListedPorts, useTunnelOpens } from '../portTunnelAccess';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
 import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { onlyInitial, rememberReported, usePageDocument, usePageWebView } from './pageDocument';
-import { pageScreenHref } from './pageRoute';
+import { pageScreenHref, portTunnelHref } from './pageRoute';
 
 // Página publicada pelo html_render no lugar da chamada, como o cartão do nativo (page_card.rs):
 // sem moldura nem título (sobre a foto de fundo, num fundo liso); carregando ocupa a altura reservada,
 // erro e expirada viram uma linha de texto apagado. A mensagem da página é do agente, não confiável:
 // só altura finita, link http(s) e texto a copiar passam.
 export const HtmlPageCard = memo(function HtmlPageCard(props: { page: HtmlPageRef; sessionName: string; serverId?: string }) {
-  return props.page.url ? <SiteCard title={props.page.title} url={props.page.url} /> : <LivePageCard {...props} />;
+  return props.page.url
+    ? <SiteCard title={props.page.title} url={props.page.url} sessionName={props.sessionName} serverId={props.serverId} />
+    : <LivePageCard {...props} />;
 });
 
-// Site de verdade só vive no app desktop; aqui o cartão só abre o endereço.
-function SiteCard({ title, url }: { title: string; url: string }) {
+// Site de verdade só vive no app desktop; aqui o cartão só abre o endereço. O local abre pelo túnel de portas, que leva
+// o localhost da máquina da sessão ao app; sem ele (porta fora da lista da sessão, conversa arquivada, convite ou
+// binário sem o túnel) fica só o aviso.
+function SiteCard({ title, url, sessionName, serverId }: { title: string; url: string; sessionName: string; serverId?: string }) {
+  const router = useRouter();
+  const { local, target } = useMemo(() => {
+    const local = localSiteUrl(url);
+    return { local, target: local ? localSiteTarget(url) : null };
+  }, [url]);
+  const server = useServers((s) => (serverId ? s.servers.find((x) => x.id === serverId) : undefined));
+  const tunnel = useTunnelOpens(server);
+  const ports = useListedPorts(serverId, sessionName);
   const open = () => { Linking.openURL(url).catch((err: unknown) => toast.erro(err instanceof Error ? err.message : String(err))); };
   return (
     <View style={styles.site}>
       <Text style={styles.siteTitle} selectable>{title}</Text>
       <Text style={styles.note} selectable numberOfLines={2}>{url}</Text>
-      <Pressable onPress={open} style={styles.retry} accessibilityRole="link" hitSlop={8}>
-        <Text style={styles.retryText}>{m.page_open_browser()}</Text>
-      </Pressable>
+      {target && tunnel && server && ports.includes(target.port) ? (
+        <Pressable onPress={() => router.push(portTunnelHref(server.id, sessionName, target.port, target.path) as never)}
+          style={styles.retry} accessibilityRole="button" hitSlop={8}>
+          <Text style={styles.retryText}>{m.page_site_open_tunnel()}</Text>
+        </Pressable>
+      ) : local ? (
+        <Text style={styles.note}>{m.page_site_local()}</Text>
+      ) : (
+        <Pressable onPress={open} style={styles.retry} accessibilityRole="link" hitSlop={8}>
+          <Text style={styles.retryText}>{m.page_open_browser()}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }

@@ -19,21 +19,7 @@ pub(super) fn should_follow_bottom(max_y: f32, offset_y: f32) -> bool {
     max_y <= 1. || max_y + offset_y <= 48.
 }
 
-/// Impede que a rolagem (roda ou trackpad) vaze para o container pai ou para a conversa enquanto este container
-/// interno ainda tem folga na direção pedida. Ao chegar no topo ou no fim, deixa seguir para o pai.
-fn stop_wheel_when_scrollable(el: Stateful<Div>, handle: ScrollHandle) -> Stateful<Div> {
-    el.on_scroll(move |event, window, cx| {
-        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
-        // Em gesto puramente horizontal (`dy == 0`), deixa passar para descendentes com rolagem horizontal.
-        // Nos demais casos, como o container usa só `overflow_y_scroll()`, `paint_scroll_listener` já somou `dy`
-        // ao `offset.y` (mesmo em gestos diagonais) antes do clamp no layout.
-        if dy == 0. { return; }
-        let prev_y = f32::from(handle.offset().y) - dy;
-        if super::follow::inner_can_scroll(f32::from(handle.max_offset().y), prev_y, dy) {
-            cx.stop_propagation();
-        }
-    })
-}
+use super::nested_scroll::stop_wheel_when_scrollable;
 
 /// Quantos passos mais recentes ficam visíveis por padrão na lista da cápsula (sem barra de rolagem interna);
 /// o restante expande e recolhe no clique.
@@ -81,6 +67,8 @@ pub(super) struct CapsuleSummary {
     pub commands: usize,
     pub others: usize,
     pub failed: usize,
+    /// `memory_save` que gravou: o resumo fechado conta à parte, na cor de destaque.
+    pub memories: usize,
     pub duration: Option<Duration>,
     pub first_ts: Option<f64>,
 }
@@ -110,8 +98,10 @@ pub(super) fn summarize_capsule(
     events: &[ChatEvent],
     parts: &[Tool],
     failed_call: impl Fn(usize) -> bool,
+    saved_memory: impl Fn(Tool) -> bool,
 ) -> CapsuleSummary {
     let (mut thoughts, mut actions, mut searches, mut edits, mut commands, mut others, mut failed) = (0, 0, 0, 0, 0, 0, 0);
+    let mut memories = 0;
     let mut read_files: HashSet<&str> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut first_ts: Option<f64> = None;
@@ -137,6 +127,7 @@ pub(super) fn summarize_capsule(
         actions += 1;
         let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
         if is_err { failed += 1; }
+        if !is_err && saved_memory(tool) { memories += 1; }
         match conversation::family(ev.tool_name.as_deref()) {
             Family::Read => match raw_read_path(ev) {
                 Some(path) => { read_files.insert(path); }
@@ -154,7 +145,7 @@ pub(super) fn summarize_capsule(
         let secs = (b - a).round();
         (secs >= 1.).then(|| Duration::from_secs(secs as u64))
     });
-    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, duration, first_ts }
+    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts }
 }
 
 /// Rótulos curtos das ações na linha de cabeçalho ("3 arquivos", "2 buscas", "4 comandos").
@@ -166,6 +157,11 @@ pub(super) fn capsule_meta_items(s: &CapsuleSummary) -> Vec<String> {
     if s.commands > 0 { out.push(rows::counted("capsule_commands", s.commands)); }
     if s.others > 0 { out.push(rows::counted("capsule_actions", s.others)); }
     out
+}
+
+/// "1 memória guardada" / "N memórias guardadas", fora dos rótulos comuns porque sai na cor de destaque.
+pub(super) fn capsule_memory_item(s: &CapsuleSummary) -> Option<String> {
+    (s.memories > 0).then(|| rows::counted("tool_memory_saved", s.memories))
 }
 
 /// Título principal: "Pensando…" ao vivo, "Pensou N×" concluído, ou o primeiro contador de ação.
@@ -209,7 +205,7 @@ pub(super) fn split_thought_headline(raw: &str) -> (Option<String>, String) {
 }
 
 /// Remove delimitadores Markdown crus do trecho inicial para a prévia textual recolhida.
-fn strip_markdown_inline(input: &str) -> String {
+pub(super) fn strip_markdown_inline(input: &str) -> String {
     // Limita o scan à janela útil da prévia (evita percorrer blocos gigantes em cada quadro).
     let end = input.char_indices().nth(1200).map_or(input.len(), |(i, _)| i);
     let slice = &input[..end];
@@ -414,11 +410,13 @@ fn thought_node() -> Div {
         .child(chrome::small_icon(IconName::Brain, 13., theme::muted()))
 }
 
-fn tool_node(family: Family, failed: bool) -> Div {
-    let color = if failed { theme::danger() } else { theme::success() };
+/// `updated`: `memory_save` que revisou a nota. Esquecer uma nota pinta o nó na cor de erro, como o ícone.
+fn tool_node(name: Option<&str>, updated: bool, failed: bool) -> Div {
+    let forget = super::memory_card::memory_action(name) == Some(super::memory_card::MemoryAction::Forget);
+    let color = if failed || forget { theme::danger() } else { theme::success() };
     div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(color.alpha(0.14))
         .flex().items_center().justify_center()
-        .child(chrome::small_icon(rows::family_icon(family), 12., color))
+        .child(rows::tool_icon(name, updated, 12., color))
 }
 
 impl Hangar {
@@ -566,7 +564,7 @@ impl Hangar {
     /// direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
     pub(super) fn render_capsule_group(&mut self, row: &str, parts: &[Tool], cx: &mut Context<Self>) -> AnyElement {
         self.deactivate_capsule_scrolls(row);
-        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call));
+        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.first().is_some_and(|t| self.running(t.call));
         let is_last_group = self.prefix_items().last()
@@ -582,6 +580,7 @@ impl Hangar {
             .flatten();
         let headline = live_spinner_label.unwrap_or_else(|| capsule_headline(&summary, live));
         let meta_items = capsule_meta_items(&summary);
+        let memory_item = capsule_memory_item(&summary);
         let skip_first_meta = !live && summary.thoughts == 0 && !meta_items.is_empty();
         let shown_meta: Vec<String> = meta_items.into_iter().skip(usize::from(skip_first_meta)).collect();
 
@@ -589,7 +588,7 @@ impl Hangar {
         let pulse_slot = (live && !self.in_tab_preview)
             .then(|| self.brain_pulse_slot(panes::Area::Conversation, format!("capsule-brain-{row}"), 15.));
         let toggle_key = row.to_owned();
-        let a11y_label = if shown_meta.is_empty() { headline.clone() } else { format!("{headline} · {}", shown_meta.join(" · ")) };
+        let a11y_label = shown_meta.iter().chain(&memory_item).fold(headline.clone(), |label, item| format!("{label} · {item}"));
         // Mostra o status vivo (ex.: `Newspapering…` ou `Pensando…`) no próprio cabeçalho, com a mesma altura de
         // linha do título concluído: nunca adiciona nem remove passo sintético no pé da lista ao virar `idle`.
         let headline_el: AnyElement = if live && !self.in_tab_preview {
@@ -606,11 +605,7 @@ impl Hangar {
         };
 
         let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
-            summary.first_ts.and_then(|start| {
-                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
-                let secs = (now - start).max(0.);
-                Instant::now().checked_sub(Duration::from_secs_f64(secs))
-            }).map(|since| {
+            summary.first_ts.and_then(super::activity::since_wall).map(|since| {
                 div().h(px(16.)).flex().items_center()
                     .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
                     .into_any_element()
@@ -634,7 +629,10 @@ impl Hangar {
                     .when(!shown_meta.is_empty(), |el| {
                         el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted())
                             .child(format!("· {}", shown_meta.join(" · "))))
-                    }))
+                    })
+                    .when_some(memory_item, |el, item| el.child(div().flex_shrink_0().flex().gap(px(4.)).text_size(px(12.))
+                        .child(div().text_color(theme::muted()).child("·"))
+                        .child(div().text_color(theme::accent_text()).child(item)))))
                 .child(div().flex_none().flex().items_center().gap(px(8.))
                     .when(summary.failed > 0 && !live, |el| {
                         el.child(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
@@ -917,6 +915,8 @@ impl Hangar {
     fn render_capsule_run(&mut self, tools: &[Tool], row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
         let first = &self.chat.events[tools[0].call];
         let first_id = first.id.clone();
+        let first_name = first.tool_name.clone();
+        let first_updated = self.memory_updated(tools[0]);
         let family = conversation::family(first.tool_name.as_deref());
         let label = run_label(family, first.tool_name.as_deref(), tools.len());
         let last_ev = &self.chat.events[tools[tools.len() - 1].call];
@@ -953,7 +953,7 @@ impl Hangar {
             inner
         });
         let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(detail);
-        timeline_step(last, tool_node(family, failed), content)
+        timeline_step(last, tool_node(first_name.as_deref(), first_updated, failed), content)
     }
 
     fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
@@ -1006,7 +1006,7 @@ impl Hangar {
 
         // Passo de ferramenta na timeline (1 linha compacta truncada, abre `tool_body` no clique).
         let key = ev.id.clone();
-        let family = conversation::family(ev.tool_name.as_deref());
+        let tool_name = ev.tool_name.clone();
         let verb = rows::verb(ev.tool_name.as_deref());
         let target = rows::chip_text(ev);
         let failed = tool.result.is_some_and(|r| self.chat.events[r].is_error == Some(true)) || self.agent_failed(tool.call);
@@ -1044,7 +1044,7 @@ impl Hangar {
         let refs_shown_outside = sent.is_some();
         let detail = open.then(|| div().pl(px(4.)).child(self.tool_body_inner(tool, row, refs_shown_outside, cx)));
         let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(sent).children(detail);
-        timeline_step(last, tool_node(family, failed), content)
+        timeline_step(last, tool_node(tool_name.as_deref(), self.memory_updated(tool), failed), content)
     }
 }
 
@@ -1130,7 +1130,7 @@ mod tests {
             Tool { call: 5, result: Some(6) },
             Tool { call: 7, result: None },
         ];
-        let s = summarize_capsule(&events, &parts, |_| false);
+        let s = summarize_capsule(&events, &parts, |_| false, |_| false);
         assert_eq!((s.thoughts, s.actions, s.reads, s.commands, s.failed), (2, 3, 1, 1, 1));
         assert_eq!(s.duration.map(|d| d.as_secs()), Some(38));
         assert_eq!(capsule_headline(&s, false), "Pensou 2×");
@@ -1139,7 +1139,7 @@ mod tests {
 
         let all_one = super::CapsuleSummary {
             thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1,
-            failed: 0, duration: None, first_ts: None,
+            failed: 0, memories: 0, duration: None, first_ts: None,
         };
         assert_eq!(capsule_headline(&all_one, false), "Pensou 1×");
         assert_eq!(capsule_meta_items(&all_one), vec!["1 arquivo", "1 busca", "1 edição", "1 comando", "1 ação"]);
@@ -1219,11 +1219,13 @@ mod tests {
             Tool { call: 6, result: Some(7) },
             Tool { call: 8, result: None },
         ];
-        let s = summarize_capsule(&events, &parts, |_| false);
+        let s = summarize_capsule(&events, &parts, |_| false, |_| false);
         assert_eq!(s.reads, 2, "caminhos com quantidade diferente de espaços são arquivos distintos");
         assert_eq!((s.actions, s.failed), (4, 1), "ToolSearch com sucesso fica oculto; pendente e com falha entram");
         assert!(super::is_hidden_tool(&events, parts[2], |_| false));
         assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
+        let s = summarize_capsule(&events, &parts, |_| false, |_| true);
+        assert_eq!(s.memories, 3, "só a gravação sem falha conta: a busca oculta e a que falhou ficam de fora");
         assert!(!super::is_hidden_tool(&events, parts[4], |_| false));
         assert_eq!(
             super::flat_preview("**Plano**\n\nConsultar `config.rs` e **validar** [o doc](https://x.dev)."),

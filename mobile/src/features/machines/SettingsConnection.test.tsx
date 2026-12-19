@@ -6,25 +6,34 @@ import { configureApi, configureDiag, _resetRotasForTests, type ServerBucket, ty
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const pushMock = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   return {
     ...native,
     View: ({ accessibilityElementsHidden, importantForAccessibility, accessible, ...props }: React.ComponentProps<typeof native.View>) =>
       React.createElement(native.View, props),
-    Pressable: ({ hitSlop, accessibilityHint, ...props }: React.ComponentProps<typeof native.Pressable>) =>
-      React.createElement(native.Pressable, props),
-    ScrollView: ({ stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
-      React.createElement(native.ScrollView, props),
+    Pressable: ({ hitSlop, accessibilityHint, pressRetentionOffset, onPressIn, onPressOut, children, ...props }: React.ComponentProps<typeof native.Pressable>) =>
+      React.createElement(native.Pressable, props, typeof children === 'function' ? children({ pressed: false }) : children),
+    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
+      React.createElement(native.ScrollView, { ...props, accessibilityLabel: 'settings-scroll' }),
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: React.ComponentProps<typeof native.TextInput>) =>
       React.createElement('input', { value, placeholder, 'aria-label': accessibilityLabel, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value) }),
+    Modal: ({ visible, children }: { visible?: boolean; children?: React.ReactNode }) => (visible ? React.createElement(React.Fragment, null, children) : null),
   };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: () => {} }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: pushMock }), useNavigation: () => ({ setOptions: vi.fn() }), useFocusEffect: () => {}, useIsFocused: vi.fn(() => true) }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
-vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.14.0' } } }));
+vi.mock('expo-haptics', () => ({ impactAsync: vi.fn(async () => {}), selectionAsync: vi.fn(async () => {}), notificationAsync: vi.fn(async () => {}), ImpactFeedbackStyle: { Light: 'light' }, NotificationFeedbackType: { Success: 'success', Error: 'error' } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
-vi.mock('expo-blur', async () => ({ BlurTargetView: (await import('react-native')).View }));
+vi.mock('expo-blur', async () => {
+  const { View } = await import('react-native');
+  return { BlurView: View, BlurTargetView: View };
+});
+vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: '/tmp' } }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
@@ -42,6 +51,9 @@ vi.mock('../../stores/aparencia', async () => {
   return { useAparencia: create(() => ({ fundo: 'flat', imagemUri: null, efeito: 'none', efeitoImagem: null, efeitoProcessando: false })) };
 });
 
+import { useIsFocused } from 'expo-router';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { anchorNode } from '../tour/anchors';
 import ConfigIndex from '../../../app/config';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
@@ -111,6 +123,46 @@ afterEach(async () => {
 });
 
 describe('conexão do servidor nas configurações', () => {
+  it('a dica dos grupos não cobre a busca quando o título sai da área visível', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    const list = container.querySelector('[aria-label="settings-scroll"]')!;
+    const scroll = (y: number) => act(async () => {
+      list.dispatchEvent(Object.assign(new Event('scroll'), { contentOffset: { y } }));
+    });
+    expect(anchorNode('settings-groups')).not.toBeNull();
+    await scroll(150);
+    expect(anchorNode('settings-groups')).toBeNull();
+    await scroll(0);
+    expect(anchorNode('settings-groups')).not.toBeNull();
+  });
+
+  it('retira a dica dos grupos ao entrar em outra tela e a registra de novo ao voltar', async () => {
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    expect(anchorNode('settings-groups')).not.toBeNull();
+    try {
+      vi.mocked(useIsFocused).mockReturnValue(false);
+      await act(async () => root.render(React.createElement(ConfigIndex)));
+      expect(anchorNode('settings-groups')).toBeNull();
+    } finally {
+      vi.mocked(useIsFocused).mockReturnValue(true);
+    }
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    expect(anchorNode('settings-groups')).not.toBeNull();
+  });
+
+  it('tocar num grupo abre a sub-tela dele e Sobre continua acessível na raiz', async () => {
+    pushMock.mockClear();
+    await act(async () => root.render(React.createElement(ConfigIndex)));
+    const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label);
+    expect(button(m.native_settings_group_preferences())).toBeDefined();
+    expect(button(m.native_settings_group_projects())).toBeDefined();
+    expect(button(m.native_settings_page_about())).toBeDefined();
+
+    await act(async () => button(m.native_settings_group_projects())!.click());
+    expect(pushMock).toHaveBeenCalledWith('/config/group/projects');
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === active.label)).toBe(true);
+  });
+
   it('Config sozinha publica 25 sessões e compartilha conexão até o último consumidor sair', async () => {
     const sessions = Array.from({ length: 25 }, (_, index) => ({ name: `http-${index}`, state: 'idle', jsonl: `/tmp/${index}.jsonl` } as SessionInfo));
     const respond = fetchMock.getMockImplementation()!;

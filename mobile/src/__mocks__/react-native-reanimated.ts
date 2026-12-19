@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 
 // Animação não roda no teste: o valor final entra direto e o estilo animado vira estilo comum.
 const passa = (v: any) => v;
@@ -7,10 +7,17 @@ export const useSharedValue = (v: any) => useRef({ value: v }).current;
 export const useDerivedValue = (fn: () => any) => ({ value: fn() });
 export const useAnimatedStyle = (fn: () => any) => fn();
 export const useAnimatedProps = (fn: () => any) => fn();
+export const useAnimatedScrollHandler = (handler: any) => (event: any) => {
+  const payload = event?.nativeEvent ?? event;
+  if (typeof handler === 'function') handler(payload);
+  else handler?.onScroll?.(payload);
+};
+export const Extrapolation = { CLAMP: 'clamp', EXTEND: 'extend', IDENTITY: 'identity' } as const;
 export const useReducedMotion = () => true;
 export const useAnimatedReaction = () => {};
 export const useFrameCallback = () => ({ setActive: () => {} });
 export const withTiming = passa;
+export const ReduceMotion = { System: 'system', Always: 'always', Never: 'never' } as const;
 export const withRepeat = passa;
 export const cancelAnimation = () => {};
 export const withSpring = passa;
@@ -27,5 +34,5 @@ export const FadeOut: any = layoutBuilder();
 export const LinearTransition: any = layoutBuilder();
 export type SharedValue<T = any> = { value: T };
 
-const Animated = { View, Text, createAnimatedComponent: passa };
+const Animated = { View, Text, ScrollView, createAnimatedComponent: passa };
 export default Animated;

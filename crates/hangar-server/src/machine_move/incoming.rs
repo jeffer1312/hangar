@@ -369,6 +369,12 @@ impl Receiver for ServerReceiver {
 
     fn new_conversation_id(&self) -> String { crate::session_open::open::uuid4(&hangar_core::ids::random_hex(16)) }
 
+    fn keep_from_guests(&self, name: &str, key: &str, conversation: Option<&str>) -> Result<(), OpenError> {
+        let identity = hangar_memory::privacy::Identity { name, life: "", key: Some(key), sid: conversation };
+        hangar_memory::privacy::mark_disclosed(&self.0.hangar_dir, identity)
+            .map_err(|_| OpenError::new(500, "machine_move_privacy_failed", "a marca de privacidade da conversa não foi gravada"))
+    }
+
     fn open(&self, resolved: Resolved) -> BoxFuture<'_, Result<(String, Option<String>), OpenError>> {
         Box::pin(async move {
             let host = crate::session_open::server::ServerHost::new(self.0.clone()).await;

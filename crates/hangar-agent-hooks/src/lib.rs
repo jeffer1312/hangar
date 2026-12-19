@@ -6,15 +6,18 @@
 
 pub mod askq;
 mod input;
+mod integrations;
 pub mod log;
 mod marker;
 mod memory;
 pub mod nav;
+pub mod origin;
 pub mod preview;
 mod sessions;
 pub mod state;
 pub mod tree;
 
+pub use integrations::line as integrations_line;
 pub use memory::{brief as memory_brief, context_text, recall, recall_request};
 
 use std::collections::BTreeMap;
@@ -24,6 +27,13 @@ use std::process::ExitCode;
 
 /// Os subcomandos deste crate, na forma gravada nos `settings.json`/`hooks.json`.
 pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture"];
+/// `~/.hangar/<ROSTER>/<session_id>.json`: a lista de sessões que cada conversa Claude já recebeu. Fica fora
+/// da pasta da conta porque a conversa muda de conta no limite e volta.
+pub const ROSTER: &str = "roster";
+/// `~/.hangar/<INTEGRATIONS_INDEX>`: as integrações que os agentes podem chamar (contrato C6), gravado pelo servidor.
+pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
+/// `~/.hangar/<INTEGRATIONS_SENT>/<session_id>.json`: a linha de integrações que cada conversa Claude já recebeu.
+pub const INTEGRATIONS_SENT: &str = "integrations-sent";
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -89,11 +99,16 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let panes = nav::Panes::new(context);
     let hint = nav::hint_or_log(stdin, context, &panes);
     let roster = sessions::text(stdin, context, &panes);
-    let text = match (hint, roster) {
-        (Some(hint), Some(roster)) => Some(format!("{hint}\n\n{roster}")),
-        (hint, roster) => hint.or(roster),
-    };
-    nav::output(text.as_deref())
+    let origin = origin_text(stdin, context, &panes);
+    let integrations = integrations::text(stdin, context);
+    let text = [origin, hint, roster, integrations].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
+}
+
+/// A origem da mensagem do dono (`origin`); aviso automático não tem dono.
+fn origin_text(stdin: &[u8], context: &Context, panes: &nav::Panes<'_>) -> Option<String> {
+    let prompt = sessions::person_prompt(stdin)?;
+    origin::text(&prompt, || sessions::own_name(context, panes), context.home.as_ref()?, input::now())
 }
 
 /// O subcomando inteiro: stdin do agente, ambiente do processo, saídas e código.

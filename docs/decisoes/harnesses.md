@@ -160,7 +160,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
   o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
   ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
-  preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  preparada com texto atribuído; na volta de uma ida registrada que saiu do Claude na mesma sessão
+  (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
+  conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
+  dela, pela mesma seleção por orçamento do dossiê (o cabeçalho anexado diz quantos itens ficaram de fora e aponta
+  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
@@ -790,9 +794,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   59 min desde a última chamada à API (não desde o último evento), com cache de 1 h, `usage` desta
   vida do processo e contexto acima do mínimo do Claude (`idleCompaction`,
   `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, lidos do `settings.json` principal), o vigia manda o
-  `/compact` com a porta fechada e a fila entregue, e o motor reconfere a parada. Compactada, a
-  sessão estaciona após 1 min parada. Ver
-  [compactação da sessão parada](#compactação-da-sessão-parada-sem-terminal-08112026).
+  `/compact` com a porta fechada e a fila entregue, e o motor reconfere a parada. Comando de shell ao
+  fundo não impede o resumo, só o estacionamento; subagente ou outra tarefa ao fundo impede os dois.
+  Compactada, a sessão estaciona após 1 min parada. Ver
+  [compactação da sessão parada](#compactação-da-sessão-parada-sem-terminal-08112026) e
+  [com comando ao fundo](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
+- **No Claude, a lista de sessões vivas do `nav-hook` vai inteira uma vez por conversa; depois, só o que mudou.**
+  O que já foi mandado fica em `~/.hangar/roster/<session_id>.json`, fora da pasta da conta (a conversa troca de
+  conta no limite e volta), e o `SessionStart` que não é `resume` (compactação, `/clear`, abertura) o apaga. Os outros agentes recebem a lista inteira em todo
+  prompt, porque não avisam a compactação a esse hook. Ver
+  [gasto de tokens](#gasto-de-tokens-lista-de-sessões-e-resumo-com-comando-ao-fundo-15122026).
 - **A recarga completa de configuração do Claude sem terminal relança o processo.**
   Recarregar = `_encerrar` + `acordar` (sobe com `--resume`), só ociosa. O
   motivo vai no `state` (`recarregar_motivo`: a marca do `mcpServers` + `settings.json` gravada
@@ -828,6 +839,21 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `accounts/claude_config.rs`) — senão cada reconciliação acha "deriva" e gaveta de novo, e a trava
   da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
   11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
+- **Antes de matar um Claude, o Hangar espera a trava de renovação do token sumir**
+  (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
+  `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
+  janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
+  `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
+  Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
+  [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
+- **O catálogo de modelos não abre o Claude com o token de acesso vencido ou a menos de 10 min de vencer**
+  (`dictation/catalog.rs`, com `claude_refresh::token_clear_for_helper`) quando já tem uma lista da conta: devolve
+  essa lista. Sem lista, abre como antes, e o encerramento espera a trava da renovação. Conta com chave de API
+  não passa pela checagem. A lista do CLI do Claude fica em disco (`model-catalog.json`, ao lado de
+  `cotas-cache.json`) e vale até mudar a versão do CLI, a conta, o `settings.json` ou as variáveis
+  `ANTHROPIC_*`/`CLAUDE_CODE_USE_*` da conta, sem prazo; a do motor tem chave própria no cache. Processo
+  auxiliar que sobe só para perguntar algo não deve ser quem renova o token. Ver
+  [medição](accounts-uploads-rust.md#catálogo-de-modelos-renovava-o-token-e-apagava-o-login-16122026).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra
   normal no Windows, `is_overlay` tem que ignorar as linhas em branco do fim do pane, e o Enter
   às cegas cai em "No, exit".
@@ -1537,9 +1563,29 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
   fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
-  `launch_bench_clean_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
-  MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
+  `launch_bench_clean_pool`). Em toda sessão da bancada, `user` inclusive, a memória do Hangar recusa a sessão
+  (`memory_*` do MCP e `hangar-send --memory` saem `memory_disabled`) e o lançador não liga os hooks dela: sem
+  `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
+  só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Volta ao Claude retoma a conversa original (15/12/2026)
+
+**Medição.** Três sessões que o login recusado levou ao Codex em 15/12/2026 voltaram ao Claude pela
+transferência e cada uma ganhou uma conversa nova, feita do resumo portátil: `transfer_to_claude` sempre
+gerava `new_session_id()` e ignorava o registro da ida em `~/.hangar/conversation-transfers/`, que guarda
+`origin_meta.session_id`, o `jsonl` e a conta originais. A conversa inteira só voltou à mão.
+
+**Decisão.** Com registro concluído da ida saída do Claude na mesma chave de sessão e o arquivo original
+presente, a volta retoma o `session_id` de antes: no mesmo caminho quando a conta é a mesma, copiado para a
+pasta da conta de destino quando muda. Só os turnos do outro agente depois do corte (os mesmos que a troca
+encadeada já separa pelo `boundary`) viram texto atribuído, encadeados na última mensagem da original
+(`parentUuid`), com uuids gerados pelo id da troca para não repetir os de uma volta anterior. O registro da
+volta não leva `source` nem `boundary`: o arquivo já tem a conversa inteira, e a próxima saída lê o arquivo
+como está. Falha no meio devolve o arquivo ao que era antes (ou o apaga, se a troca o criou),
+depois de o destino parar; sem a parada confirmada o arquivo fica como está, e a volta seguinte parte dele sem
+repetir os turnos. Sem registro,
+a volta continua criando conversa nova pelo resumo.
 
 ## Ambiente limpo da bancada (14/12/2026)
 
@@ -1604,6 +1650,26 @@ Nenhum arquivo do usuário foi editado nem copiado.
   `token_count` dos dois rollouts: 52.367 tokens de entrada (12.672 em cache) e 2.383 de saída; o `gpt-6-luna` não está
   na tabela local de preços; mesmo a US$ 1,25 / US$ 10 por milhão, sem desconto de cache, daria US$ 0,09. Antigravity
   sem turno. Total estimado abaixo de US$ 0,11, nas contas de assinatura desta máquina.
+
+## Gasto de tokens: lista de sessões e resumo com comando ao fundo (15/12/2026)
+
+Um usuário no plano Pro bateu o limite de 5 h em 25 min logo depois de instalar o Hangar. Nos transcripts dele o
+peso fixo do Hangar era pequeno; o gasto veio de duas conversas retomadas juntas, com 207 mil e 250 mil tokens e o
+cache vencido. Duas coisas do Hangar, porém, gastavam à toa:
+
+- **A lista de sessões vivas entrava inteira em todo prompt.** Cada cópia fica no contexto e é relida a cada
+  resposta. Nas conversas desta máquina (7 dias, cerca de 25 sessões abertas, preço de API) ela deu 3,4% do
+  gasto: 2.199 cópias de uns 550 tokens. Numa conversa entrou 154 vezes.
+- **Comando ao fundo impedia o resumo antes de o cache vencer.** `idle_compact_age` usava a regra do
+  estacionamento, que exige nada ao fundo. Um servidor de desenvolvimento ligado bastava para a conversa grande
+  ser regravada inteira na volta.
+
+Medido no Claude Code 2.1.347, `claude -p` em stream: com um `local_bash` ao fundo, o `/compact` termina, o
+comando segue vivo e o `task_notification` chega depois, também quando o comando acaba no meio do resumo. Com
+subagente não foi medido, e ele devolve resultado à conversa: segue impedindo.
+
+Limite conhecido: prompt barrado por outro hook, ou desfeito por `/rewind`, leva junto a lista que ia nele; o
+agente ainda a tem por `hangar-send --list` ou pela tool `sessions`.
 
 ## Entrada perdida no turno travado do Codex (14/12/2026)
 
@@ -1969,6 +2035,31 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity como motor da rodada do Assistente (17/12/2026)
+
+Medido com `agy` 1.5.32 na conta padrão, `agy acp` com o ambiente do Hangar sem navegador (`SSH_CONNECTION` falso,
+`AGY_ACP_FORCE_FILE_STORAGE=1`, `BROWSER=true`, sem `DISPLAY`), cliente ACP de teste respondendo as permissões,
+pasta de trabalho temporária e um MCP HTTP de teste. Seis conversas curtas, cerca de 1,1 milhão de tokens somados
+(`usage` do fim de cada turno), a maior parte lida do cache.
+
+- **MCP por HTTP com cabeçalho:** o `initialize` anuncia `mcpCapabilities.http: true`; `session/new` com
+  `mcpServers: [{type: "http", name: "assistant", url, headers: [{name: "Authorization", value: "Bearer …"}]}]` leva o
+  cabeçalho em todo pedido (`server/discover`, `initialize`, `tools/list`, `tools/call`, `DELETE` no fim).
+- **Pede permissão (`session/request_permission`, opções `allow`/`deny`):** toda ferramenta MCP, de qualquer servidor,
+  com `rawInput.ServerName` e `ToolName`; `run_command` (inclusive o `curl` que ele usa para abrir URL); ler ou
+  escrever arquivo na home fora das pastas dele. O `deny` encerra o turno na hora (`end_turn`, resposta vazia).
+- **Não pede:** ler arquivo da pasta de trabalho e das pastas internas do `agy` (`~/.gemini/antigravity-cli/…`),
+  escrever em `/tmp` (fora da pasta de trabalho também), `search_web` (a busca roda e o texto volta ao modelo) e
+  `schedule`, que segurou o turno por 6 min até o cliente encerrar.
+- **MCP `hangar` da conta:** o do `mcp_config.json` aparece na sessão sem ferramenta habilitada
+  (`tool who_am_i is not enabled for server hangar`), e de todo modo passaria pela permissão.
+- **Modo `plan`** (`session/set_mode`): o modelo não chama nem o MCP; só escreve um plano em
+  `~/.gemini/antigravity-cli/brain/`. Não serve para a rodada.
+- **Decisão do dono:** o Antigravity entra no Assistente com isolamento parcial. O Hangar libera só a permissão do
+  servidor `assistant` e recusa o resto; a rodada do `agy` conta como lida de terceiros desde o início (a busca na web
+  entra sem o servidor saber), então toda ação dela vira cartão; `schedule` cancela o turno; a recusa que encerra o
+  turno vira o motivo da rodada.
 
 ## Antigravity conserva o contexto injetado na retomada (13/12/2026)
 
@@ -2462,7 +2553,7 @@ trabalho de fundo, hook ou status não renovam o cache e deixavam a conta atrasa
 O motor do Claude sem terminal (`crates/hangar-claude-engine/src/claude.rs`) jogava fora, no `_ => return` de `on_system`,
 eventos que o terminal mostra: nova tentativa da API, MCP e plugin que não subiram, hooks, avisos da
 CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não aparecia. Plano e decisões:
-`docs/superpowers/plans/2026-11-02-claude-avisos-sem-terminal.md`.
+`docs/planos/2026-11-02-claude-avisos-sem-terminal.md`.
 
 | Evento | Canal |
 |---|---|
@@ -2495,7 +2586,7 @@ só ao diário como `system/*`.
 ## Avisos do Claude com terminal pelo transcript (02/11/2026)
 
 O usuário vetou ler a tela do terminal para isso ("ler da tela é sempre um caminho ruim"); o que não sai
-por transcript ou plugin ficou de fora. Plano: `docs/superpowers/plans/2026-11-02-claude-avisos-com-terminal.md`.
+por transcript ou plugin ficou de fora. Plano: `docs/planos/2026-11-02-claude-avisos-com-terminal.md`.
 
 | Aviso | Fonte no transcript | Nota |
 |---|---|---|
@@ -2836,7 +2927,7 @@ provar que ele acontece.
 ## Codex com terminal no Rust: adoção e dono único
 
 (11/10/2026, branch `Hangar-rust`, contrato interno 52; desenho
-[`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md).)
+[`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md).)
 Antes, a tabela de escritas entregava o Codex com terminal ao Python, que mantinha um cliente
 WebSocket próprio no app-server do pane. Agora o Rust é o único cliente Hangar dessa sessão, além
 da TUI. A fronteira com o Python está em
@@ -7119,3 +7210,21 @@ sessão.
 - **Revisão:** o `agy` de fora do Hangar segue no chaveiro e a statusline dele gravava a cota de outra conta na
   padrão, então só o `agy` com o `SSH_CONNECTION` do Hangar grava; a cota do login antigo sumia só no logout pelo
   Hangar, então o `/usage` sem login também a apaga.
+
+## Bancada fora da memória do Hangar (17/12/2026)
+
+A memória privada do Hangar passou a recusar toda sessão da bancada, também a `bench_env: "user"`. Antes só a
+`clean` e a `user_no_memory` eram recusadas, e só pelas tools: o resumo da sessão e o resumo de abertura passavam.
+A bancada roda cada competidor numa cópia nova do repositório (`<trabalho>/<rodada>/<caso>/agent`), que a memória
+reconhece como projeto novo. Em 16/12/2026 isso deixou 92 projetos chamados "agent" na memória do dono, 62 vazios e 30
+com resumos e notas das rodadas, todos na lista do Sonho. O lançador também deixou de ligar os hooks da memória do
+Hangar em toda sessão da bancada (`HANGAR_MEMORY_BETA` no Claude, hooks de lembrança no `thread/start` do Codex): no
+`user` eles seguiam ligados e cada hook ou tool só colhia `memory_disabled`. A memória de conversas do próprio harness
+(Claude, Codex) segue como antes: no `user`, a escolha do usuário; desligada no `clean` e no `user_no_memory`. O
+app-server compartilhado do Codex não muda: o `user` segue nele.
+
+Os projetos que já existiam saem pelo esquecimento de projeto (`POST /api/memory/forget` com `{"ids": [...]}`), que
+limpa todas as máquinas. O rótulo "agent" sozinho não basta para escolher os ids, porque vem do nome da pasta e um
+projeto comum pode ter o mesmo nome. Entra só o id cujo caminho gravado no registro (`path`) é de uma rodada da
+bancada (`<trabalho>/<rodada>/<caso>/agent`); o id sem caminho gravado se confere pelas notas antes de entrar. Apagar as pastas numa só não basta, a sincronização as recria. Ver
+[plataforma.md](plataforma.md#esquecer-projeto-da-memória-em-toda-a-frota-18122026).

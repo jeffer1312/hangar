@@ -11,6 +11,9 @@ import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
+import { subagentStatus } from './agentModel';
+
+export { subagentStatus };
 
 interface Props {
   server: Server;
@@ -19,16 +22,6 @@ interface Props {
   // O que o transcript do PAI diz (Claude): true/false, ou null quando só o disco conhece o subagente.
   paiRodando?: boolean | null;
   states?: CodexSubagents;
-}
-
-export function subagentStatus(detail: SubagentRun, parentRunning: boolean | null, nowMs: number): 'running' | 'finished' | 'failed' | 'silent' | 'unknown' {
-  if (detail.state === 'running' || detail.state === 'finished' || detail.state === 'failed') return detail.state;
-  if (detail.failed) return 'failed';
-  if (detail.problema || detail.ilegivel) return 'unknown';
-  if (detail.finished || parentRunning === false) return 'finished';
-  if (parentRunning === true) return 'running';
-  const updated = Date.parse(detail.updatedAt) || detail.mtime * 1000;
-  return nowMs - updated > 600000 ? 'silent' : 'running';
 }
 
 export function subagentProblemText(code: string): string {

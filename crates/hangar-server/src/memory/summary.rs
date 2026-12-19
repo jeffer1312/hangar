@@ -3,7 +3,7 @@ mod pending;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use hangar_api::chat::ChatKind;
@@ -33,6 +33,31 @@ pub(super) struct AvailableApis {
     pub dictation_model: Option<String>,
     pub claude_harness: bool,
     pub codex_harness: bool,
+}
+
+impl AvailableApis {
+    /// Diz se esta máquina atende o modo de resumo. O modo da API exige o mesmo destino que
+    /// foi escolhido.
+    pub(super) fn serves(&self, mode: &settings::SummaryMode, destination: Option<&str>) -> bool {
+        match mode {
+            settings::SummaryMode::Api => self
+                .dictation
+                .as_ref()
+                .is_some_and(|(id, _)| Some(id.as_str()) == destination),
+            settings::SummaryMode::DreamApi => self.dream_api,
+            settings::SummaryMode::OpenRouter => self.openrouter,
+            _ => true,
+        }
+    }
+
+    /// Diz se a CLI do provedor está nesta máquina.
+    pub(super) fn harness(&self, provider: &str) -> bool {
+        match provider {
+            "claude" => self.claude_harness,
+            "codex" => self.codex_harness,
+            _ => false,
+        }
+    }
 }
 
 fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {
@@ -380,8 +405,7 @@ async fn process(
     flush: bool,
     pending: Option<&pending::Job>,
 ) -> Result<bool, Error> {
-    if row.shared
-        || row.owner.is_some()
+    if row.owner.is_some()
         || row.guest_kind.is_some()
         || row.orq_arbiter.is_some()
         || row.provider == "orq"
@@ -807,9 +831,7 @@ pub(super) async fn ordered_harness_homes(
                     exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
-                let prio = row["janelas"]
-                    .as_array()
-                    .and_then(|w| hangar_quota_priority::claude_priority(w, now));
+                let prio = hangar_quota_priority::claude_row_priority(row, now);
                 ranked.push((prio, row["ativa"] == true, std::path::PathBuf::from(raw_path)));
             }
             ranked.sort_by(|a, b| {
@@ -1197,6 +1219,141 @@ async fn choose_harness_model(
     rename_suggestion::harness_model(st, config, context).await
 }
 
+/// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
+/// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
+const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
+/// Teto do corpo de erro lido só para classificar saldo/autenticação sem guardar texto livre.
+const ERROR_BODY_LIMIT: usize = 8192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiRefusal {
+    Billing,
+    Auth,
+}
+
+impl ApiRefusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Billing => "billing",
+            Self::Auth => "auth",
+        }
+    }
+}
+
+fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiRefusal> {
+    let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
+    match status {
+        401 => Some(ApiRefusal::Auth),
+        // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): com `error.message` legível,
+        // pausa apenas se ela fala da chave; o texto da entrada ecoado em outros campos não conta.
+        403 if provider == "openrouter" => {
+            let message = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+            });
+            match message {
+                Some(message)
+                    if !message
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == "key") =>
+                {
+                    None
+                }
+                _ => Some(ApiRefusal::Auth),
+            }
+        }
+        403 => Some(ApiRefusal::Auth),
+        402 => Some(ApiRefusal::Billing),
+        400 => {
+            let body_text = text();
+            (body_text.contains("credit balance")
+                || body_text.contains("insufficient credits")
+                || body_text.contains("purchase credits"))
+            .then_some(ApiRefusal::Billing)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct ApiCooldown {
+    until: HashMap<(&'static str, String), Duration>,
+}
+
+impl ApiCooldown {
+    fn is_paused(&self, provider: &'static str, key_hash: &str, now: Duration) -> bool {
+        self.until
+            .get(&(provider, key_hash.to_owned()))
+            .is_some_and(|until| now < *until)
+    }
+
+    fn pause(&mut self, provider: &'static str, key_hash: String, now: Duration) {
+        self.until.retain(|_, until| now < *until);
+        self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
+    }
+}
+
+fn api_cooldown_state() -> (&'static Instant, &'static Mutex<ApiCooldown>) {
+    static BORN: OnceLock<Instant> = OnceLock::new();
+    static COOLDOWN: OnceLock<Mutex<ApiCooldown>> = OnceLock::new();
+    (
+        BORN.get_or_init(Instant::now),
+        COOLDOWN.get_or_init(Default::default),
+    )
+}
+
+fn api_key_hash(api_key: &str) -> String {
+    hangar_core::ids::sha256_hex(api_key.as_bytes())
+}
+
+fn api_is_paused(provider: &'static str, key_hash: &str) -> bool {
+    let (born, lock) = api_cooldown_state();
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.is_paused(provider, key_hash, born.elapsed())
+}
+
+fn api_pause(provider: &'static str, key_hash: String) {
+    let (born, lock) = api_cooldown_state();
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.pause(provider, key_hash, born.elapsed());
+}
+
+async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let take = ERROR_BODY_LIMIT.saturating_sub(out.len()).min(chunk.len());
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= ERROR_BODY_LIMIT {
+            break;
+        }
+    }
+    out
+}
+
+async fn record_api_error(
+    provider: &'static str,
+    label: &'static str,
+    key_hash: String,
+    model: &str,
+    response: reqwest::Response,
+) -> Error {
+    let status = response.status().as_u16();
+    let err_body = read_error_prefix(response).await;
+    if let Some(refusal) = classify_api_refusal(provider, status, &err_body) {
+        api_pause(provider, key_hash);
+        tracing::warn!(
+            status,
+            model,
+            reason = refusal.as_str(),
+            "API {label} de resumo respondeu com erro"
+        );
+    } else {
+        tracing::warn!(status, model, "API {label} de resumo respondeu com erro");
+    }
+    Error::Unavailable
+}
+
 pub(super) async fn run_anthropic_messages(
     api_key: &str,
     model: &str,
@@ -1204,6 +1361,10 @@ pub(super) async fn run_anthropic_messages(
     input: &str,
     timeout: Duration,
 ) -> Result<String, Error> {
+    let key_hash = api_key_hash(api_key);
+    if api_is_paused("anthropic", &key_hash) {
+        return Err(Error::Unavailable);
+    }
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -1226,10 +1387,8 @@ pub(super) async fn run_anthropic_messages(
         .send()
         .await
         .map_err(|_| Error::Unavailable)?;
-    let status = response.status().as_u16();
-    if !(200..=299).contains(&status) {
-        tracing::warn!(status, model, "API Anthropic de resumo respondeu com erro");
-        return Err(Error::Unavailable);
+    if !response.status().is_success() {
+        return Err(record_api_error("anthropic", "Anthropic", key_hash, model, response).await);
     }
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
@@ -1257,6 +1416,10 @@ pub(super) async fn run_openrouter_chat(
     input: &str,
     timeout: Duration,
 ) -> Result<String, Error> {
+    let key_hash = api_key_hash(api_key);
+    if api_is_paused("openrouter", &key_hash) {
+        return Err(Error::Unavailable);
+    }
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
@@ -1283,10 +1446,8 @@ pub(super) async fn run_openrouter_chat(
         .send()
         .await
         .map_err(|_| Error::Unavailable)?;
-    let status = response.status().as_u16();
-    if !(200..=299).contains(&status) {
-        tracing::warn!(status, model, "API OpenRouter de resumo respondeu com erro");
-        return Err(Error::Unavailable);
+    if !response.status().is_success() {
+        return Err(record_api_error("openrouter", "OpenRouter", key_hash, model, response).await);
     }
     let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
@@ -1308,6 +1469,101 @@ fn provider_error(code: &str) -> Error {
     }
 }
 
+/// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa
+/// ali em vez de analisar o arquivo inteiro de novo.
+static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+const RESUME_LIMIT: usize = 4096;
+
+struct Reading {
+    prefixes: Vec<String>,
+    since: f64,
+    resumed: u64,
+    boundary: bool,
+    internal: bool,
+    found_at: Option<u64>,
+    /// Linhas lidas na última janela do filtro do `--resume` e a última que ficou antes dela.
+    recent: std::collections::VecDeque<(f64, u64)>,
+    anchor: Option<u64>,
+}
+
+impl Reading {
+    fn new(since: f64, resumed: u64) -> Self {
+        let prefixes = crate::search::internal_prefixes();
+        Self {
+            prefixes,
+            since,
+            resumed,
+            boundary: false,
+            internal: false,
+            found_at: None,
+            recent: Default::default(),
+            anchor: None,
+        }
+    }
+
+    fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
+        if !ts.is_finite() || event.queued_ts.is_some() {
+            return;
+        }
+        let waiting = batch.waiting();
+        if waiting && let Some(at) = event.offset {
+            self.recent.push_back((ts, at));
+            while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
+                self.anchor = self.recent.pop_front().map(|(_, at)| at);
+            }
+        }
+        self.see(batch, ts, &event);
+        // A releitura começa uma janela antes da posição: o filtro do `--resume` precisa das linhas dela.
+        if waiting && !batch.waiting() && event.offset.is_some() {
+            self.found_at = Some(self.anchor.unwrap_or(0));
+        }
+    }
+
+    fn see(&mut self, batch: &mut Capture, ts: f64, event: &hangar_api::chat::ChatEvent) {
+        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
+        // já resumida; o texto dele não vai ao resumidor.
+        if ts < self.since || (self.resumed > 0 && ts.floor() <= self.resumed as f64) {
+            batch.skip_paused(&event.id);
+            return;
+        }
+        let Some(text) = event.text.as_deref() else {
+            return;
+        };
+        let role = match event.kind {
+            ChatKind::Notice if text == "compacted" => {
+                self.boundary = batch.has_events();
+                return;
+            }
+            ChatKind::UserMsg => Role::User,
+            ChatKind::AssistantMsg => Role::Assistant,
+            _ => return,
+        };
+        if role == Role::User
+            && self
+                .prefixes
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix))
+        {
+            self.internal = true;
+            return;
+        }
+        batch.observe(&event.id, role, text);
+    }
+}
+
+fn scan(
+    batch: &mut Capture,
+    request: &history::HistoryRequest,
+    from: u64,
+    since: f64,
+    resumed: u64,
+) -> Result<Reading, Error> {
+    let mut reading = Reading::new(since, resumed);
+    history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
+    Ok(reading)
+}
+
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
 fn read_events(
     batch: &mut Capture,
@@ -1320,42 +1576,7 @@ fn read_events(
     let mut info = crate::locate::info_of(row, claude);
     info.provider = row.provider.clone();
     info.history = serde_json::Value::Null;
-    let prefixes = crate::search::internal_prefixes();
-    let mut boundary = false;
-    let mut internal = false;
-    let mut observe = |ts: f64, event: hangar_api::chat::ChatEvent| {
-        if !ts.is_finite() || event.queued_ts.is_some() {
-            return;
-        }
-        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
-        // já resumida; o texto dele não vai ao resumidor.
-        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
-            batch.skip_paused(&event.id);
-            return;
-        }
-        let Some(text) = event.text.as_deref() else {
-            return;
-        };
-        let role = match event.kind {
-            ChatKind::Notice if text == "compacted" => {
-                boundary = batch.has_events();
-                return;
-            }
-            ChatKind::UserMsg => Role::User,
-            ChatKind::AssistantMsg => Role::Assistant,
-            _ => return,
-        };
-        if role == Role::User
-            && prefixes
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
-            internal = true;
-            return;
-        }
-        batch.observe(&event.id, role, text);
-    };
-    if row.transfer_id.is_some() {
+    let reading = if row.transfer_id.is_some() {
         let events = crate::speech::history::transfer_history::published_history(
             home,
             &row.name,
@@ -1363,17 +1584,39 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
+        let mut reading = Reading::new(since, resumed);
         for event in events {
-            observe(event.ts.unwrap_or(since), event);
+            reading.observe(batch, event.ts.unwrap_or(since), event);
         }
+        reading
     } else {
         let request = info.history_request(None).ok_or(Error::UnknownProject)?;
-        history::each_dated_event(&request, observe)?;
-    }
-    if internal {
+        let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
+        let mut reading = scan(batch, &request, from, since, resumed)?;
+        // Transcript regravado: a posição já não está depois do ponto lembrado.
+        if from > 0 && batch.waiting() {
+            reading = scan(batch, &request, 0, since, resumed)?;
+        }
+        let mut resume = resume();
+        if resume.len() >= RESUME_LIMIT {
+            resume.retain(|path, _| path.exists());
+        }
+        match reading.found_at {
+            Some(at) if resume.len() < RESUME_LIMIT || resume.contains_key(&request.jsonl) => {
+                resume.insert(request.jsonl.clone(), at);
+            }
+            Some(_) => {}
+            None => {
+                resume.remove(&request.jsonl);
+            }
+        }
+        reading
+    };
+    if reading.internal {
         return Err(Error::UnknownProject);
     }
-    Ok(boundary)
+    Ok(reading.boundary)
 }
 
 #[cfg(test)]
@@ -1504,6 +1747,48 @@ mod tests {
     }
 
     #[test]
+    fn memory_summary_rereads_only_from_the_saved_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("store"));
+        let path = dir.path().join("claude.jsonl");
+        let line = |id: &str, minute: u32, text: &str| {
+            let time = format!("2026-01-01T00:{minute:02}:00Z");
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let internal = line("z", 0, &crate::search::internal_prefixes()[0]);
+        let padding = "#".repeat(internal.len());
+        let old = line("o", 0, "pedido velho");
+        let (a, b, c) = (line("a", 5, "pedido a"), line("b", 6, "pedido b"), line("c", 7, "pedido c"));
+        let row: SessionRow =
+            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
+                .unwrap();
+        std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
+        let mut first = Capture::begin(&store, "key", "tema").unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        first.skip(dir.path(), 7, "claude", "conversa").unwrap();
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+            batch.resume_skipped(dir.path(), 7).unwrap();
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).map(|_| batch.input())
+        };
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
+        assert!(input.contains("pedido b") && !input.contains("pedido a"));
+        // A próxima leitura começa na linha mais nova fora da janela do `--resume` antes da posição.
+        let at = RESUME_AT.lock().unwrap().get(&path).copied();
+        assert_eq!(at, Some(padding.len() as u64 + 1));
+        // O que veio antes dela não é lido de novo, e a cópia de `--resume` da posição continua descartada.
+        let input = read(&format!("{internal}\n{old}\n{a}\n{b}\n{c}\n{a}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c") && !input.contains("pedido a"));
+        // Ponto lembrado depois da posição salva: a leitura recomeça do início do arquivo.
+        let after_c = (padding.len() + old.len() + a.len() + b.len() + c.len() + 5) as u64;
+        RESUME_AT.lock().unwrap().insert(path.clone(), after_c);
+        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n{c}\n")).unwrap();
+        assert!(input.contains("pedido b") && input.contains("pedido c"));
+    }
+
+    #[test]
     fn memory_summary_keeps_an_account_whose_spent_window_already_reset() {
         let row = |reset: f64| {
             json!({"janelas":[{"rotulo":"5h","pct":100.0,"reset_ts":reset,"por_modelo":false}]})
@@ -1518,5 +1803,55 @@ mod tests {
             &json!({"janelas":[{"rotulo":"5h","pct":100.0,"por_modelo":true}]}),
             1_000.0
         ));
+    }
+
+    #[test]
+    fn api_refusal_classifies_billing_and_auth_without_caching_transient_errors() {
+        let low_credit = br#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#;
+        assert_eq!(classify_api_refusal("anthropic", 400, low_credit), Some(ApiRefusal::Billing));
+        // Corte no meio de UTF-8 multibyte continua classificando pelo texto válido.
+        let mut truncated = low_credit.to_vec();
+        truncated.extend_from_slice(&[0xC3]);
+        assert_eq!(classify_api_refusal("anthropic", 400, &truncated), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal("openrouter", 402, b"{}"), Some(ApiRefusal::Billing));
+        assert_eq!(classify_api_refusal("anthropic", 401, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal("anthropic", 403, b"{}"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Key disabled"}}"#), Some(ApiRefusal::Auth));
+        // Bloqueio só da entrada no OpenRouter (403) não pausa a chave inteira.
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your chosen model requires moderation and your input was flagged"}}"#),
+            None
+        );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Request blocked: prompt injection patterns detected","metadata":{"patterns":["ignore_previous"]}}}"#),
+            None
+        );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Your input was flagged","metadata":{"flagged_input":"my api key"}}}"#),
+            None
+        );
+        assert_eq!(
+            classify_api_refusal("openrouter", 403, br#"{"error":{"message":"Blocked keyword in prompt"}}"#),
+            None
+        );
+        assert_eq!(classify_api_refusal("openrouter", 403, b"<html>Forbidden</html>"), Some(ApiRefusal::Auth));
+        assert_eq!(classify_api_refusal("anthropic", 400, br#"{"error":{"message":"invalid prompt"}}"#), None);
+        assert_eq!(classify_api_refusal("anthropic", 429, b"{}"), None);
+        assert_eq!(classify_api_refusal("anthropic", 500, b"{}"), None);
+    }
+
+    #[test]
+    fn api_cooldown_pauses_only_the_failing_key_until_window_expires() {
+        let mut cooldown = ApiCooldown::default();
+        let t = Duration::ZERO;
+        assert!(!cooldown.is_paused("anthropic", "k1", t));
+        cooldown.pause("anthropic", "k1".into(), t);
+        assert!(cooldown.is_paused("anthropic", "k1", t + Duration::from_secs(60)));
+        assert!(cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN - Duration::from_secs(1)));
+        // Trocar a chave ou usar outro provedor tenta imediatamente.
+        assert!(!cooldown.is_paused("anthropic", "k2", t + Duration::from_secs(60)));
+        assert!(!cooldown.is_paused("openrouter", "k1", t + Duration::from_secs(60)));
+        // Ao expirar a janela, libera para nova tentativa.
+        assert!(!cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN));
     }
 }

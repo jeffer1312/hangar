@@ -1,7 +1,104 @@
 [
   {
+    "id": "google-gmail-app",
+    "name": "Gmail",
+    "group": "google",
+    "short_name": "Gmail",
+    "category": "productivity",
+    "description": "Leitura, busca e rascunhos de e-mail no Gmail com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose"
+      ]
+    },
+    "brand": {
+      "icon": "gmail",
+      "color": "#EA4335"
+    }
+  },
+  {
+    "id": "google-drive-app",
+    "name": "Google Drive",
+    "group": "google",
+    "short_name": "Google Drive",
+    "category": "productivity",
+    "description": "Busca e leitura de arquivos, documentos e pastas no Google Drive com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://drivemcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file"
+      ]
+    },
+    "brand": {
+      "icon": "googledrive",
+      "color": "#4285F4"
+    }
+  },
+  {
+    "id": "google-calendar-app",
+    "name": "Google Agenda",
+    "group": "google",
+    "short_name": "Google Agenda",
+    "category": "productivity",
+    "description": "Consulta e criação de compromissos no Google Agenda com um clique, sem criar projeto no Google Cloud.",
+    "url": "https://calendarmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": null,
+    "hangar_app": {
+      "client_id": "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "redirect_uri": "",
+      "scope_param": "scope",
+      "scopes": [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.events.freebusy",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+        "https://www.googleapis.com/auth/calendar.events"
+      ]
+    },
+    "brand": {
+      "icon": "googlecalendar",
+      "color": "#4285F4"
+    }
+  },
+  {
     "id": "google-gmail",
-    "name": "Google Gmail",
+    "name": "Gmail (projeto próprio)",
+    "group": "google",
+    "short_name": "Gmail",
     "category": "productivity",
     "description": "Leitura, busca e gerenciamento de e-mails no Gmail via servidor MCP oficial do Google.",
     "url": "https://gmailmcp.googleapis.com/mcp/v1self",
@@ -15,13 +112,15 @@
       "title": "Criar o acesso no Google Cloud (uma vez)",
       "steps": [
         "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Gmail e também o serviço MCP dela (gmailmcp.googleapis.com); são duas ativações separadas.",
-        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
-        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
-        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
-        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Branding, preencha a página inicial https://hangar.dev.br, a política de privacidade https://hangar.dev.br/privacidade.html e o domínio autorizado hangar.dev.br (sem isso o Google não deixa publicar). Depois, em Público-alvo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
+        "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
-      "docs_url": "https://console.cloud.google.com/auth/clients"
+      "docs_url": "https://console.cloud.google.com/auth/clients",
+      "video_url": "https://youtu.be/SbOWaGgGjTw",
+      "video_minutes": 2
     },
     "brand": {
       "icon": "gmail",
@@ -30,7 +129,9 @@
   },
   {
     "id": "google-drive",
-    "name": "Google Drive",
+    "name": "Google Drive (projeto próprio)",
+    "group": "google",
+    "short_name": "Google Drive",
     "category": "productivity",
     "description": "Busca e leitura de arquivos, documentos e pastas no Google Drive via servidor MCP oficial do Google (endpoint /mcp/v1self da própria conta, sem formulários interativos).",
     "url": "https://drivemcp.googleapis.com/mcp/v1self",
@@ -44,13 +145,15 @@
       "title": "Criar o acesso no Google Cloud (uma vez)",
       "steps": [
         "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Google Drive e também o serviço MCP dela (drivemcp.googleapis.com); são duas ativações separadas.",
-        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
-        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
-        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
-        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Branding, preencha a página inicial https://hangar.dev.br, a política de privacidade https://hangar.dev.br/privacidade.html e o domínio autorizado hangar.dev.br (sem isso o Google não deixa publicar). Depois, em Público-alvo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
+        "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
-      "docs_url": "https://console.cloud.google.com/auth/clients"
+      "docs_url": "https://console.cloud.google.com/auth/clients",
+      "video_url": "https://youtu.be/SbOWaGgGjTw",
+      "video_minutes": 2
     },
     "brand": {
       "icon": "googledrive",
@@ -59,7 +162,9 @@
   },
   {
     "id": "google-calendar",
-    "name": "Google Agenda",
+    "name": "Google Agenda (projeto próprio)",
+    "group": "google",
+    "short_name": "Google Agenda",
     "category": "productivity",
     "description": "Consulta de compromissos no Google Agenda via servidor MCP oficial do Google (somente leitura com calendar.readonly; endpoint /mcp/v1self da própria conta, sem formulários interativos).",
     "url": "https://calendarmcp.googleapis.com/mcp/v1self",
@@ -73,13 +178,15 @@
       "title": "Criar o acesso no Google Cloud (uma vez)",
       "steps": [
         "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Google Calendar e também o serviço MCP dela (calendarmcp.googleapis.com); são duas ativações separadas.",
-        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
-        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
-        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
-        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Branding, preencha a página inicial https://hangar.dev.br, a política de privacidade https://hangar.dev.br/privacidade.html e o domínio autorizado hangar.dev.br (sem isso o Google não deixa publicar). Depois, em Público-alvo, clique em Publicar app para deixá-lo Em produção: o vencimento da autorização a cada 7 dias é do modo de teste.",
+        "Em Clientes → Criar cliente, escolha o tipo App para computador e marque \"Usar este cliente para um agente com tecnologia de IA\". Esse tipo aceita o retorno local do Hangar (http://127.0.0.1:<porta>/api/integrations/oauth/callback) sem cadastrar endereço.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret do cliente (o Google exige o segredo nesse tipo). Ao salvar, o Google pede autorização para este serviço.",
+        "No login, o Google avisa que não verificou o app: é o seu próprio projeto, clique em “Acessar (nome do projeto) (não seguro)”."
       ],
       "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
-      "docs_url": "https://console.cloud.google.com/auth/clients"
+      "docs_url": "https://console.cloud.google.com/auth/clients",
+      "video_url": "https://youtu.be/SbOWaGgGjTw",
+      "video_minutes": 2
     },
     "brand": {
       "icon": "googlecalendar",
@@ -121,6 +228,7 @@
   {
     "id": "slack",
     "name": "Slack",
+    "hidden": true,
     "category": "productivity",
     "description": "Busca de mensagens, leitura de canais e contexto do workspace no Slack.",
     "url": "https://mcp.slack.com/mcp",
@@ -137,6 +245,42 @@
       ],
       "docs_hint": "api.slack.com/apps → OAuth & Permissions → Redirect URLs",
       "docs_url": "https://api.slack.com/apps"
+    },
+    "brand": {
+      "icon": "slack",
+      "color": "#4A154B"
+    }
+  },
+  {
+    "id": "slack-app",
+    "name": "Slack",
+    "category": "productivity",
+    "description": "Busca, leitura e envio de mensagens no Slack com um clique, sem criar app.",
+    "url": "https://slack.com",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "hangar_app": {
+      "service": "slack",
+      "client_id": "12894633499463.12909866880946",
+      "authorize_url": "https://slack.com/oauth/v2/authorize",
+      "token_url": "https://slack.com/api/oauth.v2.access",
+      "redirect_uri": "hangar://slack/callback",
+      "scope_param": "user_scope",
+      "scopes": [
+        "search:read",
+        "channels:history",
+        "groups:history",
+        "im:history",
+        "mpim:history",
+        "channels:read",
+        "groups:read",
+        "users:read",
+        "chat:write",
+        "files:read"
+      ]
     },
     "brand": {
       "icon": "slack",

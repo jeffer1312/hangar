@@ -28,7 +28,7 @@ if ($Update) { $Sim = $true }
 
 # -App: modo do assistente do app nativo. As marcas ##HANGAR-* sao o contrato com ele
 # (docs/superpowers/specs/2026-10-06-instalador-grafico-design.md).
-$HangarProtocol = 1
+$HangarProtocol = 2
 # Antes do try: o finally do fim le os dois mesmo quando a falha vem antes de tudo.
 $script:currentStep = ''
 $script:finalState = 'falhou'
@@ -70,7 +70,11 @@ if ($Agentes) {
     $listaAgentes = Lista-Agentes $Agentes
     if (-not $listaAgentes) {
         Write-Host "-Agentes aceita, separados por virgula: $($todosAgentes -join ', ')"
-        if ($App) { Write-Host '##HANGAR-FIM## falhou' }
+        if ($App) {
+            Write-Host '##HANGAR-ERRO## inesperado'
+            Write-Host "##HANGAR-FALHA## -Agentes veio com um agente desconhecido: $Agentes"
+            Write-Host '##HANGAR-FIM## falhou'
+        }
         exit 1
     }
 }
@@ -139,7 +143,10 @@ try {
 if (-not $SoChecar) {
     $installMutex = New-Object Threading.Mutex($false, 'Local\HangarInstall')
     try { $installLocked = $installMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $installLocked = $true }
-    if (-not $installLocked) { throw 'Outra instalacao ou recuperacao do Hangar esta em andamento; tente novamente ao terminar' }
+    if (-not $installLocked) {
+        $script:errorCode = 'instalacao-ocupada'
+        throw 'Outra instalacao ou recuperacao do Hangar esta em andamento; tente novamente ao terminar'
+    }
 }
 $pendencias = @()
 
@@ -185,9 +192,12 @@ function Erro($m)   { Write-Host "  X   $m" -ForegroundColor Red }
 $script:falhasMarcadas = @()
 function Falha($rotulo, $motivo) {
     Falta "${rotulo}: $motivo"
-    $script:pendencias += $rotulo
     $script:falhasMarcadas += $rotulo
     Write-Host "##HANGAR-FALHA## ${rotulo}: $motivo"
+    # A pendencia sai na hora, como a do Add-AppPending; o codigo ja guardado vale, senao 'outro'.
+    $codigo = $script:pendingCodes[$rotulo]
+    if (-not $codigo) { $codigo = 'outro' }
+    Add-AppPending $rotulo $codigo
 }
 
 function Pare($mensagem, $dicas, $codigo) {
@@ -195,7 +205,9 @@ function Pare($mensagem, $dicas, $codigo) {
     # enterrava a causa. Extra opcional que falhou NÃO passa por aqui — vai pro `$pendencias`
     # e o portão do fim diz "NAO terminou".
     # O codigo vem antes, tambem no terminal: o app troca a mensagem pela frase e pelo botao dele.
-    if ($codigo) { Write-Host "##HANGAR-ERRO## $codigo" }
+    # Sem codigo conhecido vale 'inesperado', e a frase segue na FALHA logo abaixo.
+    if (-not $codigo) { $codigo = 'inesperado' }
+    Write-Host "##HANGAR-ERRO## $codigo"
     Erro $mensagem
     Write-Host "##HANGAR-FALHA## $mensagem"
     foreach ($d in $dicas) { Nota $d }
@@ -214,6 +226,8 @@ function Mark-Step($etapa, $estado) {
     Write-Host "##HANGAR-PASSO## $etapa $estado"
 }
 $script:pendingCodes = @{}
+# Pendencias ja anunciadas ao app: o portao do fim so repete as que nao passaram pelo Add-AppPending.
+$script:pendingSent = @{}
 $script:depsError = ''
 function Mark-Item($id, $estado, $texto) { if ($App) { Write-Host "##HANGAR-ITEM## $id $estado $texto" } }
 # Item de uma parte inteira: pendente quando ela somou pendencia desde a contagem $antes.
@@ -226,6 +240,12 @@ function Mark-ItemSince($id, [int]$antes, $texto) {
 function Add-AppPending($rotulo, $codigo) {
     if ($script:pendencias -notcontains $rotulo) { $script:pendencias += $rotulo }
     $script:pendingCodes[$rotulo] = $codigo
+    # Na hora, como no Linux: o aviso da tela (HTTPS, login) nao pode esperar o fim da instalacao.
+    if (-not $App) { return }
+    if (-not $script:pendingSent) { $script:pendingSent = @{} }
+    if ($script:pendingSent.ContainsKey($rotulo)) { return }
+    $script:pendingSent[$rotulo] = $true
+    Write-Host "##HANGAR-PENDENCIA## $codigo $rotulo"
 }
 function Test-Internet {
     # TCP basta para separar "sem rede" de "o programa falhou", sem depender do TLS do 5.1.
@@ -243,6 +263,16 @@ function Send-TailscaleLink($linha) {
     # O app abre o navegador com este link; no terminal ele ja aparece na propria linha.
     if ($App -and "$linha" -match '(https://login\.tailscale\.com/\S+)') { Write-Host "##HANGAR-LINK## tailscale-login $($Matches[1])" }
 }
+# O link de habilitar o HTTPS/Serve que o `tailscale serve` imprime antes de ficar esperando. So o do
+# login.tailscale.com: a linha de sucesso do serve tambem traz um https, o do proprio no.
+$script:serveLink = ''
+function Send-ServeLink($linha) {
+    if ("$linha" -match '(https://login\.tailscale\.com/\S+)') {
+        if ($script:serveLink -eq $Matches[1]) { return }
+        $script:serveLink = $Matches[1]
+        if ($App) { Write-Host "##HANGAR-LINK## tailscale-https $($script:serveLink)" }
+    }
+}
 
 # Da pra PERGUNTAR alguma coisa nesta execucao? Medido em 21/08/2026 nesta VM: com o stdin vindo
 # de um pipe — que e o caso de `irm ... | iex` chamado por outro processo, e de qualquer execucao
@@ -255,18 +285,141 @@ function Send-TailscaleLink($linha) {
 # -App: quem responde e o app; nada aqui espera teclado.
 $script:Interativo = (-not $App) -and (-not [Console]::IsInputRedirected)
 
+# No -App, uma marca de vida a cada 15 s por item enquanto ele trabalha, para o app separar "demorando"
+# de "parado". A primeira chamada de um item so marca a hora.
+function Send-Alive([string]$item) {
+    if (-not $App -or -not $item) { return }
+    if ($null -eq $script:nextAlive) { $script:nextAlive = @{} }
+    $agora = Get-Date
+    if (-not $script:nextAlive.ContainsKey($item)) { $script:nextAlive[$item] = $agora.AddSeconds(15); return }
+    if ($agora -ge $script:nextAlive[$item]) {
+        Write-Host "##HANGAR-VIVO## $item"
+        $script:nextAlive[$item] = $agora.AddSeconds(15)
+    }
+}
+
+# Start-Process -Verb RunAs so volta depois da resposta ao UAC: num runspace a parte, o prazo e as
+# marcas de vida de quem chama seguem correndo com a janela do UAC aberta. $Launch so muda no teste.
+function Start-ElevatedAsync([string]$exe, [string[]]$argumentos,
+        [string]$Launch = 'param($e, $a) Start-Process $e -Verb RunAs -PassThru -ArgumentList $a') {
+    $rs = [runspacefactory]::CreateRunspace()
+    # O ShellExecuteEx do RunAs pede thread STA.
+    $rs.ApartmentState = 'STA'
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($Launch).AddArgument($exe).AddArgument($argumentos)
+    return [pscustomobject]@{ Shell = $ps; Async = $ps.BeginInvoke() }
+}
+
 # Na instalacao comum, pede UAC apenas para o comando que precisa de admin.
-function Eleva-E-Roda($descricao, $comando) {
+# O prazo conta do pedido do UAC: um UAC sem resposta ou um comando elevado travado nao seguram a
+# instalacao. O UAC sem resposta nao tem como ser fechado daqui e segue aberto; a etapa vira pendencia
+# e, se a pessoa aceitar depois, o processo elevado sai sem rodar o comando.
+# Com $OnLine, o comando elevado grava a saida num arquivo que este processo acompanha linha a linha
+# (a janela elevada e oculta e o cano dela nao chega aqui), entao o link do Tailscale tambem aparece.
+# $script:elevatedTimedOut diz se parou pelo prazo; $script:elevatedOutput guarda as linhas.
+function Eleva-E-Roda($descricao, $comando, [scriptblock]$OnLine, [int]$Prazo = 120, [string]$AliveItem) {
+    $script:elevatedTimedOut = $false
+    $script:elevatedOutput = New-Object 'System.Collections.Generic.List[string]'
     if (-not (EhAdmin)) {
         # No -App a confirmacao do Windows aparece mesmo sem terminal; a tela 2 ja disse quantas virao.
         if (-not $script:Interativo -and -not $App) { Nota "$descricao - precisa de UAC, e nao ha terminal pra confirmar"; return $false }
         Nota "vai pedir a senha de administrador (UAC) so pra: $descricao"
     }
+    $arquivo = $null
+    if ($OnLine) {
+        $arquivo = Join-Path $env:TEMP ('hangar-elevado-' + [guid]::NewGuid().ToString('N') + '.log')
+        $alvo = $arquivo.Replace("'", "''")
+        # Sem aspas duplas: o Start-Process junta os argumentos sem escapar, e o powershell.exe as comeria.
+        $comando = "& { $comando } 2>&1 | ForEach-Object { [IO.File]::AppendAllText('$alvo', ([string]`$_ + [Environment]::NewLine)) }; exit `$LASTEXITCODE"
+    }
+    # O UAC que ficou aberto alem do prazo nao pode rodar o comando depois: o elevado so segue se pegar
+    # (apagar) este arquivo, e quem desiste da espera o apaga antes. Sem o arquivo, sai 5 sem mexer em nada.
+    $bilhete = Join-Path $env:TEMP ('hangar-elevado-' + [guid]::NewGuid().ToString('N') + '.ok')
     try {
-        $p = Start-Process $PowerShellExe -Verb RunAs -Wait -PassThru `
-            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $comando
+        [IO.File]::WriteAllText($bilhete, '')
+        $comando = "try { Remove-Item -LiteralPath '$($bilhete.Replace("'", "''"))' -ErrorAction Stop } catch { exit 5 }; $comando"
+    } catch {
+        Nota "nao gravei o arquivo que libera o comando elevado ($($_.Exception.Message)); segue sem ele"
+        $bilhete = $null
+    }
+    $pidElevado = $null
+    $leitor = $null
+    $resto = ''
+    $avisouLeitura = $false
+    # Dot-source: o leitor aberto e a linha pela metade ficam no escopo da funcao, e cada leitura pega
+    # so o que chegou desde a anterior.
+    $lerNovas = {
+        if (-not $arquivo) { return }
+        if (-not $leitor) {
+            if (-not (Test-Path -LiteralPath $arquivo)) { return }
+            try { $leitor = New-Object IO.StreamReader ([IO.File]::Open($arquivo, 'Open', 'Read', 'ReadWrite, Delete')) } catch {
+                if (-not $avisouLeitura) { $avisouLeitura = $true; Nota "nao li a saida do comando elevado: $($_.Exception.Message)" }
+                return
+            }
+        }
+        try { $partes = ($resto + $leitor.ReadToEnd()) -split '\r?\n' } catch {
+            if (-not $avisouLeitura) { $avisouLeitura = $true; Nota "nao li a saida do comando elevado: $($_.Exception.Message)" }
+            return
+        }
+        $resto = $partes[-1]
+        for ($i = 0; $i -lt $partes.Count - 1; $i++) {
+            $script:elevatedOutput.Add($partes[$i])
+            if ($partes[$i].Trim()) { & $OnLine $partes[$i] }
+        }
+    }
+    $p = $null
+    try {
+        $fim = (Get-Date).AddSeconds($Prazo)
+        $lancador = Start-ElevatedAsync $PowerShellExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', $comando)
+        while ($true) {
+            if (-not $p) {
+                if ($lancador.Async.AsyncWaitHandle.WaitOne(500)) {
+                    try { $p = @($lancador.Shell.EndInvoke($lancador.Async))[0] } catch { $p = $null }
+                    $lancador.Shell.Runspace.Dispose(); $lancador.Shell.Dispose()
+                    if (-not $p) { return $false }   # UAC recusado ou fechado
+                    # Sem o handle aberto agora, o PowerShell 5.1 deixa o ExitCode vazio depois que o processo sai.
+                    $null = $p.Handle
+                    # O app encerra o elevado por este pid quando a pessoa desiste: o taskkill dele, sem admin, nao o alcanca.
+                    try {
+                        $pidElevado = Join-Path $env:LOCALAPPDATA 'hangar\logs\privado\setup\elevado.pid'
+                        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $pidElevado) | Out-Null
+                        [IO.File]::WriteAllText($pidElevado, [string]$p.Id, (New-Object Text.ASCIIEncoding))
+                    } catch {
+                        Nota "nao gravei o pid do processo elevado em $pidElevado ($_)"
+                        $pidElevado = $null
+                    }
+                    continue
+                }
+            } elseif ($p.WaitForExit(500)) { break }
+            . $lerNovas
+            Send-Alive $AliveItem
+            if ((Get-Date) -ge $fim) {
+                $script:elevatedTimedOut = $true
+                if (-not $p) {
+                    # O runspace fica preso no UAC aberto; descartar ele esperaria a resposta.
+                    Nota "$descricao - o UAC ficou sem resposta por $Prazo s; segui sem esperar (a janela do UAC pode seguir aberta)"
+                    return $false
+                }
+                Nota "$descricao - sem resposta em $Prazo s (comando elevado parado); parei de esperar"
+                # O processo elevado pode recusar o kill de quem nao e admin; tenta a arvore e segue.
+                Nativo taskkill /PID $p.Id /T /F | Out-Null
+                try { $p.Kill() } catch { }
+                $null = $p.WaitForExit(2000)
+                . $lerNovas
+                return $false
+            }
+        }
+        . $lerNovas
         return ($p.ExitCode -eq 0)
-    } catch { return $false }   # UAC recusado ou fechado
+    } finally {
+        if ($bilhete) { Remove-Item -LiteralPath $bilhete -Force -ErrorAction SilentlyContinue }
+        if ($leitor) { $leitor.Dispose() }
+        if ($arquivo) { Remove-Item -LiteralPath $arquivo -Force -ErrorAction SilentlyContinue }
+        # Elevado que sobreviveu ao kill fica no arquivo: so o app, com o UAC dele, ainda o encerra.
+        if ($pidElevado -and $p.HasExited) { Remove-Item -LiteralPath $pidElevado -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # Espera a pessoa fazer algo fora do instalador (ligar uma opcao, habilitar HTTPS no site) e
@@ -392,6 +545,15 @@ function Ip-Lan {
 # como automatizar, so esperar. Por isso e pergunta, e no -Sim nao roda (desatendido nao pode ficar
 # parado esperando login). Teto de 5 min pra um login abandonado nao segurar o instalador pra sempre.
 # NAO publica nada: quem grava CP_PUBLIC_URL e o passo 5d, que roda depois deste de qualquer jeito.
+# Aqui em cima, como o Loga-Tailscale: o 1/8 ja rele o status depois do login.
+# O `tailscale status --json` com prazo de 30 s (PowerShell novo e tailscaled lento passam de 5 s),
+# num processo que o prazo mata inteiro. $null = sem resposta ou sem JSON; $script:tsStatusTimedOut diz qual.
+function Read-TailscaleStatus {
+    $script:tsStatusTimedOut = $false
+    $r = Nativo-ComPrazo 30 tailscale @('status', '--json')
+    if ($null -eq $r.Rc) { $script:tsStatusTimedOut = $true; return $null }
+    try { return (($r.Stdout -join "`n") | ConvertFrom-Json) } catch { return $null }
+}
 function Loga-Tailscale {
     if ($Sim) {
         Nota 'Falta logar: rode `tailscale up` e depois este instalador de novo (o passo 5d grava o endereco sozinho).'
@@ -409,32 +571,30 @@ function Loga-Tailscale {
     Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
     Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme.'
     Nota 'Sem isso o passo 5d nao consegue publicar o backend pro celular (tailscale serve).'
-    $eapAnt = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'   # nativo: o link de login sai no stderr
-    try {
-        # Em job, pelo timeout - e a saida e mostrada na hora em que chega, porque o link de login
-        # e o que a pessoa precisa ver ANTES de o comando terminar.
-        Mark-Item 'tailscale-conta' 'fazendo' 'conta Tailscale'
-        $job = Start-Job -ScriptBlock { & tailscale up 2>&1 }
-        $fim = (Get-Date).AddMinutes(5)
-        while ($job.State -eq 'Running' -and (Get-Date) -lt $fim) {
-            Receive-Job $job | ForEach-Object { Nota "  $_"; Send-TailscaleLink $_ }
-            Start-Sleep -Milliseconds 500
-        }
-        Receive-Job $job | ForEach-Object { Nota "  $_"; Send-TailscaleLink $_ }
-        if ($job.State -eq 'Running') {
-            Stop-Job $job -ErrorAction SilentlyContinue
-            Falta 'tailscale up nao concluiu em 5 min - termine o login e rode este instalador de novo'
-            Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
-            # Lido no fim do 5d: a pendencia do 1/8 entra antes da contagem da etapa tailscale.
-            $script:tsLoginPending = $true
-            # No -App ninguem le o amarelo: vira pendencia com o botao "Entrar na Tailscale".
-            if ($App) { Add-AppPending 'login do Tailscale' 'tailscale-login' }
-        } else {
-            Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'
-        }
-        Remove-Job $job -Force -ErrorAction SilentlyContinue
-    } finally { $ErrorActionPreference = $eapAnt }
+    $script:tsLoginTried = $true
+    # A saida e mostrada na hora em que chega, porque o link de login e o que a pessoa precisa ver
+    # ANTES de o comando terminar. Processo e nao Start-Job: no prazo o taskkill /T leva o
+    # tailscale.exe junto, e o Stop-Job o deixava vivo esperando o login.
+    Mark-Item 'tailscale-conta' 'fazendo' 'conta Tailscale'
+    $r = Invoke-NativeLines 300 tailscale @('up') { param($l) Nota "  $l"; Send-TailscaleLink $l } 'tailscale-conta'
+    $logado = $false
+    if ($null -eq $r.Rc) {
+        Falta 'tailscale up nao concluiu em 5 min - termine o login e rode este instalador de novo'
+    } else {
+        # O fim do `tailscale up` nao prova o login: so o status relido com a conta conectada.
+        $st = Read-TailscaleStatus
+        $logado = [bool]($st -and $st.BackendState -eq 'Running' -and $st.Self -and $st.Self.DNSName)
+        if (-not $logado) { Falta "tailscale up terminou (saida $($r.Rc)), mas a conta nao aparece conectada - rode 'tailscale up' e este instalador de novo" }
+    }
+    if ($logado) {
+        Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'
+    } else {
+        Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
+        # Lido no fim do 5d: a pendencia do 1/8 entra antes da contagem da etapa tailscale.
+        $script:tsLoginPending = $true
+        # No -App ninguem le o amarelo: vira pendencia com o botao "Entrar na Tailscale".
+        if ($App) { Add-AppPending 'login do Tailscale' 'tailscale-login' }
+    }
 }
 
 function Escrever-Lancador($caminho, $texto, [ValidateSet('cmd','sh','vbs')][string]$Tipo) {
@@ -551,8 +711,26 @@ function Nativo-ComPrazo([int]$Prazo, [string]$Programa, [string[]]$Argumentos =
       programa sai. Process.Start, e nao Start-Process: o objeto deste guarda o processo desde a
       criacao, e o ExitCode de quem sai em milissegundos nao se perde.
     #>
+    $p = Start-NativeProcess $Programa $Argumentos
+    if ($p -is [string]) { return [pscustomobject]@{ Rc = -1; Saida = @($p); Stdout = @() } }
+    $lerSaida = $p.StandardOutput.ReadToEndAsync()
+    $lerErro = $p.StandardError.ReadToEndAsync()
+    if ($p.WaitForExit($Prazo * 1000)) { $rc = $p.ExitCode }
+    else {
+        $rc = $null
+        Nativo taskkill /PID $p.Id /T /F | Out-Null
+    }
+    $stdout = @(); $stderr = @()
+    if ($lerSaida.Wait(2000)) { $stdout = @($lerSaida.Result -split '\r?\n' | Where-Object { $_ }) }
+    if ($lerErro.Wait(2000)) { $stderr = @($lerErro.Result -split '\r?\n' | Where-Object { $_ }) }
+    # Stdout separado: quem le JSON (tailscale status) nao pode tropecar num aviso do stderr.
+    return [pscustomobject]@{ Rc = $rc; Saida = @($stdout + $stderr); Stdout = $stdout }
+}
+
+# O Process.Start com os dois canos, ou o texto do erro quando o programa nao existe ou nao abre.
+function Start-NativeProcess([string]$Programa, [string[]]$Argumentos) {
     $exe = Get-Command $Programa -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $exe) { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao encontrado") } }
+    if (-not $exe) { return "$Programa nao encontrado" }
     $linha = (@($Argumentos) | ForEach-Object {
         if ($_ -and $_ -notmatch '[\s"]') { $_ }
         else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
@@ -561,19 +739,58 @@ function Nativo-ComPrazo([int]$Prazo, [string]$Programa, [string[]]$Argumentos =
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    try { $p = [Diagnostics.Process]::Start($info) }
-    catch { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao abriu: $($_.Exception.Message)") } }
-    $lerSaida = $p.StandardOutput.ReadToEndAsync()
-    $lerErro = $p.StandardError.ReadToEndAsync()
-    if ($p.WaitForExit($Prazo * 1000)) { $rc = $p.ExitCode }
-    else {
-        $rc = $null
-        Nativo taskkill /PID $p.Id /T /F | Out-Null
+    try { return [Diagnostics.Process]::Start($info) }
+    catch { return "$Programa nao abriu: $($_.Exception.Message)" }
+}
+
+function Invoke-NativeLines([int]$Prazo, [string]$Programa, [string[]]$Argumentos = @(), [scriptblock]$OnLine, [string]$AliveItem) {
+    <#
+      O Nativo-ComPrazo com a saida repassada na hora, linha a linha: o link do Tailscale e o andamento
+      do winget aparecem enquanto o comando roda, nao so no fim. Mesmo prazo e mesmo taskkill /T.
+      Sem $OnLine cada linha vai para a Nota. Com $AliveItem, no -App sai ##HANGAR-VIVO## a cada 15 s,
+      para o app separar "demorando" de "parado". Devolve Rc ($null = estourou o prazo) e Saida.
+    #>
+    $p = Start-NativeProcess $Programa $Argumentos
+    if ($p -is [string]) { return [pscustomobject]@{ Rc = -1; Saida = @($p) } }
+    $leitores = @($p.StandardOutput, $p.StandardError)
+    $pendentes = @($leitores[0].ReadLineAsync(), $leitores[1].ReadLineAsync())
+    $saida = New-Object 'System.Collections.Generic.List[string]'
+    $fim = (Get-Date).AddSeconds($Prazo)
+    $rc = $null
+    # Depois de o processo sair (ou de ser morto), um neto que herdou o cano o seguraria aberto: 2 s de folga.
+    $drenarAte = $null
+    while ($true) {
+        $abertos = @()
+        for ($i = 0; $i -lt 2; $i++) {
+            $t = $pendentes[$i]
+            if ($null -eq $t) { continue }
+            if (-not $t.IsCompleted) { $abertos += $t; continue }
+            $l = $null
+            try { $l = $t.Result } catch { Nota "leitura da saida interrompida: $($_.Exception.InnerException.Message)" }
+            if ($null -eq $l) { $pendentes[$i] = $null; continue }
+            $saida.Add($l)
+            # O winget redesenha o giro (- \ | /) com \r: cada quadro viraria uma linha.
+            if ($l -notmatch '^\s*[-\\|/]?\s*$') {
+                if ($OnLine) { & $OnLine $l } else { Nota "  $l" }
+            }
+            $pendentes[$i] = $leitores[$i].ReadLineAsync()
+            $abertos += $pendentes[$i]
+        }
+        $agora = Get-Date
+        if ($null -eq $drenarAte) {
+            if ($p.HasExited) { $rc = $p.ExitCode; $drenarAte = $agora.AddSeconds(2) }
+            elseif ($agora -ge $fim) {
+                Nativo taskkill /PID $p.Id /T /F | Out-Null
+                $drenarAte = $agora.AddSeconds(2)
+            }
+        }
+        if ($abertos.Count -eq 0 -and $null -ne $drenarAte) { break }
+        if ($null -ne $drenarAte -and $agora -ge $drenarAte) { break }
+        Send-Alive $AliveItem
+        if ($abertos.Count) { [void][Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$abertos, 250) }
+        else { [void]$p.WaitForExit(250) }
     }
-    $saida = @(foreach ($leitura in $lerSaida, $lerErro) {
-        if ($leitura.Wait(2000)) { $leitura.Result -split '\r?\n' | Where-Object { $_ } }
-    })
-    return [pscustomobject]@{ Rc = $rc; Saida = $saida }
+    return [pscustomobject]@{ Rc = $rc; Saida = $saida.ToArray() }
 }
 
 # Um tmux que nao voltou no prazo nao volta no comando seguinte: a checagem segue sem ele, com aviso.
@@ -620,22 +837,38 @@ function Set-ShortcutElevation([string]$shortcutPath, [bool]$elevated) {
     if ((($saved[0x15] -band 0x20) -ne 0) -ne $elevated) { throw "Elevacao do atalho nao foi salva: $shortcutPath" }
 }
 
+# Codigo de uma dependencia que nao instalou: sem rede, prazo estourado ($rc nulo) ou o do instalador.
+function Get-DepsCode($rc, [string]$fallback) {
+    if (-not (Test-Internet)) { return 'sem-internet' }
+    if ($null -eq $rc) { return 'download-parado' }
+    return $fallback
+}
+
 function Instale($rotulo, $cmd, $id, $porque) {
     if (Tem $cmd) { Ok $rotulo; Mark-Item $cmd 'ok' $rotulo; return $true }
     if ($SoChecar) { Falta "$rotulo - $porque"; Mark-Item $cmd 'fila' $rotulo; $script:pendencias += $rotulo; return $false }
     if ($Update) { Erro "$rotulo faltando (-Update nao instala dependencia)"; $script:pendencias += $rotulo; return $false }
     Write-Host "  .. instalando $rotulo ($id)"
     Mark-Item $cmd 'fazendo' $rotulo
-    Nativo winget install --id $id --exact --silent `
-        --accept-package-agreements --accept-source-agreements | Out-Null
+    $r = Invoke-WingetInstall $id $cmd
     Atualiza-Path
     if (Tem $cmd) { Ok "$rotulo instalado"; Mark-Item $cmd 'ok' $rotulo; return $true }
-    Erro "$rotulo nao instalou - procure o id com: winget search $cmd"
+    if ($null -eq $r.Rc) { Erro "$rotulo nao instalou: o winget passou de $($script:wingetPrazo / 60) min e foi parado" }
+    else { Erro "$rotulo nao instalou (winget saiu $($r.Rc)) - procure o id com: winget search $cmd" }
     Mark-Item $cmd 'falhou' $rotulo
-    # Download que nao veio quase sempre e rede; o codigo sai no portao do 1/8.
-    if (-not $script:depsError -and -not (Test-Internet)) { $script:depsError = 'sem-internet' }
+    # O codigo sai no portao do 1/8: sem rede, download parado ou o proprio winget.
+    if (-not $script:depsError) { $script:depsError = Get-DepsCode $r.Rc 'winget-falhou' }
     $script:pendencias += $rotulo
     return $false
+}
+
+# winget com prazo e saida visivel: um MSI que abre UAC escondido ou uma rede parada seguravam o
+# instalador sem nada na tela. A barra de progresso (blocos) nao vai para a tela nem para o log.
+$script:wingetPrazo = 900
+function Invoke-WingetInstall($id, $item) {
+    $mostra = { param($l) if ($l -notmatch '[\u2580-\u259F]') { Nota "  $l" } }
+    return Invoke-NativeLines $script:wingetPrazo winget @('install', '--id', $id, '--exact', '--silent',
+        '--accept-package-agreements', '--accept-source-agreements') $mostra $item
 }
 
 function Instale-ClaudeCode($porque) {
@@ -662,13 +895,16 @@ function Instale-ClaudeCode($porque) {
     # caminhos de erro dele (Windows 32 bits, download falho, checksum errado). Avaliado no mesmo
     # processo, esse `exit` mataria o install.ps1 inteiro no meio, sem explicacao pro usuario.
     # Com `Nativo` o exit code volta como numero e a decisao continua aqui.
-    $rc = Nativo $PowerShellExe -NoProfile -ExecutionPolicy Bypass -Command `
-        "irm https://claude.ai/install.ps1 | iex"
+    # Com prazo e a saida na tela: antes ia toda para o Out-Null e um download parado nao dizia nada.
+    $r = Invoke-NativeLines 600 $PowerShellExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+        'irm https://claude.ai/install.ps1 | iex') $null 'claude'
+    $rc = $r.Rc
     if ($rc -ne 0) {
-        Erro "Claude Code nao instalou (exit $rc)"
+        if ($null -eq $rc) { Erro 'Claude Code nao instalou: o instalador oficial passou de 10 min e foi parado' }
+        else { Erro "Claude Code nao instalou (exit $rc)" }
         Nota 'manual: irm https://claude.ai/install.ps1 | iex'
         Mark-Item 'claude' 'falhou' $rotulo
-        if (-not $script:depsError) { $script:depsError = if (Test-Internet) { 'agente-nao-instalou' } else { 'sem-internet' } }
+        if (-not $script:depsError) { $script:depsError = Get-DepsCode $rc 'agente-nao-instalou' }
         $script:pendencias += $rotulo
         return $false
     }
@@ -690,12 +926,11 @@ function Instale-ClaudeCode($porque) {
     return $false
 }
 
+# Antes do 0/8: uma parada ali tambem precisa dizer em que etapa foi (o PASSO falhou do finally).
+Mark-Step 'preparar' 'fazendo'
 Atualiza-Path
 if (-not (Tem 'winget')) {
-    Write-Host '##HANGAR-ERRO## sem-winget'
-    Erro 'winget nao encontrado. Instale o "App Installer" pela Microsoft Store e rode de novo.'
-    Pausa-Log
-    exit 1
+    Pare 'winget nao encontrado. Instale o "App Installer" pela Microsoft Store e rode de novo.' @() 'sem-winget'
 }
 
 if (-not $Update) {
@@ -799,7 +1034,7 @@ function Token-Do-Env {
 # Depois daqui o instalador vai ate o fim sozinho.
 if (-not $SoChecar) {
     try { $script:installRunLevel = Get-InstallRunLevel }
-    catch { Pare $_.Exception.Message @('A instalacao e a atualizacao precisam usar o mesmo nivel de permissao.') }
+    catch { Pare $_.Exception.Message @('A instalacao e a atualizacao precisam usar o mesmo nivel de permissao.') 'precisa-administrador' }
     # A recuperacao automatica nao pode relancar processos enquanto suas dependencias mudam.
     # Guarda o bloco <RestartOnFailure> pra repor no finally do fim (Restaurar-Recuperacao).
     foreach ($taskName in @('hangar-backend', 'hangar-frontend')) {
@@ -828,7 +1063,8 @@ function Psmux-Antigos {
 # $true quando nao sobrou processo antigo.
 function Psmux-Encerrar-Antigos {
     $comPath = Psmux-Antigos | Where-Object { $_.Path } | Select-Object -First 1
-    if ($comPath) { Nativo $comPath.Path kill-server | Out-Null }
+    # Com prazo: o psmux ja travou em comando simples, e aqui ainda nao saiu marca de etapa nenhuma.
+    if ($comPath) { Nativo-ComPrazo 30 $comPath.Path @('kill-server') | Out-Null }
     $limite = (Get-Date).AddSeconds(10)
     while ((Psmux-Antigos) -and (Get-Date) -lt $limite) { Start-Sleep -Milliseconds 300 }
     Psmux-Antigos | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -843,21 +1079,24 @@ function Psmux-Precisa {
     $comPath = $antigos | Where-Object { $_.Path } | Select-Object -First 1
     $script:psmuxSessoes = '?'
     if ($comPath) {
-        $anterior = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try { $linhas = @(& $comPath.Path ls 2>$null | Where-Object { $_ }); $rc = $LASTEXITCODE }
-        finally { $ErrorActionPreference = $anterior }
-        # rc != 0 e "sem servidor" ou falha: na duvida pergunta, nunca fecha sessao calado.
+        $rLs = Nativo-ComPrazo 30 $comPath.Path @('ls')
+        $linhas = @($rLs.Stdout | Where-Object { $_ }); $rc = $rLs.Rc
+        # rc != 0 e "sem servidor" ou falha (ou nao respondeu em 30 s): na duvida pergunta, nunca fecha sessao calado.
         if ($rc -eq 0 -and $linhas.Count -eq 0) { return 'fazer' }
         if ($rc -eq 0) { $script:psmuxSessoes = $linhas.Count }
     }
     return 'perguntar'
 }
 
+# Acesso de fora de casa: 'connect' (padrao, ligado no app), 'tailscale' ou 'wifi'. skipTailscale vale
+# o -Tailscale nao: nem o Tailscale ja instalado e usado.
+$script:querTailscale = $false
+$script:accessChoice = 'connect'
+$script:skipTailscale = ($Tailscale -eq 'nao')
 if (-not $SoChecar -and -not $Update) {
 Titulo '0/8 Antes de comecar'
 Write-Host '  No maximo duas perguntas agora (tres no Windows 10 com sessoes abertas), e depois o instalador segue sozinho ate o fim.'
-Write-Host '  (Se voce disser que usa fora de casa, logo em seguida o Tailscale abre o navegador'
+Write-Host '  (Se escolher o Tailscale para usar fora de casa, logo em seguida ele abre o navegador'
 Write-Host '   uma vez, para voce entrar na conta dele. Fora isso, nada mais e perguntado.)'
 Write-Host '  Se pedir permissao de administrador (UAC) e so pra uma coisa pontual, e o instalador continua.'
 
@@ -935,15 +1174,31 @@ if (-not $SoChecar -and -not (Select-String -Path $envFile -Pattern '^CP_SERVER_
 
 # Segunda e ultima pergunta. A resposta decide se o Tailscale entra na lista do 1/8 - instalar
 # terceiro no meio do passo 6 era o que fazia a instalacao parar de novo quase no fim.
-$script:querTailscale = $false
+# O Connect nao instala nada aqui: ele e ligado no app, com o servidor de pe.
 if ($Tailscale -eq 'nao') { Nota 'Tailscale: nao usar (-Tailscale nao), mesmo se ja estiver instalado' }
-elseif ($Tailscale -eq 'sim') { $script:querTailscale = $true; Ok 'Tailscale: usar fora de casa (-Tailscale sim)' }
-elseif (Tem 'tailscale') { $script:querTailscale = $true; Ok 'Tailscale ja instalado - vai ser usado' }
-else {
-    Write-Host '  Voce vai usar o Hangar fora de casa (celular fora do Wi-Fi do PC)?'
-    Nota 'Sim = instala o Tailscale, uma rede privada entre PC e celular, sem abrir nada pra internet.'
-    $script:querTailscale = Pergunte-Mesmo '  Usar fora de casa (instalar Tailscale)?'
+elseif ($Tailscale -eq 'sim') { $script:querTailscale = $true; $script:accessChoice = 'tailscale'; Ok 'Tailscale: usar fora de casa (-Tailscale sim)' }
+elseif ($script:Interativo) {
+    Write-Host '  Como o celular vai falar com este PC fora do Wi-Fi de casa?'
+    Write-Host '    [1] Hangar Connect - nada a instalar agora; voce liga no app depois de instalar.'
+    Write-Host '    [2] Tailscale      - rede privada entre PC e celular; instala o Tailscale nos dois.'
+    Write-Host '    [3] So no Wi-Fi    - o celular entra so quando estiver na mesma rede do PC.'
+    # Quem ja usa o Tailscale segue nele com Enter; para os outros o padrao e o Connect.
+    $padraoAcesso = '1'
+    if (Tem 'tailscale') { $padraoAcesso = '2'; Nota 'O Tailscale ja esta instalado: Enter continua usando ele.' }
+    while ($true) {
+        $r = Read-Host "  1, 2 ou 3 (Enter = $padraoAcesso)"
+        if (-not $r) { $r = $padraoAcesso }
+        if (@('1', '2', '3') -contains $r.Trim()) { break }
+        Erro 'responda 1, 2 ou 3'
+    }
+    switch ($r.Trim()) {
+        '1' { $script:accessChoice = 'connect'; $script:skipTailscale = $true; Ok 'fora de casa: Hangar Connect (ligar no app ao terminar)' }
+        '2' { $script:accessChoice = 'tailscale'; $script:querTailscale = $true; Ok 'fora de casa: Tailscale' }
+        '3' { $script:accessChoice = 'wifi'; $script:skipTailscale = $true; Ok 'so no Wi-Fi de casa' }
+    }
 }
+elseif (Tem 'tailscale') { $script:querTailscale = $true; $script:accessChoice = 'tailscale'; Ok 'Tailscale ja instalado - vai ser usado' }
+else { Nota 'fora de casa: o Hangar Connect se liga no app, depois de instalar (sem entrada interativa, nada foi perguntado)' }
 
 $script:psmuxConsole = Psmux-Precisa
 if ($script:psmuxConsole -eq 'perguntar') {
@@ -1024,8 +1279,8 @@ if (-not (Tem 'rg')) {
     # verdadeiro sozinho e o winget rodaria numa atualizacao desassistida.
     if (-not $SoChecar -and -not $Update -and (Pergunte '      Instalar o ripgrep agora?')) {
         Write-Host '  .. instalando ripgrep (BurntSushi.ripgrep.MSVC)'
-        Nativo winget install --id BurntSushi.ripgrep.MSVC --exact --silent `
-            --accept-package-agreements --accept-source-agreements | Out-Null
+        $rRg = Invoke-WingetInstall 'BurntSushi.ripgrep.MSVC' 'rg'
+        if ($null -eq $rRg.Rc) { Nota "o winget passou de $($script:wingetPrazo / 60) min e foi parado" }
         Atualiza-Path
         if (Tem 'rg') { Ok 'ripgrep instalado'; Mark-Item 'rg' 'ok' 'ripgrep' }
         else { Erro 'ripgrep nao instalou - so a lupa fica vazia; o resto do app funciona' }
@@ -1083,7 +1338,7 @@ if ($script:querTailscale -and -not (Tem 'tailscale')) {
     } else {
         # Extra, como no Linux: com codigo ele passa pelo portao e o resto segue instalando.
         $script:querTailscale = $false
-        $script:pendingCodes['Tailscale'] = 'outro'
+        Add-AppPending 'Tailscale' 'outro'
         Mark-Step 'tailscale' 'pendente'
     }
     Mark-Step 'preparar' 'fazendo'
@@ -1137,11 +1392,11 @@ if ($SoChecar) {
 # Pendencia com codigo e extra (o app mostra no fim); so a dependencia sem codigo para aqui.
 $essenciais = @($pendencias | Where-Object { -not $script:pendingCodes.ContainsKey($_) })
 if ($essenciais.Count -gt 0) {
-    if ($script:depsError) { Write-Host "##HANGAR-ERRO## $($script:depsError)" }
-    Erro "faltam: $($essenciais -join ', ')"; Pausa-Log; exit 1
+    Pare "faltam: $($essenciais -join ', ')" @() $script:depsError
 }
 if ($script:faltaDevMode) { Add-AppPending 'modo desenvolvedor' 'modo-desenvolvedor' }
-if ($script:faltaRodaPsmux) { $pendencias += 'roda do mouse (psmux)' }
+# Conserto que ja rodou e falhou: o botao roda-do-mouse so repetiria o mesmo conserto.
+if ($script:faltaRodaPsmux) { Add-AppPending 'roda do mouse (psmux)' 'outro' }
 Mark-Step 'preparar' 'ok'
 
 # -- 2/8 Backend -------------------------------------------------------------
@@ -1155,7 +1410,9 @@ if (-not $SoChecar) {
     if ($pacote) {
         $rcRust = 'pacote'
     } else {
-        $rcRust = Nativo 'powershell' -NoProfile -ExecutionPolicy Bypass -File (Join-Path $raiz 'scripts\install-server-binaries.ps1')
+        # A saida na tela: o motivo de cada binario (rede, sha256, release sem build) saia so como "falhou".
+        $rcRust = (Invoke-NativeLines 900 $PowerShellExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            (Join-Path $raiz 'scripts\install-server-binaries.ps1')) $null 'rust').Rc
     }
     if ("$rcRust" -eq 'pacote') {
         Ok 'hangar-server e hangar-cano: vieram no pacote'
@@ -1166,12 +1423,13 @@ if (-not $SoChecar) {
     } elseif ($rcRust -eq 2) {
         Falta 'sem binarios Rust para esta maquina - sem eles a tela web e o ditado nao funcionam'
         Mark-Item 'rust' 'pendente' 'servidor rapido (nao ha para esta maquina)'
-        $script:pendencias += 'binarios Rust'
+        Add-AppPending 'binarios Rust' 'outro'
     } else {
         $motivo = 'download ou conferência falhou'
+        if ($null -eq $rcRust) { $motivo = 'o download passou de 15 min e foi parado' }
         Falta "binarios Rust nao baixaram ($motivo) - sem eles o Hangar nao sobe"
         Mark-Item 'rust' 'pendente' 'servidor rapido'
-        $script:pendencias += 'binarios Rust'
+        Add-AppPending 'binarios Rust' $(if ($null -eq $rcRust) { 'download-parado' } else { 'outro' })
         Write-Host '##HANGAR-AVISO## binarios Rust nao baixaram; sem eles o Hangar nao sobe'
     }
 }
@@ -1180,10 +1438,13 @@ foreach ($a in $script:agentesNovos) {
     $nome = $nomesAgentes[$a]
     Write-Host "  .. instalando $nome"
     Mark-Item $a 'fazendo' $nome
-    $rcAgente = Nativo $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $raiz 'scripts\hangar-server-command.ps1') harness-setup install $a
+    # Com prazo e a saida na tela: o instalador oficial de cada agente baixa da rede e podia ficar parado mudo.
+    $rcAgente = (Invoke-NativeLines 900 $PowerShellExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $raiz 'scripts\hangar-server-command.ps1'), 'harness-setup', 'install', $a) $null $a).Rc
     Atualiza-Path
     if ($rcAgente -eq 0 -and (Tem (Programa-Agente $a))) { Ok "$nome instalado"; Mark-Item $a 'ok' $nome; continue }
-    if ($rcAgente -eq 0) { Falta "$nome instalou, mas o comando $(Programa-Agente $a) nao aparece no PATH - abra outro terminal e rode o instalador de novo" }
+    if ($null -eq $rcAgente) { Falta "$nome nao instalou em 15 min e foi parado - instale pelo painel Harnesses do app" }
+    elseif ($rcAgente -eq 0) { Falta "$nome instalou, mas o comando $(Programa-Agente $a) nao aparece no PATH - abra outro terminal e rode o instalador de novo" }
     elseif ($rcAgente -eq 2) { Falta "$nome nao tem instalador conferido para Windows - veja o painel Harnesses do app" }
     else { Falta "$nome nao instalou (exit $rcAgente) - instale pelo painel Harnesses do app" }
     Mark-Item $a 'falhou' $nome
@@ -1232,7 +1493,7 @@ if (Token-Do-Env) {
     Mark-Item 'token' 'ok' 'senha do celular'
 } elseif ($Update) {
     Falta "$envFile sem CP_AUTH_TOKEN - rode .\install.ps1 sem -Update para definir"
-    $pendencias += 'token'
+    Add-AppPending 'token' 'outro'
 } else {
     Pare "o token nao foi gravado em $envFile - sem ele o celular nao entra" @()
 }
@@ -1564,7 +1825,7 @@ if ($precisa -and (Baixar-Dist)) {
         # do node_modules; sem ela, o backend serve o dist e nao falta nada.
         if ($temTarefaFront) {
             Falta 'frontend\node_modules ausente - a tarefa hangar-frontend nao sobe; rode .\install.ps1 sem -Update'
-            $script:pendencias += 'frontend'
+            Add-AppPending 'frontend' 'outro'
         }
     } elseif (-not (Test-Path $modulos)) {
         $eapAnt2 = $ErrorActionPreference
@@ -1582,7 +1843,7 @@ if ($precisa -and (Baixar-Dist)) {
         if ($rcDeps -ne 0) {
             Erro "npm ci falhou (exit $rcDeps) - o servico do frontend nao vai subir"
             Nota 'rodar na mao:  npm ci --workspace=@hangar/core --workspace=frontend   (na raiz do repositorio)'
-            $script:pendencias += 'frontend'
+            Add-AppPending 'frontend' 'outro'
         } else {
             Ok 'dependencias do frontend instaladas'
         }
@@ -1680,16 +1941,16 @@ if ($precisa -and $Update) {
     if ($rcCi -ne 0) {
         Erro "npm ci falhou (exit $rcCi) - frontend NAO buildado"
         Nota 'rodar na mao (na raiz):  npm ci --workspace=@hangar/core --workspace=frontend ; npm run build -w frontend'
-        $script:pendencias += 'frontend'
+        Add-AppPending 'frontend' 'outro'
     } elseif ($rcBuild -ne 0) {
         Erro "npm run build falhou (exit $rcBuild) - dist NAO atualizado"
         Nota 'rodar na mao:  cd frontend ; npm run build'
-        $script:pendencias += 'frontend'
+        Add-AppPending 'frontend' 'outro'
     } elseif (-not $distNovo) {
         # Saiu 0 mas nao produziu arquivo: o caso que a checagem por exit code sozinha deixa passar.
         Erro 'npm run build saiu 0 mas o dist\index.html nao foi reescrito - build NAO confiavel'
         Nota 'conferir na mao:  cd frontend ; npm run build'
-        $script:pendencias += 'frontend'
+        Add-AppPending 'frontend' 'outro'
     } else {
         # A marca so e gravada com o build VERIFICADO: marca de build que falhou faz a proxima
         # rodada pular um dist quebrado, que e exatamente o estrago descrito acima.
@@ -1724,12 +1985,17 @@ if ($SemNativo -and -not $SoChecar) {
     if ($LASTEXITCODE -eq 0 -and (Test-Path $nativoExe)) {
         Ok 'app nativo instalado (atalho "Hangar")'
         Mark-Item 'nativo' 'ok' 'app do Hangar'
+    } elseif ($LASTEXITCODE -eq 3 -and (Test-Path $nativoExe)) {
+        # A release ainda sem o build deste sistema: o app instalado segue, e a falha do build nao segura a atualizacao.
+        Falta 'a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes'
+        Mark-Item 'nativo' 'ok' 'app do Hangar (versao anterior)'
+        Write-Host '##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes'
     } elseif ($LASTEXITCODE -eq 0) {
         Nota 'sem app nativo para esta maquina; use o Hangar pelo navegador'
     } else {
         Falta 'o app nativo nao instalou - use o Hangar pelo navegador (rode scripts\install-native.ps1)'
         Mark-Item 'nativo' 'pendente' 'app do Hangar'
-        $script:pendencias += 'app nativo'
+        Add-AppPending 'app nativo' 'outro'
         Write-Host '##HANGAR-AVISO## o app nativo nao instalou; use o Hangar pelo navegador'
     }
 }
@@ -1825,8 +2091,11 @@ function Get-Proxy443 {
     # prévia de projeto usa o 10000 (crates/hangar-port-preview). Varrer todos e guardar o último
     # `/` faria o proxy do 10000 passar por "ja publica o backend", e o 443 nunca ser configurado.
     # O crate da prévia também filtra o slot; os dois precisam preservar os outros serviços.
+    # Com prazo: o tailscaled travado nao pode pendurar a etapa (no -Update, um git pull).
+    $r = Nativo-ComPrazo 30 tailscale @('serve', 'status', '--json')
+    if ($null -eq $r.Rc) { Nota 'tailscale serve status nao respondeu em 30s'; return $null }
     try {
-        $sv = (& tailscale serve status --json 2>$null | Out-String | ConvertFrom-Json)
+        $sv = (($r.Stdout -join "`n") | ConvertFrom-Json)
         if ($sv -and $sv.Web) {
             foreach ($p in $sv.Web.PSObject.Properties) {
                 if ($p.Name -notmatch ':443$') { continue }
@@ -1845,23 +2114,29 @@ function Publica-Tailscale {
         $eapAnt = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'   # chamada nativa: stderr nao pode virar excecao
         try {
-            $tsJson = $null
-            # Com timeout: este passo roda tambem DESATENDIDO (-Update, via o hook post-merge - ver o
-            # comentario do passo 5d) e um tailscaled travado nao pode pendurar um `git pull` pra
-            # sempre. Achado MINOR da revisao final.
-            $jobTs = Start-Job -ScriptBlock { & tailscale status --json 2>$null }
-            if (Wait-Job $jobTs -Timeout 5) {
-                try { $tsJson = (Receive-Job $jobTs | Out-String | ConvertFrom-Json) } catch { }
-            } else {
-                Stop-Job $jobTs -ErrorAction SilentlyContinue
-                Nota 'tailscale status nao respondeu em 5s - pulando deteccao'
-            }
-            Remove-Job $jobTs -Force -ErrorAction SilentlyContinue
+            # Com prazo: este passo roda tambem DESATENDIDO (-Update, via o hook post-merge - ver o
+            # comentario do passo 5d) e um tailscaled travado nao pode pendurar um `git pull` pra sempre.
+            $tsJson = Read-TailscaleStatus
             $dns = $null
             if ($tsJson -and $tsJson.Self -and $tsJson.Self.DNSName) { $dns = $tsJson.Self.DNSName.TrimEnd('.') }
-            if (-not $dns) {
+            if ($script:tsStatusTimedOut) {
+                Falta 'tailscale status nao respondeu em 30s - o Tailscale deste PC esta parado ou travado'
+                # Pendencia so fora do -Update: um extra nao derruba a atualizacao.
+                if (-not $Update) {
+                    Mark-Item 'tailscale' 'pendente' 'Tailscale'
+                    Add-AppPending 'Tailscale sem resposta' 'tailscale-prazo'
+                }
+            } elseif (-not $dns) {
                 Nota 'tailscale sem nome de no (nao logado?) - rode `tailscale up` e re-rode este instalador'
+                # Sem nome de no nada e publicado: a etapa nao pode fechar ok. A pendencia so entra no fim do
+                # passo 6: sem IP de rede local ele tenta o login e a publicacao de novo, e uma pendencia ja
+                # anunciada nao sai mais da tela nem do resultado.
+                if (-not $Update) {
+                    Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
+                    $script:tsNoNode = $true
+                }
             } else {
+                $script:tsNodeSeen = $true
                 # Instalada e logada: a tela mostra as tres linhas, como no Linux.
                 Mark-Item 'tailscale' 'ok' 'Tailscale'
                 Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'
@@ -1880,82 +2155,94 @@ function Publica-Tailscale {
                     # que derrubaria o slot do preview de projeto e o que o dono tenha feito a mao.
                     Falta "tailscale ja publica '$proxy443' na raiz - NAO vou sobrescrever; ajuste na mao se quiser o backend ali"
                 } else {
-                  # Laco: HTTPS desligado no tailnet e resolvido no SITE, e a pessoa volta aqui e
-                  # aperta Enter - nunca "rode o instalador de novo". Permissao vai por UAC pontual.
-                  $tentativa = 0
+                  # HTTPS desligado no tailnet e resolvido no SITE: a etapa vira pendencia com o link, e o
+                  # instalador rodado de novo confere. Permissao vai por UAC pontual.
                   $jaAvisou = $false
-                  do {
-                    $tentativa++
-                    $repetir = $false
-                    $saida = (& tailscale serve --bg --https=443 "localhost:$portaBack" 2>&1 | Out-String)
-                    $rcServe = $LASTEXITCODE
-                    if ($rcServe -ne 0 -and $saida -match '(?i)permission|access|denied|acesso|operator' -and $tentativa -eq 1) {
-                        if (Eleva-E-Roda 'publicar o backend no Tailscale (tailscale serve)' "tailscale serve --bg --https=443 localhost:$portaBack") {
-                            $rcServe = 0; $saida = ''
-                        }
-                    }
-                    $falha = $null
-                    if ($rcServe -ne 0) {
-                        $falha = $saida.Trim()
-                    } else {
-                        # EVIDENCIA POSITIVA, como no build do front: exit 0 e necessario mas nao
-                        # basta. A prova e o status relido mostrando a raiz do :443 na nossa porta.
-                        $proxyProva = Get-Proxy443
-                        $portaProva = $null
-                        if ($proxyProva -match ':(\d+)/?$') { $portaProva = [int]$Matches[1] }
-                        if ($portaProva -eq $portaBack) {
-                            Ok "tailscale publicando o backend (localhost:$portaBack)"
-                            Mark-Item 'tailscale-https' 'ok' 'endereco seguro (HTTPS)'
-                            $script:cpPublicUrl = "https://$dns"
-                        } elseif ($null -eq $proxyProva) {
-                            # Get-Proxy443 engole excecao (catch vazio): nulo aqui pode ser leitura
-                            # transitoria, nao serve errado — a mensagem nao pode afirmar o que
-                            # nao foi medido, senao um serve BOM vira "falha" por causa do parse.
-                            $falha = 'o serve aceitou o comando, mas nao consegui reler o status pra provar; confira com: tailscale serve status'
-                        } else {
-                            $falha = "o serve aceitou o comando, mas o status mostra a raiz do :443 em '$proxyProva', nao na porta $portaBack"
-                        }
-                    }
-                    if ($falha -and $falha -match '(?i)https' -and -not $Update -and $script:Interativo) {
-                        Falta "tailscale serve falhou: $falha"
-                        Write-Host '  O HTTPS do seu tailnet esta desligado. Vou abrir a pagina certa; la:'
-                        Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
-                        Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme;'
-                        Write-Host '    3. volte aqui.'
-                        try { Start-Process 'https://login.tailscale.com/admin/dns' | Out-Null } catch { }
-                        $r = Read-Host "  Quando tiver habilitado o HTTPS, aperte Enter pra eu tentar de novo (ou 'p' pra pular)"
-                        if ($r -notmatch '^[Pp]') { $repetir = $true; continue }
-                        $jaAvisou = $true
-                    }
-                    if ($falha) {
-                        # A saida diz a causa real (permissao, HTTPS nao habilitado no tailnet); sem ela
-                        # sobraria chutar numa lista de tres.
-                        if (-not $jaAvisou) { Falta "tailscale serve falhou: $falha" }
-                        if ($falha -match '(?i)https' -and -not $jaAvisou) {
-                            Nota 'HTTPS nao esta habilitado no tailnet: entre em https://login.tailscale.com/admin/dns,'
-                            Nota 'ligue o MagicDNS, clique "Enable HTTPS" e rode este instalador de novo.'
-                        }
-                        # A falha ENTRA no $pendencias, e o portao do fim responde "NAO terminou":
-                        # instalacoes inteiras sairam "Pronto" com o serve quebrado porque isto so
-                        # imprimia amarelo no meio da tela. No -Update nao: falhar ali derrubaria a
-                        # atualizacao do app por causa de um extra; a marca ##HANGAR-AVISO## leva o
-                        # aviso pra tela do Atualizar.
-                        if ($Update) {
-                            # O motivo vai JUNTO: quem atualiza pelo botao nao ve o terminal, e a
-                            # frase sozinha manda a pessoa procurar entre permissao, HTTPS do tailnet
-                            # e handler alheio. Uma linha so, porque o atualizar.py casa a marca por
-                            # LINHA (_MARCA_AVISO), e cortado pra nao empurrar a tela pro lado.
-                            $motivo = ($falha -replace '\s+', ' ').Trim()
-                            if ($motivo.Length -gt 200) { $motivo = $motivo.Substring(0, 200) + '...' }
-                            Write-Host "##HANGAR-AVISO## o backend nao foi publicado no Tailscale: $motivo"
-                        } else {
-                            $codigoServe = 'outro'
-                            if ($falha -match '(?i)https') { $codigoServe = 'tailscale-https' }
-                            Add-AppPending 'tailscale serve' $codigoServe
-                            Mark-Item 'tailscale-https' 'pendente' 'endereco seguro (HTTPS)'
-                        }
-                    }
-                  } while ($repetir)
+                  # Com HTTPS ou Serve desligado no tailnet o serve imprime o link de habilitar e fica
+                  # esperando: prazo de 60 s, a saida na hora (o link vai ao app) e o estouro vira pendencia.
+                  Mark-Item 'tailscale-https' 'fazendo' 'endereco seguro (HTTPS)'
+                  $mostraServe = { param($l) Nota "  $l"; Send-ServeLink $l }
+                  $rServe = Invoke-NativeLines 60 tailscale @('serve', '--bg', '--https=443', "localhost:$portaBack") $mostraServe 'tailscale-https'
+                  $saida = ($rServe.Saida -join "`n")
+                  $rcServe = $rServe.Rc
+                  $servePrazo = ($null -eq $rcServe)
+                  if (-not $servePrazo -and $rcServe -ne 0 -and $saida -match '(?i)permission|access|denied|acesso|operator') {
+                      if (Eleva-E-Roda 'publicar o backend no Tailscale (tailscale serve)' "tailscale serve --bg --https=443 localhost:$portaBack" $mostraServe 120 'tailscale-https') {
+                          $rcServe = 0; $saida = ''
+                      } elseif ($script:elevatedTimedOut) {
+                          $servePrazo = $true
+                      } elseif ($script:elevatedOutput.Count) {
+                          # A causa do serve elevado (HTTPS desligado, por exemplo) e a que vale agora.
+                          $saida = ($script:elevatedOutput -join "`n")
+                      }
+                  }
+                  $falha = $null
+                  if ($servePrazo) {
+                      $falha = 'o tailscale serve ficou esperando o HTTPS ou o Serve ser habilitado no tailnet e foi parado'
+                      if ($script:serveLink) { $falha += "; habilite em $($script:serveLink)" }
+                  } elseif ($rcServe -ne 0) {
+                      $falha = $saida.Trim()
+                  } else {
+                      # EVIDENCIA POSITIVA, como no build do front: exit 0 e necessario mas nao
+                      # basta. A prova e o status relido mostrando a raiz do :443 na nossa porta.
+                      $proxyProva = Get-Proxy443
+                      $portaProva = $null
+                      if ($proxyProva -match ':(\d+)/?$') { $portaProva = [int]$Matches[1] }
+                      if ($portaProva -eq $portaBack) {
+                          Ok "tailscale publicando o backend (localhost:$portaBack)"
+                          Mark-Item 'tailscale-https' 'ok' 'endereco seguro (HTTPS)'
+                          $script:cpPublicUrl = "https://$dns"
+                      } elseif ($null -eq $proxyProva) {
+                          # Get-Proxy443 engole excecao (catch vazio): nulo aqui pode ser leitura
+                          # transitoria, nao serve errado — a mensagem nao pode afirmar o que
+                          # nao foi medido, senao um serve BOM vira "falha" por causa do parse.
+                          $falha = 'o serve aceitou o comando, mas nao consegui reler o status pra provar; confira com: tailscale serve status'
+                      } else {
+                          $falha = "o serve aceitou o comando, mas o status mostra a raiz do :443 em '$proxyProva', nao na porta $portaBack"
+                      }
+                  }
+                  # No terminal os passos e o link saem na tela e a etapa termina como pendencia: esperar um Enter
+                  # nao tem prazo. O instalador rodado de novo confere.
+                  if ($falha -and $falha -match '(?i)https' -and -not $Update -and $script:Interativo) {
+                      Falta "tailscale serve falhou: $falha"
+                      # O link que o serve imprimiu leva direto ao botao; sem ele, a pagina de DNS.
+                      $paginaHttps = if ($script:serveLink) { $script:serveLink } else { 'https://login.tailscale.com/admin/dns' }
+                      Write-Host "  O HTTPS do seu tailnet esta desligado. Em $paginaHttps"
+                      Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
+                      Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme;'
+                      Write-Host '    3. rode este instalador de novo.'
+                      $jaAvisou = $true
+                  }
+                  if ($falha) {
+                      # A saida diz a causa real (permissao, HTTPS nao habilitado no tailnet); sem ela
+                      # sobraria chutar numa lista de tres.
+                      if (-not $jaAvisou) { Falta "tailscale serve falhou: $falha" }
+                      if ($falha -match '(?i)https' -and -not $jaAvisou) {
+                          Nota 'HTTPS nao esta habilitado no tailnet: entre em https://login.tailscale.com/admin/dns,'
+                          Nota 'ligue o MagicDNS, clique "Enable HTTPS" e rode este instalador de novo.'
+                      }
+                      # A falha ENTRA no $pendencias, e o portao do fim responde "NAO terminou":
+                      # instalacoes inteiras sairam "Pronto" com o serve quebrado porque isto so
+                      # imprimia amarelo no meio da tela. No -Update nao: falhar ali derrubaria a
+                      # atualizacao do app por causa de um extra; a marca ##HANGAR-AVISO## leva o
+                      # aviso pra tela do Atualizar.
+                      if ($Update) {
+                          # O motivo vai JUNTO: quem atualiza pelo botao nao ve o terminal, e a
+                          # frase sozinha manda a pessoa procurar entre permissao, HTTPS do tailnet
+                          # e handler alheio. Uma linha so, porque o atualizar.py casa a marca por
+                          # LINHA (_MARCA_AVISO), e cortado pra nao empurrar a tela pro lado.
+                          $motivo = ($falha -replace '\s+', ' ').Trim()
+                          if ($motivo.Length -gt 200) { $motivo = $motivo.Substring(0, 200) + '...' }
+                          # O link de habilitar nunca sai cortado: e o que a pessoa precisa abrir.
+                          if ($script:serveLink -and -not $motivo.Contains($script:serveLink)) { $motivo += " (habilite em $($script:serveLink))" }
+                          Write-Host "##HANGAR-AVISO## o backend nao foi publicado no Tailscale: $motivo"
+                      } else {
+                          $codigoServe = 'outro'
+                          if ($falha -match '(?i)https') { $codigoServe = 'tailscale-https' }
+                          Add-AppPending 'tailscale serve' $codigoServe
+                          Mark-Item 'tailscale-https' 'pendente' 'endereco seguro (HTTPS)'
+                      }
+                  }
                 }
                 if ($script:cpPublicUrl) {
                     # E isto que conserta o QR do BACKEND tambem: com public_url preenchido, pairing_url
@@ -1979,8 +2266,8 @@ function Publica-Tailscale {
     }
 }
 $antesTs = $null
-if ($Tailscale -eq 'nao') {
-    Nota 'Tailscale: nao usar (-Tailscale nao), mesmo se ja estiver instalado'
+if ($script:skipTailscale) {
+    Nota 'Tailscale: nao usar nesta instalacao, mesmo se ja estiver instalado'
 } else {
     if ($script:querTailscale -or (Tem 'tailscale')) {
         Mark-Step 'tailscale' 'fazendo'
@@ -1991,6 +2278,7 @@ if ($Tailscale -eq 'nao') {
 
 # -- 6/8 Acesso pelo celular -------------------------------------------------
 Mark-Step 'celular' 'fazendo'
+$antesCel = @($script:pendencias).Count
 Titulo '6/8 Acesso pelo celular'
 # Escutar em todas as interfaces e o que deixa os clientes usarem a rede local antes do Tailscale.
 # 0.0.0.0 e nunca 'auto': 'auto' tira o loopback, e o `tailscale serve` fala com localhost. IP
@@ -2027,7 +2315,7 @@ if ($Update) {
 Write-Host '  Duas formas, e elas nao competem:'
 Write-Host '    LAN      - celular no mesmo Wi-Fi. Precisa liberar as portas no firewall.'
 Write-Host '    Tailscale - VPN pessoal. Funciona de QUALQUER lugar sem expor nada pra internet.'
-Nota 'Fora de casa, use Tailscale. NUNCA abra porta pra internet publica: o app roda o'
+Nota 'Fora de casa, use o Hangar Connect ou o Tailscale. NUNCA abra porta pra internet publica: o app roda o'
 Nota 'claude como VOCE, entao um host exposto e execucao remota na sua maquina.'
 
 # Firewall: precisa de admin. Sem admin nao adianta tentar - a regra falha e o usuario fica
@@ -2112,12 +2400,16 @@ if (-not $script:cpPublicUrl) {
 
 # Instalar e logar acontecem no 1/8; aqui sobra so publicar, e nenhuma pergunta nova - o passo 6 e
 # o fim da instalacao, e parar a pessoa aqui era exatamente o que esta mudanca tirou.
-Mark-Step 'celular' 'ok'
-if ($Tailscale -eq 'nao') {
-    Nota 'Tailscale pulado (-Tailscale nao)'
+# A etapa do celular conta so o que ela mesma somou (firewall, endereco); fecha depois do Tailscale,
+# para uma parada nele nao aparecer como "celular falhou" depois de um "celular ok".
+$celularPendente = (@($script:pendencias).Count -gt $antesCel)
+if ($script:skipTailscale) {
+    Nota 'Tailscale pulado nesta instalacao'
 } elseif (Tem 'tailscale') {
     Ok 'Tailscale ja instalado'
-    if (-not $script:cpPublicUrl) {
+    # So quando o 5d nao chegou a falar com a conta: com o nome de no visto (o serve e que falhou),
+    # com o login ja tentado ou com o Tailscale sem responder, repetir so dobraria a espera.
+    if (-not $script:cpPublicUrl -and -not $script:tsNodeSeen -and -not $script:tsLoginTried -and -not $script:tsStatusTimedOut) {
         # Unico caso em que ainda se pergunta aqui: o Tailscale JA estava instalado (entao o 1/8 nao
         # ofereceu login) e nunca foi logado. Sem isto essa maquina terminaria sem endereco nenhum,
         # com apenas um aviso - que e a falha silenciosa que este passo existe pra evitar.
@@ -2136,9 +2428,11 @@ if ($Tailscale -eq 'nao') {
         Publica-Tailscale
     }
 }
+if ($script:tsNoNode -and -not $script:tsNodeSeen) { Add-AppPending 'login do Tailscale' 'tailscale-login' }
 if ($null -ne $antesTs) {
     if (@($script:pendencias).Count -gt $antesTs -or $script:tsLoginPending) { Mark-Step 'tailscale' 'pendente' } else { Mark-Step 'tailscale' 'ok' }
 }
+if ($celularPendente) { Mark-Step 'celular' 'pendente' } else { Mark-Step 'celular' 'ok' }
 
 }
 
@@ -2351,7 +2645,8 @@ if ($registrou) {
             # proximo login e a pessoa abre o navegador numa porta morta logo apos instalar.
             # O equivalente no Linux (`systemctl --user enable --now`) liga na hora - o `--now`
             # e justamente esta metade, e ela tinha ficado de fora aqui.
-            $null = Restart-HangarTask $t.Nome $t.Porta $t.Dir
+            # As linhas hangar-tarefa: sao o diagnostico de um backend que nao sobe.
+            Restart-HangarTask $t.Nome $t.Porta $t.Dir | ForEach-Object { Nota "$_" }
             $iniciou = $true
             if ($reaproveitou) { Ok "tarefa $($t.Nome) reaproveitada e reiniciada" } else { Ok "tarefa $($t.Nome) registrada e iniciada" }
         }
@@ -2379,6 +2674,7 @@ if ($registrou) {
         # estava alguns segundos atrasado.
         foreach ($i in 1..40) {
             if (Test-HangarPortOpen $portaBack) { $subiu = $true; break }
+            Send-Alive 'backend-no-ar'
             Start-Sleep -Seconds 1
         }
         # Passados os 40s, "nao subiu" e "esta demorando" nao sao a mesma coisa, e o instalador
@@ -2399,6 +2695,7 @@ if ($registrou) {
             $avisou = $false
             foreach ($i in 1..$extraMax) {
                 if (Test-HangarPortOpen $portaBack) { $subiu = $true; break }
+                Send-Alive 'backend-no-ar'
                 $tam = (Get-LogBackend).LastWriteTimeUtc
                 if ($tam -gt $tamAnt) {
                     if (-not $avisou) { Nota 'o backend ainda esta subindo (primeira subida faz passos de atualizacao)'; $avisou = $true }
@@ -2458,6 +2755,37 @@ if ($registrou) {
 Mark-ItemSince 'servicos' $antesServ 'inicio automatico'
 # As faltas do 7b sao amarelas e nao entram na lista: o item segue esta marca, nao a contagem.
 $sendOk = $true
+# O motivo de cada falta do 7b, que vai na frase da pendencia do app (uma linha so).
+$sendMotivos = @()
+# Pronto = uma rota fora da saude responde sem o 503 da preparacao. O porteiro da subida vem antes do
+# login: o pedido sem token ja mostra a preparacao, e o token nao precisa sair do .env.
+# As linhas `<prefixo>:` da saida do registro, sem o prefixo: o motivo que vai na frase da pendencia.
+function Get-PrefixedLines($saida, [string]$prefixo) {
+    return @($saida | ForEach-Object { "$_" } | Where-Object { $_ -match "^${prefixo}:" } | ForEach-Object { ($_ -replace "^${prefixo}:\s*", '').Trim() })
+}
+function Wait-ServerReady([int]$port, [int]$Prazo) {
+    $fim = (Get-Date).AddSeconds($Prazo)
+    while ($true) {
+        $status = 0
+        try {
+            $request = [Net.WebRequest]::Create("http://127.0.0.1:$port/api/status")
+            $request.Proxy = $null
+            $request.Timeout = 5000
+            $response = $request.GetResponse()
+            $status = [int]$response.StatusCode
+            $response.Close()
+        } catch {
+            # O 401 e o 503 chegam como excecao; a WebException vem embrulhada pela chamada de metodo.
+            $e = $_.Exception
+            while ($e -and -not ($e -is [Net.WebException])) { $e = $e.InnerException }
+            if ($e -and $e.Response) { $status = [int]$e.Response.StatusCode; $e.Response.Close() }
+        }
+        if ($status -ne 0 -and $status -ne 503) { return $true }
+        if ((Get-Date) -ge $fim) { return $false }
+        Send-Alive 'hangar-send'
+        Start-Sleep -Seconds 1
+    }
+}
 Titulo '7b/8 hangar-send (recado e pareamento entre sessoes)'
 $bash = $null
 if (Tem 'git') {
@@ -2499,6 +2827,7 @@ else { Ok 'lancador hangar-mcp-stdio.cmd ja atualizado' }
 if (-not $bash) {
     Falta 'bash do Git for Windows nao encontrado - hangar-send fica de fora'
     $sendOk = $false
+    $sendMotivos += 'bash do Git for Windows nao encontrado'
     Nota 'instale o Git e rode este instalador de novo'
 } else {
     # Forma /c/... do mesmo diretorio, pra usar dentro do bash.
@@ -2606,6 +2935,7 @@ if (-not $bash) {
     if (-not $servidorTui) {
         Falta 'lancadores do Codex nao criados - hangar-server nao encontrado (ver acima)'
         $sendOk = $false
+        $sendMotivos += 'lancadores do Codex nao criados: hangar-server nao encontrado'
     } else {
         $servidorTuiMsys = $(if (Test-Path -LiteralPath (Join-Path $HOME '.hangar\current')) { "$shimRootMsys/bin/hangar-server.exe" } else { ($servidorCheckout -replace '\\', '/') -replace '^([A-Za-z]):', '/$1' })
         # O -tui tambem pela copia dos hooks quando ela existe: o binario da versao anterior nao tem codex-tui.
@@ -2665,6 +2995,15 @@ if (-not $bash) {
     # motivos diferentes (link, permissao, caminho) a saida E o diagnostico. Medido: falhou uma
     # vez e a mensagem util tinha sido descartada, sobrando so "falhou".
     $rota = ($raiz -replace '\\', '/') -replace '^([A-Za-z]):', '/$1'
+    # O servidor abre a porta antes de terminar a preparacao e, ate la, responde 503 server_starting em
+    # toda rota fora da saude. Nessa preparacao ele grava o settings.json, o .claude.json, agents\ e
+    # skills\, os mesmos arquivos deste registro: so a porta aberta nao basta. Sem servidor no ar ninguem
+    # disputa os arquivos. Estourou o prazo: o registro segue e a pendencia fica.
+    if ((Test-HangarPortOpen $portaBack) -and -not (Wait-ServerReady $portaBack 120)) {
+        Falta 'o servidor nao terminou de subir em 120 s; o registro segue assim mesmo'
+        $sendOk = $false
+        $sendMotivos += 'o servidor nao terminou de subir em 120 s'
+    }
     # ErrorActionPreference volta pra Continue AQUI: com 'Stop', qualquer linha de stderr do
     # script vira excecao terminante (mesma armadilha que a funcao Nativo existe pra evitar) -
     # e este passo QUER a stderr, e ela e o diagnostico.
@@ -2677,10 +3016,13 @@ if (-not $bash) {
     # 3: tudo rodou, mas algo ficou pulado (hangar-server anterior a este codigo, ou conta que o
     # registro pulou): pendencia, com as linhas que dizem o que foi.
     $sendRc = $LASTEXITCODE
+    $linhasErro = @(Get-PrefixedLines $saida 'erro')
     if ($sendRc -eq 3) {
         Falta 'hangar-send + skills: parte ficou pendente:'
         $saida | Where-Object { "$_" -match '^(erro|aviso):' } | ForEach-Object { Nota "  $_" }
         $sendOk = $false
+        if ($linhasErro.Count -eq 0) { $linhasErro = @(Get-PrefixedLines $saida 'aviso') }
+        $sendMotivos += $linhasErro
     }
     if ($sendRc -eq 0 -or $sendRc -eq 3) {
         # O `ln -s` do Git Bash COPIA em vez de linkar, e o hangar-send se localiza pelo proprio
@@ -2727,6 +3069,9 @@ if (-not $bash) {
         Falta 'install-hangar-send.sh falhou:'
         $sendOk = $false
         $saida | Select-Object -Last 12 | ForEach-Object { Nota "  $_" }
+        if ($linhasErro.Count -eq 0) { $linhasErro = @($saida | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 1) }
+        $sendMotivos += "install-hangar-send.sh saiu com $sendRc"
+        $sendMotivos += $linhasErro
         Nota "rodar na mao:  & '$bash' -lc 'cd $rota && ./scripts/install-hangar-send.sh'"
     }
 }
@@ -2734,7 +3079,8 @@ if (-not $bash) {
 if ($sendOk) { Mark-Item 'hangar-send' 'ok' 'sessoes conversam entre si' }
 else {
     Mark-Item 'hangar-send' 'pendente' 'sessoes conversam entre si'
-    if ($App) { Add-AppPending 'hangar-send' 'outro' }
+    $sendFrase = (@($sendMotivos | Where-Object { $_ } | Select-Object -First 5) -join '; ') -replace '[\r\n]+', ' '
+    if ($App) { Add-AppPending $(if ($sendFrase) { "hangar-send: $sendFrase" } else { 'hangar-send' }) 'hangar-send' }
 }
 
 # -- Passos de atualizacao: marcar como ja feitos ----------------------------
@@ -2801,7 +3147,7 @@ if ($Update) {
         if ($temBom -or $temCr) {
             Erro "hook gravado com $(if ($temBom) { 'BOM' } else { 'CRLF' }) - o bash do Git recusaria; removido"
             Remove-Item $hookAlvo -Force
-            $script:pendencias += 'hook post-merge'
+            Add-AppPending 'hook post-merge' 'outro'
         } else {
             Ok "hook instalado - o proximo 'git pull' ja se atualiza sozinho"
             Nota "desligar:  del `"$hookAlvo`""
@@ -2815,7 +3161,7 @@ if ($Update) {
 if ($script:psmuxConsole -eq 'fazer' -and -not $script:faltaRodaPsmux -and (Psmux-Antigos)) {
     if (-not (Psmux-Encerrar-Antigos)) {
         Falta 'roda do mouse: um servidor antigo do psmux voltou e nao encerrou; reinicie o Windows para valer'
-        $pendencias += 'roda do mouse (psmux)'
+        Add-AppPending 'roda do mouse (psmux)' 'outro'
     }
 }
 
@@ -2830,10 +3176,10 @@ $rc = Srv install-token
 $smokeSkipped = $false
 if ($rc -ne 0) {
     if (-not (ServerTooOld $rc 'checagem do hangar-server' 'install-token')) {
-        Erro 'o hangar-server nao executa neste Windows - sem ele os atalhos e os hooks param'; exit 1
+        Pare 'o hangar-server nao executa neste Windows - sem ele os atalhos e os hooks param' @()
     }
     $smokeSkipped = $true
-    $pendencias += 'checagem do hangar-server (binario anterior a este codigo)'
+    Add-AppPending 'checagem do hangar-server (binario anterior a este codigo)' 'outro'
 } else {
     Ok 'o hangar-server executa neste Windows'
 }
@@ -2880,8 +3226,7 @@ if ($script:tmuxTravou) {
     if ($sobra) { Nota "se sobrar a sessao de teste, limpar na mao:  tmux kill-session -t $sobra" }
 } else {
     if ($rcSessao -ne 0) {
-        Erro 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao'
-        exit 1
+        Pare 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao' @()
     }
     Ok 'o multiplexador cria sessao'
     Mark-Item 'multiplexador' 'ok' 'sessoes abrem e fecham'
@@ -3012,6 +3357,8 @@ if ($pendencias.Count -gt 0) {
     Mark-Step 'final' 'pendente'; $script:finalState = 'pendente'
     if ($App) {
         foreach ($p in ($pendencias | Select-Object -Unique)) {
+            # A que passou pelo Add-AppPending ja saiu na hora.
+            if ($script:pendingSent -and $script:pendingSent.ContainsKey($p)) { continue }
             $codigoPend = $script:pendingCodes[$p]
             if (-not $codigoPend) { $codigoPend = 'outro' }
             Write-Host "##HANGAR-PENDENCIA## $codigoPend $p"
@@ -3078,6 +3425,9 @@ Write-Host @"
    2. $linha2
 "@
 if ($script:querTailscale -and -not $Update) { Write-Host '   3. No celular: instale o app Tailscale e entre com a MESMA conta do PC.' }
+elseif ($script:accessChoice -eq 'connect' -and -not $Update -and -not $App) {
+    Write-Host '   3. Fora de casa: no app, abra Configuracoes > Maquinas e acesso > Connect e ligue o Connect desta maquina.'
+}
 Write-Host @"
    Algo nao abriu?  hangar-doctor   (diz o que falta e como consertar)
    Log desta instalacao: $logInstall
@@ -3108,6 +3458,7 @@ if ($tokenFim -and $App) {
 }
 Write-Host "   local   : http://127.0.0.1:$portaBack"
 if ($script:cpPublicUrl) { Write-Host "   celular : $($script:cpPublicUrl)" }
+elseif ($script:accessChoice -eq 'connect' -and -not $App -and -not $Update) { Write-Host '   celular : fora de casa, ligue o Hangar Connect no app (Configuracoes > Maquinas e acesso)' }
 else { Write-Host "   celular : nao publicado no Tailscale (passo 6/8 pulado ou 'so nesta maquina')" }
 Write-Host "  ---------------------------------------------------------------" -ForegroundColor Cyan
 Write-Host ""
@@ -3121,14 +3472,20 @@ Pausa-Log
 } catch {
     # -App: o erro sai antes da FIM, que tem de ser a ultima linha (sem o catch ele sairia depois).
     if (-not $App) { throw }
-    Write-Host "  X   $($_.Exception.Message)"
+    # Com codigo e frase: sem eles a tela e o relatorio diziam "falha nao prevista".
+    $motivo = $_.Exception.Message
+    $codigo = $script:errorCode
+    if (-not $codigo) { $codigo = 'inesperado'; $motivo = "$motivo (install.ps1 linha $($_.InvocationInfo.ScriptLineNumber))" }
+    Write-Host "##HANGAR-ERRO## $codigo"
+    Write-Host "##HANGAR-FALHA## $motivo"
     exit 1
 } finally {
     # A trava de outra instalacao falha antes de a funcao existir, e ai nao ha o que liberar.
     try { if (Get-Command Liberar-Instalacao -ErrorAction SilentlyContinue) { Liberar-Instalacao } }
     catch {
         if (-not $App) { throw }
-        Write-Host "  X   $($_.Exception.Message)"
+        Write-Host '##HANGAR-ERRO## inesperado'
+        Write-Host "##HANGAR-FALHA## nao consegui liberar a instalacao: $($_.Exception.Message)"
         $script:finalState = 'falhou'
     }
     finally {

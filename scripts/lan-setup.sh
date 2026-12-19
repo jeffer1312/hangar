@@ -57,7 +57,11 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status:
 elif systemctl is-active --quiet firewalld 2>/dev/null; then
   echo "firewall: firewalld"
   open_firewalld
-elif systemctl is-active --quiet nftables 2>/dev/null || command -v nft >/dev/null 2>&1; then
+# Só o nftables que filtra: o serviço ativo, ou uma chain inet filter input com policy drop carregada à mão.
+# O `nft` instalado sem nada disso (ufw desligado por cima dele) não filtra nada, e tentar abrir a porta ali
+# virava pendência falsa de firewall.
+elif systemctl is-active --quiet nftables 2>/dev/null \
+    || { command -v nft >/dev/null 2>&1 && nft list chain inet filter input 2>/dev/null | grep 'policy drop' >/dev/null; }; then
   echo "firewall: nftables"
   open_nftables
 else

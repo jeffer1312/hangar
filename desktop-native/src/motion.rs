@@ -93,6 +93,74 @@ pub const ROW_OPEN: Spec = Spec::new(200, EASE_OUT_EXPO);
 pub const QUEUE_OPEN: Spec = Spec::new(240, EASE_OUT_EXPO);
 /// `zeron-pulse`: período dos esqueletos de carregando.
 pub const PULSE: Duration = Duration::from_millis(2400);
+/// O Assistente parado: o arco de fora da marca e o halo respiram uma vez a cada 3,2 s.
+pub const ASSISTANT_BREATHE: Duration = Duration::from_millis(3200);
+/// O Assistente rodando, como um radar: uma volta do arco de fora, outra ao contrário do de dentro e uma do anel de cor.
+pub const ASSISTANT_SWEEP_OUTER: Duration = Duration::from_millis(2400);
+pub const ASSISTANT_SWEEP_INNER: Duration = Duration::from_millis(1800);
+pub const ASSISTANT_RING: Duration = Duration::from_millis(1400);
+/// A marca do Assistente trocando entre parada e radar: o anel entra (ou sai) e os arcos aceleram a partir da marca
+/// parada (ou voltam ao descanso dela).
+pub const ASSISTANT_MODE: Spec = Spec::new(400, EASE);
+/// Cartão novo: o pulso circular que sai da marca uma vez.
+pub const ASSISTANT_PING: Spec = Spec::new(900, EASE_OUT);
+/// O número do botão do Assistente com cartão novo: duas batidas.
+pub const ASSISTANT_BADGE: Spec = Spec::new(1600, EASE);
+/// Mensagem nova do Assistente entrando: sobe 12 px com fade.
+pub const ASSISTANT_ENTER: Spec = Spec::new(550, [0.2, 0.8, 0.2, 1.]);
+/// Intervalo entre as mensagens que chegam juntas.
+pub const ASSISTANT_STAGGER: Duration = Duration::from_millis(140);
+/// Os três pontos do "lendo…": um pulo por ciclo, cada ponto um pouco atrás do anterior.
+pub const ASSISTANT_DOTS: Duration = Duration::from_millis(1000);
+pub const ASSISTANT_DOTS_LAG: f32 = 0.15;
+/// Abertura do Assistente: as ondas saindo da marca, a órbita dos logos e o Iniciar sendo apertado.
+pub const ONBOARDING_WAVE: Duration = Duration::from_millis(2400);
+pub const ONBOARDING_ORBIT: Duration = Duration::from_millis(9000);
+pub const ONBOARDING_PRESS: Duration = Duration::from_millis(2600);
+/// Uma linha da abertura entrando (conquista, etapa conectada).
+pub const ONBOARDING_ITEM: Spec = Spec::new(500, EASE_OUT_EXPO);
+/// O círculo do "Tudo pronto" desenhando-se, e o check depois dele.
+pub const ONBOARDING_CIRCLE: Spec = Spec::new(700, EASE_OUT);
+pub const ONBOARDING_CHECK: Spec = Spec::new(450, EASE_OUT).after(600);
+/// Páginas de Configurações do desenho do dono (Assistente, Memória): cada bloco entrando, 8 px subindo, um depois do
+/// outro, a cada `*_PAGE_STEP` ms.
+pub const PAGE_REVEAL: Spec = Spec::new(400, EASE_OUT_WEB);
+pub const ASSISTANT_PAGE_STEP: u64 = 60;
+pub const MEMORY_PAGE_STEP: u64 = 40;
+/// Os números da semana contando até o valor (`1 - (1 - p)³`).
+pub const PAGE_COUNT: Spec = Spec::new(700, [0.33, 1., 0.68, 1.]);
+/// As barrinhas dos números crescendo, cada uma um pouco depois da anterior.
+pub const PAGE_SPARK: Spec = Spec::new(500, EASE_OUT_WEB);
+pub const PAGE_SPARK_STEP: u64 = 40;
+/// Interruptor e indicador de gravação trocando de estado.
+pub const PAGE_TOGGLE: Spec = Spec::new(220, EASE_OUT_WEB);
+/// Etiqueta de horário ou de máquina entrando e saindo.
+pub const ASSISTANT_CHIP: Spec = Spec::new(180, EASE_OUT_WEB);
+/// Nota apagada recolhendo e a confirmação de mover abrindo.
+pub const ASSISTANT_COLLAPSE: Spec = Spec::new(250, [0.77, 0., 0.175, 1.]);
+/// Rodada nova descendo na atividade.
+pub const ASSISTANT_ACTIVITY_IN: Spec = Spec::new(350, EASE_OUT_WEB);
+/// Os passos de "O que ele conferiu" entrando, cada um um pouco depois do anterior.
+pub const ASSISTANT_STEP_IN: Spec = Spec::new(280, EASE_OUT_WEB);
+pub const ASSISTANT_STEP_STAGGER: u64 = 30;
+/// O aviso no pé da janela subindo.
+pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
+/// Quanto tempo segurar "Segure para apagar".
+pub const PAGE_HOLD: Duration = Duration::from_millis(1200);
+/// O anel que sai da marca ligada.
+pub const PAGE_RING_PING: Duration = Duration::from_millis(2800);
+/// A faixa de apps: uma volta inteira.
+pub const ASSISTANT_MARQUEE: Duration = Duration::from_secs(40);
+/// O ponto que corre pela faixa "Como funciona": uma passada inteira e a curva de cada trecho dela.
+pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
+/// A faixa "Como funciona" voltando e saindo.
+pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
+pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O vídeo do "Como funciona": o cartão e o botão encolhendo ao apertar e o play acendendo sob o ponteiro.
+pub const MEMORY_VIDEO_PRESS: Spec = Spec::new(160, EASE_OUT_WEB);
+/// O link de um passo rolando até o cartão do ajuste, e o contorno do cartão apagando depois.
+pub const MEMORY_JUMP_SCROLL: Spec = Spec::new(450, EASE_OUT_WEB);
+pub const MEMORY_JUMP_FLASH: Spec = Spec::new(1400, EASE_OUT).after(350);
 
 impl Spec {
     const fn new(ms: u64, curve: [f32; 4]) -> Self { Self { ms, delay: 0, curve } }
@@ -113,9 +181,12 @@ impl Spec {
     /// Quanto do tempo passou desde `start`, de 0 a 1, sem curva; 0 durante a espera.
     pub fn raw(self, start: Instant) -> f32 { self.raw_at(start, Instant::now()) }
 
-    pub fn raw_at(self, start: Instant, now: Instant) -> f32 {
+    pub fn raw_at(self, start: Instant, now: Instant) -> f32 { self.raw_after(now.saturating_duration_since(start)) }
+
+    /// `raw_at` para quem conta o tempo desde o começo em vez de guardar o `Instant`.
+    pub fn raw_after(self, elapsed: Duration) -> f32 {
         let (delay, span) = (self.delay as f32 / 1000. * scale(), self.duration().as_secs_f32() * scale());
-        ((now.saturating_duration_since(start).as_secs_f32() - delay) / span).clamp(0., 1.)
+        ((elapsed.as_secs_f32() - delay) / span).clamp(0., 1.)
     }
 }
 
@@ -136,6 +207,9 @@ pub fn pulse_wave(phase: f32) -> f32 { 0.5 - 0.5 * (phase * std::f32::consts::TA
 // Os desenhos de cada entrada, para `t` já com a curva (0 = começo, 1 = no lugar).
 
 pub fn fade_in<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(4. * (1. - t))) }
+
+/// Mensagem do Assistente chegando: como o `fade_in`, subindo mais.
+pub fn rise_in<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(12. * (1. - t))) }
 
 /// A tela sem sessão chegando: desce 10 px até o lugar, como um objeto só.
 pub fn settle_down<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(-10. * (1. - t))) }

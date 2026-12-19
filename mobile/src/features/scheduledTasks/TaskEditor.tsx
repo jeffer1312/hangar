@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Alert } from 'react-native';
 import { Stack, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { StyleSheet } from 'react-native-unistyles';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
   getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
@@ -15,8 +14,7 @@ import { Notice } from '../machines/parts';
 import { SettingRow } from '../create/SettingRow';
 import { CwdPicker } from '../create/CwdPicker';
 import { HeaderBack } from '../../ui/glassHeader';
-import { useSettingsColors } from '../config/colors';
-import { taskWeekdays } from './TaskRow';
+import { WeekdayChips } from './WeekdayChips';
 import { scheduledError } from './errors';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
@@ -32,7 +30,6 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   server: Server; timezone: string; task?: ScheduledTask; onSave: (input: ScheduledTaskInput) => Promise<void>;
   onClose: () => void; onReload: () => Promise<void>; clockOffset?: number; machines?: Machine[]; onMachine?: (id: string) => void;
 }) {
-  const c = useSettingsColors();
   const navigation = useNavigation();
   const [name, setName] = useState(task?.name ?? '');
   const [prompt, setPrompt] = useState(task?.prompt ?? '');
@@ -140,7 +137,6 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const machineLabel = machines.find((x) => x.id === server.id)?.label ?? server.label;
   const accountValue = provider === 'claude' ? launch.config_dir ?? '' : launch.codex_account ?? '';
   const modelValue = (model: ModelOption) => model.provider ? `${model.provider}/${model.id}` : model.id;
-  const choices = taskWeekdays();
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={{ flex: 1 }}><Pagina>
     <Stack.Screen options={{ title: task ? m.scheduled_edit() : m.scheduled_new(), headerLeft: () => <HeaderBack onPress={close} /> }} />
     <MachineGroup>{task || !onMachine
@@ -158,13 +154,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     <Segmented label={m.scheduled_when()} value={kind} disabled={busy} onChange={change(setKind)} minHeight={44} options={[
       { v: 'once', label: m.scheduled_once() }, { v: 'weekly', label: m.scheduled_weekly() }, { v: 'interval', label: m.scheduled_interval() },
     ]} />
-    {kind === 'weekly' ? <View style={styles.days} accessibilityRole="radiogroup" accessibilityLabel={m.scheduled_weekdays()}>
-      {[1, 2, 3, 4, 5, 6, 0].map((day) => <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={choices[day]} accessibilityState={{ checked: days.includes(day), disabled: busy }}
-        disabled={busy} onPress={() => change(setDays)(days.includes(day) ? days.filter((d) => d !== day) : [...days, day])}
-        style={[styles.day, { borderColor: days.includes(day) ? c.accentText : c.borderStrong, backgroundColor: days.includes(day) ? c.accentDim : 'transparent' }]}>
-        <Text style={[styles.dayText, { color: days.includes(day) ? c.accentText : c.muted }]}>{choices[day]}</Text>
-      </Pressable>)}
-    </View> : null}
+    {kind === 'weekly' ? <WeekdayChips value={days} onChange={change(setDays)} disabled={busy} label={m.scheduled_weekdays()} /> : null}
     <MachineGroup>
       {kind === 'once' ? <MachineField label={m.scheduled_date()} value={date} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 8); change(setDate)([digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/')); }} placeholder={m.scheduled_date_hint()} keyboardType="number-pad" maxLength={10} editable={!busy} /> : null}
       {kind !== 'interval' ? <MachineField label={m.scheduled_time()} value={time} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 4); change(setTime)([digits.slice(0, 2), digits.slice(2)].filter(Boolean).join(':')); }} placeholder={m.scheduled_time_hint()} keyboardType="number-pad" maxLength={5} editable={!busy} /> : <>
@@ -209,8 +199,3 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     </MachineGroup>
   </Pagina></KeyboardAvoidingView>;
 }
-const styles = StyleSheet.create((theme) => ({
-  days: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1] },
-  day: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2] },
-  dayText: { fontSize: theme.base.text.xs },
-}));

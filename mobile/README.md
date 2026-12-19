@@ -60,7 +60,7 @@ Publique em `mobile/`: `eas update --channel preview --message "Descrição da c
 Uma OTA que o aparelho baixa a cada abertura (`Update available` no logcat de `dev.expo.updates`) e
 nunca aplica falhou ao abrir: publique de novo, depois de corrigir, que ela ganha outro ID.
 Ao abrir, o app baixa em segundo plano, sem segurar a tela; a correção entra no próximo início completo (feche e abra de novo).
-O runtime é uma versão nativa explícita em `expo.runtimeVersion` (`native-3`, no formato `native-N`), independente de `expo.version` e do `VERSION` da raiz (ambos continuam em `0.1.0`).
+O runtime é uma versão nativa explícita em `expo.runtimeVersion` (`native-3`, no formato `native-N`), independente de `expo.version` e do `VERSION` da raiz. O `expo.version` vira a versão da loja (`CFBundleShortVersionString`): depois que a Apple aprova uma versão, ela fecha para envios, e o build seguinte precisa de uma versão maior.
 Mudança de plugin, SDK, dependência ou configuração nativa exige incrementar `native-N` e gerar/instalar um binário novo antes de publicar OTA para esse runtime.
 O binário já instalado com runtime anterior (`0.1.0`, `native-2`) não recebe OTA de `native-3`; primeiro instale o novo binário por cima, preservando os dados.
 Metro, Expo Go e development client mantêm OTA automática desligada; no GitHub, selecione `Release` para OTA.

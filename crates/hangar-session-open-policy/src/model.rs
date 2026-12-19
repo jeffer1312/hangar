@@ -271,15 +271,19 @@ pub struct SessionOpenRequest {
     pub creator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherit: Option<bool>,
-    /// Liga a sessão nova à criadora: entra no grupo dela.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub link: bool,
+    /// Liga a sessão nova à criadora: `true` exige (a falha vira `link_error`), `false` nunca liga, omitido liga onde cabe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<bool>,
     /// A conta pedida (`config_dir`/`codex_account`) fica mesmo com 95% ou mais de uso.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force_account: bool,
     /// Sessão da bancada: ambiente limpo ou o do usuário, sem troca de conta no limite. Omitido = sessão normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench_env: Option<BenchEnv>,
+    /// Envelope de leitura da execução da bancada: só com `bench_env`. Em caixa: o pedido viaja nos futuros da
+    /// abertura, e o tamanho deles conta para a pilha das threads do tokio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_isolation: Option<Box<hangar_bench_isolation::Request>>,
     /// `auto`: o servidor escolhe a máquina (`placement`); id de máquina: abre nela. Omitido, abre aqui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -481,6 +485,9 @@ pub struct SessionSpec {
     /// Sessão da bancada: vale em toda subida (religar, reabrir), não só na abertura.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench_env: Option<BenchEnv>,
+    /// Envelope de leitura da bancada: como o `bench_env`, vale em toda subida.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_isolation: Option<Box<hangar_bench_isolation::Request>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

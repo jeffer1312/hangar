@@ -1,0 +1,217 @@
+{
+  "$comment": "Família de ícones das Configurações: fonte única para o desktop (teste de paridade em settings/page_seal.rs) e o app Expo (settingsPages.ts).",
+  "areas": {
+    "graphite": {
+      "c1": "#5B5F66",
+      "c2": "#2A2C31",
+      "list_dark": "#B3B7BF"
+    },
+    "violet": {
+      "c1": "#A29BFF",
+      "c2": "#5B45D9",
+      "list_dark": "#A29BFF"
+    },
+    "teal": {
+      "c1": "#46D3BF",
+      "c2": "#11807F",
+      "list_dark": "#46D3BF"
+    },
+    "amber": {
+      "c1": "#F7B955",
+      "c2": "#DE6A26",
+      "list_dark": "#F7B955"
+    },
+    "blue": {
+      "c1": "#62A8FF",
+      "c2": "#2D63E0",
+      "list_dark": "#62A8FF"
+    },
+    "rose": {
+      "c1": "#FF8DA8",
+      "c2": "#D8436B",
+      "list_dark": "#FF8DA8"
+    },
+    "green": {
+      "c1": "#5FD68A",
+      "c2": "#1F9A55",
+      "list_dark": "#5FD68A"
+    },
+    "sky": {
+      "c1": "#5ED0F2",
+      "c2": "#1A8FC4",
+      "list_dark": "#5ED0F2"
+    },
+    "lime": {
+      "c1": "#D4E45A",
+      "c2": "#8FA51C",
+      "list_dark": "#D4E45A"
+    }
+  },
+  "groups": {
+    "preferences": ["general", "appearance", "notifications", "shortcuts", "voice"],
+    "projects": ["sessions", "placement", "worktrees", "attachments"],
+    "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev"],
+    "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
+    "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
+    "machines": ["servers", "connect", "devices", "sync", "shared_config", "guests", "company"],
+    "system": ["status", "diary", "updates", "beta", "advanced", "manual"]
+  },
+  "pages": {
+    "general": {
+      "area": "graphite",
+      "icon": "settings"
+    },
+    "appearance": {
+      "area": "rose",
+      "icon": "palette"
+    },
+    "sessions": {
+      "area": "sky",
+      "icon": "messages-square"
+    },
+    "assistant": {
+      "area": "violet",
+      "icon": "custom:assistant"
+    },
+    "memory": {
+      "area": "teal",
+      "icon": "custom:memory"
+    },
+    "beta": {
+      "area": "lime",
+      "icon": "flask-conical"
+    },
+    "updates": {
+      "area": "blue",
+      "icon": "circle-arrow-down"
+    },
+    "manual": {
+      "area": "graphite",
+      "icon": "book-open"
+    },
+    "about": {
+      "area": "graphite",
+      "icon": "custom:hangar"
+    },
+    "diary": {
+      "area": "teal",
+      "icon": "notebook-pen"
+    },
+    "servers": {
+      "area": "blue",
+      "icon": "server"
+    },
+    "sync": {
+      "area": "teal",
+      "icon": "refresh-cw"
+    },
+    "guests": {
+      "area": "blue",
+      "icon": "users"
+    },
+    "connect": {
+      "area": "blue",
+      "icon": "radio-tower"
+    },
+    "webhooks": {
+      "area": "amber",
+      "icon": "webhook"
+    },
+    "company": {
+      "area": "blue",
+      "icon": "building-2"
+    },
+    "devices": {
+      "area": "blue",
+      "icon": "smartphone"
+    },
+    "shared_config": {
+      "area": "teal",
+      "icon": "share-2"
+    },
+    "accounts": {
+      "area": "green",
+      "icon": "user-round"
+    },
+    "limit_switch": {
+      "area": "green",
+      "icon": "repeat"
+    },
+    "status": {
+      "area": "green",
+      "icon": "activity"
+    },
+    "plugins": {
+      "area": "amber",
+      "icon": "puzzle"
+    },
+    "resource_catalog": {
+      "area": "amber",
+      "icon": "boxes"
+    },
+    "scheduled": {
+      "area": "sky",
+      "icon": "calendar-clock"
+    },
+    "api_keys": {
+      "area": "rose",
+      "icon": "key-round"
+    },
+    "vault": {
+      "area": "rose",
+      "icon": "lock-keyhole"
+    },
+    "integrations": {
+      "area": "amber",
+      "icon": "custom:integrations"
+    },
+    "whatsapp": {
+      "area": "green",
+      "icon": "message-circle"
+    },
+    "orchestration": {
+      "area": "violet",
+      "icon": "workflow"
+    },
+    "harnesses": {
+      "area": "violet",
+      "icon": "square-terminal"
+    },
+    "voice": {
+      "area": "violet",
+      "icon": "mic"
+    },
+    "jev": {
+      "area": "violet",
+      "icon": "zap"
+    },
+    "windows": {
+      "area": "sky",
+      "icon": "app-window"
+    },
+    "notifications": {
+      "area": "rose",
+      "icon": "bell"
+    },
+    "shortcuts": {
+      "area": "sky",
+      "icon": "keyboard"
+    },
+    "attachments": {
+      "area": "sky",
+      "icon": "paperclip"
+    },
+    "worktrees": {
+      "area": "sky",
+      "icon": "git-branch"
+    },
+    "placement": {
+      "area": "sky",
+      "icon": "panels-top-left"
+    },
+    "advanced": {
+      "area": "graphite",
+      "icon": "sliders-horizontal"
+    }
+  }
+}

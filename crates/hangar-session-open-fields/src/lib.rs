@@ -18,8 +18,8 @@ pub struct OpenField {
     /// O nome no `new_session` do MCP.
     pub mcp: &'static str,
     pub cli: Cli,
-    /// Omitido, quem decide é o servidor (`resolve_open` com o padrão salvo): o pedido distingue
-    /// ausente de explícito, e cliente nenhum preenche o campo com uma preferência guardada nele.
+    /// Omitido, quem decide é o servidor (`resolve_open` com o padrão salvo; no `link`, a criadora e o grupo dela): o
+    /// pedido distingue ausente de explícito, e cliente nenhum preenche o campo com uma preferência guardada nele.
     pub server_default: bool,
 }
 
@@ -53,11 +53,21 @@ pub const FIELDS: &[OpenField] = &[
     field("read_only", "read_only", &["--read-only"], false),
     field("headless", "headless", &["--headless"], true),
     field("inherit", "inherit", &["--inherit"], false),
-    field("link", "link", &["--link"], false),
+    // Omitido, o servidor liga a sessão à criadora quando cabe; `--no-link` é o `false` explícito.
+    field("link", "link", &["--link"], true),
     // `auto` pede a escolha da máquina; omitido, abre nesta.
     field("machine", "machine", &["--machine", "nb"], false),
     // Omitido = sessão normal: nenhum padrão salvo transforma uma sessão em sessão de bancada.
     field("bench_env", "bench_env", &["--bench-env", "clean"], false),
+];
+
+/// Como o `hangar-send --new` diz o `false` explícito de um campo `server_default` booleano: sem ele, o omitido
+/// (o padrão do servidor) seria o único jeito de não ligar.
+pub const CLI_OFF: &[(&str, &[&str])] = &[
+    ("link", &["--no-link"]),
+    ("jev", &["--sem-jev"]),
+    ("code_mode", &["--sem-code-mode"]),
+    ("headless", &["--terminal"]),
 ];
 
 /// Os campos que uma tarefa agendada guarda para abrir a conversa a cada rodada: sem nome, branch,
@@ -73,6 +83,7 @@ pub const SERVER_ONLY: &[(&str, &str)] = &[
     ("prewarm", "a reserva pré-aquecida existe só com a tela de criar aberta"),
     ("engine_binding", "confere o vínculo da conta do motor que a tela de criar mostrou; CLI e MCP não mostram vínculo"),
     ("placed", "marca o corpo que outra máquina encaminhou pela escolha de máquina; só o servidor o põe"),
+    ("bench_isolation", "o envelope de leitura da bancada sai das pastas da rodada, que só o hangar-bench conhece"),
 ];
 
 #[cfg(test)]
@@ -86,6 +97,13 @@ mod tests {
         let list = source.split("SCHEDULED_LAUNCH_FIELDS = [").nth(1).and_then(|rest| rest.split(']').next()).expect("lista no core");
         let names: Vec<&str> = list.split(',').map(|name| name.trim().trim_matches('\'')).filter(|name| !name.is_empty()).collect();
         assert_eq!(names, SCHEDULED_LAUNCH);
+    }
+
+    #[test]
+    fn the_cli_off_flags_are_of_server_default_fields() {
+        for (body, _) in CLI_OFF {
+            assert!(FIELDS.iter().any(|f| f.body == *body && f.server_default), "{body}: fora da tabela ou sem padrão do servidor");
+        }
     }
 
     #[test]

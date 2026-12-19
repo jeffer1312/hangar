@@ -94,6 +94,8 @@ pub struct ClaudeEngine {
     effort_intent: Option<Value>,
     effort_deadline: Option<f64>,
     active_input: Option<String>,
+    /// Operação do comando local em curso: só o ack dela solta o turno local.
+    active_local: Option<String>,
     /// Orientação escrita com `now` no meio do turno: o próximo `result` é o do corte, e ela vira o turno seguinte.
     steer_now: Option<String>,
     /// `active_input` cujo lote de hooks `UserPromptSubmit` já começou: só um lote seguinte pode ser o da orientação.
@@ -119,8 +121,8 @@ pub struct ClaudeEngine {
     /// `uuid` de cada mensagem escrita → operação: o eco com o mesmo `uuid` prova a entrega. Teto pequeno porque
     /// prompt barrado por hook nunca ecoa.
     echoes: std::collections::VecDeque<(String,String)>,
-    /// `task_id` do último `background_tasks_changed`: o trabalho de fundo segue vivo depois do `result`.
-    background: BTreeSet<String>,
+    /// `task_id` do último `background_tasks_changed` e se é comando de shell: o trabalho de fundo segue vivo depois do `result`.
+    background: BTreeMap<String,bool>,
     /// Último evento da CLI ou comando nosso, no relógio do motor: daqui conta o tempo parado.
     active_at: f64,
     /// O cano parou de repassar a saída da CLI (`headless_cano_surdo`): entrega desligada até trocar o processo.
@@ -231,7 +233,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,active_local:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeMap::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -469,6 +471,20 @@ impl ClaudeEngine {
         effects
     }
 
+    fn finish_active_input(&mut self, effects: &mut Vec<Effect>) {
+        let Some(id) = self.active_input.take() else { return };
+        if let Some(wire) = self.wires.get_mut(&id) {
+            if wire.final_result {
+                // Operação já fechada no diário pelo WriteAck: marca apenas consumo se ainda não confirmou,
+                // sem disparar um segundo Action::Finish (que falharia se a fila já tiver podado a operação).
+                effects.push(Effect::InputConsumed { operation_id: id });
+                return;
+            }
+            wire.final_result = true;
+        }
+        effects.push(Effect::Reply { operation_id: id, disposition: Disposition::Accepted, payload: json!({"consumed": true}) });
+    }
+
     /// O transcript provou o fim do turno que o cano não repassou (`result` perdido): o turno sai da vista, sem
     /// resposta inventada (a CLI já a gravou), e daqui em diante o fim de cada turno desta vida vem do transcript.
     pub fn transcript_turn_end(&mut self) -> Vec<Effect> {
@@ -477,10 +493,7 @@ impl ClaudeEngine {
         self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.clear_activity();
         self.end_turn_notices(&mut effects);
         self.pending.clear(); self.question = None;
-        if let Some(id) = self.active_input.take() {
-            if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-            effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-        }
+        self.finish_active_input(&mut effects);
         self.clear_streams(&mut effects);
         self.changed(&mut effects,false);
         // Como no `result`: o esforço preparado sai antes da fila.
@@ -927,6 +940,7 @@ impl ClaudeEngine {
         self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false,consumed:false });
         self.start_turn();
         self.local_command_active = true;
+        self.active_local = Some(operation_id.clone());
         effects.push(Effect::Write { operation_id:Some(operation_id),frame:json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":text}]}}) });
     }
@@ -1072,6 +1086,13 @@ impl ClaudeEngine {
             || (outcome == WriteOutcome::Unknown && !proven);
         if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && release_turn {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+        }
+        // O comando local (o `/compact` da sessão parada) só solta o turno recusado de fato: o `Unknown` não tem eco que prove
+        // a execução de comando local, e soltar no meio do resumo entregaria a fila durante ele.
+        if kind == "local" && self.local_command_active && self.active_local.as_deref() == Some(operation_id.as_str()) && outcome == WriteOutcome::NotWritten {
+            self.active_local = None;
+            self.in_progress = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None;
+            if self.idle_compact.auto { self.idle_compact.auto = false; self.idle_compact.tried = false; }
         }
         if kind == "effort" && outcome != WriteOutcome::Written {
             self.effort_deadline = None;
@@ -1490,13 +1511,10 @@ impl ClaudeEngine {
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
                 let background = &self.background;
-                self.tasks.retain(|(key,_)|background.contains(key));
+                self.tasks.retain(|(key,_)|background.contains_key(key));
                 self.label = self.tasks_label();
                 self.pending.clear(); self.question = None; self.restore_plan = None;
-                if let Some(id) = self.active_input.take() {
-                    if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-                    effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-                }
+                self.finish_active_input(effects);
                 let subtype = event["subtype"].as_str().unwrap_or("");
                 let turn_error = self.turn_error.take();
                 if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
@@ -1788,13 +1806,10 @@ impl ClaudeEngine {
                     self.compacting = false;
                     self.end_turn_notices(effects);
                     let background = &self.background;
-                    self.tasks.retain(|(key,_)|background.contains(key));
+                    self.tasks.retain(|(key,_)|background.contains_key(key));
                     self.label = self.tasks_label();
                     self.restore_plan = None;
-                    if let Some(id) = self.active_input.take() {
-                        if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
-                        effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
-                    }
+                    self.finish_active_input(effects);
                     // Sem `result`, o erro e o limite do turno saem aqui; senão o próximo `result` os herdaria.
                     let turn_error = self.turn_error.take();
                     let mut auth_failed = false;
@@ -1844,14 +1859,14 @@ impl ClaudeEngine {
             }
             // O conjunto vivo inteiro do trabalho de fundo: substitui o que se sabia dele (o que saiu terminou).
             "background_tasks_changed" => {
-                let live:BTreeSet<String> = event["tasks"].as_array().into_iter().flatten().filter_map(|task|task["task_id"].as_str().map(str::to_owned)).collect();
+                let live:BTreeMap<String,bool> = event["tasks"].as_array().into_iter().flatten().filter_map(|task|Some((task["task_id"].as_str()?.to_owned(),task["task_type"] == "local_bash"))).collect();
                 for task in event["tasks"].as_array().into_iter().flatten() {
                     self.track_subagent(task);
                     // Encerrado pelo resultado da chamada, mas ainda no conjunto vivo da CLI: não volta ao rótulo.
                     let ended = task["task_id"].as_str().and_then(|id|self.subagents.get(id)).is_some_and(|entry|entry["state"] != "running");
                     if !ended { self.start_task(task); }
                 }
-                let gone:Vec<String> = self.background.difference(&live).cloned().collect();
+                let gone:Vec<String> = self.background.keys().filter(|id|!live.contains_key(*id)).cloned().collect();
                 let ended_ms = (self.clock.epoch_s * 1000.0).round() as i64;
                 for id in &gone {
                     if let Some(entry) = self.subagents.get_mut(id).filter(|entry|entry["state"] == "running") {
@@ -2243,9 +2258,14 @@ impl ClaudeEngine {
     /// Segundos parada desde o último evento da CLI ou comando nosso, se nada está em aberto; `None` = não estaciona.
     /// Sem o socket a vista não sabe do turno nem das perguntas do processo: conta como aberta.
     pub fn park_idle(&self,now:f64) -> Option<f64> {
+        if !self.background.is_empty() { return None; }
+        self.foreground_idle(now)
+    }
+
+    /// A parada sem olhar o trabalho de fundo.
+    fn foreground_idle(&self,now:f64) -> Option<f64> {
         let open = !self.alive || !self.transport_up || self.initializing || self.in_progress || !self.pending.is_empty() || self.question.is_some()
-            || self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared" || intent["status"] == "dispatching")
-            || !self.background.is_empty();
+            || self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared" || intent["status"] == "dispatching");
         (!open).then(||now - self.active_at)
     }
 
@@ -2259,7 +2279,9 @@ impl ClaudeEngine {
     /// Segundos desde a última chamada à API, com a sessão parada e algo a compactar; `None` = não compacta.
     pub fn idle_compact_age(&self,now:f64) -> Option<f64> {
         self.idle_compact_tokens()?;
-        self.park_idle(now)?;
+        // O comando de shell ao fundo sobrevive ao `/compact`, e o aviso do fim dele chega depois.
+        if !self.background.values().all(|shell|*shell) { return None; }
+        self.foreground_idle(now)?;
         Some(now - self.idle_compact.cache_at)
     }
 

@@ -384,6 +384,7 @@ impl Hangar {
             })));
         let body = div().id(SharedString::from(format!("machines-tray-rows-{key}"))).relative().w_full().flex().flex_col().gap(px(5.))
             .children(self.render_keyring_notice(key, false, cx))
+            .children(self.render_login_expiring_notice(key, false, false, None, cx))
             .when(!m.loaded && m.error.is_none(), |el| el.child(div().p_2().text_xs().text_color(theme::muted()).child(tr("loading"))))
             .when_some(m.error.clone(), |el, error| el.child(div().p(px(10.)).flex().items_center().gap(px(10.)).rounded(px(9.))
                 .border_1().border_color(theme::border())
@@ -424,6 +425,8 @@ impl Hangar {
         if let Some(text) = &asleep { tip.push_str(&format!(" · {text}")); }
         if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(text) = &orphan { tip.push_str(&format!(" · {text}")); }
+        let (subagents, _) = self.subagents_of(&target, session);
+        if subagents > 0 { tip.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
         let review = self.work_review_badge(key, &session.name);
         if let Some((text, _)) = &review { tip.push_str(&format!(" · {text}")); }
         let pick = target.clone();
@@ -457,6 +460,7 @@ impl Hangar {
                     .children(asleep.map(|text| div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                         .text_color(theme::muted()).text_size(px(10.5)).child(text)))
                     .children(session.scheduled.as_ref().map(|mark| row_pieces::scheduled_badge(format!("tray-scheduled-{}", target.id()), mark)))
+                    .children((subagents > 0).then(|| chrome::subagents_tag(subagents, false)))
                     .children(review.and_then(|_| self.work_review_chip_button(&target, true, cx)))
                     .when(readonly, |el| el.child(div().flex_shrink_0().text_size(px(9.5)).text_color(theme::muted()).child(tr("machines_tray_read_only"))))
                     .when(session.pending_questions > 0, |el| el.child(div().flex_shrink_0().text_xs().text_color(theme::warning())

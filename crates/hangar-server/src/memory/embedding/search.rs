@@ -3,12 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hangar_memory::settings::SemanticGrant;
-use hangar_memory::store::{LocalSearch, SearchHit, Store};
+use hangar_memory::store::{Kind, LocalSearch, SearchHit, Store};
 use hangar_memory::{Error, access, privacy, semantic};
 use serde_json::{Value, json};
 
 use super::super::{AppState, Scope, recall::Attempt};
 use super::{key, openrouter, permission, valid};
+
+// Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
+// em posição mediana nas duas listas passa à frente do 1º lugar da busca por significado.
+const RRF_K: f64 = 10.0;
+// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: o resumo achado pelas duas
+// buscas conta metade na fusão. Achado por uma só, mantém o peso cheio e o 1º lugar dela.
+const SUMMARY_WEIGHT: f64 = 0.5;
 
 pub(in crate::memory) struct Query {
     grant: SemanticGrant,
@@ -212,18 +219,26 @@ fn fuse(
     limit: usize,
     vector_weight: f64,
 ) -> Result<Vec<SearchHit>, Error> {
-    let mut scores = BTreeMap::<String, (f64, usize)>::new();
+    // Por id: pontuação, posição na lista por palavras e se a nota é resumo de sessão.
+    let mut scores = BTreeMap::<String, (f64, usize, bool)>::new();
     for (i, hit) in text.iter().enumerate() {
-        scores.insert(hit.note.id.clone(), (1.0 / (61 + i) as f64, i));
+        let score = 1.0 / (RRF_K + 1.0 + i as f64);
+        let summary = hit.note.kind == Kind::Summary;
+        scores.insert(hit.note.id.clone(), (score, i, summary));
     }
+    // A lista vetorial não repete id, e só quem veio da lista por palavras é marcado como resumo.
     for (i, id) in vector.into_iter().enumerate() {
-        scores.entry(id).or_insert((0.0, usize::MAX)).0 += vector_weight / (61 + i) as f64;
+        let entry = scores.entry(id).or_insert((0.0, usize::MAX, false));
+        entry.0 += vector_weight / (RRF_K + 1.0 + i as f64);
+        if entry.2 {
+            entry.0 *= SUMMARY_WEIGHT;
+        }
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     // Ler e verificar todas as notas vetoriais antes de consumir qualquer resultado local.
     let mut extra = BTreeMap::new();
-    for (id, (_, position)) in ranked.iter().take(limit) {
+    for (id, (_, position, _)) in ranked.iter().take(limit) {
         if *position == usize::MAX {
             let hit = store.read_hit(id)?;
             if hit.note.validity != hangar_memory::store::Validity::Current {
@@ -272,6 +287,82 @@ mod tests {
                 .map(|hit| hit.note.id)
                 .collect::<Vec<_>>(),
             [b, a, c]
+        );
+    }
+
+    #[test]
+    fn memory_embedding_fusion_keeps_semantic_top_over_summary_in_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let add = |id: &str, kind: Kind| {
+            store
+                .save(Draft {
+                    id: Some(id.into()),
+                    title: id.into(),
+                    body: "Conteúdo".into(),
+                    kind,
+                    ..Draft::default()
+                })
+                .unwrap()
+                .id
+        };
+        let lexical = add("notes/palavras-iguais", Kind::Note);
+        let summary = add("sessions/resumo-longo", Kind::Summary);
+        let target = add("notes/nota-certa", Kind::Note);
+        let mut text = vec![
+            store.read_hit(&lexical).unwrap(),
+            store.read_hit(&summary).unwrap(),
+        ];
+        let merged = fuse(
+            &store,
+            &mut text,
+            vec![target.clone(), summary.clone()],
+            3,
+            2.5,
+        )
+        .unwrap();
+        assert_eq!(
+            merged
+                .into_iter()
+                .map(|hit| hit.note.id)
+                .collect::<Vec<_>>(),
+            [target, summary, lexical]
+        );
+    }
+
+    #[test]
+    fn memory_embedding_fusion_keeps_summary_found_by_one_list_on_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let add = |id: &str, kind: Kind| {
+            store
+                .save(Draft {
+                    id: Some(id.into()),
+                    title: id.into(),
+                    body: "Conteúdo".into(),
+                    kind,
+                    ..Draft::default()
+                })
+                .unwrap()
+                .id
+        };
+        let summary = add("sessions/resumo-certo", Kind::Summary);
+        let first = add("notes/outra-a", Kind::Note);
+        let second = add("notes/outra-b", Kind::Note);
+        let merged = fuse(
+            &store,
+            &mut Vec::new(),
+            vec![summary.clone(), first.clone(), second],
+            2,
+            2.5,
+        )
+        .unwrap();
+        assert_eq!(
+            merged
+                .into_iter()
+                .map(|hit| hit.note.id)
+                .collect::<Vec<_>>(),
+            [summary, first]
         );
     }
 }

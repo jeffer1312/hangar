@@ -16,9 +16,10 @@ use hangar_core::ids::valid_slug;
 use hangar_integrations::catalog::is_google_workspace_client;
 use hangar_integrations::{
     ApprovalDecision, ApprovalError, AuthConfig, CancelOutcome, ClientError, IntegrationConfig,
-    IntegrationSecrets, IntegrationStatus, IntegrationUpdate, OAuthError, OAuthOrigin,
+    IntegrationSecrets, IntegrationShare, IntegrationStatus, IntegrationUpdate, OAuthError, OAuthOrigin,
     OAuthStartInput, OAuthStartOutcome, PermissionPolicy, RegistryError, SecretKeyError,
-    SecretStoreError, ToolsCache, Transport, config_fingerprint, validate_config_and_secrets,
+    SecretStoreError, ToolsCache, Transport, ValidationError, config_fingerprint,
+    validate_config_and_secrets,
 };
 use http_body_util::BodyExt;
 use serde::de::DeserializeOwned;
@@ -48,18 +49,44 @@ enum Route {
     OAuthOpenOnDesktop(String),
     Test(String),
     Tools(String),
+    /// Chamada repassada por outra máquina do dono (C1).
+    Calls(String),
+    CallWait(String),
+    /// Integrações repassadas a uma máquina (C2).
+    Shared,
+    /// Integrações das outras máquinas do dono, para os apps (C7).
+    Remote,
+    /// "Usar daqui" de uma integração remota (C3b).
+    RemoteHidden,
+    /// Cópia desta integração para outras máquinas do dono (C4), na origem.
+    Copy(String),
+    /// Cópia que chega de outra máquina (C4), no destino.
+    Import,
+    /// "Copiar para esta máquina": pede a cópia à dona.
+    CopyHere,
+    /// Token renovado numa cópia do mesmo login (C5).
+    TokenSync(String),
+    /// O token mais novo daqui, para uma cópia que ficou para trás (C5).
+    TokenLatest(String),
 }
 
 impl Route {
     fn accepts(&self, method: &Method) -> bool {
         match self {
             Self::Collection => matches!(*method, Method::GET | Method::POST),
-            Self::Catalog | Self::AgentServers | Self::OAuthCallback | Self::Tools(_) => {
-                *method == Method::GET
-            }
+            Self::Catalog
+            | Self::AgentServers
+            | Self::OAuthCallback
+            | Self::Tools(_)
+            | Self::CallWait(_)
+            | Self::Shared
+            | Self::Remote
+            | Self::TokenLatest(_) => *method == Method::GET,
+            Self::RemoteHidden | Self::Import | Self::TokenSync(_) => *method == Method::PUT,
+            Self::Copy(_) | Self::CopyHere => *method == Method::POST,
             Self::Approval(_) => matches!(*method, Method::POST | Method::DELETE),
             Self::Item(_) => matches!(*method, Method::PATCH | Method::DELETE),
-            Self::OAuthStart(_) | Self::OAuthOpenOnDesktop(_) | Self::Test(_) => {
+            Self::OAuthStart(_) | Self::OAuthOpenOnDesktop(_) | Self::Test(_) | Self::Calls(_) => {
                 *method == Method::POST
             }
         }
@@ -68,7 +95,7 @@ impl Route {
 
 /// Classifica o caminho das rotas de integrações usando a mesma regra na borda e no despacho.
 /// Divide os segmentos antes de decodificar `%XX` para impedir que `%2F` crie segmentos extras.
-fn classify_path(path: &str) -> Option<Route> {
+fn classify_path(method: &Method, path: &str) -> Option<Route> {
     let segments: Vec<String> = path
         .trim_start_matches('/')
         .split('/')
@@ -79,10 +106,23 @@ fn classify_path(path: &str) -> Option<Route> {
         })
         .collect();
     let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    // As palavras das rotas entre máquinas não entram aqui: integração antiga com esse id segue editável e
+    // removível, porque a rota nova só toma o método que o item não tem.
     let reserved = |id: &str| matches!(id, "catalog" | "oauth" | "approvals");
     match segs.as_slice() {
         ["api", "integrations"] => Some(Route::Collection),
         ["api", "integrations", "catalog"] => Some(Route::Catalog),
+        ["api", "integrations", "shared"] if *method == Method::GET => Some(Route::Shared),
+        ["api", "integrations", "remote"] if *method == Method::GET => Some(Route::Remote),
+        ["api", "integrations", "remote", "hidden"] => Some(Route::RemoteHidden),
+        ["api", "integrations", "remote", "copy-here"] => Some(Route::CopyHere),
+        ["api", "integrations", "import"] if *method == Method::PUT => Some(Route::Import),
+        ["api", "integrations", "calls", id, "wait"] if !id.is_empty() => {
+            Some(Route::CallWait((*id).to_owned()))
+        }
+        ["api", "integrations", id, "calls"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::Calls((*id).to_owned()))
+        }
         ["api", "integrations", "catalog", "agents"] => Some(Route::AgentServers),
         ["api", "integrations", "oauth", "callback"] => Some(Route::OAuthCallback),
         ["api", "integrations", "approvals", id] if !id.is_empty() => {
@@ -105,13 +145,22 @@ fn classify_path(path: &str) -> Option<Route> {
         ["api", "integrations", id, "tools"] if !id.is_empty() && !reserved(id) => {
             Some(Route::Tools((*id).to_owned()))
         }
+        ["api", "integrations", id, "copy"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::Copy((*id).to_owned()))
+        }
+        ["api", "integrations", id, "token-sync"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::TokenSync((*id).to_owned()))
+        }
+        ["api", "integrations", id, "token-latest"] if !id.is_empty() && !reserved(id) => {
+            Some(Route::TokenLatest((*id).to_owned()))
+        }
         _ => None,
     }
 }
 
 /// Indica se o método e caminho pertencem às rotas nativas de integrações do Rust.
 pub fn matches(method: &Method, path: &str) -> bool {
-    classify_path(path).is_some_and(|route| route.accepts(method))
+    classify_path(method, path).is_some_and(|route| route.accepts(method))
 }
 
 /// Roteador público das rotas de integrações MCP.
@@ -131,7 +180,24 @@ async fn public(
         return response;
     }
     let headers = request.headers().clone();
-    let mut response = reply(&state, peer.ok().map(|p| p.0), request).await;
+    // A chamada repassada não muda integração nenhuma: não acorda o liga-sozinho do Assistente.
+    let route = classify_path(request.method(), request.uri().path());
+    let changed = (request.method() != Method::GET && !matches!(route, Some(Route::Calls(_) | Route::RemoteHidden)))
+        || request.uri().path().ends_with("/oauth/callback");
+    // "Usar daqui" não muda integração, mas tira a remota da linha dos agentes.
+    let index_changed = changed || matches!(route, Some(Route::RemoteHidden));
+    if changed {
+        crate::assistant::enable::integrations_changing();
+    }
+    let mut response = reply(&state, peer.ok().map(|p| p.0), request, route).await;
+    // A integração mudou (pronta ou não mais): o Assistente pode ligar ou se desligar sozinho.
+    if changed && response.status().is_success() {
+        crate::assistant::enable::integrations_changed(state.clone());
+    }
+    if index_changed && response.status().is_success() {
+        let state = state.clone();
+        tokio::spawn(async move { super::agent_index::write(&state).await });
+    }
     hangar_core::http_cors::apply(&headers, &mut response);
     response
 }
@@ -149,7 +215,7 @@ fn is_guest_request(request: &Request) -> bool {
             .is_some()
 }
 
-async fn reply(state: &AppState, peer: Option<SocketAddr>, request: Request) -> Response {
+async fn reply(state: &Arc<AppState>, peer: Option<SocketAddr>, request: Request, route: Option<Route>) -> Response {
     // Convidado (porta convidado, cabeçalho ou login) nunca administra integrações nem acessa callback.
     if is_guest_request(&request) {
         return detail(
@@ -160,7 +226,6 @@ async fn reply(state: &AppState, peer: Option<SocketAddr>, request: Request) -> 
         );
     }
 
-    let route = classify_path(request.uri().path());
     let method = request.method().clone();
 
     if method == Method::GET && matches!(route, Some(Route::OAuthCallback)) {
@@ -206,7 +271,36 @@ async fn reply(state: &AppState, peer: Option<SocketAddr>, request: Request) -> 
             oauth_open_on_desktop(state, &id, request).await
         }
         (Method::POST, Route::Test(id)) => test_integration(state, &id).await,
-        (Method::GET, Route::Tools(id)) => list_tools(state, &id),
+        (Method::GET, Route::Tools(id)) => {
+            list_tools(state, &id, query_value(&request, "for"), query_values(&request, "paths")).await
+        }
+        (Method::GET, Route::Shared) => list_shared(state, query_value(&request, "for")).await,
+        (Method::POST, Route::Calls(id)) => match read_json_body::<super::calls::CallRequest>(request).await {
+            Ok(body) => super::calls::open(state, &id, body).await,
+            Err(resp) => resp,
+        },
+        (Method::GET, Route::CallWait(request_id)) => super::calls::wait(state, &request_id).await,
+        (Method::GET, Route::Remote) => json_response(StatusCode::OK, super::remote::view(state).await),
+        (Method::PUT, Route::RemoteHidden) => set_remote_hidden(state, request).await,
+        (Method::POST, Route::Copy(id)) => match read_json_body(request).await {
+            Ok(body) => super::sync::copy(state, &id, body).await,
+            Err(resp) => resp,
+        },
+        (Method::PUT, Route::Import) => match read_json_body(request).await {
+            Ok(body) => super::sync::import(state, body).await,
+            Err(resp) => resp,
+        },
+        (Method::POST, Route::CopyHere) => match read_json_body(request).await {
+            Ok(body) => super::sync::copy_here(state, body).await,
+            Err(resp) => resp,
+        },
+        (Method::PUT, Route::TokenSync(id)) => match read_json_body(request).await {
+            Ok(body) => super::sync::token_sync(state, &id, body).await,
+            Err(resp) => resp,
+        },
+        (Method::GET, Route::TokenLatest(id)) => {
+            super::sync::token_latest(state, &id, query_value(&request, "group"), query_value(&request, "for")).await
+        }
         (Method::POST, Route::Approval(request_id)) => {
             answer_approval(state, &request_id, request).await
         }
@@ -235,6 +329,9 @@ struct IntegrationView {
     brand: Option<hangar_integrations::Brand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_reuse_google_credentials: Option<bool>,
+    /// O último resultado da cópia para cada máquina (C4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<serde_json::Value>,
 }
 
 fn google_credentials<'a>(
@@ -261,7 +358,7 @@ fn build_view(
     }
     let url = match &config.transport {
         hangar_integrations::Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        hangar_integrations::Transport::LocalStdio { .. } => None,
+        hangar_integrations::Transport::LocalStdio { .. } | hangar_integrations::Transport::Builtin { .. } => None,
     };
     let brand = hangar_integrations::brand_for(config.preset.as_deref(), url);
     let can_reuse_google_credentials = google_credentials(&config, secrets).is_some().then_some(true);
@@ -271,6 +368,7 @@ fn build_view(
         last_error,
         brand,
         can_reuse_google_credentials,
+        copies: Vec::new(),
     }
 }
 
@@ -318,6 +416,8 @@ struct CreateIntegrationBody {
     secrets: Option<SecretsPatch>,
     #[serde(default)]
     reuse_google_credentials_from: Option<String>,
+    #[serde(default)]
+    share: IntegrationShare,
 }
 
 fn default_enabled() -> bool {
@@ -350,6 +450,8 @@ struct PatchIntegrationBody {
     remove_allowed_tools: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     secrets: Option<Option<SecretsPatch>>,
+    #[serde(default)]
+    share: Option<IntegrationShare>,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +634,7 @@ async fn list_integrations(state: &AppState) -> Response {
         Err(err) => return registry_error(err),
     };
     let errors = state.integrations.last_errors_snapshot();
+    let mut copies = super::sync::copy_records(&state.hangar_dir);
     let mut views = Vec::with_capacity(configs.len());
     for cfg in configs {
         let secrets = match state.integrations.secrets.get(&cfg.id).await {
@@ -539,7 +642,10 @@ async fn list_integrations(state: &AppState) -> Response {
             Err(err) => return secret_store_error(err),
         };
         let last_err = errors.get(&cfg.id).cloned();
-        views.push(build_view(cfg, secrets.as_ref(), last_err));
+        let id = cfg.id.clone();
+        let mut view = build_view(cfg, secrets.as_ref(), last_err);
+        view.copies = copies.remove(&id).unwrap_or_default();
+        views.push(view);
     }
     json_response(StatusCode::OK, json!({"integrations": views}))
 }
@@ -628,8 +734,12 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         pinned: body.pinned,
         projects: body.projects,
         allowed_tools: body.allowed_tools,
+        account_label: None,
         created_at: now,
         updated_at: now,
+        share: body.share,
+        login_group: None,
+        login_members: Vec::new(),
     };
     if let Some(source_id) = body.reuse_google_credentials_from {
         if !valid_slug(&source_id, 64)
@@ -651,7 +761,17 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         *client_id = saved_id;
         initial_secrets.client_secret = Some(saved_secret);
     }
-    if let Err(err) = config.validate() {
+    if let Some(preset) = config.preset.as_deref()
+        && !state.integrations.oauth.offers_preset(preset)
+    {
+        return detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "integration_preset_unavailable",
+            "Este build do Hangar não tem o app do Google: use a versão (projeto próprio) do mesmo serviço.",
+            json!({ "preset": preset }),
+        );
+    }
+    if let Err(err) = config.validate_for_write(None) {
         return registry_error(RegistryError::Validation(err));
     }
     if let Err(msg) = validate_config_and_secrets(&config, &initial_secrets) {
@@ -717,7 +837,7 @@ fn manual_client_id(auth: &AuthConfig) -> Option<&str> {
 fn remote_url(transport: &Transport) -> Option<&str> {
     match transport {
         Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        Transport::LocalStdio { .. } => None,
+        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
     }
 }
 
@@ -803,7 +923,8 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         || body.policy.is_some()
         || body.pinned.is_some()
         || body.projects.is_some()
-        || body.allowed_tools.is_some();
+        || body.allowed_tools.is_some()
+        || body.share.is_some();
     let has_allowed_delta =
         body.add_allowed_tools.is_some() || body.remove_allowed_tools.is_some();
     let add_tools = body.add_allowed_tools.unwrap_or_default();
@@ -842,11 +963,22 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
     if let Some(ref allowed) = body.allowed_tools {
         candidate_config.allowed_tools = allowed.clone();
     }
+    if let Some(ref share) = body.share {
+        candidate_config.share = share.clone();
+    }
     for tool in &add_tools {
         candidate_config.allowed_tools.insert(tool.clone());
     }
     for tool in &remove_tools {
         candidate_config.allowed_tools.remove(tool);
+    }
+    // O preset é a fonte do Client ID e dos endpoints do login: trocá-lo mudaria a conta por baixo do token.
+    if matches!(existing.auth, AuthConfig::OAuthHangarApp) && candidate_config.preset != existing.preset {
+        return registry_error(RegistryError::Validation(ValidationError::InvalidPreset));
+    }
+    // Antes de invalidar a conexão e limpar segredos: o endereço do app do Hangar só muda para o do preset.
+    if let Err(err) = candidate_config.validate_for_write(Some(&existing)) {
+        return registry_error(RegistryError::Validation(err));
     }
 
     let remote_url_changed = remote_url(&existing.transport) != remote_url(&candidate_config.transport);
@@ -956,6 +1088,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         policy: Some(existing.policy),
         pinned: Some(existing.pinned),
         projects: Some(existing.projects.clone()),
+        share: Some(existing.share.clone()),
         // Restaura `allowed_tools` quando o PATCH substituiu, limpou ou aplicou delta na lista (sob `lock_integration`).
         allowed_tools: if explicit_allowed_tools || destination_changed || has_allowed_delta {
             Some(existing.allowed_tools.clone())
@@ -990,6 +1123,7 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
             pinned: body.pinned,
             projects: body.projects,
             allowed_tools: body.allowed_tools,
+            share: body.share,
             updated_at: None,
         };
         match state.integrations.registry.update(id, update) {
@@ -1067,6 +1201,24 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 }
                 return secret_store_error(err);
             }
+            // Sem credencial não há conta para nomear; conferido sob a trava do cofre para não apagar o
+            // nome de uma reconexão que terminou logo depois da exclusão.
+            let registry = state.integrations.registry.clone();
+            let label_id = id.to_owned();
+            let cleared = state
+                .integrations
+                .secrets
+                .update_with(id, move |slot| {
+                    let reconnected = slot.as_ref().is_some_and(|secrets| secrets.oauth.is_some());
+                    Ok((!reconnected).then(|| registry.set_account_label(&label_id, None)))
+                })
+                .await;
+            match cleared {
+                Ok(Some(Ok(cfg))) => updated = cfg,
+                Ok(None) => {}
+                Ok(Some(Err(error))) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
+                Err(error) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
+            }
             None
         }
         Some(Some(patch)) => {
@@ -1125,7 +1277,8 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
         state.integrations.clear_cancel_warning(id);
     }
 
-    let view = build_view(updated, secrets_after.as_ref(), None);
+    let mut view = build_view(updated, secrets_after.as_ref(), None);
+    view.copies = super::sync::copy_records(&state.hangar_dir).remove(id).unwrap_or_default();
     json_response(StatusCode::OK, json!({"integration": view}))
 }
 
@@ -1134,6 +1287,7 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
 
     match state.integrations.registry.delete(id) {
         Ok(_) => {
+            super::sync::forget(&state.hangar_dir, id);
             invalidate_integration_runtime(state, id).await;
             if let Err(err) = state.integrations.secrets.delete(id).await {
                 return secret_store_error(err);
@@ -1143,6 +1297,7 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
         // Permite concluir DELETE anterior que removeu config.json mas falhou ao apagar o segredo.
         Err(RegistryError::NotFound(_)) => match state.integrations.secrets.get(id).await {
             Ok(Some(_)) => {
+                super::sync::forget(&state.hangar_dir, id);
                 invalidate_integration_runtime(state, id).await;
                 if let Err(err) = state.integrations.secrets.delete(id).await {
                     return secret_store_error(err);
@@ -1270,6 +1425,12 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
 }
 
 async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
+    // O app que recebe o retorno hangar:// repassa o callback pedindo JSON; o navegador recebe a página.
+    let wants_json = request
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
     let mut oauth_state = None;
     let mut code = None;
     let mut error = None;
@@ -1302,6 +1463,9 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
         Ok(ok) => {
             state.integrations.clients.invalidate(&ok.integration_id).await;
             state.integrations.clear_error(&ok.integration_id);
+            if wants_json {
+                return json_response(StatusCode::OK, json!({"ok": true}));
+            }
             let safe_id = escape_html(&ok.integration_id);
             let html = render_callback_html(
                 "Integração conectada",
@@ -1316,6 +1480,7 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
             )
                 .into_response()
         }
+        Err(err) if wants_json => oauth_error(err),
         Err(err) => {
             let status = match &err {
                 OAuthError::InvalidState
@@ -1350,34 +1515,157 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
         Err(err) => return registry_error(err),
     };
 
-    match state.integrations.clients.list_tools(id).await {
-        Ok(tools) => {
-            state.integrations.clear_error(id);
-            let summaries = ToolsCache::into_tool_summaries(&config, tools);
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "status": "ready",
-                    "tools": summaries,
-                }),
-            )
+    let tools = match state.integrations.clients.list_tools(id).await {
+        Ok(tools) => tools,
+        Err(err) => return client_error(state, id, err),
+    };
+    let account_label = match config.transport {
+        // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
+        Transport::Builtin { service } => match state.integrations.clients.builtin_account(&config, service).await {
+            Ok(account) => account.label(),
+            // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar. Falha que passa
+            // sozinha fica na resposta e no log, sem rebaixar a integração.
+            Err(ClientError::Transport(reason)) => {
+                tracing::warn!(integration = id, %reason, "teste da integração falhou de passagem");
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(ClientError::Protocol(reason)) => {
+                state.integrations.record_error(id, reason.clone());
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(err) => return client_error(state, id, err),
+        },
+        // Google pelo app do Hangar: o MCP já conferiu o token; o e-mail só falta se o userinfo falhou no login.
+        Transport::RemoteHttp { .. }
+            if matches!(config.auth, AuthConfig::OAuthHangarApp) && config.account_label.is_none() =>
+        {
+            match state.integrations.clients.google_account_label(&config).await {
+                Ok(label) => label,
+                Err(err) => return client_error(state, id, err),
+            }
         }
-        Err(err) => client_error(state, id, err),
-    }
+        _ => config.account_label.clone(),
+    };
+    state.integrations.clear_error(id);
+    let summaries = ToolsCache::into_tool_summaries(&config, tools);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "status": "ready",
+            "tools": summaries,
+            "account_label": account_label,
+        }),
+    )
 }
 
-fn list_tools(state: &AppState, id: &str) -> Response {
+/// Sem `for`, só o cache, para a tela. Com `for=<server_id>` (C1b), a máquina que usa por repasse, com os caminhos
+/// do projeto da sessão em `paths` (repetido): confere repasse e projeto e descobre as ferramentas com o cache frio.
+async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, paths: Vec<String>) -> Response {
     let config = match state.integrations.registry.get(id) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => return not_found_integration(id),
         Err(err) => return registry_error(err),
     };
-    let summaries = state
-        .integrations
-        .tools_cache
-        .summaries(&config)
-        .unwrap_or_default();
-    json_response(StatusCode::OK, json!({"tools": summaries}))
+    let Some(machine) = for_machine else {
+        let summaries = state.integrations.tools_cache.summaries(&config).unwrap_or_default();
+        return json_response(StatusCode::OK, json!({"tools": summaries}));
+    };
+    let caller = crate::mcp::integrations::PeerCaller {
+        server_id: machine,
+        session: String::new(),
+        project_paths: paths,
+        origin: Default::default(),
+        voice_confirmed: false,
+    };
+    if let Err(response) = super::calls::admit_peer(&config, &caller) {
+        return response;
+    }
+    let tools = match state.integrations.tools_cache.get(&config.id) {
+        Some(tools) => tools,
+        None => {
+            if let Err(error) = crate::mcp::integrations::check_local_auth_state(state, &config).await {
+                return super::calls::refusal(&error);
+            }
+            // Sem sessão daqui, o roteador interno (só da trava de sessão compartilhada) não é usado.
+            match crate::mcp::integrations::discover_tools_checked(state, &Router::new(), &config.id, None).await {
+                Ok(tools) => tools,
+                Err(error) => return super::calls::refusal(&error),
+            }
+        }
+    };
+    json_response(StatusCode::OK, json!({"tools": ToolsCache::into_tool_summaries(&config, tools)}))
+}
+
+/// C2: as integrações daqui repassadas a `for`, sem segredo. Só as locais: o que esta máquina usa por repasse
+/// nunca volta a outra (`local=1` vem por convenção e não muda nada aqui).
+async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response {
+    let Some(machine) = for_machine.filter(|machine| !machine.trim().is_empty()) else {
+        return invalid_body();
+    };
+    let configs = match state.integrations.registry.list() {
+        Ok(list) => list,
+        Err(err) => return registry_error(err),
+    };
+    let errors = state.integrations.last_errors_snapshot();
+    let mut out = Vec::new();
+    for cfg in configs.into_iter().filter(|cfg| cfg.share.includes(&machine)) {
+        let secrets = match state.integrations.secrets.get(&cfg.id).await {
+            Ok(sec) => sec,
+            Err(err) => return secret_store_error(err),
+        };
+        let last_err = errors.get(&cfg.id).cloned();
+        let view = build_view(cfg, secrets.as_ref(), last_err);
+        out.push(json!({
+            "id": view.config.id,
+            "name": view.config.name,
+            "preset": view.config.preset,
+            "brand": view.brand,
+            "status": view.status,
+            "policy": view.config.policy,
+            "account_label": view.config.account_label,
+            "login_group": view.config.login_group,
+            "project_bound": !view.config.projects.is_empty(),
+            "projects": view.config.projects,
+        }));
+    }
+    json_response(StatusCode::OK, json!({"integrations": out}))
+}
+
+#[derive(Deserialize)]
+struct RemoteHiddenBody {
+    key: String,
+    hidden: bool,
+}
+
+/// C3b: `{"key": "<id>@<server_id>", "hidden": bool}` → `{"remote_hidden": [...]}`.
+async fn set_remote_hidden(state: &AppState, request: Request) -> Response {
+    let body: RemoteHiddenBody = match read_json_body(request).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    match super::remote::set_hidden(&state.hangar_dir, &body.key, body.hidden) {
+        None => invalid_body(),
+        Some(Ok(hidden)) => json_response(StatusCode::OK, json!({"remote_hidden": hidden})),
+        Some(Err(error)) => detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "integration_remote_hidden_io",
+            &format!("não gravou o ajuste: {error}"),
+            json!({}),
+        ),
+    }
+}
+
+fn query_value(request: &Request, key: &str) -> Option<String> {
+    form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+}
+
+fn query_values(request: &Request, key: &str) -> Vec<String> {
+    form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+        .filter(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+        .collect()
 }
 
 async fn answer_approval(state: &AppState, request_id: &str, request: Request) -> Response {
@@ -1506,7 +1794,7 @@ fn cancel_approval(state: &AppState, request_id: &str) -> Response {
 // Auxiliares e mapeamentos de erro
 // ---------------------------------------------------------------------------
 
-fn invalid_body() -> Response {
+pub(super) fn invalid_body() -> Response {
     detail(
         StatusCode::UNPROCESSABLE_ENTITY,
         "erro_corpo_invalido",
@@ -1515,7 +1803,7 @@ fn invalid_body() -> Response {
     )
 }
 
-fn not_found_integration(id: &str) -> Response {
+pub(super) fn not_found_integration(id: &str) -> Response {
     detail(
         StatusCode::NOT_FOUND,
         "integration_not_found",
@@ -1524,7 +1812,7 @@ fn not_found_integration(id: &str) -> Response {
     )
 }
 
-fn registry_error(err: RegistryError) -> Response {
+pub(super) fn registry_error(err: RegistryError) -> Response {
     match err {
         RegistryError::Validation(v) => detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1554,7 +1842,7 @@ fn registry_error(err: RegistryError) -> Response {
     }
 }
 
-fn secret_store_error(err: SecretStoreError) -> Response {
+pub(super) fn secret_store_error(err: SecretStoreError) -> Response {
     match err {
         SecretStoreError::InvalidId => invalid_body(),
         SecretStoreError::KeyLost
@@ -1767,7 +2055,7 @@ h1{{font-size:1.25rem;margin-bottom:12px;}}</style></head>\
     )
 }
 
-fn now_unix_secs() -> f64 {
+pub(super) fn now_unix_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

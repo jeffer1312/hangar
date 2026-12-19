@@ -22,6 +22,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
+  resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
+  numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
+  `features/plugins/store.ts`. Abrir relê do servidor por baixo do que está na tela, sem apagar o resultado da última
+  ação; sair apaga só senha, código, chave e cookie digitados e a senha revelada; trocar de servidor zera. Ação que não
+  pode seguir sem a tela avisa antes de sair.
+  [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
+- **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
+  chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
+  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
+  [Motivo](#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026).
 - **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
   publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
   registro. Importar o arquivo local antigo nunca sobrepõe um padrão publicado ou removido.
@@ -65,13 +76,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
-  [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+  Exceções, no desenho aprovado pelo dono: Configurações › Assistente, › Memória e › Integrações não têm cabeçalho fixo
+  (`SettingsPage::bare`, o topo mora no corpo), usam as peças de `settings/page_kit.rs` e ocupam a largura
+  toda do painel, com 40 px nas laterais (`full_column`); no Assistente os cartões vão a três colunas quando
+  cabem. Painel, navegação e cartões das Configurações ficam quase opacos (`theme::settings_nav`,
+  `settings_panel`, `settings_card`) com qualquer Solidez; a conversa e a lista seguem com o vidro.
+  [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026),
+  [Memória](#configurações-do-nativo-memória-em-largura-toda-16122026),
+  [quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
   embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
   tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
-  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026).
+  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
+  ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -108,12 +128,6 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
-- **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
-  valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
-  e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
-  e manutenção entram em telas próprias. Preserve as funções ao reorganizar, sem cartões por
-  informação, cabeçalhos duplicados ou botões repetidos em cada item. Ao melhorar outras
-  configurações, siga a [direção aprovada em Servidores](#configurações-do-expo-listas-de-ajustes-agrupados-23102026).
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
@@ -174,6 +188,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
+  esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
+  a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
+  Chromium sem janela, o esquema externo abre um diálogo invisível que trava tecla e clique da aba. A página não manda
+  `hangar://convite/` nem `hangar://par/`; o resto do `hangar://` volta à fila de links do próprio app.
+  [Decisão](#navegador-embutido-endereço-de-app-da-máquina-vai-ao-sistema-15122026).
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
   teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
@@ -260,6 +280,44 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Configurações: começou, continua; saiu e voltou, a tela mostra (17/12/2026)
+
+Issue #1076. No nativo, Plugins, Integrações e Cofre eram descartados a cada troca de página e renasciam vazios, e as
+outras páginas zeravam o próprio estado ao abrir ou ao sair. Reproduzido num app e num servidor isolados: instalar um
+plugin, ir a Geral e voltar trazia "Carregando plugins…", sem sinal da instalação, com a aba e o filtro perdidos. O
+servidor terminava o trabalho; a resposta chegava a uma página que não existia mais. No Integrações, o "Conectar" criava
+o item e o login não abria, porque o segundo passo dependia da resposta do primeiro na página descartada.
+
+O que mudou: as três páginas ficam vivas pela conexão e, ao voltar, relêem por baixo do que está na tela, sem apagar
+resultado e erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
+deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha revelada do Cofre.
+
+Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em
+10 min no servidor. O Claude segura uma trava exclusiva da conta e uma janela escondida do CLI, sem prazo; ganhou o mesmo
+prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), que espera a confirmação de um código já enviado. Fecha
+pela leitura do passo, quando alguém lê, e por um relógio no servidor, porque o celular para de ler ao sair da tela. O
+relógio guarda só referências fracas: a primeira versão guardava uma cópia do serviço e prendia a tentativa (e a trava
+da conta) depois de o serviço acabar.
+Trocar de servidor continua cancelando.
+
+## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
+
+As linhas que contam a rodada do Assistente ("Mensagens no Slack para você", "depois de 15/12") são montadas no
+servidor a partir das chamadas e chegam aos clientes como frase pronta, fora do Paraglide. O Assistente fala
+português: as mensagens dele, o resumo e o fim da rodada já são texto do servidor. Traduzir essas linhas exigiria
+mandar dados estruturados (app, tipo de busca, datas, contagens) e escrever as frases e os plurais duas vezes, no
+desktop nativo e no Expo, para um texto que fica ao lado de mensagens que não se traduzem. Se o Assistente passar a
+falar outro idioma, as linhas acompanham pelo servidor.
+
+## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
+
+No redesenho de Configurações › Memória, o mock do celular trouxe duas versões lado a lado: a que seguia a regra
+(ajustes em listas agrupadas e os números numa grade dentro de um cartão só) e a cartão por cartão, igual ao desktop
+(quatro números em cartões, "Quem anota" e "Busca" em blocos de escolha). O dono preferiu cartões como no desktop na
+página Memória ("ficou muito melhor com cartão") e mandou tirar a regra que pedia listas sem cartões por informação.
+Com ela foi a exceção do Assistente, que deixou de ser exceção. A entrada abaixo fica como histórico da direção de
+Servidores.
 
 ## Configurações do Expo: listas de ajustes agrupados (23/10/2026)
 
@@ -680,6 +738,15 @@ Decisão de desenho de 2026-07-30, vale
   Tailscale no servidor). O interruptor nunca muda sozinho: `checked` é o dado, o `onchange` repõe
   o dado e chama a ação, e a ação confirmada é quem muda a lista.
 
+## Configurações do nativo: Memória em largura toda (16/12/2026)
+
+No redesenho de Configurações › Memória, o mock aprovado pelo dono ocupa a largura toda do painel (40 px de cada lado):
+o explorador de notas tem três painéis lado a lado e os Ajustes, três colunas, o que não cabe nos 960 px da coluna
+padrão nem nos 1040 px do Assistente. Até 1280 px de janela os Ajustes vão para 2 colunas e a faixa "Como
+funciona" para 2 × 2; até 900 px, 1 coluna (`page_kit::grid_columns`). O topo, os números da semana, o
+interruptor, o "Salvo", segurar para apagar e o aviso no pé são as mesmas peças do Assistente, num módulo comum
+(`settings/page_kit.rs`), para as duas páginas não se afastarem.
+
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
 Decisão do dono, sobre o mock comparativo das propostas A, B e C (aprovada a A). Antes, o lado
@@ -699,9 +766,9 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Coluna encostada à esquerda com teto: 960 px (`page_column`), 1240 px nas grades de cartões
   (`wide_column`: Status, Servidores, Connect e Contas larga) e `READING_WIDTH` no artigo do Manual
   (960 com o "Nesta página"). O painel em si ocupa toda a largura ao lado da navegação.
-- Cartão (`settings_box`): `theme::settings_card()`. Sobre o vidro é um degrau fixo acima do painel
-  (escuro: tinta clara a 5 %, borda a 12 %; claro: branco a 55 %), nunca cheio, para a Solidez continuar
-  valendo; opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
+- Cartão (`settings_box`): `theme::settings_card()`. Superado em 16/12/2026: sobre o vidro o cartão é o
+  `boxed` da paleta a 94 %, como o painel ([quase opacas](#configurações-quase-opacas-e-assistente-na-largura-toda-16122026));
+  opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
   topo; as linhas ganham realce de passagem.
 - Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
   `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
@@ -709,6 +776,15 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
 - A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
   página (`SettingsPage::into_body`).
+
+## Configurações quase opacas e Assistente na largura toda (16/12/2026)
+
+Pedido do dono junto do cartão de sugestão do Assistente (mock `assistente-sugestao/v3.html`): com papel de parede e
+Solidez baixa, os cartões das Configurações (tinta clara a 5 % sobre o vidro) deixavam formulário e texto miúdo
+ilegíveis. Navegação, painel e cartões das Configurações passam a 94 % de opacidade com o fundo à mostra
+(`SETTINGS_ALPHA` em `theme.rs`), sem depender da Solidez; a conversa e a lista continuam com o vidro. A página
+Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o painel inteiro (`full_column`); a partir de
+1240 px úteis a coluna da esquerda se divide em duas.
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
@@ -1648,7 +1724,7 @@ também sai no campo `cdp_local` do sidecar da sessão.
 
 ## Página da conversa no Windows: WebView2 fora da tela (14/10/2026)
 
-Prova da Task 9 de `docs/superpowers/plans/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
+Prova da Task 9 de `docs/planos/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
 (Windows Server 2025, VM sem GPU, WebView2 155.0.4283.45), pelo navegador da sessão do app nativo
 e pelo `/cdp` da tela remota (os mesmos `Page.startScreencast`/`screencastFrameAck` e
 `Input.dispatchMouseEvent` que o modo página usaria):
@@ -2049,3 +2125,27 @@ Decisão:
   só com o que a tela já tem cai no histórico inteiro; o teto de 45 s vira "tocar pra tentar".
 - Cortar o resultado dos comandos foi descartado: o app lê o resultado inteiro para a contagem de
   linhas, o cartão de página HTML e o id do subagente no fim do retorno do Agent.
+
+## Navegador embutido: endereço de app da máquina vai ao sistema (15/12/2026)
+
+- **Caso.** O login do Slack no navegador embutido redirecionou para `slack://…/magic-login/…` e, noutra vez, para
+  `hangar://slack/callback`. No Chromium sem janela, o Chrome abriu o "Abrir este app?", modal da aba e invisível: a
+  aba passou a descartar todo `Input.dispatchKeyEvent` e `Input.dispatchMouseEvent` (só `Input.insertText` passava)
+  até o navegador fechar. Medido num Chrome 158 isolado: `location`, iframe, formulário e redirecionamento travam;
+  `Fetch` não pausa o pedido de esquema externo; a flag `--disable-external-intent-requests` não muda nada.
+- **Mecanismo.** O script `EXTERNAL_SCHEMES` (engine.rs, com a lista de `model::BROWSER_SCHEMES`) cancela na página a
+  navegação externa (link com e sem `target`, clique do meio, `location`, formulário, `window.open`, `iframe`), e o
+  `Page.frameScheduledNavigation` entrega o endereço ao app. O redirecionamento do servidor sai da pausa de resposta
+  do `Fetch` com `Aborted` (com 204 a aba ainda travava). Sem `Runtime.enable` nem binding: site que detecta
+  automação veria o Runtime ligado. Quem abre é o `cx.open_url` da GPUI; `hangar://` entra na fila `AppLinks`, a
+  mesma do link aberto pelo sistema. No Windows, o handler de navegação do wry e o `new_window_req_handler`.
+- **Medição.** Nos 11 casos (location, replace, iframe criado, iframe que navega, window.open, link `_blank`, link
+  comum, clique do meio, formulário, 302 → 302, 302 → `slack://`) a aba segue recebendo tecla e o endereço chega ao
+  app. O salto de redirecionamento chega na fase de pedido sem `responseStatusCode` (com `redirectedRequestId`), então
+  o `allowed_request` continua valendo para ele.
+- **Política (escolha do dono).** Lista de permitidos em vez de lista de recusados: fecha esquema perigoso que ainda não
+  conhecemos (`jnlp:`, `afp:`, a letra de disco que o ShellExecute rodaria). Sem exigir clique, porque o retorno de
+  login chega por redirecionamento, mas com uma abertura a cada 2 s por aba: página que repete a navegação não abre o
+  app sem parar.
+- **Fica de fora.** O iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com `src` externo
+  escrito no HTML. Não testado no Windows. Cada documento de site paga mais uma pausa do `Fetch` (fase de resposta).

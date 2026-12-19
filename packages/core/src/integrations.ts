@@ -1,13 +1,16 @@
 // Integrações MCP externas (`/api/integrations/*`) e aprovações SSE (`integrations_approvals`).
 // Segredos viajam somente na escrita (POST/PATCH) e nunca retornam em listagens.
 import { integrationsFetchForServer } from './api';
+import { isMissingRoute } from './pluginUi';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
-import { providerName } from './format';
+import { providerName, relativeTime } from './format';
+import { fold } from './accountsList';
 import type { SessionInfo } from './types';
 
 // `oauth_dcr_or_bearer` só chega de servidor anterior ao preset por token.
-export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer';
+// `oauth_hangar_app`: login pelo app público do Hangar no provedor, sem Client ID nem segredo na tela.
+export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer' | 'oauth_hangar_app';
 
 export interface IntegrationSetupGuide {
   title: string;
@@ -17,6 +20,9 @@ export interface IntegrationSetupGuide {
   docs_url?: string | null;
   /** Endereço de retorno do OAuth nesta máquina, pronto para copiar. */
   redirect_uri?: string | null;
+  /** Vídeo curto da configuração, aberto no navegador do sistema. */
+  video_url?: string | null;
+  video_minutes?: number | null;
 }
 
 /** Marca do serviço que o servidor manda: logo embutido nos clientes (`icon`) e a cor dele (`#RRGGBB`). */
@@ -37,21 +43,32 @@ export interface IntegrationPreset {
   requires_loopback_redirect: boolean;
   setup_guide?: IntegrationSetupGuide | null;
   brand?: IntegrationBrand | null;
+  /** Login pelo app do Hangar: o serviço nativo que a integração criada usa. */
+  hangar_app?: { service: string } | null;
+  /** Fora da lista de adicionar; vem só para editar a integração já criada com ele. */
+  hidden?: boolean;
+  /** Família mostrada num cartão só (ex.: `google`). */
+  group?: string | null;
+  /** Nome do serviço dentro do cartão da família. */
+  short_name?: string | null;
 }
 
 export type IntegrationTransport =
   | { kind: 'remote_http'; url: string; header_names: string[] }
-  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys: string[] };
+  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys: string[] }
+  | { kind: 'builtin'; service: string };
 
 export type IntegrationTransportInput =
   | { kind: 'remote_http'; url: string; header_names?: string[] }
-  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys?: string[] };
+  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys?: string[] }
+  | { kind: 'builtin'; service: string };
 
 export type IntegrationAuthConfig =
   | { kind: 'none' }
   | { kind: 'bearer' }
   | { kind: 'oauth_dcr' }
-  | { kind: 'oauth_manual_client'; client_id: string; scopes: string[] };
+  | { kind: 'oauth_manual_client'; client_id: string; scopes: string[] }
+  | { kind: 'oauth_hangar_app' };
 
 export type PermissionPolicy = 'read_free_ask_write' | 'allow_all' | 'read_only';
 export type IntegrationStatus = 'ready' | 'auth_required' | 'auth_expired' | 'disabled' | 'error';
@@ -74,6 +91,57 @@ export interface IntegrationView {
   last_error?: string;
   brand?: IntegrationBrand | null;
   can_reuse_google_credentials?: boolean;
+  /** Time e usuário da conta conectada pelo app do Hangar, sem segredo; `null` antes do login. */
+  account_label?: string | null;
+  /** Repasse às outras máquinas do dono; ausente em servidor anterior a ele, que vale como `all`. */
+  share?: IntegrationShare;
+  /** Cópias com o mesmo login em outras máquinas; `login_members` traz os `server_id` (esta inclusa). */
+  login_group?: string | null;
+  login_members?: string[];
+  /** O último resultado da cópia para cada máquina; omitido quando não há. */
+  copies?: IntegrationCopyRecord[];
+}
+
+export interface IntegrationShare {
+  mode: 'all' | 'none' | 'only';
+  machines: string[];
+}
+
+export type IntegrationCopyStatus = 'copied' | 'queued' | 'old_version' | 'conflict' | 'local_only' | 'preset_unavailable' | 'failed';
+
+export interface IntegrationCopyResult {
+  server_id: string;
+  status: IntegrationCopyStatus;
+  message?: string;
+}
+
+export interface IntegrationCopyRecord extends IntegrationCopyResult {
+  at: string;
+}
+
+/** Integração que outra máquina repassa a esta (C7), sem segredo. */
+export interface RemoteIntegration {
+  id: string;
+  name: string;
+  preset?: string | null;
+  brand?: IntegrationBrand | null;
+  status: IntegrationStatus;
+  policy: PermissionPolicy;
+  account_label?: string | null;
+  login_group?: string | null;
+  project_bound?: boolean;
+  /** "Usar daqui" desligado nesta máquina. */
+  hidden_here: boolean;
+}
+
+/** Outra máquina do dono; desligada, vem do que a última volta viu. `name` é o apelido do `peers.json`. */
+export interface RemoteMachine {
+  server_id: string;
+  name: string;
+  online: boolean;
+  last_seen: string | null;
+  outdated: boolean;
+  integrations: RemoteIntegration[];
 }
 
 export interface IntegrationToolSummary {
@@ -120,6 +188,7 @@ export interface UpdateIntegrationInput {
   add_allowed_tools?: string[];
   remove_allowed_tools?: string[];
   secrets?: IntegrationSecretsPatch | null;
+  share?: IntegrationShare;
 }
 
 export type OAuthOrigin = 'desktop' | 'mobile';
@@ -138,7 +207,7 @@ export interface OAuthStartResult {
 }
 
 export type TestIntegrationResult =
-  | { status: 'ready'; tools: IntegrationToolSummary[] }
+  | { status: 'ready'; tools: IntegrationToolSummary[]; account_label: string | null }
   | { status: 'auth_required' | 'auth_expired'; tools: IntegrationToolSummary[]; reason?: string };
 
 export type IntegrationApprovalDecision = 'allow_once' | 'allow_always' | 'deny';
@@ -499,6 +568,9 @@ const ERROR_TEXT: Record<string, () => string> = {
   approval_answered: m.integrations_err_answered,
   approval_lost: m.integrations_approval_lost,
   approval_not_found: m.integrations_approval_lost,
+  integration_owner_offline: m.integrations_err_owner_offline,
+  integration_owner_outdated: m.integrations_err_owner_outdated,
+  integration_machine_unknown: m.integrations_err_machine_unknown,
 };
 
 /** Traduz os códigos de erro do servidor para integrações; código desconhecido retorna `undefined`. */
@@ -722,13 +794,13 @@ export function openIntegrationOAuthOnDesktop(s: Server, id: string, authorizeUr
 
 export async function testIntegration(s: Server, id: string): Promise<TestIntegrationResult> {
   try {
-    const res = await integrationsFetchForServer<{ status: 'ready'; tools: IntegrationToolSummary[] }>(
+    const res = await integrationsFetchForServer<{ tools?: IntegrationToolSummary[]; account_label?: string | null }>(
       s,
       `${integrationPath(id)}/test`,
       { method: 'POST' },
       TEST_MS,
     );
-    return { status: 'ready', tools: Array.isArray(res?.tools) ? res.tools : [] };
+    return { status: 'ready', tools: Array.isArray(res?.tools) ? res.tools : [], account_label: res?.account_label ?? null };
   } catch (err) {
     const { status, code, envelope, message } = (err ?? {}) as {
       status?: unknown;
@@ -774,4 +846,395 @@ export function answerIntegrationApproval(
 
 export function cancelIntegrationApproval(s: Server, requestId: string): Promise<{ ok: boolean }> {
   return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
+}
+
+/** C7: as outras máquinas do dono com o que cada uma repassa a esta. Servidor sem a rota (404/405): lista vazia. */
+export async function listRemoteIntegrations(s: Server): Promise<RemoteMachine[]> {
+  try {
+    const res = await integrationsFetchForServer<unknown>(s, '/api/integrations/remote', undefined, READ_MS);
+    return Array.isArray(res) ? (res as RemoteMachine[]).filter((mc) => Array.isArray(mc?.integrations)) : [];
+  } catch (e) {
+    if (isMissingRoute(e)) return [];
+    throw e;
+  }
+}
+
+/** C3b: liga ou desliga "Usar daqui" (`<id>@<server_id>`); devolve as escondidas. */
+export async function setRemoteHidden(s: Server, key: string, hidden: boolean): Promise<string[]> {
+  const res = await integrationsFetchForServer<{ remote_hidden?: string[] }>(
+    s,
+    '/api/integrations/remote/hidden',
+    { method: 'PUT', body: JSON.stringify({ key, hidden }) },
+    READ_MS,
+  );
+  return Array.isArray(res?.remote_hidden) ? res.remote_hidden : [];
+}
+
+/** C4: copia a integração (configuração e login) para as máquinas `to` (`server_id`). */
+export async function copyIntegration(s: Server, id: string, to: string[]): Promise<IntegrationCopyResult[]> {
+  const res = await integrationsFetchForServer<{ results?: IntegrationCopyResult[] }>(
+    s,
+    `${integrationPath(id)}/copy`,
+    { method: 'POST', body: JSON.stringify({ to }) },
+    KEYRING_MS,
+  );
+  return Array.isArray(res?.results) ? res.results : [];
+}
+
+/** "Copiar para esta máquina": pede à dona `serverId` a cópia de `id`; o resultado é o da dona. */
+export async function copyIntegrationHere(s: Server, serverId: string, id: string): Promise<IntegrationCopyResult[]> {
+  const res = await integrationsFetchForServer<IntegrationCopyResult | null>(
+    s,
+    '/api/integrations/remote/copy-here',
+    { method: 'POST', body: JSON.stringify({ server_id: serverId, id }) },
+    KEYRING_MS,
+  );
+  return res?.server_id ? [res] : [];
+}
+
+/** A máquina `serverId` usa a integração por repasse. Sem `share` (servidor anterior), vale para todas. */
+export function shareIncludes(share: IntegrationShare | undefined, serverId: string): boolean {
+  if (!share || share.mode === 'all') return true;
+  return share.mode === 'only' && share.machines.includes(serverId);
+}
+
+/**
+ * O repasse depois de ligar ou desligar `serverId`. `known` são as máquinas da frota: com todas ligadas volta a
+ * `all` (a máquina nova também recebe), e sem nenhuma vira `none`.
+ */
+export function toggleShare(share: IntegrationShare | undefined, serverId: string, on: boolean, known: string[]): IntegrationShare {
+  const base = !share || share.mode === 'all' ? known : share.mode === 'only' ? share.machines : [];
+  const next = on ? (base.includes(serverId) ? [...base] : [...base, serverId]) : base.filter((id) => id !== serverId);
+  if (known.every((id) => next.includes(id))) return { mode: 'all', machines: [] };
+  if (next.length === 0) return { mode: 'none', machines: [] };
+  return { mode: 'only', machines: next };
+}
+
+/** Comando local ou endereço de loopback: não existe em outra máquina, então a cópia é recusada. */
+export function integrationIsLocalOnly(view: Pick<IntegrationView, 'transport'>): boolean {
+  if (view.transport.kind === 'local_stdio') return true;
+  if (view.transport.kind !== 'remote_http') return false;
+  let host: string;
+  try {
+    host = new URL(view.transport.url).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  } catch {
+    return false;
+  }
+  // IPv4 dentro de IPv6 (`::ffff:127.0.0.1`, que a URL escreve `::ffff:7f00:1`) é o mesmo loopback.
+  return host === 'localhost' || host.endsWith('.localhost') || /^(::ffff:)?127\.\d+\.\d+\.\d+$/.test(host)
+    || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)
+    || host === '0.0.0.0' || host === '::1' || host === '::' || host === '::ffff:0:0' || host === '::ffff:0.0.0.0';
+}
+
+/** O Slack troca o token a cada renovação: as cópias dependem do reenvio. */
+export function integrationRotatesToken(view: Pick<IntegrationView, 'transport'>): boolean {
+  return view.transport.kind === 'builtin' && view.transport.service === 'slack';
+}
+
+/** A máquina `serverId` já tem uma cópia com o mesmo login: está no grupo, ou a última cópia para ela deu certo. */
+export function hasLoginCopy(view: Pick<IntegrationView, 'login_members' | 'copies'>, serverId: string): boolean {
+  return (
+    (view.login_members?.includes(serverId) ?? false) ||
+    (view.copies?.some((copy) => copy.server_id === serverId && copy.status === 'copied') ?? false)
+  );
+}
+
+/** Linha de estado da máquina: desligada (com o visto por último), antiga ou online. */
+export function remoteMachineStatusText(machine: Pick<RemoteMachine, 'online' | 'last_seen' | 'outdated'>): string {
+  if (!machine.online) {
+    const seen = machine.last_seen ? Date.parse(machine.last_seen) : NaN;
+    return Number.isFinite(seen) ? m.integrations_remote_offline_seen({ ago: relativeTime(seen / 1000) }) : m.integrations_remote_offline();
+  }
+  return machine.outdated ? m.integrations_remote_outdated() : m.integrations_remote_online();
+}
+
+export type RemotePillTone = 'ok' | 'warning' | 'danger' | 'neutral';
+
+/** Pílula da integração remota: "Usar daqui" desligado, dona fora do ar, ou o estado dela na dona. */
+export function remoteIntegrationPill(
+  machine: Pick<RemoteMachine, 'online' | 'name'>,
+  item: Pick<RemoteIntegration, 'status' | 'hidden_here'>,
+): { text: string; tone: RemotePillTone } {
+  if (item.hidden_here) return { text: m.integrations_remote_hidden(), tone: 'neutral' };
+  if (!machine.online) return { text: m.integrations_remote_offline_pill(), tone: 'neutral' };
+  switch (item.status) {
+    case 'ready': return { text: m.integrations_remote_available(), tone: 'ok' };
+    case 'auth_required':
+    case 'auth_expired': return { text: m.integrations_remote_needs_login({ machine: machine.name }), tone: 'warning' };
+    case 'disabled': return { text: m.integrations_remote_disabled({ machine: machine.name }), tone: 'neutral' };
+    default: return { text: m.integrations_remote_error({ machine: machine.name }), tone: 'danger' };
+  }
+}
+
+/** A cópia chegou ou vai chegar sozinha quando a máquina voltar. */
+export const copyResultOk = (r: IntegrationCopyResult): boolean => r.status === 'copied' || r.status === 'queued';
+
+/** O que a cópia deu em `machine` (apelido), numa frase. */
+export function copyResultText(r: IntegrationCopyResult, machine: string, id: string): string {
+  switch (r.status) {
+    case 'copied': return m.integrations_copy_result_copied({ machine });
+    case 'queued': return m.integrations_copy_result_queued({ machine });
+    case 'old_version': return m.integrations_copy_result_old_version({ machine });
+    case 'conflict': return m.integrations_copy_result_conflict({ machine, id });
+    case 'local_only': return m.integrations_copy_result_local_only({ machine });
+    case 'preset_unavailable': return m.integrations_copy_result_preset_unavailable({ machine });
+    default: return m.integrations_copy_result_failed({ machine, message: r.message ?? r.status });
+  }
+}
+
+/** Linha do registro da cópia no detalhe; a que chegou não tem linha (a máquina aparece como "tem uma cópia"). */
+export function copyRecordText(r: IntegrationCopyRecord, machine: string, id: string): string | null {
+  if (r.status === 'copied') return null;
+  if (r.status === 'queued') return m.integrations_copies_queued({ machine });
+  if (r.status === 'failed') return m.integrations_copies_failed({ machine, message: r.message ?? '' });
+  return copyResultText(r, machine, id);
+}
+
+/**
+ * Criação de um preset do app do Hangar: só o "Conectar". Com `hangar_app.service`, o serviço nativo; sem
+ * `hangar_app`, só nos do Google (o `/catalog` não o manda neles), o MCP remoto no endereço do preset. Outro preset
+ * assim é de um servidor mais novo e fica sem criar.
+ */
+export function hangarAppIntegrationInput(
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'hangar_app' | 'auth_kind' | 'url'>,
+  id: string,
+): CreateIntegrationInput | null {
+  const service = preset.hangar_app?.service;
+  const transport: IntegrationTransportInput | null = service
+    ? { kind: 'builtin', service }
+    : !preset.hangar_app && isGoogleHangarApp(preset.id, preset.auth_kind)
+      ? { kind: 'remote_http', url: preset.url }
+      : null;
+  if (!transport) return null;
+  return {
+    id,
+    name: preset.name,
+    preset: preset.id,
+    transport,
+    auth: { kind: 'oauth_hangar_app' },
+  };
+}
+
+const KNOWN_TRANSPORTS: ReadonlySet<string> = new Set(['remote_http', 'local_stdio', 'builtin']);
+const KNOWN_AUTHS: ReadonlySet<string> = new Set(['none', 'bearer', 'oauth_dcr', 'oauth_manual_client', 'oauth_hangar_app']);
+
+/**
+ * Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar, que o servidor só aceita no serviço nativo ou
+ * no MCP remoto do preset.
+ */
+export function supportsIntegrationOAuth(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
+  if (!KNOWN_TRANSPORTS.has(i.transport.kind)) return false;
+  return i.auth.kind === 'oauth_hangar_app'
+    || (i.transport.kind === 'remote_http' && (i.auth.kind === 'oauth_dcr' || i.auth.kind === 'oauth_manual_client'));
+}
+
+/**
+ * Criação de um preset com cliente OAuth próprio (Google pelo projeto próprio): o Client ID digitado, com o segredo
+ * opcional, ou o de outra integração do Google já salva.
+ */
+export function presetIntegrationInput(
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'url' | 'default_scopes'>,
+  id: string,
+  credentials: { clientId: string; clientSecret?: string } | { reuseFrom: string },
+): CreateIntegrationInput {
+  const reuseFrom = 'reuseFrom' in credentials ? credentials.reuseFrom : null;
+  const clientId = 'clientId' in credentials ? credentials.clientId.trim() : '';
+  const clientSecret = 'clientSecret' in credentials ? credentials.clientSecret?.trim() : '';
+  return {
+    id,
+    name: preset.name,
+    preset: preset.id,
+    transport: { kind: 'remote_http', url: preset.url, header_names: [] },
+    auth: { kind: 'oauth_manual_client', client_id: clientId, scopes: preset.default_scopes },
+    policy: 'read_free_ask_write',
+    pinned: false,
+    projects: [],
+    ...(reuseFrom ? { reuse_google_credentials_from: reuseFrom } : {}),
+    ...(clientSecret ? { secrets: { oauth_client_secret: clientSecret } } : {}),
+  };
+}
+
+/** Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que o desktop. */
+export function isGoogleHangarApp(preset: string | null | undefined, authKind: string): boolean {
+  return authKind === 'oauth_hangar_app' && !!preset?.startsWith('google-');
+}
+
+/** Integração de tipo que este app não conhece (servidor mais novo): a tela pede atualização em vez de quebrar. */
+export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
+  return !KNOWN_TRANSPORTS.has(i.transport?.kind) || !KNOWN_AUTHS.has(i.auth?.kind);
+}
+
+// Página de Integrações: agrupar a lista, faixa de atenção, catálogo, cartão do Google e miniatura do vídeo.
+
+type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;
+
+// Servidor antigo não manda `group`: os seis presets do Google se reconhecem pelo id.
+const GOOGLE_PRESET_IDS: ReadonlySet<string> = new Set([
+  'google-gmail', 'google-drive', 'google-calendar', 'google-gmail-app', 'google-drive-app', 'google-calendar-app',
+]);
+
+/** Grupo do preset: o `group` do servidor ou, sem ele, `google` para os seis presets do Google. */
+export function presetGroup(p: Pick<IntegrationPreset, 'id' | 'group'>): string | null {
+  return p.group ?? (GOOGLE_PRESET_IDS.has(p.id) ? 'google' : null);
+}
+
+const isGoogleFamily = (p: Pick<IntegrationPreset, 'id' | 'group'>) => presetGroup(p) === 'google';
+
+/** Erro, ou login pendente que falhou com motivo: fazer login de novo não resolve sozinho. */
+export function integrationIsBroken(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
+  return i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
+}
+
+/**
+ * Problema de login (vencido, ou pendente que falhou com motivo): entra na faixa de atenção. Erro sozinho (o servidor
+ * MCP não respondeu) fica só como "Erro" na lista e no detalhe: fazer login não o resolve.
+ */
+export function integrationNeedsAttention(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
+  return i.status === 'auth_expired' || (i.status === 'auth_required' && !!i.last_error);
+}
+
+const CATEGORY_LABELS: Record<string, () => string> = {
+  productivity: m.integrations_category_productivity,
+  dev: m.integrations_category_dev,
+  cloud: m.integrations_category_cloud,
+  design: m.integrations_category_design,
+};
+/** Categorias com rótulo, na ordem dos filtros. */
+export const INTEGRATION_CATEGORIES: readonly string[] = Object.keys(CATEGORY_LABELS);
+
+/** Rótulo da categoria do catálogo; categoria que este cliente não conhece fica sem rótulo. */
+export function integrationCategoryLabel(category: string | null | undefined): string | null {
+  return category && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, category) ? CATEGORY_LABELS[category]() : null;
+}
+
+export interface IntegrationGroup {
+  /** `google`, a categoria, ou `null` para as sem rótulo conhecido. */
+  key: string | null;
+  label: string | null;
+  items: IntegrationView[];
+}
+
+/** "Suas integrações" agrupadas: Google primeiro, depois as categorias; sem rótulo conhecido vão no fim, sem título. */
+export function groupIntegrations(
+  list: readonly IntegrationView[],
+  presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'group'>[],
+): IntegrationGroup[] {
+  const categoryOf = new Map(presets.map((p) => [p.id, isGoogleFamily(p) ? 'google' : p.category]));
+  const byKey = new Map<string, IntegrationView[]>();
+  const loose: IntegrationView[] = [];
+  for (const item of list) {
+    const key = item.preset ? categoryOf.get(item.preset) : undefined;
+    if (key && (key === 'google' || integrationCategoryLabel(key))) {
+      const bucket = byKey.get(key);
+      if (bucket) bucket.push(item);
+      else byKey.set(key, [item]);
+    } else {
+      loose.push(item);
+    }
+  }
+  const groups: IntegrationGroup[] = ['google', ...INTEGRATION_CATEGORIES].flatMap((key) => {
+    const items = byKey.get(key);
+    if (!items) return [];
+    return [{ key, label: key === 'google' ? m.integrations_google_title() : integrationCategoryLabel(key), items }];
+  });
+  return loose.length ? [...groups, { key: null, label: null, items: loose }] : groups;
+}
+
+const addable = (p: GroupedPreset) => !p.hidden && !isGoogleFamily(p);
+
+/** Grade do catálogo: o que dá para adicionar, fora o Google (que tem cartão próprio), pela busca e pela categoria. */
+export function catalogGridPresets<T extends Pick<IntegrationPreset, 'id' | 'name' | 'description' | 'category' | 'hidden' | 'group'>>(
+  presets: readonly T[],
+  filter: { query?: string; category?: string | null } = {},
+): T[] {
+  const q = fold(filter.query?.trim() ?? '');
+  return presets.filter((p) => addable(p)
+    && (!filter.category || p.category === filter.category)
+    && (!q || fold(`${p.name} ${p.id} ${p.description}`).includes(q)));
+}
+
+/** Categorias com rótulo que a grade tem, na ordem fixa: o filtro não oferece categoria vazia. */
+export function catalogCategories(presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'hidden' | 'group'>[]): string[] {
+  const present = new Set(presets.filter(addable).map((p) => p.category));
+  return INTEGRATION_CATEGORIES.filter((c) => present.has(c));
+}
+
+type GooglePreset = GroupedPreset & Pick<IntegrationPreset, 'auth_kind'>;
+
+/** Os da família Google que o servidor serve, na ordem do catálogo: os de um clique ou os de projeto próprio. */
+function googlePresets<T extends GooglePreset>(presets: readonly T[], app: boolean): T[] {
+  return presets.filter((p) => !p.hidden && isGoogleFamily(p) && (p.auth_kind === 'oauth_hangar_app') === app);
+}
+
+/**
+ * Serviços do cartão do Google: os de um clique quando o servidor os serve; sem eles (build sem o segredo do app),
+ * os de projeto próprio, que seguem pelo formulário.
+ */
+export function googleCardPresets<T extends GooglePreset>(presets: readonly T[]): { mode: 'app' | 'own'; presets: T[] } | null {
+  const app = googlePresets(presets, true);
+  if (app.length) return { mode: 'app', presets: app };
+  const own = googlePresets(presets, false);
+  return own.length ? { mode: 'own', presets: own } : null;
+}
+
+/** Os de projeto próprio que o servidor serve, na ordem do catálogo. */
+export const googleOwnPresets = <T extends GooglePreset>(presets: readonly T[]): T[] => googlePresets(presets, false);
+
+export type PresetConnection =
+  | { kind: 'none' }
+  | { kind: 'connected' | 'broken' | 'needs_login' | 'off'; integration: IntegrationView };
+
+/**
+ * Estado de um serviço no catálogo pelas integrações dele: conectada vence a com erro, que vence login pendente, que
+ * vence desligada. Erro (ou login que falhou com motivo) não vira "falta login": fazer login não resolve.
+ */
+export function presetConnection(presetId: string, list: readonly IntegrationView[]): PresetConnection {
+  const mine = list.filter((i) => i.preset === presetId);
+  const ready = mine.find((i) => i.status === 'ready');
+  if (ready) return { kind: 'connected', integration: ready };
+  const broken = mine.find(integrationIsBroken);
+  if (broken) return { kind: 'broken', integration: broken };
+  const pending = mine.find((i) => i.status !== 'disabled');
+  if (pending) return { kind: 'needs_login', integration: pending };
+  return mine[0] ? { kind: 'off', integration: mine[0] } : { kind: 'none' };
+}
+
+/** Identificador livre para mais uma conta do mesmo serviço: `gmail`, `gmail-2`, `gmail-3`… */
+export function suggestIntegrationId(baseId: string, existingIds: Iterable<string>): string {
+  const used = new Set(existingIds);
+  if (!used.has(baseId)) return baseId;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${baseId}-${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return baseId;
+}
+
+/** Id do vídeo de um link do YouTube (youtu.be, watch, embed, shorts); outro endereço devolve `null`. */
+export function youtubeVideoId(url: string | null | undefined): string | null {
+  if (!url) return null;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.replace(/^(www|m)\./, '');
+  let id: string | null = null;
+  if (host === 'youtu.be') id = parsed.pathname.split('/')[1] ?? null;
+  else if (/^youtube(-nocookie)?\.com$/.test(host)) {
+    id = parsed.pathname === '/watch'
+      ? parsed.searchParams.get('v')
+      : /^\/(?:embed|shorts|live)\/([^/]+)/.exec(parsed.pathname)?.[1] ?? null;
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+
+/** Miniatura pública do vídeo do YouTube, ou `null` quando o link não é de um vídeo. */
+export function youtubeThumbnailUrl(url: string | null | undefined): string | null {
+  const id = youtubeVideoId(url);
+  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
+}
+
+/** Agentes que têm algum MCP achado, na ordem fixa, para o filtro "Mostrar de". */
+export function agentMcpAgents(servers: readonly Pick<AgentMcpServer, 'sources'>[]): AgentMcpAgent[] {
+  const present = new Set(servers.flatMap((s) => s.sources.map((src) => src.agent)));
+  return AGENT_ORDER.filter((a) => present.has(a));
 }

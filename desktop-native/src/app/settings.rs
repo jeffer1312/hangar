@@ -9,56 +9,124 @@ use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState}, slider::{Slider, SliderEvent, SliderState}, tooltip::Tooltip,
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
+mod navigation;
+pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
 mod private_memory;
 pub(crate) mod memory_dream;
+pub(super) mod memory_page;
+pub(super) mod page_kit;
+pub(super) mod page_seal;
 mod guide;
 pub(super) use guide::markdown_block;
 mod manual_page;
 mod updates_page;
 
 pub(super) use guide::Guide;
+use page_seal::{Glyph, SealArea};
 // As partes que a animação da novidade `atualizacoes-e-manual` desenha.
 pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_kind_icon, kind_pill as news_kind_pill, markdown_block as news_markdown_block};
 
+/// A largura do corpo de uma página: a confortável, a larga das grades de cartões, a centrada e a toda (as desenhadas pelo
+/// dono, que têm o topo mais folgado).
+#[derive(Clone, Copy)]
+enum PageWidth { Comfortable, Wide, Full }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageScope {
+    /// Vale só neste computador.
+    App,
+    /// Vale em todas as máquinas conectadas.
+    Fleet,
+    /// Vale para o servidor escolhido no cabeçalho da página.
+    Server,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
-    General, Appearance, Sessions, Beta, Updates, Manual, Diary, About,
+    General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
     Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
-    const DEVICE: [Page; 7] = [Page::General, Page::Appearance, Page::Sessions, Page::Beta, Page::Updates, Page::Manual, Page::About];
+    // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
+    const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
-    /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
+    /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
+    pub(super) fn scope(self) -> PageScope {
+        match self {
+            Page::General | Page::Appearance | Page::Beta | Page::Updates | Page::Manual | Page::About => PageScope::App,
+            Page::Sessions | Page::Assistant | Page::Memory => PageScope::Fleet,
+            _ => PageScope::Server,
+        }
+    }
+
+    /// A ordem da voz e da busca independe dos grupos abertos.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
 
     pub(super) fn key(self) -> &'static str {
         match self {
-            Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
+            Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
             Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
         }
     }
 
-    fn icon(self) -> IconName {
+    /// Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; `roomy` diz se
+    /// Contas e Agentes estão no modo de grade.
+    fn width(self, roomy: bool) -> PageWidth {
         match self {
-            Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
-            Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
-            Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Webhooks => IconName::Link, Page::Company => IconName::Users, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
-            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::ApiKeys => IconName::Key, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
-            Page::Voice => IconName::Mic, Page::Jev => IconName::Zap, Page::Windows => IconName::Monitor, Page::Notifications => IconName::Bell,
-            Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::Workflow, Page::Advanced => IconName::SlidersHorizontal,
+            Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
+            Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
+            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
+            _ => PageWidth::Comfortable,
         }
     }
+
+    /// A família de cor da página: a do selo no topo e a do símbolo na lista. A mesma tabela do app Expo.
+    pub(super) fn area(self) -> SealArea {
+        match self {
+            Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
+            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev => SealArea::Violet,
+            Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
+            Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
+            Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
+            Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
+            Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
+            Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
+            Page::Beta => SealArea::Lime,
+        }
+    }
+
+    pub(super) fn icon(self) -> Glyph {
+        match self {
+            Page::Assistant => Glyph::Asset(crate::GLYPH_ASSISTANT), Page::Memory => Glyph::Asset(crate::GLYPH_MEMORY),
+            Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
+            Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
+            Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::Sync => Glyph::Icon(IconName::RefreshCw),
+            Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
+            Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone), Page::SharedConfig => Glyph::Icon(IconName::Share2),
+            Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
+            Page::Plugins => Glyph::Icon(IconName::Puzzle), Page::ResourceCatalog => Glyph::Icon(IconName::Boxes), Page::Scheduled => Glyph::Icon(IconName::CalendarClock),
+            Page::ApiKeys => Glyph::Icon(IconName::KeyRound), Page::Vault => Glyph::Icon(IconName::LockKeyhole), Page::WhatsApp => Glyph::Icon(IconName::MessageCircle),
+            Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
+            Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
+            Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
+            Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+        }
+    }
+
+    /// O selo da página no topo dela, com lado `size`.
+    pub(super) fn seal(self, size: f32) -> Div { page_seal::seal(self.area(), self.icon(), size) }
 
     pub(super) fn title(self) -> String {
         match self {
@@ -122,7 +190,9 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
+        ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),
@@ -189,7 +259,8 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("server_jev_aux_endpoint", Some("server_jev_aux_endpoint_help")), ("server_jev_aux_key", Some("server_jev_aux_key_help")),
         ("server_jev_aux_model", Some("server_jev_aux_model_help")), ("server_jev_aux_effort", Some("server_jev_aux_effort_help")),
         ("server_jev_provider", Some("server_jev_provider_help"))]),
-    (Page::Memory, &[("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
+    (Page::Memory, &[("memory_page_master", Some("memory_page_tagline")), ("memory_page_how", Some("memory_page_how_side")),
+        ("memory_page_stats", None), ("memory_beta_title", Some("memory_beta_intro")), ("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
         ("dream_key", Some("dream_key_hint")), ("dream_hour", None), ("dream_project_cap", Some("dream_project_cap_hint")),
         ("dream_month_cap", Some("dream_month_cap_hint")), ("dream_month_spent", None), ("dream_projects", None),
         ("dream_suggestions", Some("dream_suggestions_hint"))]),
@@ -384,6 +455,7 @@ type SizePick = Entity<SelectState<Vec<SizeChoice>>>;
 
 /// Estado vivo da página: os controles deslizantes guardam posição e arrasto entre desenhos.
 pub(super) struct SettingsUi {
+    navigation: navigation::Navigation,
     sliders: Vec<(Knob, Entity<SliderState>)>,
     /// Fontes instaladas, lidas uma vez ao abrir o app.
     fonts: Vec<SharedString>,
@@ -428,6 +500,9 @@ pub(super) struct SettingsUi {
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
     memory_epoch: u64,
     pub(super) memory_news: Option<crate::tour::Note>,
+    pub(super) engines_news: Option<crate::tour::Note>,
+    /// O estado vivo da página Memória.
+    memory_page: memory_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -575,7 +650,7 @@ impl SettingsUi {
             if matches!(event, InputEvent::PressEnter { .. }) { this.confirm_save_theme(window, cx); }
         }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
-        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
+        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 // Atualizações e Manual somem para o convidado; a busca também não os acha.
                 let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
@@ -584,12 +659,12 @@ impl SettingsUi {
                 (ui.pick, ui.hit) = (0, None);
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => this.search_go(None, cx),
+            InputEvent::PressEnter { .. } => this.search_go(None, window, cx),
             _ => {}
         }));
-        Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
+        Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -612,8 +687,7 @@ impl Hangar {
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
-        // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
-        self.vault_page = None;
+        self.settings_ui.navigation.select(page);
         self.api_keys.notice = None;
         self.api_keys.error = None;
         self.api_keys.error_feature = None;
@@ -623,10 +697,9 @@ impl Hangar {
                 self.api_keys.snapshot = None;
             }
         }
-        self.integrations_page = None;
-        self.plugins_page = None;
         self.settings_ui.live = false;
         self.settings_ui.memory_news = None;
+        self.settings_ui.engines_news = None;
         self.settings_ui.hit = None;
         // Toda página abre do topo; a rolagem é uma só para todas as páginas.
         self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
@@ -640,7 +713,7 @@ impl Hangar {
         self.close_recent();
         // Na troca de página, as bolinhas do que chegou ficam até a próxima abertura.
         if opening { self.guide_settings_opened(cx); }
-        self.settings_opened(page, cx);
+        self.settings_opened(page, window, cx);
         cx.notify();
     }
 
@@ -652,6 +725,7 @@ impl Hangar {
         // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if self.settings.is_some() || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        self.settings_ui.navigation.select(page);
         self.settings = Some(page);
         cx.notify();
     }
@@ -669,20 +743,45 @@ impl Hangar {
             self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
             self.keyboard.cancel_edit();
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
-            self.accounts_page_left();
-            self.sync_page_left();
-            self.guests_page_left();
-            self.connect_page_left();
-            self.webhooks_page_left();
-            self.status_left();
-            self.whatsapp_page_left();
+            self.settings_pages_left(None, window, cx);
             let ui = &mut self.settings_ui;
             (ui.live, ui.hit, ui.drag) = (false, None, None);
             self.root_focus.focus(window, cx);
             cx.notify();
+        }
+    }
+
+    /// As páginas que a pessoa deixou (todas, com `staying` vazio): o que estava em andamento segue e a volta mostra como
+    /// ficou; saem só os segredos digitados, a senha revelada do Cofre e o que é só de tela.
+    pub(super) fn settings_pages_left(&mut self, staying: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let left = |page: Page| staying != Some(page);
+        if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Memory) && let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Accounts) { self.accounts_page_left(window, cx); }
+        if left(Page::Sync) { self.sync_page_left(window, cx); }
+        if left(Page::Guests) { self.guests_page_left(window, cx); }
+        if left(Page::Connect) { self.connect_page_left(window, cx); }
+        if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
+        if left(Page::Webhooks) { self.webhooks_page_left(); }
+        if left(Page::Status) { self.status_left(); }
+        if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+    }
+
+    /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de
+    /// servidor sim.
+    pub(super) fn kept_page<K: PartialEq, T: Clone>(slot: &Option<(K, T)>, key: &K) -> Option<T> {
+        slot.as_ref().filter(|(at, _)| at == key).map(|(_, page)| page.clone())
+    }
+
+    /// Volta a uma página que ficou viva: relê do servidor por baixo do que está na tela, sem apagar o resultado da
+    /// última ação. Na primeira abertura ela ainda não existe e nasce lendo.
+    pub(super) fn kept_page_reopened(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match page {
+            Page::Plugins => if let Some((_, page)) = self.plugins_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Integrations => if let Some((_, page)) = self.integrations_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Vault => if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Memory => self.memory_dream_reopened(window, cx),
+            _ => {}
         }
     }
 
@@ -704,11 +803,12 @@ impl Hangar {
 
     /// Leva ao resultado escolhido (ou ao marcado pelas setas): abre a página, rola até a linha e a destaca.
     /// O foco fica na busca para as setas continuarem escolhendo.
-    fn search_go(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+    fn search_go(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.settings_ui;
         let Some(&found) = ui.found.get(index.unwrap_or(ui.pick)) else { return };
         if let Some(n) = index { ui.pick = n; }
         let opened = self.settings != Some(found.page);
+        ui.navigation.select(found.page);
         ui.hit = found.row;
         match found.row {
             // Linha dentro de seção fechada da Voz: a seção abre, senão não há o que rolar até ela.
@@ -717,17 +817,13 @@ impl Hangar {
         }
         self.settings = Some(found.page);
         if opened {
-            // Como no `open_settings`: a senha revelada não sobrevive à saída da página.
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
             if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
                 self.api_keys.stale = true;
                 if matches!(self.api_keys.snapshot, Some(Err(_))) {
                     self.api_keys.snapshot = None;
                 }
             }
-            self.settings_opened(found.page, cx);
+            self.settings_opened(found.page, window, cx);
         }
         if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
         cx.notify();
@@ -976,37 +1072,98 @@ impl Hangar {
             })))
     }
 
-    /// Máquina que o grupo Servidor configura; troca como o seletor do web (convite e desligada ficam fora).
-    fn render_server_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = servers::norm(&self.address.read(cx).value());
+    /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
+    fn server_scope_context(&self, cx: &App) -> ServerScopeContext {
+        // Deriva o servidor ativo da API conectada para não divergir do campo de conexão editado/cancelado ou desconectado.
+        let raw_current = self.api.as_ref().map(|api| api.identity()).unwrap_or_default();
+        let current = canonical_server_key(&raw_current);
         let eligible: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.invite && !s.disabled).cloned().collect();
-        let active = self.servers.iter().find(|s| servers::norm(&s.address) == current);
-        let label = active.map(|s| s.label.clone()).unwrap_or_else(|| self.server_label(cx));
-        let dot = |id: &str| div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(id));
-        let text = div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::text()).child(label);
-        if !eligible.iter().any(|s| servers::norm(&s.address) != current) {
-            return div().ml_auto().max_w(px(140.)).flex().items_center().gap(px(6.))
-                .children(active.map(|s| dot(&s.id))).child(text).into_any_element();
-        }
-        let weak = cx.entity().downgrade();
-        Button::new("settings-server-picker").ghost().xsmall().ml_auto().max_w(px(160.))
-            .accessibility_label(tr("settings_switch_server")).tooltip(tr("settings_switch_server"))
-            .child(div().min_w_0().flex().items_center().gap(px(6.))
-                .children(active.map(|s| dot(&s.id))).child(text)
-                .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = sidebar::menu_style(menu).min_w(px(220.)).label(tr("settings_group_server"));
-                for entry in eligible.clone() {
-                    let (weak, on, id, name) = (weak.clone(), servers::norm(&entry.address) == current, entry.id.clone(), entry.label.clone());
-                    menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(8.))
-                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
-                            .child(div().flex_1().min_w_0().truncate().child(name.clone())))
-                        .checked(on)
-                        .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.activate_server(entry.clone(), window, cx)); }));
-                }
-                menu
+        let active = resolve_active_server(&self.servers, &current);
+        let active_id = active.map(|s| s.id.clone());
+        let label = if current.is_empty() {
+            String::new()
+        } else {
+            active.map(server_entry_label).unwrap_or_else(|| {
+                let host = servers::default_label(&raw_current);
+                if host.is_empty() { self.server_label(cx) } else { host }
             })
-            .into_any_element()
+        };
+        let dot = active.map(|s| theme::server_color(&s.id));
+        ServerScopeContext { active_id, eligible, label, dot }
+    }
+
+    /// Selo de escopo no canto direito do cabeçalho (para páginas do app, da frota ou de servidor único).
+    fn render_page_scope_badge(&self, page: Page, scope: &ServerScopeContext) -> Option<AnyElement> {
+        match page.scope() {
+            PageScope::App => Some(scope_chip_app().into_any_element()),
+            PageScope::Fleet => Some(scope_chip_fleet().into_any_element()),
+            PageScope::Server => {
+                // Com mais de um servidor, a faixa de abas abaixo do título já identifica e alterna a máquina ativa.
+                if scope.has_switch_target() || scope.label.is_empty() {
+                    return None;
+                }
+                Some(scope_chip_server(&scope.label, scope.dot).into_any_element())
+            }
+        }
+    }
+
+    /// Faixa arredondada de troca de servidor (`.srv-switcher` do mock) com abas lado a lado para todas as máquinas elegíveis.
+    fn render_page_server_bar(&self, scope: &ServerScopeContext, weak: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        if !scope.has_switch_target() {
+            return None;
+        }
+        let prefix = div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+            .child(tr("settings_desktop_scope_in"));
+        let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
+        let current_in_eligible = scope.active_id.as_deref().is_some_and(|id| scope.eligible.iter().any(|s| s.id == id));
+        let mut tray = div().id("settings-server-tabs").role(Role::TabList).aria_label(tr("settings_switch_server"))
+            .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.))
+            .border_1().border_color(theme::border()).bg(theme::inset());
+        // Se estiver conectado a um convite fora da lista própria, mostra o destino atual antes das abas elegíveis.
+        if !current_in_eligible && !scope.label.is_empty() {
+            tray = tray.child(div().h(px(27.)).px(px(11.)).rounded(px(6.))
+                .border_1().border_color(theme::border_strong()).bg(active_bg)
+                .flex().items_center().gap(px(6.))
+                .when_some(scope.dot, |el, color| el.child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)))
+                .child(div().max_w(px(180.)).truncate().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(scope.label.clone())));
+        }
+        tray = tray.children(scope.eligible.iter().cloned().map(|entry| {
+            let on = scope.active_id.as_deref() == Some(entry.id.as_str());
+            let id = entry.id.clone();
+            let label = server_entry_label(&entry);
+            let weak = weak.clone();
+            Button::new(SharedString::from(format!("settings-server-tab-{id}")))
+                .role(Role::Tab).aria_selected(on)
+                .custom(ButtonCustomVariant::new(cx)
+                    .color(if on { active_bg } else { transparent_black() })
+                    .foreground(if on { theme::text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(27.)).px(px(11.)).rounded(px(6.))
+                .border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
+                .when(on, |el| el.bg(active_bg))
+                .child(div().flex().items_center().gap(px(6.))
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(&id)))
+                    .child(div().max_w(px(180.)).truncate().text_size(px(12.2))
+                        .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .child(label)))
+                .on_click(move |_, window, cx| {
+                    if !on {
+                        let _ = weak.update(cx, |this, cx| this.activate_server(entry.clone(), window, cx));
+                    }
+                })
+        }));
+        let strip = div().w_full().flex().flex_wrap().items_center().gap(px(10.))
+            .pl(px(12.)).pr(px(10.)).py(px(6.)).rounded(px(11.))
+            .border_1().border_color(theme::border()).bg(theme::settings_section_head_bg())
+            .child(prefix).child(tray);
+        Some(strip.into_any_element())
+    }
+
+    /// Faixa ou pílula de servidor usada abaixo do topo de páginas sem `PageHeader` (`Integrações`).
+    pub(super) fn render_bare_server_scope(&self, weak: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        let scope = self.server_scope_context(cx);
+        self.render_page_server_bar(&scope, weak, cx)
+            .or_else(|| self.render_page_scope_badge(Page::Integrations, &scope).map(|badge| div().flex().child(badge).into_any_element()))
     }
 
     pub(super) fn render_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1018,19 +1175,21 @@ impl Hangar {
         let selected = if floating { theme::accent().alpha(0.26) } else { theme::selected_row() };
         let new_count = self.guide.new_count();
         let status_dot = self.status_nav_dot();
+        let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
+        let guides = self.guide_visible(Page::Updates);
+        let server_scope = self.server_scope_context(cx);
+        let nav_scroll = self.settings_ui.navigation.scroll.clone();
+        let nav_reveal = self.settings_ui.navigation.reveal.clone();
         let nav_item = |page_item: Page, current: Page, cx: &mut Context<Self>| {
             let on = page_item == current;
+            let reveal_here_item = page_item != Page::About && nav_reveal.get() == Some(page_item);
             Button::new(SharedString::from(format!("settings-nav-{}", page_item.key())))
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h(px(32.)).px(px(10.)).rounded(px(6.))
-                // A cor da variante sai esmaecida pelo kit; o fundo no próprio botão é o que aparece.
+                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(9.)).rounded(px(7.))
                 .when(on, |el| el.bg(selected))
-                // O botão centraliza o conteúdo; a linha de navegação alinha ícone e nome à esquerda.
-                .child(div().w_full().flex().items_center().gap(px(10.))
-                    .child(chrome::small_icon(page_item.icon(), 16., if on { theme::text() } else { theme::faint() }))
-                    .child(div().text_size(px(13.5)).child(page_item.title()))
+                .child(navigation::page_label(page_item, on)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
                     .when(page_item == Page::Updates && !on && new_count > 0, |el| el.child(div().ml_auto()
                         .child(super::vault::chip(if new_count == 1 { tr("updates_new_one") } else { tr("updates_new_count").replace("{n}", &new_count.to_string()) },
@@ -1042,22 +1201,46 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
+                .map(|button| div().relative().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
-                    .when(page_item == Page::Memory, |el| popup::anchor(el, crate::tour::anchors::PRIVATE_MEMORY))
                     .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
-                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
+                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS))
+                    .child(button)
+                    .when(reveal_here_item, |el| el.child(navigation::reveal_nav_item(nav_scroll.clone(), nav_reveal.clone(), page_item))))
         };
-        let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
-        let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
-            .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
-        let server = self.render_server_picker(cx);
-        let nav =div().w(px(284.)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
+        let menu = if searching {
+            self.render_found(&server_scope, cx).into_any_element()
+        } else {
+            let viewport_height = f32::from(window.viewport_size().height);
+            let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
+            let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
+                .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
+            for block in &blocks {
+                if block.key == "settings_group_machines" {
+                    list = list.child(div().h(px(1.)).mx(px(6.)).my(px(7.)).flex_shrink_0().bg(theme::border()));
+                }
+                let dot = match block.key {
+                    "settings_group_system" if !block.open => status_dot.as_ref().map(|(color, _)| *color)
+                        .or_else(|| (guides && new_count > 0).then(theme::accent)),
+                    "settings_group_integrations" if !block.open && super::whatsapp::show_new_badge() => Some(theme::accent()),
+                    _ => None,
+                };
+                list = list.child(navigation::group_container(block, dot, server_scope.dot, &server_scope.label, |item, cx| nav_item(item, page, cx), window, cx));
+            }
+            // Sobre fica fora da rolagem, mas pertence ao mesmo conjunto de abas.
+            div().id("settings-tabs").role(Role::TabList).aria_label(tr("settings")).flex().flex_col().flex_1().min_h_0()
+                .child(div().relative().flex_1().min_h_0().child(list)
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&nav_scroll).mode(ScrollbarMode::Scrolling))))
+                .child(div().flex_shrink_0().border_t_1().border_color(theme::border()).py(px(4.))
+                    .child(nav_item(Page::About, page, cx)))
+                .into_any_element()
+        };
+        let nav = div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
-            .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
+            .child(div().h(px(42.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
             // Setas escolhem o resultado antes do campo andar o cursor; Esc limpa ou fecha.
             .child(div().flex_shrink_0().mb(px(10.))
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_pick(-1, cx)))
@@ -1066,13 +1249,7 @@ impl Hangar {
                 .child(Input::new(&self.settings_ui.search).h(px(32.)).aria_label(tr("settings_search"))
                     .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
                     .suffix(chrome::kbd("Ctrl F"))))
-            .child(if searching { self.render_found(cx) } else {
-                div().id("settings-nav").role(Role::TabList).aria_label(tr("settings")).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.))
-                    .child(group(tr("settings_group_device")))
-                    .children(Page::DEVICE.into_iter().filter(|p| self.guide_visible(*p)).map(|p| nav_item(p, page, cx)))
-                    .child(group(tr("settings_group_server")).child(server))
-                    .children(Page::SERVER.into_iter().map(|p| nav_item(p, page, cx)))
-            })
+            .child(menu)
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
                     .child(div().w_full().flex().items_center().gap_2()
@@ -1096,6 +1273,7 @@ impl Hangar {
             Page::Appearance => self.render_appearance(wide, cx),
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
+            Page::Assistant => self.render_assistant_page(window, cx),
             Page::Beta => self.render_beta(window, cx),
             Page::Diary => self.render_diary(cx),
             Page::About => self.render_about(cx),
@@ -1108,7 +1286,7 @@ impl Hangar {
             Page::WhatsApp => self.render_whatsapp(cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
-            Page::Memory => self.render_memory_dream(window, cx),
+            Page::Memory => self.render_memory_page(window, cx),
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
@@ -1126,18 +1304,30 @@ impl Hangar {
             Page::Windows => self.render_computer(cx),
             Page::Devices => self.render_devices(cx),
         };
-        // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
-        // Manual, a de leitura; o resto, a confortável.
-        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
-            || (page == Page::Harnesses && self.harness.detail_open());
-        let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
+        let roomy = match page { Page::Accounts => accounts_wide, Page::Harnesses => self.harness.detail_open(), _ => false };
+        let width = page.width(roomy);
+        let column = move || match (article, width) {
+            (Some(width), _) => reading_column(div(), width),
+            (None, PageWidth::Wide) => wide_column(div()),
+            (None, PageWidth::Full) => full_column(div()),
+            (None, PageWidth::Comfortable) => page_column(div()),
+        };
+        let open_top = matches!(width, PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar } = view;
+        let scope_badge = self.render_page_scope_badge(page, &server_scope);
+        let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
-        let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
+        // Páginas sem `PageHeader` (`Assistente`, `Memória`, `Integrações`) posicionam o selo/faixa dentro do próprio topo.
+        let header = header.map(|header| {
+            let header = header.seal(page.seal(HEADER_SEAL))
+                .when_some(scope_badge, |header, badge| header.scope_badge(badge))
+                .when_some(server_bar, |header, bar| header.scope_bar(bar));
+            div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header))
+        });
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
+            .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
@@ -1150,12 +1340,12 @@ impl Hangar {
         // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
             .when(floating, |el| el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
-            .child(header).child(middle).children(footer);
-        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
+            .children(header).child(middle).children(footer);
+        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(FLOATING_GAP)).gap(px(FLOATING_GAP))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
-    /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
-    fn render_found(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Resultados da busca no lugar da navegação: "Página › Linha" com ícone e rótulo curto de escopo.
+    fn render_found(&self, scope: &ServerScopeContext, cx: &mut Context<Self>) -> Stateful<Div> {
         let ui = &self.settings_ui;
         let list = div().id("settings-found").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.));
         if ui.found.is_empty() {
@@ -1163,12 +1353,29 @@ impl Hangar {
         }
         list.children(ui.found.iter().enumerate().map(|(n, found)| {
             let on = n == ui.pick;
+            let icon_color = if on { found.page.area().list_color() } else { theme::faint() };
+            let scope_tag = match found.page.scope() {
+                PageScope::App => Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full()
+                    .bg(theme::inset()).border_1().border_color(theme::border())
+                    .text_size(px(10.5)).text_color(theme::faint()).child(tr("settings_desktop_scope_app_short"))),
+                PageScope::Fleet => Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full()
+                    .bg(theme::inset()).border_1().border_color(theme::border())
+                    .text_size(px(10.5)).text_color(theme::faint()).child(tr("settings_desktop_scope_fleet_short"))),
+                PageScope::Server if !scope.label.is_empty() => Some(div().flex_shrink_0().max_w(px(86.)).flex().items_center().gap(px(4.))
+                    .px(px(6.)).py(px(1.)).rounded_full().bg(theme::inset()).border_1().border_color(theme::border())
+                    .when_some(scope.dot, |el, color| el.child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color)))
+                    .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(theme::muted()).child(scope.label.clone()))),
+                PageScope::Server => None,
+            };
             Button::new(SharedString::from(format!("settings-found-{n}")))
                 .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(32.)).px(px(10.)).py(px(6.)).rounded(px(6.))
-                .child(div().w_full().text_size(px(13.)).whitespace_normal().child(found.label()))
-                .on_click(cx.listener(move |this, _, _, cx| this.search_go(Some(n), cx)))
+                .w_full().h_auto().min_h(px(32.)).px(px(8.)).py(px(6.)).rounded(px(7.))
+                .child(div().w_full().flex().items_center().gap(px(8.))
+                    .child(found.page.icon().render(14., icon_color))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).whitespace_normal().child(found.label()))
+                    .children(scope_tag))
+                .on_click(cx.listener(move |this, _, window, cx| this.search_go(Some(n), window, cx)))
         }))
     }
 
@@ -1257,6 +1464,70 @@ impl Hangar {
     }
 }
 
+/// Contexto de servidor calculado uma vez por quadro para os selos e a barra de troca das Configurações.
+struct ServerScopeContext {
+    active_id: Option<String>,
+    eligible: Vec<ServerEntry>,
+    label: String,
+    dot: Option<Hsla>,
+}
+
+impl ServerScopeContext {
+    fn has_switch_target(&self) -> bool {
+        self.eligible.iter().any(|s| self.active_id.as_deref() != Some(s.id.as_str()))
+    }
+}
+
+/// Resolve uma única entrada ativa: o endereço principal sempre vence sobre aliases LAN/Connect para evitar seleção duplicada.
+fn resolve_active_server<'a>(servers: &'a [ServerEntry], current: &str) -> Option<&'a ServerEntry> {
+    if current.is_empty() { return None; }
+    servers.iter().find(|s| canonical_server_key(&s.address) == current).or_else(|| {
+        servers.iter().find(|s| {
+            s.lan.as_ref().is_some_and(|lan| canonical_server_key(&lan.url) == current)
+                || s.connect.as_ref().is_some_and(|conn| canonical_server_key(&conn.url) == current)
+        })
+    })
+}
+
+/// Pílulas de escopo suaves usadas no cabeçalho das páginas (app, frota e servidor único).
+fn scope_chip_app() -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(theme::border()).bg(theme::inset())
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .child(chrome::small_icon(IconName::Monitor, 13., theme::muted()))
+        .child(tr("settings_desktop_scope_app"))
+}
+
+pub(in crate::app) fn scope_chip_fleet() -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(theme::accent().alpha(0.30)).bg(theme::accent_dim())
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text())
+        .child(chrome::small_icon(IconName::Globe, 13., theme::accent_text()))
+        .child(tr("settings_desktop_scope_fleet"))
+}
+
+fn scope_chip_server(label: &str, dot: Option<Hsla>) -> Div {
+    let accent = dot.unwrap_or_else(theme::success);
+    div().flex_shrink_0().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.)).rounded_full()
+        .border_1().border_color(accent.alpha(0.28)).bg(accent.alpha(0.12))
+        .text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(accent))
+        .child(format!("{} {label}", tr("settings_desktop_scope_in")))
+}
+
+/// Canonicaliza URLs como `Api::identity()` (remove `:443`/`:80` e barra final) para comparar com endereços salvos.
+fn canonical_server_key(address: &str) -> String {
+    let trimmed = address.trim();
+    if trimmed.is_empty() { return String::new(); }
+    url::Url::parse(trimmed)
+        .map(|u| servers::norm(u.as_str()))
+        .unwrap_or_else(|_| servers::norm(trimmed))
+}
+
+fn server_entry_label(entry: &ServerEntry) -> String {
+    if entry.label.trim().is_empty() { servers::default_label(&entry.address) } else { entry.label.clone() }
+}
+
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
 pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
@@ -1314,18 +1585,44 @@ pub(crate) fn page_column(el: Div) -> Div {
     el.w_full().max_w(px(COMFORT_WIDTH)).px(px(COLUMN_INSET))
 }
 
+/// Largura da navegação das Configurações.
+const NAV_WIDTH: f32 = 284.;
+/// Ícone dos subitens dentro das gavetas: menor e mais calmo que o selo dos grupos.
+const LIST_GLYPH: f32 = 15.;
+/// O selo ao lado do título do cabeçalho fixo.
+const HEADER_SEAL: f32 = 44.;
+/// O selo do topo grande (Memória e Integrações), no lugar da antiga marca.
+pub(super) const HERO_SEAL: f32 = 60.;
+/// Na caixa solta: a margem das pontas e o vão entre os dois painéis.
+const FLOATING_GAP: f32 = 10.;
+
+/// O painel da página: a janela menos a navegação e, na caixa solta, as duas pontas e o vão entre os painéis.
+fn panel_width(window: f32) -> f32 {
+    window - NAV_WIDTH - if theme::is_floating() { 3. * FLOATING_GAP } else { 0. }
+}
+
 /// Largura útil da coluna larga para a janela dada: menos a navegação, as margens da caixa solta (as duas pontas e o vão
 /// entre os painéis) e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre
 /// colunas que a coluna larga não comporta.
 pub(crate) fn wide_column_width(window: f32) -> f32 {
-    let floating_margins = if theme::is_floating() { 30. } else { 0. };
-    (window - 284. - floating_margins).min(WIDE_WIDTH) - 2. * COLUMN_INSET
+    panel_width(window).min(WIDE_WIDTH) - 2. * COLUMN_INSET
 }
 
 /// A coluna das páginas em grade de cartões.
 pub(crate) fn wide_column(el: Div) -> Div {
     el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
 }
+
+/// Recuo da página em largura toda (Assistente e Memória, o desenho aprovado delas).
+const FULL_INSET: f32 = 40.;
+
+/// A página em largura toda: o painel inteiro, menos o recuo das laterais.
+fn full_column(el: Div) -> Div {
+    el.w_full().px(px(FULL_INSET))
+}
+
+/// Largura útil da coluna em largura toda para a janela dada, a mesma conta de `full_column`.
+pub(crate) fn full_column_width(window: f32) -> f32 { panel_width(window) - 2. * FULL_INSET }
 
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
 fn reading_column(el: Div, width: f32) -> Div {
@@ -1353,7 +1650,8 @@ pub(super) fn section_head(icon: IconName, title: impl IntoElement, subtitle: Op
 /// Uma página das Configurações em três faixas: o cabeçalho fixo, o corpo que rola e, com rascunho, o rodapé fixo do
 /// Salvar. `render_settings` monta as três no painel; a página só diz o que vai em cada uma.
 pub(crate) struct SettingsPage {
-    header: PageHeader,
+    /// Sem cabeçalho fixo, a página abre com o topo dela no corpo (o Assistente).
+    header: Option<PageHeader>,
     body: AnyElement,
     footer: Option<AnyElement>,
     sidebar: Option<AnyElement>,
@@ -1361,7 +1659,12 @@ pub(crate) struct SettingsPage {
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header, body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None }
+    }
+
+    /// Só o corpo, sem a faixa fixa do título: a página desenha o topo dela, centralizado.
+    pub(crate) fn bare(body: impl IntoElement) -> Self {
+        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None }
     }
 
     /// A lista de máquinas do Status rola independente do corpo.
@@ -1381,18 +1684,24 @@ impl FluentBuilder for SettingsPage {}
 #[derive(IntoElement)]
 pub(crate) struct PageHeader {
     back: Option<AnyElement>,
+    seal: Option<AnyElement>,
     title: AnyElement,
     badges: Vec<AnyElement>,
     lead: Option<AnyElement>,
+    scope_badge: Option<AnyElement>,
     actions: Vec<AnyElement>,
+    scope_bar: Option<AnyElement>,
     toolbar: Option<AnyElement>,
     notes: Vec<AnyElement>,
 }
 
 impl PageHeader {
     pub(crate) fn new(title: impl IntoElement) -> Self {
-        Self { back: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
+        Self { back: None, seal: None, title: title.into_any_element(), badges: Vec::new(), lead: None, scope_badge: None, actions: Vec::new(), scope_bar: None, toolbar: None, notes: Vec::new() }
     }
+
+    /// O selo da página, à esquerda do título; quem põe é o `render_settings`, que sabe a página aberta.
+    fn seal(mut self, seal: impl IntoElement) -> Self { self.seal = Some(seal.into_any_element()); self }
 
     /// A linha que explica a página, na largura de leitura.
     pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self { self.lead = Some(lead.into_any_element()); self }
@@ -1403,8 +1712,14 @@ impl PageHeader {
     /// Selo ao lado do título (tipo da novidade, estado ao vivo, contagem).
     pub(crate) fn badge(mut self, badge: impl IntoElement) -> Self { self.badges.push(badge.into_any_element()); self }
 
+    /// Pílula de escopo alinhada à direita do cabeçalho (`Neste computador`, `Em todas as máquinas`, `Em <servidor>`).
+    fn scope_badge(mut self, badge: impl IntoElement) -> Self { self.scope_badge = Some(badge.into_any_element()); self }
+
     /// Ação da página, à direita do título; várias ficam lado a lado, na ordem em que chegam.
     pub(crate) fn action(mut self, action: impl IntoElement) -> Self { self.actions.push(action.into_any_element()); self }
+
+    /// Faixa de troca de servidor colocada pelo `render_settings` nas páginas ligadas a uma máquina.
+    fn scope_bar(mut self, bar: impl IntoElement) -> Self { self.scope_bar = Some(bar.into_any_element()); self }
 
     /// A faixa de filtros, abas e busca embaixo do título; costuma ser um `settings_toolbar`.
     pub(crate) fn toolbar(mut self, toolbar: impl IntoElement) -> Self { self.toolbar = Some(toolbar.into_any_element()); self }
@@ -1415,16 +1730,23 @@ impl PageHeader {
 
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { back, title, badges, lead, actions, toolbar, notes } = self;
+        let Self { back, seal, title, badges, lead, scope_badge, actions, scope_bar, toolbar, notes } = self;
+        // Quando há ações à direita, a pílula de escopo fica na linha do título para não empurrar os botões para baixo.
+        let (inline_scope, right_scope) = if actions.is_empty() { (None, scope_badge) } else { (scope_badge, None) };
         let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
-            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
-        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
-        let text = div().flex_1().min_w(px(240.)).flex().flex_col().child(heading)
+            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(badges)
+            .children(inline_scope);
+        let words = div().flex_1().min_w_0().flex().flex_col().child(heading)
             .children(lead.map(|lead| div().mt(px(4.)).max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(lead)));
+        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
+        let text = div().flex_1().min_w(px(240.)).flex().items_center().gap(px(14.)).children(seal).child(words);
+        let has_right = right_scope.is_some() || !actions.is_empty();
         div().flex().flex_col()
             .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
-            .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
-                .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(16.)).child(text)
+                .when(has_right, |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(right_scope).children(actions))))
+            .children(scope_bar.map(|bar| div().mt(px(14.)).child(bar)))
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
             // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
             .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
@@ -1625,6 +1947,14 @@ mod tests {
     use super::{fold, matching};
 
     #[test]
+    fn a_kept_page_survives_leaving_and_goes_with_the_connection() {
+        let slot = Some((3u64, "plugins"));
+        assert_eq!(super::Hangar::kept_page(&slot, &3), Some("plugins"), "sair e voltar acha a mesma página");
+        assert_eq!(super::Hangar::kept_page(&slot, &4), None, "outro servidor começa do zero");
+        assert_eq!(super::Hangar::kept_page::<u64, &str>(&None, &3), None);
+    }
+
+    #[test]
     fn tutorial_search_keeps_the_old_manual_name() {
         use super::{Page, find};
         for query in [Page::Manual.title(), crate::i18n::tr_shared("manual_title", &[])] {
@@ -1701,5 +2031,44 @@ mod tests {
         for label in ["integrations_search_row_catalog", "integrations_search_row_custom", "integrations_search_row_configured"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
         }
+    }
+
+    #[test]
+    fn page_scopes_match_device_and_server_tables() {
+        use super::{Page, PageScope};
+        for page in Page::DEVICE {
+            assert_ne!(page.scope(), PageScope::Server, "{page:?} deveria ser do app ou da frota");
+        }
+        for page in Page::SERVER {
+            assert_eq!(page.scope(), PageScope::Server, "{page:?} deveria ser do servidor");
+        }
+    }
+
+    #[test]
+    fn canonical_server_key_matches_default_ports_and_trailing_slashes() {
+        use super::{ServerEntry, canonical_server_key, resolve_active_server};
+        assert_eq!(canonical_server_key("https://notebook.ts.net:443/"), canonical_server_key("https://notebook.ts.net"));
+        assert_eq!(canonical_server_key("http://127.0.0.1:80"), canonical_server_key("http://127.0.0.1/"));
+        assert_eq!(canonical_server_key("  "), "");
+        let remote = ServerEntry {
+            id: "a".into(),
+            label: "Casa".into(),
+            address: "https://casa.ts.net:8443".into(),
+            lan: Some(crate::api::route::Lan { url: "http://192.168.1.10:8765".into(), id: "lan1".into() }),
+            connect: Some(crate::api::route::ConnectRoute { url: "https://casa.socket.hangar.dev.br".into(), id: "c1".into(), device_id: "d1".into(), token: "t".into() }),
+            ..Default::default()
+        };
+        let direct = ServerEntry {
+            id: "b".into(),
+            label: "Escritório".into(),
+            address: "http://192.168.1.10:8765".into(),
+            ..Default::default()
+        };
+        let list = [remote, direct];
+        // Quando o IP coincide com a LAN de A e o endereço principal de B, o endereço principal (B) vence.
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("http://192.168.1.10:8765/")).map(|s| s.id.as_str()), Some("b"));
+        // Sem endereço principal correspondente, cai no alias Connect de A.
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("https://casa.socket.hangar.dev.br:443")).map(|s| s.id.as_str()), Some("a"));
+        assert_eq!(resolve_active_server(&list, &canonical_server_key("https://casa.ts.net:8443/")).map(|s| s.id.as_str()), Some("a"));
     }
 }

@@ -8,20 +8,20 @@ import { useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SettingsList } from '../../ui/SettingsList';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
-import { formataErro, replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
+import { replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { Icon } from '../../ui/Icon';
 import { Glass } from '../../ui/Glass';
 import type { HomeScreen } from '../../stores/aparencia';
-import { AttachmentPreview } from '../../ui/AttachmentPreview';
-import { fromPastedFile, readClipboard, type PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachSheet } from '../../ui/AttachSheet';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
-import { removeDraftAttachment, retainDraftAttachment } from '../../chat/draftAttachments';
 import { withoutUpload } from '../../stores/drafts';
+import {
+  AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot,
+} from '../attachments/composerAttachments';
 import { superficie } from '../../theme/superficie';
 import {
   adoptCandidate, attemptAttachments, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, sendFirstInput,
@@ -84,29 +84,9 @@ export function _resetCarriedForTests(): void {
   carried.text = '';
 }
 
-/** Os anexos de uma tela de criação, com as cópias em andamento: moram acima do form, que remonta na troca de máquina. */
-export type AttachmentSlot = {
-  attachments: PickedAttachment[];
-  copies: Promise<void>;
-  copying: number;
-  error: string;
-  // Sobe a cada limpeza do campo: a cópia que termina depois dela não volta ao campo vazio.
-  generation: number;
-  listeners: Set<() => void>;
-};
-export function createAttachmentSlot(): AttachmentSlot {
-  return { attachments: [], copies: Promise.resolve(), copying: 0, error: '', generation: 0, listeners: new Set() };
-}
+export { createAttachmentSlot, type AttachmentSlot };
+/** Os anexos de uma tela de criação moram acima do form, que remonta na troca de máquina. */
 export const AttachmentSlotContext = createContext<AttachmentSlot | null>(null);
-function updateSlot(slot: AttachmentSlot, next: Partial<Omit<AttachmentSlot, 'listeners' | 'copies'>>): void {
-  Object.assign(slot, next);
-  for (const listener of slot.listeners) listener();
-}
-
-// Sem a cópia do app sobra só um arquivo órfão; nada que a pessoa escreveu se perde.
-function dropCopy(uri: string): void {
-  try { removeDraftAttachment(uri); } catch { /* sem perda de dado */ }
-}
 
 function HistoryButton({ onPress, disabled, busy }: { onPress: () => void; disabled: boolean; busy: boolean }) {
   const { theme } = useUnistyles();
@@ -150,9 +130,10 @@ export function NewConversation({
   const providedSlot = useContext(AttachmentSlotContext);
   const ownSlot = useRef<AttachmentSlot | null>(null);
   const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
-  const [attachments, setAttachments] = useState<PickedAttachment[]>(slot.attachments);
-  const [copying, setCopying] = useState(slot.copying);
-  const [attachError, setAttachError] = useState('');
+  // A cópia que a tentativa guarda não é apagada ao remover (`heldByAttempt`, mais abaixo).
+  const {
+    attachments, copying, error: attachError, setError: setAttachError, pick, remove: removeAttachment, paste, pasteClipboard,
+  } = useComposerAttachments(slot, { isHeld: (uri) => heldByAttempt(uri) });
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -199,16 +180,6 @@ export function NewConversation({
   }));
 
   useEffect(() => { carried.text = text; }, [text]);
-  useEffect(() => {
-    const sync = () => {
-      setAttachments(slot.attachments);
-      setCopying(slot.copying);
-      if (slot.error) { setAttachError(slot.error); slot.error = ''; }
-    };
-    slot.listeners.add(sync);
-    sync();
-    return () => { slot.listeners.delete(sync); };
-  }, [slot]);
 
   const dictation = useHomeDictation(server, (spoken) => {
     setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
@@ -339,33 +310,6 @@ export function NewConversation({
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
       await advanceOnce();
     } finally { submitting.current = false; }
-  };
-
-  const adopt = async (picked: PickedAttachment, generation: number) => {
-    let kept: PickedAttachment;
-    try {
-      kept = await retainDraftAttachment(withoutUpload(picked));
-    } catch (e) {
-      if (slot.generation === generation) updateSlot(slot, { error: e instanceof Error && e.message ? e.message : m.board_falha_upload() });
-      return;
-    }
-    if (slot.generation !== generation) { dropCopy(kept.uri); return; }
-    if (!slot.attachments.some((a) => a.uri === kept.uri)) updateSlot(slot, { attachments: [...slot.attachments, { ...kept, size: picked.size }] });
-  };
-
-  // Uma cópia de cada vez: a lista e a primeira mensagem seguem a ordem da escolha, e o Enviar espera a última.
-  const pick = (picked: PickedAttachment) => {
-    setAttachError('');
-    const generation = slot.generation;
-    updateSlot(slot, { copying: slot.copying + 1 });
-    // Uma falha fora da cópia não pode parar a fila: as escolhas seguintes seguem.
-    slot.copies = slot.copies.then(() => adopt(picked, generation)).catch((e: unknown) => console.warn('attachment_copy_failed', e))
-      .finally(() => updateSlot(slot, { copying: Math.max(0, slot.copying - 1) }));
-  };
-
-  const removeAttachment = (uri: string) => {
-    if (!heldByAttempt(uri)) dropCopy(uri);
-    updateSlot(slot, { attachments: slot.attachments.filter((a) => a.uri !== uri) });
   };
 
   const discard = (id: string) => {
@@ -536,15 +480,7 @@ export function NewConversation({
             disabled={busy || resume.busy} onPress={() => openSheet('resume', resumeAnchor.current)} /></View> : null}
           send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy: busy || copying > 0, showBusy: true, onPress: () => void handleSend() }} />
       )}>
-        {attachments.length === 1 ? (
-          <AttachmentPreview attachment={attachments[0]} onRemove={() => removeAttachment(attachments[0].uri)} disabled={busy} />
-        ) : attachments.length > 1 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachStrip}>
-            {attachments.map((a) => (
-              <AttachmentPreview key={a.uri} attachment={a} onRemove={() => removeAttachment(a.uri)} disabled={busy} style={styles.attachTile} />
-            ))}
-          </ScrollView>
-        ) : null}
+        <AttachmentStrip attachments={attachments} onRemove={removeAttachment} disabled={busy} />
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}
@@ -557,8 +493,7 @@ export function NewConversation({
           editable={!collapsed} autoFocus={!home && (router.canGoBack?.() ?? true)} recording={dictation.gravando} rms={dictation.rms} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (busy || dictation.gravando) return;
-            if (error) { setAttachError(formataErro(error) ?? error); return; }
-            for (const f of files) pick(fromPastedFile(f));
+            paste(files, error);
           }} />
         </View>
         {dictation.transcribing ? <Text style={styles.meta} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
@@ -608,15 +543,7 @@ export function NewConversation({
         onPick={pick}
         multiple
         onError={setAttachError}
-        onPaste={() => {
-          readClipboard()
-            .then((pasted) => {
-              if (pasted && typeof pasted !== 'string') pick(pasted);
-              else if (pasted) setText((current) => current + pasted);
-              else setAttachError(m.composer_colar_vazio());
-            })
-            .catch((e: unknown) => setAttachError(e instanceof Error && e.message ? e.message : m.composer_colar_falhou()));
-        }}
+        onPaste={() => pasteClipboard((pasted) => setText((current) => current + pasted))}
         dictationStyle={{ label: dictationStyle, onPress: () => setStyleMenuOpen(true) }}
       />
     </View>
@@ -699,8 +626,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   pendingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   pendingAttach: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
-  attachStrip: { gap: theme.base.space[2] },
-  attachTile: { width: 220 },
   label: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, fontWeight: theme.base.weight.medium },
   hint: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
   meta: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },

@@ -1421,7 +1421,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None,
             suspended: false, intent_lock: None, all_servers: vec![entry("local"), entry("remote")], survey: Survey::default(), batch: None, all_running: true,
-            arrived: Default::default() });
+            arrived: Default::default(), server_failures: 0 });
         updater.update(cx, |this, cx| {
             let machine = Machine::from_entry(&entry("remote"), None);
             this.survey.prepare(&[machine.clone()], HashMap::from([("alias".into(), machine.key.clone())]));
@@ -1442,7 +1442,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None,
             suspended: false, intent_lock: None, all_servers: vec![entry("local"), entry("remote")], survey: Survey::default(), batch: None, all_running: false,
-            arrived: Default::default() };
+            arrived: Default::default(), server_failures: 0 };
         assert!(!updater.plan().visible());
         assert!(!updater.idle_visible(&updater.plan()));
         updater.survey.rows.push(row("remote", false, Status::Available));

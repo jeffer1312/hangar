@@ -1,6 +1,12 @@
 [
   {
     "_justificativas": {
+      "Georgia": "Nome da fonte com serifa do título da folha de ferramenta no iOS (mobile/src/chat/tools/ToolSheetParts.tsx). É nome de fonte, não texto de tela.",
+      "Haiku": "Nome do modelo Claude no seletor de modelo do Assistente (AssistantPage.tsx), como Opus e Sonnet. É nome de produto, não texto de tela.",
+      "Slack": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
+      "Gmail": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
+      "Sentry": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
+      "Shield": "Nome do ícone SF Symbol passado ao PageCard do Assistente (AssistantPage.tsx). É identificador, não texto de tela.",
       "Foundation": "Nome do framework da Apple: fatalErrors.ts o tira dos quadros da queda nativa que vão à telemetria. É nome de biblioteca, não texto de tela.",
       "accounts.google.com": "Host do login do Google: accountLogin.ts só aceita o link do agy que aponta para ele. É endereço, não texto de tela.",
       "Ask for approval": "Nome nativo do modo Codex: Composer.svelte compara o valor recebido e CreateSessionSheet.svelte envia permission_mode ao backend. O seletor mantém o nome do picker nativo; o rótulo compacto usa m.*. Traduzir o valor muda o protocolo.",
@@ -333,6 +339,7 @@
   "Image",
   "Display P3",
   "Clock",
+  "Mail",
   "Zap",
   "Languages",
   "Key",
@@ -418,5 +425,11 @@
   "com.microsoft.waveform-audio",
   "com.apple.m4a-audio",
   "accounts.google.com",
-  "Foundation"
+  "Foundation",
+  "Haiku",
+  "Slack",
+  "Gmail",
+  "Sentry",
+  "Shield",
+  "Georgia"
 ]

@@ -360,9 +360,8 @@ fn write(path: &Path, text: &str) {
 }
 #[cfg(unix)]
 fn executable(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    write(path, text);
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::write_test_executable(path, text);
 }
 #[cfg(unix)]
 fn route_state(

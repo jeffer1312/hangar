@@ -117,6 +117,7 @@ const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
 /** Dicas próprias, fora do tour: cada uma aparece uma vez, quando a peça dela surge na tela. */
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'settings-tutorials', anchor: 'settings-tutorials', need: 'none', screen: 'settings' },
+  { id: 'settings-groups', anchor: 'settings-groups', need: 'none', screen: 'settings' },
   { id: 'api-keys', anchor: 'settings-api-keys', need: 'none', screen: 'settings' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
@@ -134,6 +135,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
@@ -165,10 +167,18 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'status-tabs', anchor: 'status-tabs', need: 'none', screen: 'settings' },
   // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
   { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
+  // O Slack de um clique é mais um cartão no catálogo: sem a dica, quem já usa Integrações não o nota.
+  { id: 'slack-app', anchor: 'settings-integrations-slack', need: 'none', screen: 'settings' },
+  // Gmail, Drive e Agenda de um clique ficam ao lado dos "(projeto próprio)": a dica aponta o Gmail, o primeiro deles.
+  { id: 'google-app', anchor: 'settings-integrations-google', need: 'none', screen: 'settings' },
+  // As integrações das outras máquinas moram numa seção nova no meio da página: quem já usa Integrações não a nota.
+  { id: 'integrations-remote', anchor: 'settings-integrations-remote', need: 'none', screen: 'settings' },
   // O botão da foto mora dentro da Empresa: quem já tem a empresa não volta à dica dela.
   { id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' },
   // Nova pasta mora no menu da pasta do título, que abre numa camada acima do balão: a dica aponta a pasta.
   { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
+  // O botão do Assistente é só a marca, sem nome: a dica diz o que ele faz e o que o número conta.
+  { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

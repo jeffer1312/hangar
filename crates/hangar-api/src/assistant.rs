@@ -1,0 +1,796 @@
+//! Contrato do Assistente: mensagens, cartões, rodadas e configuração, comuns ao servidor e ao app nativo.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Anexos por mensagem do dono: o servidor recusa acima disso e os clientes não deixam passar.
+pub const MAX_ATTACHMENTS: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    /// UTC, RFC 3339.
+    pub at: String,
+    #[serde(default)]
+    pub round: Option<String>,
+    pub kind: MessageKind,
+    pub text: String,
+    #[serde(default)]
+    pub card: Option<Card>,
+    /// O resumo da manhã, gravado por `assistant_post` com `summary: true`.
+    #[serde(default)]
+    pub summary: bool,
+    /// Anexos da mensagem do dono: o nome de cada arquivo em `POST /api/assistant/uploads`, servido por
+    /// `GET /api/assistant/uploads/{nome}`.
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    /// As pendências que a mensagem mostra (`Pending::id`): no resumo, agrupadas por `PendingKind`; nas outras, em lista.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pendings: Vec<String>,
+    /// O que a rodada deixou de fora, para a linha "Deixei de fora" do resumo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered: Vec<Filtered>,
+    /// Na rodada "nada novo": quantas pendências seguiam abertas quando ela terminou.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_pendings: Option<u32>,
+    /// A ação que o Assistente fez (ou tentou) direto, na mensagem `System`: os clientes desenham o cartão dela; o
+    /// cliente antigo segue mostrando `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<DoneAction>,
+}
+
+/// O registro de uma ação direta do Assistente. Os clientes montam o título pelo `kind` no idioma deles; os outros
+/// campos são dados (nomes, pasta, motivo da falha como o servidor escreveu).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoneAction {
+    pub kind: DoneKind,
+    /// O que fica em destaque no título: a sessão, a tarefa, a nota, o destinatário ou a ação na integração.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// O texto que foi junto (recado, mensagem, descrição), cortado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A sessão que abriu ou recebeu o recado (`nome` ou `servidor::nome`), para o "Abrir sessão".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Tarefa agendada: a próxima vez que ela roda (UTC, RFC 3339).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Sessão renomeada: o nome de antes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Integração: o nome dela, o id, o logo e a ferramenta.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<IntegrationLogo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Não deu: o motivo, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Deu, com um porém (a sessão abriu sem a ligação pedida): o aviso, como o servidor escreveu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Saiu sem resposta (o envio pode ter acontecido): o motivo. Nem feita nem falha: confira antes de repetir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
+    /// O endereço do que a ação criou ou mudou fora do Hangar (a PM no Help), para o "Abrir no Help".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// O que a ação fez. `Other` é o tipo que este cliente ainda não conhece: ele mostra o título genérico.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneKind {
+    Send,
+    NewSession,
+    CloseSession,
+    RenameSession,
+    DescribeSession,
+    TaskCreate,
+    TaskDelete,
+    TaskChange,
+    TaskRun,
+    TaskEnable,
+    TaskDisable,
+    Memory,
+    /// Mensagem mandada por uma integração (Slack, e-mail).
+    Message,
+    /// Outra escrita numa integração.
+    Integration,
+    /// PM criada no Help (pelo `ppc help-pm`).
+    HelpCreate,
+    /// Comentário numa PM do Help.
+    HelpComment,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// Uma pendência: conversa em que a última palavra não é do dono, promessa dele sem entrega, ou sessão do Hangar que
+/// precisa dele. Fica gravada entre as rodadas até haver prova de que foi resolvida.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub id: String,
+    /// Chave estável do assunto (`slack:<canal>:<thread_ts>`, `gmail:<thread_id>`, `hangar:<sessão>`): o mesmo assunto,
+    /// dito de outro jeito, não vira uma segunda pendência.
+    pub key: String,
+    pub kind: PendingKind,
+    /// A integração de onde veio (o id dela), ou `hangar`.
+    pub source: String,
+    #[serde(default)]
+    pub who: Option<String>,
+    pub title: String,
+    /// Uma linha escrita pelo modelo: onde, há quanto tempo e por que é pendência.
+    pub why: String,
+    #[serde(default)]
+    pub quote: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    /// A última mensagem da outra pessoa no assunto (UTC, RFC 3339); mais nova que a gravada reabre a pendência.
+    pub at: String,
+    pub state: PendingState,
+    /// A sessão que trabalha no assunto (`servidor::nome` ou o nome local).
+    #[serde(default)]
+    pub session: Option<String>,
+    /// O cartão de ação com a resposta pronta.
+    #[serde(default)]
+    pub reply_card: Option<String>,
+    /// O cartão de tarefa que faz o pedido numa sessão.
+    #[serde(default)]
+    pub task_card: Option<String>,
+    /// Até quando ela fica guardada (`Snoozed`); passou, volta a contar como aberta.
+    #[serde(default)]
+    pub snooze_until: Option<String>,
+    /// Por que fechou, escrito pelo modelo ("Você respondeu na DM às 11:20"); fechada pelo dono ou pelo envio, vazio.
+    #[serde(default)]
+    pub resolved_reason: Option<String>,
+    /// O cartão cujo "Já resolvi" a fechou: só o Desfazer dele a reabre, e um envio depois disso tira esse direito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by_card: Option<String>,
+    /// Como ela estava antes do "Já resolvi" de `resolved_by_card`: o Desfazer dele a devolve assim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_from: Option<PendingBefore>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingKind {
+    /// Alguém espera resposta ou entrega do dono.
+    Waiting,
+    /// O dono prometeu algo e não entregou.
+    Promised,
+    /// Sessão, tarefa agendada ou máquina do Hangar que precisa dele.
+    Hangar,
+}
+
+/// O estado e o adiamento de uma pendência antes do "Já resolvi" de um cartão.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBefore {
+    pub state: PendingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_until: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingState {
+    Open,
+    /// Uma sessão trabalha nela: aparece "em andamento" e não pede nada ao dono.
+    Working,
+    Snoozed,
+    Resolved,
+    /// "Não me avise disso": não volta nem com mensagem nova.
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filtered {
+    pub title: String,
+    pub reason: FilteredReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilteredReason {
+    Bot,
+    /// Só para saber: não pede nada ao dono.
+    Fyi,
+    /// O dono dispensou o assunto.
+    Dismissed,
+    Other,
+}
+
+/// As opções de `Settings::pending_after_hours`.
+pub const PENDING_AFTER_HOURS: [u32; 5] = [1, 2, 4, 8, 24];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageKind {
+    Assistant,
+    Owner,
+    /// A rodada que não achou nada para avisar ("11:00 · nada novo").
+    Quiet,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    #[serde(flatten)]
+    pub body: CardBody,
+    pub state: CardState,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// A sessão que o Iniciar do cartão de tarefa abriu, ou a que recebeu o pedido pelo Mandar (`CardBody::Task::send_to`).
+    #[serde(default)]
+    pub session: Option<String>,
+    /// O que o Iniciar abriu de fato, contado pelo cliente: a conta real (também a automática), a máquina e o agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Opened>,
+    /// Por que o dono descartou o cartão (`CardState::Hidden`); o Desfazer limpa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<DismissReason>,
+    /// O id deste descarte, dado pelo cliente ou pelo servidor: o Desfazer o cita, e o de um descarte já desfeito não
+    /// reabre um descarte posterior do mesmo cartão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissal: Option<String>,
+}
+
+/// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opened {
+    pub machine: Option<String>,
+    pub cwd: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account: Option<String>,
+    /// A conta foi a automática (a de mais folga na hora de abrir): os clientes mostram "· automática" ao lado dela.
+    pub account_auto: bool,
+}
+
+/// O descarte do dono: "Já resolvi" resolve a pendência ligada, "Não me sugira isso" entra na lista que a rodada não
+/// sugere de novo, "Agora não" só esconde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DismissReason {
+    Done,
+    Later,
+    Never,
+}
+
+/// Por que o Assistente escolheu cada parte da frase de abertura; cada uma até `TASK_REASON_MAX` caracteres.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskReasons {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl TaskReasons {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.machine.is_none() && self.cwd.is_none() && self.agent.is_none() && self.account.is_none()
+    }
+}
+
+/// Teto de cada motivo de `TaskReasons`.
+pub const TASK_REASON_MAX: usize = 200;
+/// Teto do modelo do cartão de tarefa e do que o Iniciar abriu.
+pub const TASK_MODEL_MAX: usize = 80;
+/// Teto da sessão do cartão (`nome` ou `servidor::nome`): a que o Iniciar abriu e a que recebe o Mandar.
+pub const CARD_SESSION_MAX: usize = 256;
+
+/// O conteúdo do cartão, pelo campo `type`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum CardBody {
+    Task {
+        title: String,
+        /// Vira o pedido da sessão aberta pelo Iniciar.
+        context: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        links: Vec<String>,
+        /// A máquina (peer) onde abrir; `None` = a dona do Assistente.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Um nível que a criação de sessão aceita para o agente.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        /// A conta como a lista do agente a identifica (Claude: o config dir; Codex: o id); `None` = automática, a de mais
+        /// folga na hora de abrir.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        /// Sessão viva (`nome` ou `servidor::nome`) que já cuida do assunto: o cartão manda o pedido a ela em vez de abrir outra.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_to: Option<String>,
+        #[serde(default, skip_serializing_if = "TaskReasons::is_empty")]
+        reasons: TaskReasons,
+    },
+    Action {
+        integration: String,
+        tool: String,
+        arguments: Value,
+        /// Montada pelo servidor a partir dos argumentos, nunca pelo modelo.
+        preview: String,
+        /// A configuração da integração quando a ação foi proposta: mudou, o Aprovar recusa.
+        config_fingerprint: String,
+    },
+}
+
+impl CardBody {
+    /// O pedido que a sessão recebe do cartão de tarefa: título, contexto e os links, um por linha. `None` no de ação.
+    #[must_use]
+    pub fn task_prompt(&self) -> Option<String> {
+        let Self::Task { title, context, links, .. } = self else {
+            return None;
+        };
+        let mut prompt = format!("{title}\n\n{context}");
+        if !links.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&links.join("\n"));
+        }
+        Some(prompt)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardState {
+    Open,
+    Started,
+    Approved,
+    Sent,
+    Uncertain,
+    Failed,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Round {
+    pub id: String,
+    pub trigger: RoundTrigger,
+    /// Desde quando a rodada procura novidades (UTC, RFC 3339).
+    #[serde(default)]
+    pub since: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    pub status: RoundStatus,
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Só a ferramenta e os argumentos de cada chamada, nunca o que voltou.
+    #[serde(default)]
+    pub calls: Vec<RoundCall>,
+    /// As tools do Hangar que agiram direto nesta rodada (as que viraram cartão não entram).
+    #[serde(default)]
+    pub actions: Vec<RoundCall>,
+    /// O gasto da rodada que o `claude -p` informou no fim.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    /// Rodada do dono: a última mensagem dele que estava no pedido ao começar. Terminada `done`, o que veio até ela
+    /// está respondido e os anexos não voltam na rodada seguinte.
+    #[serde(default)]
+    pub last_owner_message: Option<String>,
+    /// O que a rodada conferiu e fez, em frases do dia a dia; montado pelo servidor a partir de `calls` e `actions`.
+    /// Rodada antiga: vazio, e o app mostra só as chamadas cruas.
+    #[serde(default)]
+    pub steps: Vec<RoundStep>,
+}
+
+/// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundStep {
+    pub app: RoundStepApp,
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// O ícone da linha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundStepApp {
+    Slack,
+    Gmail,
+    Calendar,
+    Whatsapp,
+    Hangar,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundTrigger {
+    Schedule,
+    Catchup,
+    Owner,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundStatus {
+    Running,
+    Done,
+    Failed,
+    Limited,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundCall {
+    pub tool: String,
+    pub arguments: Value,
+    /// O resultado voltou com erro (`is_error`) ou não voltou (rodada interrompida no meio): a linha da rodada não conta
+    /// esta chamada.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// A fonte não entregou o que a chamada ia ler (o áudio que a transcrição não ouviu): a linha da rodada diz que não
+    /// leu. A recusa de um pedido errado do modelo não marca.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// `assistant_media`: o arquivo que o servidor resolveu do caminho pedido. Dois caminhos que dão no mesmo arquivo
+    /// (relativo, absoluto, apelido) são a mesma leitura, sem resolver de novo ao ler a rodada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub enabled: bool,
+    /// O Assistente em teste (Configurações › Beta): desligado, nada roda nem aparece, mesmo com `enabled`. O `PUT` sem
+    /// o campo mantém o valor gravado.
+    pub beta: bool,
+    /// O dono já mexeu na configuração: o ligar automático não a muda mais.
+    pub configured: bool,
+    /// Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro.
+    pub enabled_at: Option<String>,
+    /// "HH:MM" no fuso da máquina.
+    pub times: Vec<String>,
+    /// Domingo = 0, como nas tarefas agendadas.
+    pub weekdays: Vec<u32>,
+    /// O modelo do Claude na ordem automática (`engines` vazia), e o único que a máquina anterior a `ENGINES_API` lê.
+    pub model: String,
+    /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
+    /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.
+    pub engines: Vec<EngineSlot>,
+    /// Uso da conta Claude (janela de 5 h ou semana, a mais cheia) a partir do qual a rodada não roda nela; de
+    /// `QUOTA_CEILING_MIN` a 100.
+    pub quota_ceiling_pct: u32,
+    /// O teto em dólar do servidor anterior ao teto de uso: o app o devolve no `PUT` inteiro da máquina antiga, que zeraria
+    /// sem ele. O servidor de agora não usa o campo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+    /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
+    pub notes: Vec<Note>,
+    /// O que o dono escreveu para o Assistente seguir, depois das regras do Hangar, em toda rodada.
+    pub instructions: String,
+    /// Ids das integrações conectadas que o Assistente não usa (Configurações › Assistente › "Ele usa").
+    pub excluded_integrations: Vec<String>,
+    /// Canais do Slack que a rodada lê por inteiro desde a última, além do que chega ao dono (Configurações › Assistente).
+    pub watched_channels: Vec<WatchedChannel>,
+    /// Acompanha quem espera o dono (`PendingKind::Waiting`).
+    pub watch_waiting: bool,
+    /// Acompanha o que o dono prometeu (`PendingKind::Promised`).
+    pub watch_promised: bool,
+    /// Acompanha as sessões, tarefas e máquinas do Hangar (`PendingKind::Hangar`).
+    pub watch_hangar: bool,
+    /// Horas sem resposta até a conversa virar pendência; uma de `PENDING_AFTER_HOURS`.
+    pub pending_after_hours: u32,
+    /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
+    pub ignored: Vec<String>,
+}
+
+/// Um motor da lista do Assistente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineSlot {
+    pub provider: EngineProvider,
+    /// Como a lista de contas do motor a identifica: no Claude a pasta de config, no Codex o id do catálogo, no
+    /// Antigravity o nome da conta. `None` é a padrão.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Vazio é o modelo padrão do motor.
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineProvider {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl EngineProvider {
+    /// O nome no JSON, que é também o `provedor` das linhas de cota.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+/// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
+pub const ENGINES_API: u32 = 57;
+/// Teto de `Settings::engines`.
+pub const ENGINES_MAX: usize = 8;
+
+/// O menor `Settings::quota_ceiling_pct` aceito.
+pub const QUOTA_CEILING_MIN: u32 = 50;
+/// A API do servidor em que a configuração ganhou `quota_ceiling_pct`: antes dela o teto de uso não existe lá.
+pub const QUOTA_API: u32 = 53;
+
+/// Teto de `Settings::ignored` e do tamanho de cada item.
+pub const IGNORED_MAX: usize = 50;
+pub const IGNORED_ITEM_MAX: usize = 80;
+
+/// Teto do texto de `Settings::instructions`.
+pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// Um canal do Slack que o Assistente acompanha: o id é o que a busca usa; o nome é o que a tela e o pedido mostram.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedChannel {
+    pub id: String,
+    pub name: String,
+    /// A integração do Slack de onde ele veio (`GET /api/assistant/slack/channels` devolve o id); sem ela, o canal vale
+    /// para o Slack em uso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+}
+
+/// Teto de `Settings::watched_channels`: cada canal é uma busca a mais numa rodada que tem 10 min.
+pub const WATCHED_MAX: usize = 10;
+
+/// A API do servidor em que a configuração ganhou `watched_channels` e a rota `GET /api/assistant/slack/channels`.
+pub const WATCHED_API: u32 = 54;
+
+/// Um canal da lista de `GET /api/assistant/slack/channels`, para marcar ou desmarcar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackChannel {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub num_members: Option<u64>,
+}
+
+/// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
+/// a que não existe no servidor vem `not_connected`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Integration {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub logo: Option<IntegrationLogo>,
+    pub status: IntegrationState,
+    /// Tem ferramenta só de leitura entre as já descobertas: o Assistente consegue ler por ela.
+    #[serde(default)]
+    pub readable: bool,
+    /// O dono não a tirou do Assistente (`Settings::excluded_integrations`).
+    #[serde(default = "yes")]
+    pub used: bool,
+}
+
+const fn yes() -> bool { true }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntegrationLogo {
+    Gmail,
+    GoogleCalendar,
+    Slack,
+}
+
+/// Cada logo com o ícone da marca no catálogo de integrações (`Brand::icon`) e os presets dela.
+const LOGO_BRANDS: [(IntegrationLogo, &str, &[&str]); 3] = [
+    (IntegrationLogo::Gmail, "gmail", &["google-gmail", "google-gmail-app"]),
+    (IntegrationLogo::GoogleCalendar, "googlecalendar", &["google-calendar", "google-calendar-app"]),
+    (IntegrationLogo::Slack, "slack", &["slack", "slack-app"]),
+];
+
+impl IntegrationLogo {
+    /// O logo pelo ícone da marca no catálogo (`Brand::icon`).
+    #[must_use]
+    pub fn from_icon(icon: &str) -> Option<Self> {
+        LOGO_BRANDS.iter().find(|(_, brand, _)| *brand == icon).map(|(logo, ..)| *logo)
+    }
+
+    /// O logo pelo id da integração: o do preset, ou ele com o sufixo que os apps põem na segunda (`slack-app-2`).
+    #[must_use]
+    pub fn from_integration_id(id: &str) -> Option<Self> {
+        let of_preset = |preset: &&str| id.strip_prefix(preset).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+        LOGO_BRANDS.iter().find(|(_, _, presets)| presets.iter().any(of_preset)).map(|(logo, ..)| *logo)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationState {
+    Connected,
+    AuthRequired,
+    Disabled,
+    Error,
+    NotConnected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub text: String,
+    pub at: String,
+}
+
+impl Settings {
+    /// Ligado e no Beta: só assim roda rodada, há próximo horário e a máquina disputa ser a dona.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.enabled && self.beta
+    }
+}
+
+/// A chave da máquina dona: entre as máquinas com `Settings::active`, fica a de menor chave. `enabled_at` ausente
+/// vem antes de qualquer data (ligou antes de existir o campo), depois a data, e o nome da máquina desempata.
+#[must_use]
+pub fn owner_key<'a>(settings: &'a Settings, machine: &'a str) -> (Option<&'a str>, &'a str) {
+    (settings.enabled_at.as_deref(), machine)
+}
+
+/// `GET /api/assistant`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub settings: Settings,
+    /// A máquina que respondeu.
+    pub machine: String,
+    pub running: bool,
+    /// Próxima rodada agendada (RFC 3339, UTC), contada no fuso da máquina; só com `Settings::active`.
+    pub next_run_at: Option<String>,
+    pub integrations: Vec<Integration>,
+}
+
+/// `GET /api/assistant/overview`: os números dos últimos 7 dias e as últimas rodadas, para Configurações › Assistente.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overview {
+    /// Sete dias, do mais antigo a hoje, no fuso da máquina.
+    pub days: Vec<Day>,
+    /// As rodadas terminadas mais novas primeiro, até 8.
+    pub activity: Vec<Activity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Day {
+    /// `AAAA-MM-DD` no fuso da máquina.
+    pub date: String,
+    pub rounds: u32,
+    /// Rodadas que deixaram mensagem ou cartão (não "nada novo").
+    pub with_news: u32,
+    pub cards: u32,
+    /// Cartões aprovados ou iniciados pelo dono.
+    pub cards_accepted: u32,
+    /// `new_session` que agiu direto.
+    pub sessions_opened: u32,
+    pub cost_usd: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub round: String,
+    /// Fim da rodada (UTC, RFC 3339).
+    pub at: String,
+    pub trigger: RoundTrigger,
+    pub status: RoundStatus,
+    /// Postou mensagem ao dono.
+    #[serde(default)]
+    pub posted: bool,
+    /// Foi o resumo da manhã.
+    #[serde(default)]
+    pub summary: bool,
+    #[serde(default)]
+    pub cards: u32,
+    /// As tools do Hangar que agiram direto (`Round::actions`).
+    #[serde(default)]
+    pub actions: Vec<RoundCall>,
+    /// Ids das integrações que a rodada leu.
+    #[serde(default)]
+    pub integrations_read: Vec<String>,
+    /// Quantas sessões ela leu (`sessions`, `session_read`).
+    #[serde(default)]
+    pub sessions_read: u32,
+}
+
+/// O evento `assistant` do SSE da lista; só o dono recebe.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEvent {
+    /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
+    pub messages_changed: bool,
+    pub open_cards: usize,
+    /// Há rodada em curso; o evento sai também quando ela começa.
+    pub running: bool,
+    /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.
+    #[serde(default)]
+    pub open_pendings: usize,
+    /// Sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra (a contagem sozinha não vê troca de estado).
+    #[serde(default)]
+    pub pendings_rev: u64,
+    /// O que a rodada em curso lê agora, texto pronto (pt-BR): o nome da integração ou "suas sessões". Sem ele a tela
+    /// diz o genérico.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+}
+
+/// O argumento de texto que o Editar do cartão de ação troca: o primeiro entre `text`, `body` e `message` que seja texto.
+#[must_use]
+pub fn editable_field(arguments: &Value) -> Option<&'static str> {
+    ["text", "body", "message"].into_iter().find(|key| arguments.get(key).is_some_and(Value::is_string))
+}
+
+/// O nome da origem de uma pendência para a tela: o da integração com esse id, "Hangar" para `hangar`, senão o próprio id.
+#[must_use]
+pub fn source_name<'a>(source: &'a str, integrations: &'a [Integration]) -> &'a str {
+    if source == "hangar" {
+        return "Hangar";
+    }
+    integrations.iter().find(|i| i.id == source).map_or(source, |i| i.name.as_str())
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            beta: false,
+            configured: false,
+            enabled_at: None,
+            times: ["08:00", "11:00", "14:00", "17:00", "20:00"]
+                .map(String::from)
+                .to_vec(),
+            weekdays: vec![1, 2, 3, 4, 5],
+            model: "sonnet".into(),
+            engines: Vec::new(),
+            quota_ceiling_pct: 90,
+            budget_usd: None,
+            notes: Vec::new(),
+            instructions: String::new(),
+            excluded_integrations: Vec::new(),
+            watched_channels: Vec::new(),
+            watch_waiting: true,
+            watch_promised: true,
+            watch_hangar: true,
+            pending_after_hours: 4,
+            ignored: Vec::new(),
+        }
+    }
+}

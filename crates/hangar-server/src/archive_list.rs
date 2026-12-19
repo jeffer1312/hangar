@@ -539,7 +539,32 @@ pub(crate) fn antigravity_workspaces(history: &Path) -> std::io::Result<HashMap<
     hangar_costs::antigravity_workspaces(history)
 }
 
+/// O cabeçalho de uma conversa não muda depois de escrito, e a lista de worktrees relia o de cada
+/// rollout a cada pedido.
+/// Vale enquanto data e tamanho do arquivo não mudam: a maioria dos rollouts é de conversas paradas.
+static HEADER_CWD: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, ((SystemTime, u64), String)>>> =
+    std::sync::LazyLock::new(Default::default);
+const HEADER_CWD_LIMIT: usize = 8192;
+
 fn worktree_cwd(path: &Path) -> Option<String> {
+    let stamp = std::fs::metadata(path).ok().and_then(|md| Some((md.modified().ok()?, md.len())));
+    let mut headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, cwd)) = headers.get(path) && Some(*at) == stamp {
+        return Some(cwd.clone());
+    }
+    drop(headers);
+    let cwd = read_worktree_cwd(path)?;
+    headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if headers.len() >= HEADER_CWD_LIMIT {
+        headers.retain(|path, _| path.exists());
+    }
+    if let Some(stamp) = stamp && (headers.len() < HEADER_CWD_LIMIT || headers.contains_key(path)) {
+        headers.insert(path.to_owned(), (stamp, cwd.clone()));
+    }
+    Some(cwd)
+}
+
+fn read_worktree_cwd(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).inspect_err(|error| {
         tracing::warn!(path = %path.display(), kind = ?error.kind(), "worktrees: cabeçalho de conversa ilegível");
     }).ok()?;
@@ -896,6 +921,30 @@ pub async fn by_cwd(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_header_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let meta = |cwd: &str| format!("{}\n", json!({"type":"session_meta","payload":{"cwd":cwd}}));
+        std::fs::write(&path, meta("/projeto/a")).unwrap();
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/a"));
+        // Mesmo tamanho e mesma data: o cabeçalho não é relido.
+        std::fs::write(&path, meta("/projeto/b")).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(written).unwrap();
+        assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/a"));
+        // Outro arquivo no mesmo caminho é lido de novo.
+        let replacement = dir.path().join("novo.jsonl");
+        std::fs::write(&replacement, meta("/projeto/outro")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(worktree_cwd(&path).as_deref(), Some("/projeto/outro"));
+        let empty = dir.path().join("vazio.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(worktree_cwd(&empty), None);
+        std::fs::write(&empty, meta("/projeto/c")).unwrap();
+        assert_eq!(worktree_cwd(&empty).as_deref(), Some("/projeto/c"));
+    }
 
     #[test]
     fn project_of_keeps_the_drive_root_and_drops_an_empty_cwd() {

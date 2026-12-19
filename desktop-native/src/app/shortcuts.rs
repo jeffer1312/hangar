@@ -179,6 +179,8 @@ struct Form {
     original: Option<Map<String, Value>>,
     /// Atalho do projeto da sessão aberta: grava na hora (PUT) e o `shell` ganha a pasta.
     project: bool,
+    /// Sessão em que o formulário do projeto nasceu: com outra escolhida ele fica guardado, sem aparecer nem gravar.
+    owner: Option<SessionKey>,
     shell: bool,
     label: Entity<InputState>,
     emoji: Entity<InputState>,
@@ -316,14 +318,23 @@ impl Hangar {
         }
     }
 
-    /// Página aberta: edição de uma visita anterior não volta (o web desmonta o editor); relê do servidor.
-    /// Os números dos pedidos ficam, para resposta de antes não passar por resposta de agora.
+    /// Página aberta: relê do servidor. O formulário, a importação e a exportação em andamento e o aviso da última ficam;
+    /// a troca de conexão é que zera tudo.
     pub(super) fn shortcuts_opened(&mut self, cx: &mut Context<Self>) {
-        let (load, save_seq, saving) = (std::mem::take(&mut self.shortcuts.load.seq), self.shortcuts.save_seq, self.shortcuts.saving);
-        self.shortcuts = Shortcuts { save_seq, saving, transfer_seq: self.shortcuts.transfer_seq + 1, ..Shortcuts::default() };
-        self.shortcuts.load.seq = load;
+        self.shortcuts.dragging = None;
         self.load_shortcuts(cx);
         self.load_project_shortcuts();
+    }
+
+    /// Os valores secretos da importação não ficam fora da página.
+    /// O formulário que vale para a sessão escolhida agora: o do projeto de outra sessão não.
+    fn form_here(&self) -> Option<&Form> {
+        let key = self.selected_key();
+        self.shortcuts.form.as_ref().filter(|form| !form.project || form.owner == key)
+    }
+
+    pub(super) fn shortcuts_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(import) = &self.shortcuts.import { import.forget_secrets(window, cx); }
     }
 
     fn load_shortcuts(&mut self, cx: &mut Context<Self>) {
@@ -375,7 +386,7 @@ impl Hangar {
             Ok(value) => {
                 project.list.set(Ok(super::side::Project::parse(&value)));
                 // O formulário do projeto ficou aberto durante a gravação para não perder o que foi digitado se ela falhasse.
-                if self.shortcuts.form.as_ref().is_some_and(|form| form.project) { self.close_shortcut_form(window, cx); }
+                if self.shortcuts.form.as_ref().is_some_and(|form| form.project && form.owner.as_ref() == Some(&key)) { self.close_shortcut_form(window, cx); }
             }
             Err(error) => project.save_error = Some(Self::fetch_failure(&error)),
         }
@@ -523,7 +534,7 @@ impl Hangar {
         }
         label.update(cx, |state, cx| state.focus(window, cx));
         let id = editing.clone().unwrap_or_else(new_id);
-        self.shortcuts.form = Some(Form { editing, id, original: item.as_ref().map(|i| i.0.clone()), project, shell, label, emoji, content, folder, glyph, direct: item.as_ref().is_none_or(Item::sends_direct),
+        self.shortcuts.form = Some(Form { editing, id, original: item.as_ref().map(|i| i.0.clone()), project, owner: key.filter(|_| project), shell, label, emoji, content, folder, glyph, direct: item.as_ref().is_none_or(Item::sends_direct),
             confirm: item.as_ref().is_some_and(Item::confirm), hangar: item.as_ref().is_some_and(Item::runs_in_hangar),
             home: item.as_ref().is_none_or(Item::hangar_home), ask: item.as_ref().is_none_or(Item::answer_in_app), _subscriptions: subscriptions });
         if !shell { self.load_suggestions(); }
@@ -535,7 +546,7 @@ impl Hangar {
     fn submit_shortcut_form(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         // Com um salvar em voo a lista não muda: o formulário fica aberto com o que foi digitado até ele terminar.
         if self.shortcuts.busy() || self.side.project.saving.is_some() { return; }
-        let Some(form) = self.shortcuts.form.as_ref().filter(|f| f.valid(cx)) else { return };
+        let Some(form) = self.form_here().filter(|f| f.valid(cx)) else { return };
         let emoji = Form::value(&form.emoji, cx);
         let icon = if emoji.is_empty() { format!("glifo:{}", form.glyph) } else { format!("emoji:{emoji}") };
         let pasta = if form.project { Form::value(&form.folder, cx) } else { String::new() };
@@ -569,7 +580,7 @@ impl Hangar {
 
     /// Esc com o formulário aberto fecha só ele.
     pub(super) fn shortcuts_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.settings != Some(super::settings::Page::Shortcuts) || self.shortcuts.form.is_none() { return false; }
+        if self.settings != Some(super::settings::Page::Shortcuts) || self.form_here().is_none() { return false; }
         // Gravando, o formulário fica: o Esc não pode esconder o que ainda pode falhar.
         if self.shortcuts.busy() || self.side.project.saving.is_some() { return true; }
         self.close_shortcut_form(window, cx);
@@ -678,7 +689,7 @@ impl Hangar {
         for (n, item) in project.items.iter().enumerate() {
             list = list.child(self.render_shortcut_row(item, n, count, saving, true, cx));
         }
-        let open_form = matches!(&self.shortcuts.form, Some(form) if form.project);
+        let open_form = matches!(&self.shortcuts.form, Some(form) if form.project && form.owner.as_ref() == Some(&key));
         let list = list.when(!open_form, |el| el.child(card_footer()
             .child(Button::new("project-shortcut-add").primary().small().icon(IconName::Plus)
                 .label(tr("shortcuts_project_add")).loading(saving).disabled(saving)
@@ -733,7 +744,7 @@ impl Hangar {
             .when(hangar, |el| el.bg(theme::accent().opacity(0.16)).border_color(theme::accent().opacity(0.35)).text_color(theme::accent_text()))
             .when(!hangar, |el| el.bg(theme::inset()).border_color(theme::border()).text_color(theme::muted())).child(text));
         // A linha aberta no formulário troca a marca por "editando" e ganha um realce de destaque.
-        let editing = self.shortcuts.form.as_ref().is_some_and(|f| f.project == project && f.editing.as_deref() == Some(id.as_str()));
+        let editing = self.form_here().is_some_and(|f| f.project == project && f.editing.as_deref() == Some(id.as_str()));
         let mark = if editing { Some(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(tr_shared("atalhos_editando", &[]))) } else { mark };
         // A marca vem colada ao nome, não encostada nas setas: encostada, sobrava uma faixa vazia no meio de toda linha
         // e as marcas nunca começavam na mesma coluna.

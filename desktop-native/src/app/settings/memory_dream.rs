@@ -2,7 +2,7 @@
 //! Claude. A escolha da máquina vale para todas as máquinas da pessoa, por isso vai a cada uma delas.
 use super::*;
 use super::super::git::{Kind as LineKind, line_row};
-use super::super::vault::{alert, alert_banner, field_error, muted};
+use super::super::vault::{alert, muted};
 use crate::editdiff::{self, Op};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -11,103 +11,122 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Linhas do diff desenhadas por arquivo: uma memória enorme travaria a folha.
 const LINES_MAX: usize = 400;
 
+/// A marca de ocupado do "Projetos novos": grava em outra máquina que a dos outros campos.
+pub(in crate::app::settings) const NEW_PROJECTS: &str = "new_projects";
+
 #[derive(Clone, Deserialize)]
-struct Config {
-    enabled: bool,
+pub(in crate::app::settings) struct Config {
+    pub(in crate::app::settings) enabled: bool,
     #[serde(default)]
-    api_key: String,
-    hour: String,
-    project_cap_usd: f64,
-    month_cap_usd: Option<f64>,
+    pub(in crate::app::settings) api_key: String,
+    pub(in crate::app::settings) hour: String,
+    pub(in crate::app::settings) project_cap_usd: f64,
+    pub(in crate::app::settings) month_cap_usd: Option<f64>,
     #[serde(default)]
-    machine: String,
+    pub(in crate::app::settings) machine: String,
     #[serde(default)]
-    user_memory: bool,
+    pub(in crate::app::settings) user_memory: bool,
     #[serde(default)]
-    this_machine: String,
+    pub(in crate::app::settings) this_machine: String,
+    /// Como entra o projeto que ainda não tem escolha gravada (o que aparece depois da troca). Servidor anterior a
+    /// esses campos não os manda, nem guarda.
+    #[serde(default)]
+    new_projects_enabled: Option<bool>,
+    #[serde(default)]
+    new_projects_mode: Option<String>,
+}
+
+impl Config {
+    /// "Projetos novos" como a máquina gravou; `None` = servidor que não sabe guardar.
+    pub(in crate::app::settings) fn new_projects(&self) -> Option<(bool, &str)> {
+        Some((self.new_projects_enabled?, self.new_projects_mode.as_deref()?))
+    }
 }
 
 #[derive(Clone, Deserialize)]
-struct Project {
-    id: String,
-    name: String,
+pub(in crate::app::settings) struct Project {
+    pub(in crate::app::settings) id: String,
+    pub(in crate::app::settings) name: String,
     #[serde(default)]
-    machines: Vec<String>,
+    pub(in crate::app::settings) machines: Vec<String>,
     /// `None` = o servidor não conseguiu contar; o fato fica de fora.
     #[serde(default)]
-    new_sessions: Option<u64>,
-    enabled: bool,
-    mode: String,
-    last_dream_at: Option<String>,
+    pub(in crate::app::settings) new_sessions: Option<u64>,
+    pub(in crate::app::settings) enabled: bool,
+    pub(in crate::app::settings) mode: String,
+    pub(in crate::app::settings) last_dream_at: Option<String>,
     #[serde(default)]
-    last_cost_usd: f64,
-    last_run_id: Option<String>,
-    last_error: Option<String>,
+    pub(in crate::app::settings) last_cost_usd: f64,
+    pub(in crate::app::settings) last_run_id: Option<String>,
+    pub(in crate::app::settings) last_error: Option<String>,
     #[serde(default)]
-    needs_confirm: bool,
+    pub(in crate::app::settings) needs_confirm: bool,
+    /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
+    #[serde(default)]
+    pub(in crate::app::settings) path: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
-struct Month {
+pub(in crate::app::settings) struct Month {
     #[serde(default)]
-    key_usd: f64,
+    pub(in crate::app::settings) key_usd: f64,
     #[serde(default)]
-    account_usd: f64,
+    pub(in crate::app::settings) account_usd: f64,
 }
 
 #[derive(Clone, Deserialize)]
-struct Suggestion {
-    text: String,
+pub(in crate::app::settings) struct Suggestion {
+    pub(in crate::app::settings) text: String,
     #[serde(default)]
-    conflicts_with: Value,
+    pub(in crate::app::settings) conflicts_with: Value,
 }
 
 #[derive(Clone, Deserialize)]
-struct Status {
+pub(in crate::app::settings) struct Status {
     #[serde(default)]
-    private_memory: bool,
-    projects: Vec<Project>,
+    pub(in crate::app::settings) private_memory: bool,
+    pub(in crate::app::settings) projects: Vec<Project>,
     #[serde(default)]
-    month: Month,
-    running: Option<String>,
+    pub(in crate::app::settings) month: Month,
+    pub(in crate::app::settings) running: Option<String>,
     #[serde(default)]
-    suggestions: Vec<Suggestion>,
+    pub(in crate::app::settings) suggestions: Vec<Suggestion>,
 }
 
 /// O andamento da rodada, como o `GET /api/dream/events` manda.
 #[derive(Clone, Deserialize)]
-struct Progress {
-    run_id: String,
-    started_at: String,
-    last_activity_at: String,
+pub(in crate::app::settings) struct Progress {
+    pub(in crate::app::settings) run_id: String,
+    pub(in crate::app::settings) started_at: String,
+    pub(in crate::app::settings) last_activity_at: String,
     #[serde(default)]
-    spent_usd: f64,
+    pub(in crate::app::settings) spent_usd: f64,
     #[serde(default)]
-    stopping: bool,
-    current: Option<usize>,
-    projects: Vec<ProjectProgress>,
+    pub(in crate::app::settings) stopping: bool,
+    pub(in crate::app::settings) current: Option<usize>,
+    pub(in crate::app::settings) projects: Vec<ProjectProgress>,
 }
 
 #[derive(Clone, Deserialize)]
-struct ProjectProgress {
-    id: String,
-    name: String,
-    status: String,
+pub(in crate::app::settings) struct ProjectProgress {
+    pub(in crate::app::settings) id: String,
+    pub(in crate::app::settings) name: String,
+    pub(in crate::app::settings) status: String,
     #[serde(default)]
-    calls_total: usize,
+    pub(in crate::app::settings) calls_total: usize,
     #[serde(default)]
-    calls_done: usize,
+    pub(in crate::app::settings) calls_done: usize,
     #[serde(default)]
-    cost_usd: f64,
-    error: Option<String>,
-    notes: Option<NoteCounts>,
+    pub(in crate::app::settings) cost_usd: f64,
+    pub(in crate::app::settings) error: Option<String>,
+    pub(in crate::app::settings) notes: Option<NoteCounts>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-struct NoteCounts {
-    new: usize,
-    changed: usize,
-    removed: usize,
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(in crate::app::settings) struct NoteCounts {
+    pub(in crate::app::settings) new: usize,
+    pub(in crate::app::settings) changed: usize,
+    pub(in crate::app::settings) removed: usize,
 }
 
 /// O que a tarefa do `events` manda à página.
@@ -193,41 +212,66 @@ struct UndoResult {
 }
 
 /// Uma máquina da pessoa: o id dela só se sabe pela leitura da configuração dela.
-struct Target {
-    label: String,
-    active: bool,
-    api: Option<Api>,
-    config: Option<Config>,
+pub(in crate::app::settings) struct Target {
+    pub(in crate::app::settings) label: String,
+    pub(in crate::app::settings) active: bool,
+    pub(in crate::app::settings) api: Option<Api>,
+    pub(in crate::app::settings) config: Option<Config>,
     /// Por que a configuração dela não veio: sem isso ela pareceria só não ter sonho.
-    error: Option<String>,
+    pub(in crate::app::settings) error: Option<String>,
+}
+
+/// A mesma máquina entre duas listas: pelo endereço; sem como falar com ela, pelo nome.
+fn same_machine(a: &Target, b: &Target) -> bool {
+    match (&a.api, &b.api) {
+        (Some(x), Some(y)) => x.identity_str() == y.identity_str(),
+        (None, None) => a.label == b.label,
+        _ => false,
+    }
+}
+
+/// As máquinas de agora: a que entrou aparece, a que saiu some, e a que ficou guarda o que já foi lido dela.
+fn reconcile_targets(mut old: Vec<Target>, now: Vec<Target>) -> Vec<Target> {
+    now.into_iter()
+        .map(|mut target| {
+            if let Some(kept) = old.iter().position(|o| same_machine(o, &target)).map(|at| old.swap_remove(at)) {
+                (target.config, target.error) = (kept.config, kept.error);
+            }
+            target
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Field {
+pub(in crate::app::settings) enum Field {
     Key,
     Hour,
     ProjectCap,
     MonthCap,
 }
 
-struct DreamPage {
+pub(super) struct DreamPage {
     api: Api,
     runtime: Arc<Runtime>,
     owner: WeakEntity<Hangar>,
-    targets: Vec<Target>,
-    config: Option<Config>,
-    status: Option<Status>,
-    loading: bool,
+    pub(in crate::app::settings) targets: Vec<Target>,
+    pub(in crate::app::settings) config: Option<Config>,
+    pub(in crate::app::settings) status: Option<Status>,
+    pub(in crate::app::settings) loading: bool,
     load_seq: u64,
-    error: Option<String>,
-    busy: HashSet<String>,
-    field_error: Option<(Field, String)>,
-    unconfirmed: Vec<String>,
+    pub(in crate::app::settings) error: Option<String>,
+    pub(in crate::app::settings) busy: HashSet<String>,
+    pub(in crate::app::settings) field_error: Option<(Field, String)>,
+    pub(in crate::app::settings) unconfirmed: Vec<String>,
+    /// A marca de ocupado da última gravação que o servidor recusou: o aviso do pé diz "não salvou" em vez do feito.
+    pub(in crate::app::settings) failed: Option<String>,
     inputs: Vec<(Field, Entity<InputState>)>,
+    /// "Filtrar projetos" da lista do Sonho.
+    pub(in crate::app::settings) search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     /// A rodada no ar (pelo `events` da máquina que sonha) e a última que acabou com a página aberta.
-    progress: Option<Progress>,
-    finished: Option<Progress>,
+    pub(in crate::app::settings) progress: Option<Progress>,
+    pub(in crate::app::settings) finished: Option<Progress>,
     /// A máquina (endereço e credencial) que o `events` acompanha, a tarefa que o lê e a geração dela: evento de
     /// uma conexão anterior que ainda estava no canal não vale.
     watching: Option<Api>,
@@ -277,32 +321,37 @@ struct Changes {
 }
 
 impl Hangar {
-    pub(super) fn render_memory_dream(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
-        let Some(api) = self.api.clone() else {
-            return SettingsPage::new(PageHeader::new(t("dream_title")).lead(t("dream_lead")), muted(tr("settings_offline")));
-        };
+    /// O Sonho da página Memória, vivo entre aberturas pela conexão, pela credencial e pelo acervo: os campos digitados
+    /// voltam. Sem conexão, nada.
+    pub(super) fn memory_dream_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<DreamPage>> {
+        let api = self.api.clone()?;
         let (label, runtime, owner) = (self.server_label(cx), self.runtime.clone(), cx.entity().downgrade());
         let this = &*self;
-        // Vive enquanto a página é desenhada: reabrir a página relê tudo.
-        let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}-{}", api.identity(), self.settings_ui.memory_epoch)), cx, |window, cx| {
-            DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)
-        });
-        // O cabeçalho sai da própria página: Sonhar agora e Parar mudam o estado dela.
-        let header = page.update(cx, |page, cx| {
+        // A conexão entra na chave: voltar ao mesmo servidor depois de outro não traz os campos da visita anterior.
+        let key = format!("{}-{}-{}", self.connection, api.identity(), self.settings_ui.memory_epoch);
+        let kept = Self::kept_page(&self.settings_ui.memory_page.dream_page, &key);
+        let page = kept.unwrap_or_else(|| cx.new(|cx| DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)));
+        self.settings_ui.memory_page.dream_page = Some((key, page.clone()));
+        page.update(cx, |page, cx| {
             // Outro token no mesmo endereço: o que foi lido com o anterior não vale.
             if !page.api.same_credential(&api) {
                 page.api = api;
                 page.load(window, cx);
             }
-            page.header(cx)
         });
-        let lead = match page.read(cx).status.as_ref() {
-            Some(status) if status.private_memory => "memory_beta_dream_lead",
-            Some(_) => "dream_lead",
-            None => "memory_beta_dream_hint",
-        };
-        SettingsPage::new(header, div().flex().flex_col().gap_3().child(self.private_memory(false, window, cx))
-            .child(section_head(IconName::Moon, t("memory_beta_dream"), Some(t(lead)), None, px(0.))).child(page))
+        Some(page)
+    }
+
+    /// Volta à página Memória: o Sonho guardado ganha a lista de máquinas de agora e relê tudo.
+    pub(super) fn memory_dream_reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() else { return };
+        let targets = self.dream_targets(self.server_label(cx));
+        page.update(cx, |page, cx| page.reopened(targets, window, cx));
+    }
+
+    /// Quantas máquinas da pessoa a memória alcança: as dela, ligadas e sem convite; num servidor só, uma.
+    pub(super) fn memory_machine_count(&self) -> usize {
+        self.servers.iter().filter(|s| !s.invite && !s.disabled && !s.ephemeral).count().max(1)
     }
 
     /// As máquinas da pessoa (sem convite, desligada nem par externo); num servidor só sem lista, a ativa.
@@ -347,6 +396,8 @@ impl DreamPage {
             }));
             inputs.push((field, input));
         }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("memory_page_dream_filter")));
+        subscriptions.push(cx.subscribe(&search, |_: &mut Self, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); }));
         let mut page = Self {
             api,
             runtime,
@@ -360,7 +411,9 @@ impl DreamPage {
             busy: HashSet::new(),
             field_error: None,
             unconfirmed: Vec::new(),
+            failed: None,
             inputs,
+            search,
             _subscriptions: subscriptions,
             progress: None,
             finished: None,
@@ -374,7 +427,7 @@ impl DreamPage {
         page
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_seq += 1;
         let seq = self.load_seq;
         self.loading = true;
@@ -412,28 +465,54 @@ impl DreamPage {
         cx.notify();
     }
 
+    /// Volta à página: relê todas as máquinas, inclusive a ativa (outro cliente pode ter mudado o Sonho), com a lista de
+    /// agora; os campos digitados ficam.
+    pub(in crate::app::settings) fn reopened(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        self.targets = reconcile_targets(std::mem::take(&mut self.targets), targets);
+        // Com uma gravação no ar, quem relê a configuração é a resposta dela.
+        if !self.busy.contains("config") {
+            self.load(window, cx);
+        }
+        self.load_machines(window, cx);
+    }
+
+    /// Onde está agora a máquina de um pedido em voo (pelo endereço: a posição muda quando a lista muda); `Some(None)` =
+    /// a ativa, `None` = ela saiu da lista.
+    fn slot_now(&self, machine: Option<&str>) -> Option<Option<usize>> {
+        match machine {
+            None => Some(None),
+            Some(id) => self.targets.iter().position(|t| t.api.as_ref().is_some_and(|api| api.identity_str() == id)).map(Some),
+        }
+    }
+
+    /// Saiu da página: a chave colada e não gravada sai do campo; os outros campos, a gravação em curso e o erro ficam.
+    pub(in crate::app::settings) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
     /// O id de cada outra máquina, para o seletor; máquina fora do ar fica de fora dele, com o motivo à vista.
     fn load_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let apis: Vec<(usize, Api)> =
-            self.targets.iter().enumerate().filter(|(_, t)| !t.active).filter_map(|(n, t)| t.api.clone().map(|api| (n, api))).collect();
+        let apis: Vec<(String, Api)> =
+            self.targets.iter().filter(|t| !t.active).filter_map(|t| t.api.clone().map(|api| (api.identity(), api))).collect();
         if apis.is_empty() {
             return;
         }
         run(
             &self.runtime,
             async move {
-                Ok(futures::future::join_all(apis.into_iter().map(|(n, api)| async move {
-                    (n, parse::<Config>(api.server_read(&["dream", "config"], &[], 10).await))
+                Ok(futures::future::join_all(apis.into_iter().map(|(id, api)| async move {
+                    (id, parse::<Config>(api.server_read(&["dream", "config"], &[], 10).await))
                 }))
                 .await)
             },
             window,
             cx,
-            |this, result: Result<Vec<(usize, Result<Config, Failure>)>, Failure>, window, cx| {
+            |this, result: Result<Vec<(String, Result<Config, Failure>)>, Failure>, window, cx| {
                 match result {
                     Ok(replies) => {
-                        for (n, reply) in replies {
-                            let Some(target) = this.targets.get_mut(n) else { continue };
+                        for (id, reply) in replies {
+                            let Some(Some(n)) = this.slot_now(Some(id.as_str())) else { continue };
+                            let target = &mut this.targets[n];
                             (target.config, target.error) = match reply {
                                 Ok(config) => (Some(config), None),
                                 Err(error) => (None, Some(Hangar::fetch_failure(&error))),
@@ -523,15 +602,15 @@ impl DreamPage {
     }
 
     /// O andamento do projeto na rodada no ar ou na que acabou de terminar.
-    fn row_state(&self, id: &str) -> Option<&ProjectProgress> {
+    pub(in crate::app::settings) fn row_state(&self, id: &str) -> Option<&ProjectProgress> {
         self.progress.as_ref().or(self.finished.as_ref())?.projects.iter().find(|p| p.id == id)
     }
 
-    fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act("stop".into(), reqwest::Method::POST, path(&["dream", "stop"]), Vec::new(), None, |_, _, _, _| {}, window, cx);
     }
 
-    fn open_calls(&mut self, run_id: String, project: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn open_calls(&mut self, run_id: String, project: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let live = self.progress.as_ref().is_some_and(|p| p.run_id == run_id);
         // O id da rodada começa pela hora em UTC (`20261115-085314-5081`).
         let when = chrono::NaiveDateTime::parse_from_str(run_id_prefix(&run_id), "%Y%m%d-%H%M%S")
@@ -550,24 +629,61 @@ impl DreamPage {
     /// A máquina que sonha guarda o estado: projetos, rodadas, Sonhar agora e Desfazer vão para ela.
     /// Enquanto as outras máquinas não responderam, vale a ativa.
     fn dreamer_api(&self) -> Api {
+        self.dreamer_slot().and_then(|n| self.targets[n].api.clone()).unwrap_or_else(|| self.api.clone())
+    }
+
+    /// A máquina que sonha entre as máquinas, quando já se sabe qual é e há como falar com ela; `None` = a ativa.
+    fn dreamer_slot(&self) -> Option<usize> {
         let machine = self.config.as_ref().map(|c| c.machine.as_str()).unwrap_or("");
         self.targets
             .iter()
-            .find(|t| !machine.is_empty() && t.config.as_ref().is_some_and(|c| c.this_machine == machine))
-            .and_then(|t| t.api.clone())
-            .unwrap_or_else(|| self.api.clone())
+            .position(|t| !machine.is_empty() && t.config.as_ref().is_some_and(|c| c.this_machine == machine))
+            .filter(|n| self.targets[*n].api.is_some())
     }
 
-    /// Projetos da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`).
+    /// A configuração da máquina que sonha: "Projetos novos" vale onde está a lista de projetos.
+    pub(in crate::app::settings) fn dreamer_config(&self) -> Option<&Config> {
+        match self.dreamer_slot() {
+            Some(n) => self.targets[n].config.as_ref(),
+            None => self.config.as_ref(),
+        }
+    }
+
+    fn dreamer_config_mut(&mut self, slot: Option<usize>) -> Option<&mut Config> {
+        match slot {
+            Some(n) => self.targets.get_mut(n)?.config.as_mut(),
+            None => self.config.as_mut(),
+        }
+    }
+
+    /// Guarda a configuração que a máquina de `slot` respondeu; a da ativa também é a da tela.
+    fn store_config(&mut self, slot: Option<usize>, config: Config) {
+        if let Some(target) = slot.and_then(|n| self.targets.get_mut(n)) {
+            target.config = Some(config.clone());
+        }
+        if slot.is_none_or(|n| self.targets.get(n).is_some_and(|t| t.active)) {
+            if let Some(target) = self.targets.iter_mut().find(|t| t.active) {
+                target.config = Some(config.clone());
+            }
+            self.config = Some(config);
+        }
+    }
+
+    /// Projetos e configuração da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`); trocar de
+    /// máquina passa por aqui e traz o "Projetos novos" dela.
     fn load_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.dreamer_api();
-        if api.identity() == self.api.identity() {
+        if self.dreamer_slot().is_none() || api.identity() == self.api.identity() {
             return;
         }
-        let seq = self.load_seq;
+        let (seq, machine) = (self.load_seq, api.identity());
         run(
             &self.runtime,
-            async move { Ok(parse::<Status>(api.server_read(&["dream", "status"], &[], 20).await)) },
+            async move {
+                let (config, status) =
+                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
+                Ok((parse::<Config>(config), parse::<Status>(status)))
+            },
             window,
             cx,
             move |this, result: Result<_, Failure>, _, cx| {
@@ -575,15 +691,28 @@ impl DreamPage {
                     return;
                 }
                 match result {
-                    Ok(Ok(status)) => this.status = Some(status),
-                    Ok(Err(error)) | Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Ok((config, status)) => {
+                        match config {
+                            Ok(config) => {
+                                if let Some(slot) = this.slot_now(Some(machine.as_str())) {
+                                    this.store_config(slot, config);
+                                }
+                            }
+                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                        }
+                        match status {
+                            Ok(status) => this.status = Some(status),
+                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                        }
+                    }
+                    Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
                 }
                 cx.notify();
             },
         );
     }
 
-    fn input(&self, field: Field) -> &Entity<InputState> {
+    pub(in crate::app::settings) fn input(&self, field: Field) -> &Entity<InputState> {
         &self.inputs.iter().find(|(f, _)| *f == field).expect("campo criado no new").1
     }
 
@@ -591,7 +720,8 @@ impl DreamPage {
     fn show_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.config.clone() else { return };
         for (field, input) in self.inputs.clone() {
-            if input.read(cx).focus_handle(cx).is_focused(window) {
+            // O texto recusado fica com o erro dele: a releitura não o troca pelo valor gravado.
+            if input.read(cx).focus_handle(cx).is_focused(window) || self.field_error.as_ref().is_some_and(|(f, _)| *f == field) {
                 continue;
             }
             let value = match field {
@@ -612,7 +742,7 @@ impl DreamPage {
         }
     }
 
-    fn commit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn commit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.config.clone() else { return };
         let text = self.input(field).read(cx).value().trim().to_owned();
         let invalid = |this: &mut Self, key: &str, cx: &mut Context<Self>| {
@@ -649,10 +779,11 @@ impl DreamPage {
     }
 
     /// Grava na máquina da tela. Erro de campo fica ao lado dele; o do interruptor, num aviso.
-    fn save(&mut self, body: Value, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn save(&mut self, body: Value, field: Option<Field>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy.insert("config".into()) {
             return;
         }
+        self.failed.take_if(|f| *f == "config");
         if field.is_some() {
             self.field_error = None;
         }
@@ -678,6 +809,9 @@ impl DreamPage {
                         this.show_config(window, cx);
                     }
                     Err(error) => {
+                        if field.is_none() {
+                            this.failed = Some("config".into());
+                        }
                         let text = match field {
                             Some(Field::Hour) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_hour"),
                             Some(_) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_cap"),
@@ -695,26 +829,27 @@ impl DreamPage {
     }
 
     /// A máquina que sonha vai a todas as máquinas: cada uma decide sozinha se é ela.
-    fn choose_machine(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn choose_machine(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy.insert("machine".into()) {
             return;
         }
-        let sends: Vec<(usize, Api)> = self.targets.iter().enumerate().filter_map(|(n, t)| t.api.clone().map(|api| (n, api))).collect();
+        let sends: Vec<(String, Api)> = self.targets.iter().filter_map(|t| t.api.clone().map(|api| (api.identity(), api))).collect();
         self.unconfirmed = self.targets.iter().filter(|t| t.api.is_none()).map(|t| t.label.clone()).collect();
         run(
             &self.runtime,
             async move {
-                Ok(futures::future::join_all(sends.into_iter().map(|(n, api)| {
+                Ok(futures::future::join_all(sends.into_iter().map(|(machine, api)| {
                     let body = json!({ "machine": id });
-                    async move { (n, parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(body), 20).await)) }
+                    async move { (machine, parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(body), 20).await)) }
                 }))
                 .await)
             },
             window,
             cx,
-            |this, result: Result<Vec<(usize, Result<Config, Failure>)>, Failure>, window, cx| {
+            |this, result: Result<Vec<(String, Result<Config, Failure>)>, Failure>, window, cx| {
                 this.busy.remove("machine");
-                for (n, reply) in result.unwrap_or_default() {
+                for (machine, reply) in result.unwrap_or_default() {
+                    let Some(Some(n)) = this.slot_now(Some(machine.as_str())) else { continue };
                     match reply {
                         Ok(config) => (this.targets[n].config, this.targets[n].error) = (Some(config), None),
                         Err(_) => this.unconfirmed.push(this.targets[n].label.clone()),
@@ -742,6 +877,7 @@ impl DreamPage {
         if !self.busy.insert(busy.clone()) {
             return;
         }
+        self.failed.take_if(|f| *f == busy);
         let api = self.dreamer_api();
         run(
             &self.runtime,
@@ -759,26 +895,127 @@ impl DreamPage {
                         done(this, value, window, cx);
                         this.load(window, cx);
                     }
-                    Err(error) => window.push_notification(Notification::error(failure_text(&error)), cx),
+                    Err(error) => {
+                        this.failed = Some(busy.clone());
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
                 }
             },
         );
         cx.notify();
     }
 
-    fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Liga, desliga ou troca quem paga de vários projetos numa ida. A tela muda antes da resposta e, se o servidor
+    /// recusar, volta como estava e relê; o aviso de erro diz o motivo.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app::settings) fn update_projects(
+        &mut self,
+        busy: String,
+        ids: Vec<String>,
+        enabled: Option<bool>,
+        mode: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() || !self.busy.insert(busy.clone()) {
+            return;
+        }
+        self.failed.take_if(|f| *f == busy);
+        let before = self.status.as_mut().map(|s| patch_projects(&mut s.projects, &ids, enabled, mode)).unwrap_or_default();
+        let mut patch = serde_json::Map::new();
+        if let Some(on) = enabled {
+            patch.insert("enabled".into(), json!(on));
+        }
+        if let Some(mode) = mode {
+            patch.insert("mode".into(), json!(mode));
+        }
+        let api = self.dreamer_api();
+        run(&self.runtime, send_projects(api, ids, patch), window, cx, move |this, result: Result<(), Failure>, window, cx| {
+            this.busy.remove(&busy);
+            match result {
+                Ok(()) => this.load(window, cx),
+                Err(error) => {
+                    if let Some(status) = this.status.as_mut() {
+                        restore_projects(&mut status.projects, before);
+                    }
+                    this.failed = Some(busy);
+                    window.push_notification(Notification::error(failure_text(&error)), cx);
+                    // Um lote pode ter sido gravado antes da falha: relê para mostrar o que o servidor guardou.
+                    this.load(window, cx);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Projetos novos" grava na máquina que sonha: muda na tela antes da resposta e volta se o servidor recusar. A
+    /// resposta sem os dois campos é de servidor que não os guarda: não salvou.
+    pub(in crate::app::settings) fn save_new_projects(&mut self, enabled: Option<bool>, mode: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = self.dreamer_slot();
+        let machine = slot.and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
+        let api = self.dreamer_api();
+        if self.busy.contains("config") || self.busy.contains(NEW_PROJECTS) {
+            return;
+        }
+        let Some(config) = self.dreamer_config_mut(slot).filter(|c| c.new_projects().is_some()) else { return };
+        let before = config.clone();
+        let mut body = serde_json::Map::new();
+        if let Some(on) = enabled {
+            config.new_projects_enabled = Some(on);
+            body.insert("new_projects_enabled".into(), json!(on));
+        }
+        if let Some(mode) = mode {
+            config.new_projects_mode = Some(mode.into());
+            body.insert("new_projects_mode".into(), json!(mode));
+        }
+        self.busy.insert(NEW_PROJECTS.into());
+        self.failed.take_if(|f| *f == NEW_PROJECTS);
+        run(
+            &self.runtime,
+            async move { parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(Value::Object(body)), 20).await) },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy.remove(NEW_PROJECTS);
+                // A máquina que sonha saiu da lista com a gravação no ar: não há onde guardar a resposta.
+                let Some(slot) = this.slot_now(machine.as_deref()) else {
+                    cx.notify();
+                    return;
+                };
+                match result {
+                    Ok(config) => {
+                        if config.new_projects().is_none() {
+                            this.failed = Some(NEW_PROJECTS.into());
+                        }
+                        this.store_config(slot, config);
+                    }
+                    Err(error) => {
+                        if let Some(config) = this.dreamer_config_mut(slot) {
+                            *config = before;
+                        }
+                        this.failed = Some(NEW_PROJECTS.into());
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = project.as_ref().map_or_else(|| json!({}), |id| json!({ "project": id }));
         let busy = format!("run:{}", project.unwrap_or_default());
         self.act(busy, reqwest::Method::POST, path(&["dream", "run"]), Vec::new(), Some(body), |_, _, _, _| {}, window, cx);
     }
 
-    fn update_project(&mut self, id: &str, body: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn update_project(&mut self, id: &str, body: Value, window: &mut Window, cx: &mut Context<Self>) {
         let query = vec![("id".to_owned(), id.to_owned())];
         self.act(format!("project:{id}"), reqwest::Method::PUT, path(&["dream", "project"]), query, Some(body), |_, _, _, _| {}, window, cx);
     }
 
     /// Desfaz só o projeto da linha: a rodada da noite cobre vários.
-    fn undo(&mut self, run_id: String, project: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn undo(&mut self, run_id: String, project: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = path(&["dream", "runs", &run_id, "undo"]);
         let query = vec![("project".to_owned(), project.clone())];
         self.act(format!("undo:{run_id}:{project}"), reqwest::Method::POST, path, query, None, |this, value, window, cx| {
@@ -801,14 +1038,14 @@ impl DreamPage {
         }, window, cx);
     }
 
-    fn dismiss(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn dismiss(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let body = json!({ "index": index });
         self.act(format!("dismiss:{index}"), reqwest::Method::POST, path(&["dream", "suggestions", "dismiss"]), Vec::new(), Some(body),
             |_, _, _, _| {}, window, cx);
     }
 
     /// `project` `None` = a rodada inteira (o bloco "Sonhou").
-    fn open_changes(&mut self, run_id: String, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn open_changes(&mut self, run_id: String, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let (api, runtime) = (self.dreamer_api(), self.runtime.clone());
         let labels = self
             .targets
@@ -819,7 +1056,7 @@ impl DreamPage {
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t("dream_changes")).w(px(760.)).max_w_full().child(changes.clone()));
     }
 
-    fn machine_label(&self, id: &str) -> String {
+    pub(in crate::app::settings) fn machine_label(&self, id: &str) -> String {
         self.targets
             .iter()
             .find(|t| t.config.as_ref().is_some_and(|c| c.this_machine == id))
@@ -827,87 +1064,52 @@ impl DreamPage {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    /// O cabeçalho fixo: a ação principal da rodada, Sonhar agora ou, com o sonho no ar, Parar.
-    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
-        let header = PageHeader::new(t("dream_title"));
-        let (Some(_), Some(status)) = (self.config.as_ref(), self.status.as_ref()) else { return header };
-        let action = match &self.progress {
-            Some(p) => Button::new("dream-stop")
-                .outline()
-                .small()
-                .icon(IconName::Square)
-                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
-                .disabled(p.stopping || self.busy.contains("stop"))
-                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
-            None => {
-                let running = status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
-                run_button("dream-run-all", status.running.is_some())
-                    .primary()
-                    .disabled(running || status.projects.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.run_now(None, window, cx)))
-            }
-        };
-        header.action(action)
+    /// O que o topo da página Memória mostra do Sonho: ligado e o horário, quando a configuração já veio.
+    pub(super) fn schedule(&self) -> Option<(bool, String)> {
+        self.config.as_ref().map(|c| (c.enabled, c.hour.clone()))
     }
 
-    /// Dica da linha com o erro do campo logo abaixo, onde a pessoa está olhando.
-    fn described(&self, hint: Option<&str>, field: Field) -> Div {
-        let error = self.field_error.as_ref().filter(|(f, _)| *f == field).map(|(_, e)| e.clone());
-        div().flex().flex_col().gap(px(2.)).children(hint.map(t)).children(error.map(|e| field_error(SharedString::from("dream-field-error"), e)))
+    /// Sonhando agora: rodada no ar ou o pedido do "Sonhar agora" ainda sem resposta.
+    pub(super) fn dreaming(&self) -> bool {
+        self.progress.is_some() || self.status.as_ref().is_some_and(|s| s.running.is_some()) || self.busy.iter().any(|b| b.starts_with("run:"))
     }
 
-    fn field_control(&self, field: Field, width: f32, label: &str) -> AnyElement {
-        div()
-            .w(px(width))
-            .child(Input::new(self.input(field)).small().disabled(self.busy.contains("config")).aria_label(t(label)))
-            .into_any_element()
+    /// Há projeto para sonhar: sem nenhum, o "Sonhar agora" não tem o que fazer.
+    pub(super) fn has_projects(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| !s.projects.is_empty())
     }
 
-    fn machine_picker(&self, config: &Config, cx: &mut Context<Self>) -> AnyElement {
-        let current = self
-            .targets
-            .iter()
-            .find(|t| t.config.as_ref().is_some_and(|c| !c.this_machine.is_empty() && c.this_machine == config.machine))
-            .map(|t| t.label.clone())
-            .unwrap_or_else(|| if config.machine.is_empty() { "—".to_owned() } else { config.machine.clone() });
-        let choices: Vec<(String, String)> = self
-            .targets
-            .iter()
-            .filter_map(|t| t.config.as_ref().filter(|c| !c.this_machine.is_empty()).map(|c| (t.label.clone(), c.this_machine.clone())))
-            .collect();
-        let (weak, chosen) = (cx.entity().downgrade(), config.machine.clone());
-        Button::new("dream-machine")
-            .outline()
-            .small()
-            .max_w(px(220.))
-            .accessibility_label(t("dream_machine"))
-            .disabled(self.busy.contains("machine") || choices.is_empty())
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().min_w_0().truncate().child(current))
-                    .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = sidebar::menu_style(menu).min_w(px(200.));
-                for (label, id) in choices.clone() {
-                    let (weak, on) = (weak.clone(), id == chosen);
-                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, window, cx| {
-                        if !on {
-                            let _ = weak.update(cx, |page, cx| page.choose_machine(id.clone(), window, cx));
-                        }
-                    }));
-                }
-                menu
-            })
-            .into_any_element()
+    /// Já leu o estado da máquina que sonha.
+    pub(super) fn ready(&self) -> bool { self.config.is_some() && self.status.is_some() }
+
+
+    /// O projeto que a rodada no ar está organizando, e quantas conversas novas ele tinha.
+    pub(super) fn organizing(&self) -> Option<(String, Option<u64>)> {
+        let p = self.progress.as_ref()?;
+        let current = p.current.and_then(|i| p.projects.get(i))?;
+        let sessions = self.status.as_ref().and_then(|s| s.projects.iter().find(|x| x.id == current.id)).and_then(|x| x.new_sessions);
+        Some((display_name(current), sessions))
     }
+
+    /// Sonhar agora em todos os projetos ligados.
+    pub(super) fn run_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_now(None, window, cx);
+    }
+
+    /// A máquina que sonha, com a credencial dela: as rodadas da semana vêm de lá.
+    pub(super) fn dreamer(&self) -> Api { self.dreamer_api() }
+
+    /// Notas novas da rodada que acabou com a página aberta.
+    pub(super) fn finished_new_notes(&self) -> Option<usize> {
+        let f = self.finished.as_ref()?;
+        Some(f.projects.iter().filter_map(|p| p.notes).map(|n| n.new).sum())
+    }
+
+
+
 
     /// Bloco acima de Projetos: o sonho no ar (projeto, conversa, barra, gasto e Parar) ou como a última rodada terminou.
-    fn progress_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::app::settings) fn progress_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(p) = &self.progress {
             let active: Vec<&ProjectProgress> = p.projects.iter().filter(|x| x.status != "skipped").collect();
             let current = p.current.and_then(|i| p.projects.get(i));
@@ -925,8 +1127,14 @@ impl DreamPage {
                 .bg(theme::hover())
                 .overflow_hidden()
                 .child(div().h_full().w(relative(fraction(p))).rounded(px(3.)).bg(theme::accent()));
-            // O Parar mora no cabeçalho fixo (`header`), à vista com a página rolada.
-            let card = card_head(pulse_dot("card", 10.), title, sub, div().into_any_element())
+            let stop = Button::new("dream-stop")
+                .outline()
+                .small()
+                .icon(IconName::Square)
+                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
+                .disabled(p.stopping || self.busy.contains("stop"))
+                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)));
+            let card = card_head(pulse_dot("card", 10.), title, sub, stop.into_any_element())
                 .child(bar)
                 .child(div().text_xs().text_color(theme::muted()).child(foot));
             return Some(card.id("dream-progress").role(Role::Status).into_any_element());
@@ -974,106 +1182,6 @@ impl DreamPage {
         Some(card.id("dream-progress").role(Role::Status).into_any_element())
     }
 
-    fn project_row(&self, project: &Project, status: &Status, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.busy.contains(&format!("project:{}", project.id));
-        let running = self.progress.is_some() || status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
-        let machines = project.machines.iter().map(|m| self.machine_label(m)).collect::<Vec<_>>().join(", ");
-        let live = self.row_state(&project.id).cloned();
-        let count_key = if project.id.starts_with("memory:") { "memory_beta_new_items" } else { "dream_new_sessions" };
-        let sessions = project.new_sessions.map(|n| tr_shared(count_key, &[("n", &n.to_string())])).unwrap_or_default();
-        let joined = |parts: &[&str]| parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-        let facts: AnyElement = match live.as_ref() {
-            Some(p) if p.status == "queued" => joined(&[machines.as_str(), sessions.as_str(), t("dream_row_queued").as_str()]).into_any_element(),
-            Some(p) if is_active(&p.status) => div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .child(format!("{machines} ·"))
-                .child(pulse_dot(&format!("row-{}", project.id), 7.))
-                .child(div().text_color(theme::accent_text()).child(row_activity(p)))
-                .into_any_element(),
-            Some(p) if p.status == "done" => {
-                let done = tr_shared("dream_row_done", &[("notes", &notes_summary(p.notes)), ("cost", &usd(p.cost_usd))]);
-                joined(&[machines.as_str(), done.as_str()]).into_any_element()
-            }
-            _ => facts(joined(&[&machines, &sessions]), None::<u64>, project.last_dream_at.as_deref().map(|at| (local_time(at), project.last_cost_usd)))
-                .into_any_element(),
-        };
-        // Durante a rodada vale o erro dela; o `last_error` de antes seria velho.
-        let error = match live.as_ref() {
-            Some(p) => p.error.clone(),
-            None => project.last_error.clone(),
-        };
-        let calls_run = match live.as_ref() {
-            Some(p) if p.status != "queued" && p.status != "skipped" => self.progress.as_ref().or(self.finished.as_ref()).map(|r| r.run_id.clone()),
-            _ => project.last_run_id.clone(),
-        };
-        let calls = calls_run.map(|run| {
-            let (id, name) = (project.id.clone(), project.name.clone());
-            Button::new(SharedString::from(format!("dream-calls-{}", project.id)))
-                .ghost()
-                .small()
-                .icon(IconName::Activity)
-                .label(t("dream_calls_open"))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_calls(run.clone(), id.clone(), name.clone(), window, cx)))
-        });
-        let (toggle_id, run_id) = (project.id.clone(), project.id.clone());
-        let enabled = project.enabled;
-        let switch = project_switch(&project.id, &project.name, enabled, busy)
-            .on_click(cx.listener(move |this, on: &bool, window, cx| this.update_project(&toggle_id, json!({ "enabled": *on }), window, cx)));
-        let (weak, mode_id) = (cx.entity().downgrade(), project.id.clone());
-        let picker = mode_picker(&project.id, &project.mode, busy, Some(move |mode: &'static str, window: &mut Window, cx: &mut App| {
-            let _ = weak.update(cx, |this, cx| this.update_project(&mode_id, json!({ "mode": mode }), window, cx));
-        }), cx);
-        // Projeto sem git é por pasta: só junta máquinas quando a pessoa diz qual é o mesmo.
-        let pair = project.needs_confirm.then(|| {
-            let others: Vec<(String, String)> = status
-                .projects
-                .iter()
-                .filter(|p| p.id != project.id && p.id.starts_with("dir:"))
-                .map(|p| (p.id.clone(), format!("{} · {}", p.name, p.machines.iter().map(|m| self.machine_label(m)).collect::<Vec<_>>().join(", "))))
-                .collect();
-            let (weak, id) = (cx.entity().downgrade(), project.id.clone());
-            Button::new(SharedString::from(format!("dream-pair-{}", project.id)))
-                .ghost()
-                .small()
-                .icon(IconName::Link)
-                .label(t("dream_confirm_pair"))
-                .tooltip(t("dream_confirm_pair_hint"))
-                .disabled(busy || others.is_empty())
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                    let mut menu = sidebar::menu_style(menu).min_w(px(240.));
-                    for (other, label) in others.clone() {
-                        let (weak, id) = (weak.clone(), id.clone());
-                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                            let _ = weak.update(cx, |page, cx| page.update_project(&id, json!({ "alias_of": other }), window, cx));
-                        }));
-                    }
-                    menu
-                })
-        });
-        let last_run = project.last_run_id.clone();
-        let changes = last_run.clone().map(|run| {
-            let project = project.id.clone();
-            changes_button(&project)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_changes(run.clone(), Some(project.clone()), window, cx)))
-        });
-        let undo = last_run.map(|run| {
-            let project = project.id.clone();
-            undo_button(&project, self.busy.contains(&format!("undo:{run}:{project}")))
-                .on_click(cx.listener(move |this, _, window, cx| this.undo(run.clone(), project.clone(), window, cx)))
-        });
-        let run = run_button(SharedString::from(format!("dream-run-{}", project.id)), false)
-            .outline()
-            .disabled(running || !enabled)
-            .on_click(cx.listener(move |this, _, window, cx| this.run_now(Some(run_id.clone()), window, cx)));
-        row_frame(&project.id)
-            .child(row_head(project.name.clone(), enabled, facts, switch))
-            .children(error.as_deref().map(|e| field_error(SharedString::from(format!("dream-error-{}", project.id)), error_text(e))))
-            .child(row_bar(picker, pair.map(IntoElement::into_any_element), run, changes, undo).children(calls))
-            .into_any_element()
-    }
 }
 
 // Partes da página que a animação da novidade (`news/memory_dream.rs`) também desenha: quem chama liga o clique.
@@ -1230,177 +1338,6 @@ pub(crate) fn file_button(id: impl Into<ElementId>, file: String, key: &str, pic
                     .child(t(key)),
             ),
     )
-}
-
-impl Render for DreamPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Título, explicação e a ação da rodada moram no cabeçalho fixo (`header`).
-        let page = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(alert_banner("dream-load-error", t("dream_load_error")).w_full())
-                        .child(muted(error))
-                        .child(
-                            Button::new("dream-retry")
-                                .outline()
-                                .small()
-                                .label(tr("retry"))
-                                .disabled(self.loading)
-                                .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
-                        ),
-                )
-            });
-        let (Some(config), Some(status)) = (self.config.clone(), self.status.clone()) else {
-            return page.when(self.error.is_none(), |el| el.child(div().id("dream-loading").role(Role::Status).child(muted(tr("loading")))));
-        };
-        let busy_config = self.busy.contains("config");
-        let enabled = Switch::new("dream-enabled")
-            .checked(config.enabled)
-            .disabled(busy_config)
-            .accessibility_label(t("dream_enabled"))
-            .on_click(cx.listener(|this, on: &bool, window, cx| this.save(json!({ "enabled": *on }), None, window, cx)));
-        let user_memory = Switch::new("dream-user-memory")
-            .checked(config.user_memory)
-            .disabled(busy_config)
-            .accessibility_label(t("dream_user_memory"))
-            .on_click(cx.listener(|this, on: &bool, window, cx| this.save(json!({ "user_memory": *on }), None, window, cx)));
-        // Quem falhou ao gravar e quem ainda aponta para outra máquina: as duas não seguem a escolha.
-        let mut unconfirmed = self.unconfirmed.clone();
-        for target in &self.targets {
-            if target.config.as_ref().is_some_and(|c| c.machine != config.machine) && !unconfirmed.contains(&target.label) {
-                unconfirmed.push(target.label.clone());
-            }
-        }
-        let machine_desc = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(t(if status.private_memory { "memory_beta_dream_machine" } else { "dream_machine_hint" }))
-            .children(unconfirmed.iter().map(|label| div().text_color(theme::danger_text()).child(tr_shared("dream_machine_unconfirmed", &[("server", label)]))))
-            .children(self.targets.iter().filter_map(|t| {
-                t.error.as_ref().map(|e| div().text_color(theme::danger_text()).whitespace_normal().child(format!("{}: {e}", t.label)))
-            }));
-        let key_spent = match config.month_cap_usd {
-            Some(cap) => format!("{}/{}", usd(status.month.key_usd), usd(cap)),
-            None => usd(status.month.key_usd),
-        };
-        let spent = tr_shared("dream_month_value", &[("key", &key_spent), ("account", &usd(status.month.account_usd))]);
-        let dream_weak = cx.entity().downgrade();
-        let dream_reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-            let _ = dream_weak.update(cx, |this, cx| this.load(window, cx));
-        });
-        let dream_picker = self
-            .owner
-            .update(cx, |h, cx| {
-                h.render_api_key_picker(
-                    "dream-api-key-picker",
-                    super::super::api_keys::Feature::MemoryDream,
-                    tr_shared("api_keys_select_none", &[]),
-                    Some(dream_reload),
-                    cx,
-                )
-            })
-            .ok();
-        let dream_bound = self
-            .owner
-            .read_with(cx, |h, _| {
-                h.blocks_manual_secret(super::super::api_keys::Feature::MemoryDream)
-            })
-            .unwrap_or(true);
-        let dream_key_ctrl = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(dream_picker)
-            .when(!dream_bound, |el| el.child(self.field_control(Field::Key, 180., "dream_key")))
-            .into_any_element();
-        let settings = settings_box()
-            .child(setting_row(false, IconName::Moon, t("dream_enabled"), div().child(t(if status.private_memory { "memory_beta_dream_enabled" } else { "dream_enabled_hint" })), true, enabled.into_any_element()))
-            .when(!status.private_memory, |el| el.child(setting_row(false, IconName::User, t("dream_user_memory"), div().child(t("dream_user_memory_hint")), true, user_memory.into_any_element())))
-            .child(setting_row(false, IconName::Server, t("dream_machine"), machine_desc, true, self.machine_picker(&config, cx)))
-            .child(setting_row(false, IconName::Key, t("dream_key"), self.described(Some("dream_key_hint"), Field::Key), true, dream_key_ctrl))
-            .child(setting_row(false, IconName::Clock, t("dream_hour"), self.described(None, Field::Hour), true,
-                self.field_control(Field::Hour, 88., "dream_hour")))
-            .child(setting_row(false, IconName::Coins, t("dream_project_cap"), self.described(Some(if status.private_memory { "memory_beta_dream_cap" } else { "dream_project_cap_hint" }), Field::ProjectCap),
-                true, self.field_control(Field::ProjectCap, 96., "dream_project_cap")))
-            .child(setting_row(false, IconName::Wallet, t("dream_month_cap"), self.described(Some("dream_month_cap_hint"), Field::MonthCap),
-                true, self.field_control(Field::MonthCap, 96., "dream_month_cap")))
-            .child(setting_row(false, IconName::Wallet, t("dream_month_spent"), div(), true,
-                div().text_sm().text_color(theme::text()).child(spent).into_any_element()));
-        // Sonhar agora (todos) mora no cabeçalho fixo; a seção fica só com o recarregar.
-        let refresh = refresh_button(self.loading).on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
-        let projects = if status.projects.is_empty() {
-            div()
-                .py(px(40.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(chrome::small_icon(IconName::Folder, 28., theme::faint()))
-                .child(muted(t(if status.private_memory { "memory_beta_dream_empty" } else { "dream_projects_empty" })))
-        } else {
-            settings_box().children(status.projects.iter().map(|p| self.project_row(p, &status, cx)))
-        };
-        let suggestions = (!status.suggestions.is_empty()).then(|| {
-            // O cabeçalho da seção no topo da caixa, com o tom que o separa das sugestões.
-            settings_box()
-                .child(section_head(IconName::Lightbulb, t("dream_suggestions"), Some(t("dream_suggestions_hint")), None, px(16.)))
-                .children(status.suggestions.iter().enumerate().map(|(n, s)| {
-                    let conflict = s.conflicts_with.as_str().filter(|c| !c.is_empty());
-                    div()
-                        .mt(px(-1.))
-                        .border_t_1()
-                        .border_color(theme::border())
-                        .px_4()
-                        .py(px(12.))
-                        .flex()
-                        .items_start()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.))
-                                .child(div().text_sm().whitespace_normal().child(s.text.clone()))
-                                .children(conflict.map(|line| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::muted())
-                                        .whitespace_normal()
-                                        .child(tr_shared("dream_suggestion_conflict", &[("line", line)]))
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("dream-dismiss-{n}")))
-                                .ghost()
-                                .small()
-                                .label(t("dream_dismiss"))
-                                .disabled(self.busy.contains(&format!("dismiss:{n}")))
-                                .on_click(cx.listener(move |this, _, window, cx| this.dismiss(n, window, cx))),
-                        )
-                }))
-        });
-        page.child(settings)
-            .children(self.progress_card(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(projects_head(refresh, None))
-                    .child(projects),
-            )
-            .children(suggestions)
-    }
 }
 
 impl Changes {
@@ -1814,7 +1751,7 @@ fn code_box(text: String) -> Div {
         .child(text)
 }
 
-fn is_active(status: &str) -> bool {
+pub(in crate::app::settings) fn is_active(status: &str) -> bool {
     matches!(status, "reading" | "analyzing" | "organizing" | "writing")
 }
 
@@ -1840,7 +1777,7 @@ fn progress_line(p: &ProjectProgress) -> String {
 }
 
 /// A linha do projeto enquanto ele sonha: a contagem das conversas; nas outras fases, a fase.
-fn row_activity(p: &ProjectProgress) -> String {
+pub(in crate::app::settings) fn row_activity(p: &ProjectProgress) -> String {
     let analyzers = p.calls_total.saturating_sub(1);
     match p.status.as_str() {
         "analyzing" => tr_shared("dream_row_running", &[("done", &p.calls_done.min(analyzers).to_string()), ("total", &analyzers.to_string())]),
@@ -1848,7 +1785,7 @@ fn row_activity(p: &ProjectProgress) -> String {
     }
 }
 
-fn notes_summary(notes: Option<NoteCounts>) -> String {
+pub(in crate::app::settings) fn notes_summary(notes: Option<NoteCounts>) -> String {
     let Some(n) = notes else { return t("dream_notes_none") };
     let parts: Vec<String> = [("dream_notes_new", n.new), ("dream_notes_changed", n.changed), ("dream_notes_removed", n.removed)]
         .into_iter()
@@ -1996,7 +1933,7 @@ fn parse<T: DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, Failur
 }
 
 /// Código do servidor ("dream_memory_changed: vps, notebook") na frase dele, com o resto como detalhe.
-fn error_text(code: &str) -> String {
+pub(in crate::app::settings) fn error_text(code: &str) -> String {
     let (head, rest) = code.split_once(':').map_or((code.trim(), ""), |(h, r)| (h.trim(), r.trim()));
     let key = format!("dream_error_{head}");
     let text = tr_shared(&key, &[("detail", rest)]);
@@ -2011,28 +1948,80 @@ fn failure_text(error: &Failure) -> String {
     }
 }
 
+/// O lote que o servidor aceita numa ida.
+const PROJECTS_BATCH: usize = 1000;
+
+/// Os projetos numa ida (de mil em mil); um só vai pela rota de um projeto. Servidor de antes da rota de lote (404) recebe
+/// um por vez, em fila: cada gravação dele lê e grava o estado inteiro, e duas juntas perderiam uma.
+async fn send_projects(api: Api, ids: Vec<String>, patch: serde_json::Map<String, Value>) -> Result<(), Failure> {
+    if ids.len() > 1 {
+        for chunk in ids.chunks(PROJECTS_BATCH) {
+            let mut body = patch.clone();
+            body.insert("ids".into(), json!(chunk));
+            match api.server_send(reqwest::Method::PUT, &["dream", "projects"], Some(Value::Object(body)), 30).await {
+                Err(error) if error.status == Some(404) => return send_one_by_one(&api, &ids, &patch).await,
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        return Ok(());
+    }
+    send_one_by_one(&api, &ids, &patch).await
+}
+
+async fn send_one_by_one(api: &Api, ids: &[String], patch: &serde_json::Map<String, Value>) -> Result<(), Failure> {
+    for id in ids {
+        api.server_send_query(reqwest::Method::PUT, &["dream", "project"], &[("id", id.as_str())], Some(Value::Object(patch.clone())), 30).await?;
+    }
+    Ok(())
+}
+
+/// Aplica a troca nos projetos da tela e devolve como cada um estava.
+pub(in crate::app::settings) fn patch_projects(projects: &mut [Project], ids: &[String], enabled: Option<bool>, mode: Option<&str>) -> Vec<(String, bool, String)> {
+    let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    projects
+        .iter_mut()
+        .filter(|p| ids.contains(p.id.as_str()))
+        .map(|p| {
+            let before = (p.id.clone(), p.enabled, p.mode.clone());
+            if let Some(on) = enabled {
+                p.enabled = on;
+            }
+            if let Some(mode) = mode {
+                p.mode = mode.to_owned();
+            }
+            before
+        })
+        .collect()
+}
+
+/// Devolve os projetos ao que eram antes da troca recusada.
+pub(in crate::app::settings) fn restore_projects(projects: &mut [Project], before: Vec<(String, bool, String)>) {
+    let mut before: HashMap<String, (bool, String)> = before.into_iter().map(|(id, enabled, mode)| (id, (enabled, mode))).collect();
+    for p in projects {
+        if let Some(was) = before.remove(&p.id) {
+            (p.enabled, p.mode) = was;
+        }
+    }
+}
+
 fn valid_hour(text: &str) -> bool {
     text.split_once(':').is_some_and(|(h, m)| {
         h.len() == 2 && m.len() == 2 && h.parse::<u8>().is_ok_and(|h| h < 24) && m.parse::<u8>().is_ok_and(|m| m < 60)
     })
 }
 
-fn cap(text: &str) -> Option<f64> {
+pub(in crate::app) fn cap(text: &str) -> Option<f64> {
     text.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.)
 }
 
+/// O teto no campo como o desenho mostra ("15,00").
 fn number(value: f64) -> String {
-    format!("{value}")
+    super::page_kit::money(value)
 }
 
 fn usd(value: f64) -> String {
     format!("{value:.2}")
-}
-
-fn local_time(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .map(|d| d.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
-        .unwrap_or_else(|_| at.to_owned())
 }
 
 /// Arquivos que o sonho mexeu num lugar, com a etiqueta de cada um; os iguais ficam de fora.
@@ -2053,8 +2042,8 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, span, t, tr_shared, valid_hour, NoteCounts, Place,
-        Progress, ProjectProgress,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, span, t, tr_shared, valid_hour, Api,
+        Config, NoteCounts, Place, Progress, ProjectProgress, Target,
     };
 
     #[test]
@@ -2101,6 +2090,41 @@ mod tests {
         let counted = tr_shared("dream_new_sessions", &[("n", "3")]);
         assert_eq!(facts("vps".into(), 3u64, None), format!("vps · {counted} · {}", t("dream_never")));
         assert_eq!(facts("vps".into(), None::<u64>, None), format!("vps · {}", t("dream_never")));
+    }
+
+    #[test]
+    fn new_projects_need_both_fields_from_the_server() {
+        let parse = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Config>(body).unwrap()
+        };
+        assert_eq!(parse(serde_json::json!({})).new_projects(), None);
+        assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true })).new_projects(), None);
+        assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true, "new_projects_mode": "account" })).new_projects(), Some((true, "account")));
+    }
+
+    #[test]
+    fn reopening_keeps_what_was_read_and_follows_the_new_machine_list() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null, "this_machine": "vps-id"
+        }))
+        .unwrap();
+        let target = |label: &str, address: &str| Target {
+            label: label.into(),
+            active: false,
+            api: Api::new(address, "synthetic-token").ok(),
+            config: None,
+            error: None,
+        };
+        let old = vec![
+            Target { config: Some(config), ..target("vps", "http://10.0.0.2:8765") },
+            Target { error: Some("fora".into()), ..target("pc", "http://10.0.0.3:8765") },
+        ];
+        let merged = reconcile_targets(old, vec![target("novo", "http://10.0.0.4:8765"), target("vps", "http://10.0.0.2:8765")]);
+        assert_eq!(merged.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["novo", "vps"], "a máquina adicionada entra no seletor");
+        assert!(merged[0].config.is_none() && merged[0].error.is_none());
+        assert_eq!(merged[1].config.as_ref().map(|c| c.this_machine.as_str()), Some("vps-id"), "a que ficou guarda o que já foi lido");
     }
 
     #[test]

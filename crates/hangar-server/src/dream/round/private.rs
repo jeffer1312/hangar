@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use hangar_dream::config::Config;
 use hangar_dream::run::{
     Model,
     review::{Analysis, CatalogEntry, ConsolidationAction, Source},
@@ -16,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Auth, Ctx, Limits, NoteCounts, Plan, Recorder, RunRecord, State, Status, budget, progress, run,
+    Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
+    progress, run,
 };
 
-const PREFIX: &str = "memory:";
+pub(in crate::dream) const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
 const SESSION_DREAM_PREFIX: &str = "sessions/dream-";
 const INPUT_BYTES: usize = 192 * 1024;
@@ -61,9 +63,8 @@ pub(in crate::dream) fn project_id(value: &str) -> Option<&str> {
 }
 
 /// Camada revisada como projeto, pelo ID fixo dela.
-fn layer_of(pid: &str) -> Option<Layer> {
-    let key = project_id(pid)?;
-    Layer::EXTRA.into_iter().find(|which| which.id().as_deref() == Some(key))
+pub(in crate::dream) fn layer_of(pid: &str) -> Option<Layer> {
+    Layer::from_id(project_id(pid)?)
 }
 
 /// ID de camada que uma ação usa como destino de link ou substituição.
@@ -82,18 +83,59 @@ fn layers_first(list: &mut [(String, String)]) {
     list.sort_by_key(|(id, _)| layer_of(id).is_none());
 }
 
-/// Projeto com o Sonho ligado. As camadas acompanham a beta: são revisadas enquanto algum projeto
-/// for, salvo se o dono as desligou.
-fn dreaming(state: &State, pid: &str) -> bool {
+/// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos.
+pub(in crate::dream) fn unsaved(config: &Config, pid: &str) -> ProjectState {
+    if layer_of(pid).is_some() {
+        ProjectState::default()
+    } else {
+        config.new_project()
+    }
+}
+
+/// A entrada gravada de `pid`, criada com a escolha de partida quando ainda não existe.
+fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str) -> &'a mut ProjectState {
+    state
+        .projects
+        .entry(pid.into())
+        .or_insert_with(|| unsaved(config, pid))
+}
+
+/// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
+/// acompanham a beta: são revisadas enquanto algum projeto de `listed` (sem os pausados) for, salvo
+/// se o dono as desligou. O pausado congelado ligado não conta: ele não sonha.
+fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> bool {
     let saved = state.projects.get(pid);
     if layer_of(pid).is_none() {
-        return saved.is_some_and(|p| p.enabled);
+        return saved.map_or(config.new_projects_enabled, |p| p.enabled);
     }
     saved.is_none_or(|p| p.enabled)
-        && state
-            .projects
+        && listed
             .iter()
-            .any(|(id, p)| p.enabled && project_id(id).is_some() && layer_of(id).is_none())
+            .filter(|id| layer_of(id).is_none())
+            .any(|id| state.projects.get(id).map_or(config.new_projects_enabled, |p| p.enabled))
+}
+
+/// IDs que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
+/// pular quem volta da pausa.
+pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
+    listing(dir, generation, true).map(|list| ids_of(&list))
+}
+
+fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
+    list.iter().map(|(id, ..)| id.clone()).collect()
+}
+
+/// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:
+/// só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
+pub(in crate::dream) fn freeze_new(state: &mut State, previous: &ProjectState, listed: &[String]) -> bool {
+    let mut frozen = false;
+    for id in listed.iter().filter(|id| layer_of(id).is_none()) {
+        if !state.projects.contains_key(id) {
+            state.projects.insert(id.clone(), previous.clone());
+            frozen = true;
+        }
+    }
+    frozen
 }
 
 fn name(dir: &Path, id: &str) -> String {
@@ -103,7 +145,19 @@ fn name(dir: &Path, id: &str) -> String {
     "Projeto".to_owned()
 }
 
-fn projects(dir: &Path, generation: u64) -> Result<Vec<(String, String)>, String> {
+/// `(id, nome, pasta do projeto)`; a pasta é a que o registro lembra, quando lembra.
+fn projects(
+    dir: &Path,
+    generation: u64,
+) -> Result<Vec<(String, String, Option<String>)>, String> {
+    listing(dir, generation, false)
+}
+
+fn listing(
+    dir: &Path,
+    generation: u64,
+    with_paused: bool,
+) -> Result<Vec<(String, String, Option<String>)>, String> {
     settings::with_enabled(dir, generation, |root| {
         let private = settings::private_root(root)?;
         if private.is_symlink() {
@@ -115,8 +169,8 @@ fn projects(dir: &Path, generation: u64) -> Result<Vec<(String, String)>, String
         let mut projects = Vec::new();
         for info in project::list_projects(root)? {
             let pid = format!("{PREFIX}{}", info.id);
-            if project_id(&pid).is_some_and(|key| !settings::paused(root, key)) {
-                projects.push((pid, info.label));
+            if project_id(&pid).is_some_and(|key| with_paused || !settings::paused(root, key)) {
+                projects.push((pid, info.label, info.path));
             }
         }
         projects.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
@@ -168,13 +222,19 @@ pub(in crate::dream) fn status(
     dir: &Path,
     generation: u64,
     state: &State,
+    config: &Config,
     machine: &str,
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
-    for (id, label) in projects(dir, generation)? {
-        let saved = state.projects.get(&id);
-        let enabled = dreaming(state, &id);
-        let info = saved.cloned().unwrap_or_default();
+    let list = projects(dir, generation)?;
+    let ids = ids_of(&list);
+    for (id, label, path) in list {
+        let enabled = dreaming(state, config, &id, &ids);
+        let info = state
+            .projects
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| unsaved(config, &id));
         let pending = enabled
             .then(|| {
                 with_store(dir, generation, &id, false, |store| {
@@ -185,6 +245,7 @@ pub(in crate::dream) fn status(
         result.push(json!({
             "id": id,
             "name": label,
+            "path": path,
             "machines": [machine],
             "enabled": enabled,
             "mode": info.mode,
@@ -298,10 +359,16 @@ pub(super) async fn execute(
     generation: u64,
 ) -> Result<(), String> {
     let st = ctx.st;
-    let mut list = projects(&st.hangar_dir, generation)?;
-    list.retain(|(id, _)| {
-        opts.project.as_ref().is_none_or(|p| p == id) && dreaming(state, id)
-    });
+    let all = projects(&st.hangar_dir, generation)?;
+    let ids = ids_of(&all);
+    let mut list: Vec<(String, String)> = all
+        .into_iter()
+        .filter(|(id, ..)| {
+            opts.project.as_ref().is_none_or(|p| p == id)
+                && dreaming(state, ctx.config, id, &ids)
+        })
+        .map(|(id, label, _)| (id, label))
+        .collect();
     layers_first(&mut list);
     progress::begin(ctx.run_id, list.clone());
     let model = ctx.model();
@@ -315,12 +382,13 @@ pub(super) async fn execute(
             break;
         }
         progress::project(idx, |p| p.status = Status::Reading);
-        let accounts = super::night(st, &initial).await;
+        let (accounts, fallback) = super::night(st, &initial).await;
         let active = Ctx {
             accounts: &accounts,
+            fallback: &fallback,
             ..*ctx
         };
-        match review(&active, state, &id, generation, idx, &model).await {
+        match review(&active, state, &id, &ids, generation, idx, &model).await {
             Ok(notes) => progress::project(idx, |p| {
                 p.status = if notes.is_some() {
                     Status::Done
@@ -331,7 +399,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                state.projects.entry(id).or_default().last_error = Some(code.clone());
+                entry_for(state, ctx.config, &id).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -358,15 +426,20 @@ async fn review(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
+    listed: &[String],
     generation: u64,
     idx: usize,
     model: &dyn Model,
 ) -> Result<Option<NoteCounts>, String> {
-    if !dreaming(state, pid) {
+    let dir = &ctx.st.hangar_dir;
+    if !dreaming(state, ctx.config, pid, listed) {
         return Ok(None);
     }
-    let ps = state.projects.get(pid).cloned().unwrap_or_default();
-    let dir = &ctx.st.hangar_dir;
+    let ps = state
+        .projects
+        .get(pid)
+        .cloned()
+        .unwrap_or_else(|| unsaved(ctx.config, pid));
     let (sources, pending, catalog) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
@@ -589,7 +662,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            state.projects.entry(pid.into()).or_default().last_run_id = Some(ctx.run_id.into());
+            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -602,7 +675,7 @@ async fn review(
         }
     }
     state.cursors.extend(cursors);
-    let entry = state.projects.entry(pid.into()).or_default();
+    let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
     // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
     if record.places.iter().any(|p| p.written) {
@@ -648,7 +721,9 @@ async fn run_via_dream_payer(
     };
     std::fs::create_dir_all(ctx.paths.work()).map_err(|_| "dream_io")?;
     let tmp = tempfile::tempdir_in(ctx.paths.work()).map_err(|_| "dream_io")?;
-    let fallback = |refused: &[std::path::PathBuf]| super::next_account(ctx.accounts, refused);
+    let fallback = |refused: &[std::path::PathBuf]| {
+        super::next_account(ctx.accounts, refused).or_else(|| super::next_account(ctx.fallback, refused))
+    };
     let recorder = Recorder::new(
         progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid),
         tmp.path(),
@@ -1384,12 +1459,13 @@ pub(in crate::dream) fn show_review(
     Ok(())
 }
 
+/// Devolve, por lugar (projeto ou camada), as notas criadas pela rodada que o Desfazer apagou.
 pub(in crate::dream) fn undo(
     dir: &Path,
     generation: u64,
     record: &RunRecord,
     state: &State,
-) -> Result<(), String> {
+) -> Result<Vec<(String, Vec<String>)>, String> {
     if state
         .projects
         .get(&record.project)
@@ -1413,10 +1489,11 @@ pub(in crate::dream) fn undo(
         for change in places {
             let store = open_checked(root, &change.root, true)?;
             let plan = undo_plan(&store, change, &expected_evidence)?;
-            plans.push((store, plan));
+            plans.push((change.root.as_str(), store, plan));
         }
         // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
-        for (store, (to_restore, to_delete)) in plans {
+        let mut removed = Vec::new();
+        for (place, store, (to_restore, to_delete)) in plans {
             for (id, expected_revision, before) in to_restore {
                 store.save(Draft {
                     id: Some(id),
@@ -1429,11 +1506,16 @@ pub(in crate::dream) fn undo(
                     evidence: before.evidence,
                 })?;
             }
+            let mut ids = Vec::new();
             for (id, revision) in to_delete {
                 store.delete(&id, revision)?;
+                ids.push(id);
+            }
+            if !ids.is_empty() {
+                removed.push((project_id(place).unwrap_or_default().to_owned(), ids));
             }
         }
-        Ok(())
+        Ok(removed)
     })
     .map_err(failure)
 }

@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use hangar_runtime_queue::image_receipt;
 
 /// Teto da API por imagem; acima disso fica só o path (o `Read` do agente abre).
-const IMAGE_CAP: u64 = 5 * 1024 * 1024;
+pub(crate) const IMAGE_CAP: u64 = 5 * 1024 * 1024;
 /// A API reduz a imagem a este lado de qualquer jeito; mandar maior só enche o cano do Claude.
 const IMAGE_EDGE: u32 = 1568;
 const SHRINK_FROM: usize = 256 * 1024;
@@ -343,7 +343,7 @@ fn marker_captures(text: &str) -> Vec<String> {
     out
 }
 
-fn image_mime(path: &Path) -> Option<&'static str> {
+pub(crate) fn image_mime(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_string_lossy().to_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -375,42 +375,62 @@ fn strerror(error: &std::io::Error) -> String {
 }
 
 fn prompt_blocks(text: &str, shrink: bool) -> (Vec<Value>, Vec<String>) {
-    use base64::Engine;
     let mut blocks = vec![json!({"type": "text", "text": text})];
     let mut notices = Vec::new();
     for excerpt in marker_captures(text) {
         let Some(path) = image_path(&excerpt) else { continue };
         let Some(mime) = image_mime(path) else { continue };
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut data = Vec::new();
         let opened = (|| {
             let mut options=std::fs::OpenOptions::new();options.read(true);
             #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NONBLOCK);}
             let metadata=std::fs::metadata(path)?;
             if !metadata.is_file() && !metadata.is_dir() {return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));}
-            let mut file=options.open(path)?;
+            let file=options.open(path)?;
             // Abrir diretório não bloqueia; a leitura conserva a causa original da plataforma.
             let metadata=file.metadata()?;
             if !metadata.is_file() && !metadata.is_dir() {return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));}
-            file.by_ref().take(IMAGE_CAP + 1).read_to_end(&mut data)?;
-            file.metadata().map(|meta| meta.len())
+            Ok(file)
         })();
-        match opened {
-            Err(error) => notices.push(format!("⚠️ Imagem não anexada (não abre: {}); só o path foi: {name}", strerror(&error))),
-            Ok(size) if data.len() as u64 > IMAGE_CAP => notices.push(format!(
-                "⚠️ Imagem não anexada ({} MB, teto 5 MB); só o path foi: {name}", size.max(data.len() as u64) / (1024 * 1024))),
-            Ok(_) => {
-                let (data, mime) = if shrink { shrunk(data, mime) } else { (data, mime) };
-                blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": mime,
-                    "data": base64::engine::general_purpose::STANDARD.encode(&data)}}))
-            }
+        match opened.map_err(ImageSkip::Unreadable).and_then(|file| image_block(file, mime, shrink)) {
+            Err(ImageSkip::Unreadable(error)) => notices.push(format!("⚠️ Imagem não anexada (não abre: {}); só o path foi: {name}", strerror(&error))),
+            Err(ImageSkip::TooLarge(size)) => notices.push(format!(
+                "⚠️ Imagem não anexada ({} MB, teto 5 MB); só o path foi: {name}", size / (1024 * 1024))),
+            Ok(block) => blocks.push(block),
         }
     }
     (blocks, notices)
 }
 
+/// Por que a imagem não virou bloco.
+pub(crate) enum ImageSkip {
+    Unreadable(std::io::Error),
+    /// O tamanho em bytes, acima de `IMAGE_CAP`.
+    TooLarge(u64),
+}
+
+/// A imagem aberta como bloco `image` em base64, até `IMAGE_CAP`; `shrink` reduz a grande (o `claude -p` sem terminal
+/// paga cada pixel no contexto).
+pub(crate) fn image_block(file: std::fs::File, mime: &'static str, shrink: bool) -> Result<Value, ImageSkip> {
+    use base64::Engine;
+    let (data, mime) = image_bytes(file, mime, shrink)?;
+    Ok(json!({"type": "image", "source": {"type": "base64", "media_type": mime,
+        "data": base64::engine::general_purpose::STANDARD.encode(&data)}}))
+}
+
+/// A imagem lida até `IMAGE_CAP` e, com `shrink`, reduzida: os bytes e o mime deles.
+pub(crate) fn image_bytes(mut file: std::fs::File, mime: &'static str, shrink: bool) -> Result<(Vec<u8>, &'static str), ImageSkip> {
+    let mut data = Vec::new();
+    file.by_ref().take(IMAGE_CAP + 1).read_to_end(&mut data).map_err(ImageSkip::Unreadable)?;
+    let size = file.metadata().map_err(ImageSkip::Unreadable)?.len();
+    if data.len() as u64 > IMAGE_CAP {
+        return Err(ImageSkip::TooLarge(size.max(data.len() as u64)));
+    }
+    Ok(if shrink { shrunk(data, mime) } else { (data, mime) })
+}
+
 /// Lado maior até `IMAGE_EDGE`; fica o original quando não decodifica, passa dos limites, é GIF ou não diminui.
-fn shrunk(data: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
+pub(crate) fn shrunk(data: Vec<u8>, mime: &'static str) -> (Vec<u8>, &'static str) {
     if data.len() <= SHRINK_FROM || mime == "image/gif" { return (data, mime); }
     let Some(image) = decode_upright(&data) else { return (data, mime) };
     if image.width().max(image.height()) <= IMAGE_EDGE { return (data, mime); }

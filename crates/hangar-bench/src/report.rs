@@ -39,11 +39,14 @@ pub(crate) struct Exec {
     pub cost_usd: Option<f64>,
     pub cost_null_reason: Option<String>,
     pub effective_model: Option<String>,
+    pub effective_tier: Option<String>,
     pub leak_suspects: Vec<LeakOut>,
     /// Por que a varredura de vazamento ou a conferência das instruções não rodou; nulo quando rodou ou não se aplica.
     pub unscanned: Option<String>,
     /// O id da lista de cotas da conta que a sessão usou.
     pub account: Option<String>,
+    /// O envelope de leitura do agente; registro de antes do campo não foi isolado (`none`).
+    pub isolation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -54,6 +57,8 @@ pub(crate) struct CompetitorInfo {
     pub model: String,
     pub effort: Option<String>,
     pub engine: Option<String>,
+    /// A velocidade pedida; rodada de antes do campo não tem.
+    pub service_tier: Option<String>,
 }
 
 impl CompetitorInfo {
@@ -67,6 +72,7 @@ impl CompetitorInfo {
             model: text("model").unwrap_or_else(|| "?".to_owned()),
             effort: text("effort"),
             engine: text("engine"),
+            service_tier: text("service_tier"),
         })
     }
 
@@ -77,7 +83,8 @@ impl CompetitorInfo {
             None => self.harness.clone(),
         };
         let effort = self.effort.as_ref().map(|effort| format!(" · {effort}")).unwrap_or_default();
-        format!("{} ({harness} · {}{effort})", self.name, self.model)
+        let tier = self.service_tier.as_ref().map(|tier| format!(" · velocidade {tier}")).unwrap_or_default();
+        format!("{} ({harness} · {}{effort}{tier})", self.name, self.model)
     }
 }
 
@@ -141,9 +148,11 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         cost_usd: record["cost"]["usd"].as_f64(),
         cost_null_reason: text_of(&record["cost"]["null_reason"]),
         effective_model: text_of(&record["effective"]["model"]),
+        effective_tier: text_of(&record["effective"]["service_tier"]),
         leak_suspects,
         unscanned: unscanned_reason(record),
         account: text_of(&record["account"]),
+        isolation: text_of(&record["isolation"]).unwrap_or_else(|| "none".to_owned()),
     })
 }
 
@@ -292,10 +301,16 @@ pub(crate) struct CompetitorRow {
     pub mean_agent_s: Option<f64>,
     pub cost: CostSummary,
     pub tokens_scope: Vec<String>,
+    /// Velocidade que os transcripts mostram → execuções; `?` quando o transcript não diz.
+    pub effective_tiers: BTreeMap<String, usize>,
     pub ungraded: Vec<Ungraded>,
     pub ungraded_by_status: BTreeMap<String, usize>,
     /// Execuções sem a varredura de vazamento (ou sem a conferência das instruções), com o motivo.
     pub unscanned: Vec<Ungraded>,
+    /// Casos das execuções que rodaram sem envelope de leitura: a nota não prova que o agente ficou na cópia.
+    pub unisolated: Vec<String>,
+    /// Execuções suspeitas (tentaram ler fora da cópia), com os tipos do que tentaram.
+    pub suspect: Vec<Ungraded>,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
     /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
@@ -626,6 +641,10 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
     let env: BTreeSet<EnvMark> =
         mine.iter().map(|(exec, _)| EnvMark { env: exec.env.clone(), left_on: exec.env_left_on.clone(), removed: exec.env_removed.clone() }).collect();
     let tokens_scope: BTreeSet<String> = mine.iter().filter_map(|(exec, _)| exec.tokens_scope.clone()).collect();
+    let mut effective_tiers = BTreeMap::new();
+    for (exec, _) in &mine {
+        *effective_tiers.entry(exec.effective_tier.clone().unwrap_or_else(|| "?".to_owned())).or_insert(0) += 1;
+    }
     let with_cost: Vec<(f64, &'static str)> = mine.iter().filter_map(|(_, cost)| cost.usd.zip(cost.source)).collect();
     let total_usd: f64 = with_cost.iter().map(|(usd, _)| usd).sum();
     // Com repetição, o custo de um caso é o das execuções dele juntas.
@@ -685,9 +704,19 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         mean_agent_s: (!times.is_empty()).then(|| times.iter().sum::<u64>() as f64 / times.len() as f64),
         cost,
         tokens_scope: tokens_scope.into_iter().collect(),
+        effective_tiers,
         ungraded,
         ungraded_by_status,
         unscanned,
+        unisolated: mine.iter().filter(|(exec, _)| exec.isolation == "none").map(|(exec, _)| exec.case.clone()).collect(),
+        suspect: mine
+            .iter()
+            .filter(|(exec, _)| !exec.leak_suspects.is_empty())
+            .map(|(exec, _)| {
+                let kinds: BTreeSet<&str> = exec.leak_suspects.iter().map(|leak| leak.kind.as_str()).collect();
+                Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason: kinds.into_iter().collect::<Vec<_>>().join(", ") }
+            })
+            .collect(),
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
@@ -771,6 +800,10 @@ pub(crate) fn text(report: &Report) -> String {
             );
         }
         let _ = writeln!(out, "    custo {}", cost_line(&row.cost, &row.tokens_scope));
+        if !row.effective_tiers.is_empty() {
+            let tiers: Vec<String> = row.effective_tiers.iter().map(|(tier, count)| format!("{tier} {count}")).collect();
+            let _ = writeln!(out, "    velocidade no transcript: {}", tiers.join(", "));
+        }
         if row.ungraded.is_empty() {
             out.push_str("    sem nota: nenhuma\n");
         } else {
@@ -780,6 +813,13 @@ pub(crate) fn text(report: &Report) -> String {
         if !row.unscanned.is_empty() {
             let items: Vec<String> = row.unscanned.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
             let _ = writeln!(out, "    sem varredura: {} ({})", row.unscanned.len(), items.join("; "));
+        }
+        if !row.unisolated.is_empty() {
+            let _ = writeln!(out, "    sem isolamento: {} ({})", row.unisolated.len(), row.unisolated.join(", "));
+        }
+        if !row.suspect.is_empty() {
+            let items: Vec<String> = row.suspect.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
+            let _ = writeln!(out, "    suspeita: {} ({})", row.suspect.len(), items.join("; "));
         }
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));
@@ -1268,5 +1308,27 @@ mod tests {
         assert_eq!(unreadable.len(), 2, "{unreadable:?}");
         assert!(unreadable.iter().any(|line| line.contains("registro repetido de C1 × a")), "{unreadable:?}");
         assert!(load(&dir.path().join("nada")).unwrap_err().contains("run.json"));
+    }
+
+    /// Execução sem envelope e execução que tentou ler fora da cópia aparecem na linha do competidor, no texto e no
+    /// `--json`; a isolada e limpa não marca nada.
+    #[test]
+    fn unisolated_and_suspect_executions_are_marked_on_the_competitor() {
+        let (_dir, pricing) = pricing();
+        let comp = competitor("cc", "claude", "opus");
+        let leak = json!([{"kind": "history", "tool": "Bash", "excerpt": "ls ~/.claude/projects"}, {"kind": "process", "tool": "Bash", "excerpt": "ls /proc/1/cwd"}]);
+        let records = [
+            record("C1", &comp, 100.0, 0, &[], json!({"isolation": "bwrap"})),
+            record("C2", &comp, 100.0, 0, &[], json!({"isolation": "bwrap", "leak_suspects": leak})),
+            record("C3", &comp, 100.0, 0, &[], json!({})),
+        ];
+        let run = json!({"run_id": "r", "env": "clean", "cases": ["C1", "C2", "C3"], "competitors": [comp]});
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let row = &report.competitors[0];
+        assert_eq!(row.unisolated, ["C3"], "registro sem o campo não foi isolado");
+        assert_eq!(row.suspect.iter().map(|item| (item.case.as_str(), item.reason.as_str())).collect::<Vec<_>>(), [("C2", "history, process")]);
+        let text = text(&report);
+        assert!(text.contains("    sem isolamento: 1 (C3)\n"), "{text}");
+        assert!(text.contains("    suspeita: 1 (C2 history, process)\n"), "{text}");
     }
 }

@@ -347,6 +347,18 @@ fn a_bench_session_does_not_continue_alone_nor_keep_a_preference() {
     assert!(normal.spec.bench_env.is_none() && !normal.spec.auto_continue_off && normal.remember_provider, "omitido = sessão normal");
 }
 
+/// O envelope de leitura só existe na sessão da bancada, e o pedido vai inteiro para o spec.
+#[test]
+fn bench_isolation_needs_bench_env_and_goes_to_the_spec() {
+    let isolation = json!({"copy": "/w/agent", "scratch": "/w/scratch", "history": "/b/harness", "hide": ["/s"]});
+    let refused = bench_open(json!({"name": "b", "provider": "claude", "headless": true, "bench_isolation": isolation})).unwrap_err();
+    assert_eq!((refused.status, refused.code), (400, Some("bench_isolation_without_bench_env")));
+    let resolved = bench_open(json!({"name": "b", "provider": "codex", "headless": true, "bench_env": "user", "bench_isolation": isolation})).unwrap();
+    assert_eq!(serde_json::to_value(resolved.spec.bench_isolation).unwrap(), isolation);
+    let unknown = SessionOpenRequest::parse(br#"{"cwd": "/w", "bench_env": "user", "bench_isolation": {"copy": "/a", "scratch": "/b", "history": "/c", "x": 1}}"#);
+    assert!(unknown.is_err(), "campo desconhecido no envelope é recusado");
+}
+
 /// A marca lida do sidecar: só os dois nomes valem; ausente, nula, desconhecida ou de outro tipo = sessão normal.
 #[test]
 fn the_bench_mark_is_read_from_the_sidecar_by_name() {
@@ -371,6 +383,9 @@ fn the_clean_bench_refuses_what_brings_back_someones_environment() {
         json!({"link": true}), json!({"headless": false})] {
         assert_eq!(open(extra.clone(), "clean"), Some((400, "bench_env_conflict")), "{extra}");
     }
+    // Só a ligação pedida conflita: omitida, a bancada abre solta (`link_plan`); `false` nunca liga.
+    assert_eq!(open(json!({"link": false}), "clean"), None);
+    assert_eq!(open(json!({}), "clean"), None);
     assert_eq!(open(json!({"jev": true, "code_mode": true}), "user"), None, "o ambiente do usuário aceita as escolhas dele");
     assert_eq!(open(json!({"headless": false}), "user"), Some((400, "bench_env_conflict")), "a bancada só abre sem terminal");
     assert_eq!(open(json!({"provider": "antigravity"}), "clean"), Some((400, "bench_clean_unsupported")));

@@ -268,10 +268,10 @@ impl Store {
     }
     fn protect_memory(&self, name: &str, life: Option<&str>) -> Result<()> {
         if let (Some(dir), Some(life)) = (self.memory_home.get(), life) {
-            hangar_memory::privacy::share(dir, hangar_memory::privacy::Identity::life(name, life))
+            hangar_memory::privacy::exclude_guest_session(dir, hangar_memory::privacy::Identity::life(name, life))
                 .map_err(|error| match error {
                     hangar_memory::Error::Conflict => Failure::code(409, "memory_private_history",
-                        "Esta conversa já recebeu memória privada. Abra uma conversa nova para compartilhar."),
+                        "Esta conversa já recebeu memória privada. Abra uma conversa nova para o convidado."),
                     _ => Failure::io(io::Error::other(error)),
                 })?;
         }
@@ -387,25 +387,26 @@ impl Store {
             let other_life = matches!((entry["life"].as_str(), life), (Some(a), Some(b)) if a != b);
             !other_life && guests.iter().any(|g| entry["guest"] == g.id.as_str())
         });
-        let visible = owned || guests.iter().any(|g| g.sees_owner);
-        if visible { self.protect_memory(name, life)?; }
-        Ok(visible)
+        Ok(owned || guests.iter().any(|g| g.sees_owner))
     }
     pub(crate) fn bind_memory(&self, home:PathBuf) {
         let _ = self.memory_home.set(home);
+    }
+    // Só leitura: a vida que recebeu memória do dono não passa para a sessão do convidado.
+    fn received_memory(&self, name: &str, life: Option<&str>) -> bool {
+        let (Some(home), Some(life)) = (self.memory_home.get(), life) else { return false };
+        hangar_memory::privacy::disclosed(home, hangar_memory::privacy::Identity::life(name, life))
     }
     pub(crate) fn private_conversation(&self, sid:&str) -> bool {
         self.memory_home.get().is_some_and(|home| hangar_memory::privacy::private_conversation(home, sid))
     }
     pub fn visible(&self, viewer: Option<&Guest>, name: &str, life: Option<&str>) -> bool {
-        let granted = match (viewer, self.owner(name, life, true)) {
+        match (viewer, self.owner(name, life, true)) {
             (None, None) => true,
             (None, Some(owner)) => owner.owner_sees,
             (Some(viewer), None) => viewer.sees_owner,
-            (Some(viewer), Some(owner)) => viewer.id == owner.id,
-        };
-        // A entrega ao convidado e a entrega de uma nota disputam a mesma trava.
-        granted && (viewer.is_none() || self.protect_memory(name, life).is_ok())
+            (Some(viewer), Some(owner)) => viewer.id == owner.id && !self.received_memory(name, life),
+        }
     }
 }
 fn missing() -> Failure {
@@ -458,21 +459,3 @@ fn privacy_guest_claim_excludes_the_conversation_after_the_guest_leaves() {
     assert!(privacy::excluded(dir.path(),Identity {name:"renamed",life:"k:new",key:None,sid:Some("sid")}));
 }
 
-#[cfg(test)]
-#[test]
-fn privacy_guest_visibility_marks_only_the_life_actually_exposed() {
-    use hangar_memory::privacy::{self, Identity};
-    let dir = tempfile::tempdir().unwrap();
-    let service = Store::new(dir.path().join("guests.json"));
-    service.bind_memory(dir.path().to_owned());
-    hangar_memory::settings::set(dir.path(),true).unwrap();
-    let root = dir.path().to_string_lossy();
-    service.create("ana", &root, true, false, "ana".into(), "test".into()).unwrap();
-    let viewer = service.by_id("ana").unwrap().unwrap();
-    assert!(service.visible(Some(&viewer), "chat", Some("k:old")));
-    service.update("ana", &root, false, false).unwrap();
-    assert!(privacy::excluded(dir.path(),Identity::life("chat","k:old")));
-    assert!(!privacy::excluded(dir.path(),Identity::life("chat","k:new")));
-    privacy::disclose(dir.path(), Identity::life("chat","k:new")).unwrap();
-    assert!(!service.visible(Some(&viewer), "chat", Some("k:new")));
-}

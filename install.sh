@@ -2,7 +2,7 @@
 # hangar — instalação completa no Linux/macOS.
 #
 #   ./install.sh              # interativo
-#   ./install.sh --yes        # aceita tudo (não pergunta nada)
+#   ./install.sh --yes        # aceita tudo (com terminal, só pergunta o acesso de fora de casa)
 #   ./install.sh --check      # só diz o que falta e sai, sem instalar nada
 #   ./install.sh --avancado   # pergunta cada extra (o padrão instala o recomendado sem perguntar)
 #   ./install.sh --agentes=codex,pi   # agentes de código a instalar (claude, codex, pi, omp, kimi, antigravity)
@@ -93,27 +93,94 @@ nota() { printf '      \033[2m%s\033[0m\n' "$*"; }
 falta(){ printf '  \033[33m--\033[0m  %s\n' "$*"; }
 erro() { printf '  \033[31mX\033[0m   %s\n' "$*"; }
 # A marca é o que a tela do Atualizar mostra como motivo (o app só vê as últimas linhas).
-fail() { erro "$*"; echo "##HANGAR-FALHA## $*"; exit 1; }
+FAIL_SHOWN=0
+# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
+# Sem código sai `inesperado`: sem código a tela não tem frase nem botão.
+fail_with() { # fail_with <código ou vazio> <mensagem>
+  echo "##HANGAR-ERRO## ${1:-inesperado}"
+  shift
+  erro "$*"; echo "##HANGAR-FALHA## $*"; FAIL_SHOWN=1; exit 1
+}
+fail() { fail_with "" "$@"; }
 
+# Comando longo e calado: a marca de vida diz ao assistente que o item segue trabalhando. O sleep fica
+# sem a saída do instalador, senão sobrava um escritor no cano depois do fim e o app não via o EOF.
+VIVO_PID=''
+vivo_start() { # vivo_start <item>
+  [ "$APP" = 1 ] || return 0
+  vivo_stop
+  ( while sleep 15 </dev/null >/dev/null 2>&1; do
+      kill -0 "$$" 2>/dev/null || exit 0
+      echo "##HANGAR-VIVO## $1"
+    done ) &
+  VIVO_PID=$!
+}
+vivo_stop() {
+  [ -n "$VIVO_PID" ] || return 0
+  kill "$VIVO_PID" 2>/dev/null || true
+  wait "$VIVO_PID" 2>/dev/null || true
+  VIVO_PID=''
+}
+# A saída redirecionada na chamada do com_vivo levaria as marcas junto: o redirecionamento vai dentro do comando.
+com_vivo() { # com_vivo <item> <comando…>
+  local item=$1 rc=0
+  shift
+  PRAZO_T0=$SECONDS
+  vivo_start "$item"
+  "$@" || rc=$?
+  vivo_stop
+  return "$rc"
+}
+quiet_if() { # quiet_if <quieto ou vazio> <comando…>: com `quieto`, a saída do comando some
+  if [ "$1" = quieto ]; then shift; "$@" >/dev/null; else shift; "$@"; fi
+}
 # Marcas do assistente do app nativo; contrato na spec
 # docs/superpowers/specs/2026-10-06-instalador-grafico-design.md. Só saem no --app.
-HANGAR_PROTOCOL=1
+# O 2 acrescenta `##HANGAR-LINK## tailscale-https` e `##HANGAR-VIVO##`.
+HANGAR_PROTOCOL=2
 CURRENT_STEP=''
+# Etapas abertas: numa falha, a que não falhou não pode ficar em "fazendo" na tela.
+OPEN_STEPS=' '
 FINAL_STATE=falhou
 mark_step() {
   [ "$APP" = 1 ] || return 0
-  [ "$2" = fazendo ] && CURRENT_STEP=$1
+  if [ "$2" = fazendo ]; then
+    CURRENT_STEP=$1
+    case $OPEN_STEPS in *" $1 "*) ;; *) OPEN_STEPS="$OPEN_STEPS$1 " ;; esac
+  else
+    OPEN_STEPS=${OPEN_STEPS/ $1 / }
+  fi
   echo "##HANGAR-PASSO## $1 $2"
 }
 # Última linha no --app: sem ela o app sabe que a instalação foi interrompida.
 finish_app() {
-  [ "$FINAL_STATE" = falhou ] && [ -n "$CURRENT_STEP" ] && echo "##HANGAR-PASSO## $CURRENT_STEP falhou"
+  local s
+  vivo_stop
+  if [ "$FINAL_STATE" = falhou ]; then
+    for s in $OPEN_STEPS; do [ "$s" = "$CURRENT_STEP" ] || echo "##HANGAR-PASSO## $s pendente"; done
+    [ -n "$CURRENT_STEP" ] && echo "##HANGAR-PASSO## $CURRENT_STEP falhou"
+  fi
   echo "##HANGAR-FIM## $FINAL_STATE"
 }
-if [ "$APP" = 1 ]; then
-  echo "##HANGAR-PROTOCOLO## $HANGAR_PROTOCOL"
-  trap finish_app EXIT
-fi
+# Saída pelo `set -e` não passa pelo fail: sem isto ela terminava sem motivo. O ERR só anota (também
+# dentro de função, pelo -E); quem escreve é a saída, e só quando nada explicou a falha.
+ERR_LINE=''; ERR_CMD=''
+set -E
+trap 'ERR_LINE=$LINENO; ERR_CMD=$BASH_COMMAND' ERR
+on_exit() {
+  local rc=$?
+  if [ "$rc" != 0 ] && [ "$FAIL_SHOWN" = 0 ] && [ "$FINAL_STATE" = falhou ]; then
+    echo "##HANGAR-ERRO## inesperado"
+    if [ -n "$ERR_LINE" ]; then
+      echo "##HANGAR-FALHA## erro inesperado: $(printf '%s' "$ERR_CMD" | tr '\n' ' ' | cut -c1-200) falhou na linha $ERR_LINE (código $rc)"
+    else
+      echo "##HANGAR-FALHA## erro inesperado: o instalador parou sem dizer o motivo (código $rc)"
+    fi
+  fi
+  if [ "$APP" = 1 ]; then finish_app; else vivo_stop; fi
+}
+trap on_exit EXIT
+[ "$APP" = 1 ] && echo "##HANGAR-PROTOCOLO## $HANGAR_PROTOCOL"
 # A senha do celular chega pelo ambiente, nunca pelo argv (que o `ps` mostra), e sai dele já aqui
 # para nenhum instalador de terceiro chamado depois herdá-la.
 APP_TOKEN=''
@@ -134,14 +201,24 @@ mark_item_since() { # mark_item_since <id> <antes> <texto>
   [ "${#PROBLEMAS[@]}" -gt "$2" ] && st=pendente
   mark_item "$1" "$st" "$3"
 }
-# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
-fail_with() { # fail_with <código ou vazio> <mensagem>
-  [ -n "$1" ] && echo "##HANGAR-ERRO## $1"
-  shift; fail "$*"
+# No prazo vai TERM e, 10 s depois, KILL: um comando que ignora o TERM não segura a etapa. O macOS não tem
+# `timeout`; o perl do sistema faz o mesmo com o grupo inteiro do comando (o alarme sozinho só matava o
+# processo direto, e os filhos seguiam instalando) e sai 124 também quando precisou do KILL. Sem espaço nem
+# `?` no código de propósito: o prazo entra sem aspas, e passa pelo sudo como um comando comum.
+PRAZO_PL='-e$s=shift;$p=fork;defined($p)||exit(127);if(!$p){setpgrp;exec(@ARGV);exit(127)}$SIG{ALRM}=sub{kill(-15,$p);for(1..10){waitpid($p,1)>0&&last;sleep(1)}kill(-9,$p);exit(124)};alarm($s);waitpid($p,0);$c=${^CHILD_ERROR_NATIVE};exit(($c&127)&&128+($c&127)||$c>>8)'
+# PRAZO_FG: o comando fica no grupo do terminal e pode perguntar (só o processo direto morre no prazo).
+if command -v timeout >/dev/null; then PRAZO='timeout -k 10'; PRAZO_FG='timeout --foreground -k 10'
+else PRAZO="perl $PRAZO_PL"; PRAZO_FG='perl -ealarm(shift);exec(@ARGV)||exit(127)'; fi
+# 124 é o prazo; 142, o alarme do PRAZO_FG no macOS. 137 é o KILL do `timeout -k` e só conta como prazo quando
+# o comando durou o prazo inteiro desde PRAZO_T0 (o com_vivo marca): um KILL de fora não é prazo.
+PRAZO_T0=0
+prazo_estourou() { # prazo_estourou <código> [segundos do prazo]
+  case $1 in
+    124|142) return 0 ;;
+    137) [ -n "${2:-}" ] && [ $((SECONDS - PRAZO_T0)) -ge "$2" ] ;;
+    *) return 1 ;;
+  esac
 }
-# O macOS não tem `timeout`; o perl do sistema faz o mesmo (alarm + exec, mesmo pid). Sem espaço no
-# código de propósito: o prazo entra sem aspas, e passa pelo sudo como um comando comum.
-if command -v timeout >/dev/null; then PRAZO=timeout; else PRAZO='perl -ealarm(shift);exec(@ARGV)||exit(127)'; fi
 # Vazio quando a internet responde: aí a falha é de outra coisa.
 net_code() {
   command -v curl >/dev/null || return 0
@@ -153,6 +230,8 @@ SUDO_DENIED_RE='not in the sudoers|not allowed to (run|execute)|may not run sudo
 # Só linhas do próprio sudo: um comando que imprime "Authentication failed" não é senha errada.
 SUDO_WRONG_RE='^Sorry, try again|^sudo(-rs)?: .*(incorrect (password|authentication) attempt|Authentication failed)'
 PKG_STALE_RE='Unable to locate package|Unable to fetch some archives|Failed to fetch'
+# Outro programa segura o gerenciador de pacotes (atualização automática, outra janela): apt, dnf, zypper e pacman.
+PKG_LOCKED_RE='Could not get lock|Unable to acquire the dpkg frontend lock|is another process using it|Waiting for process with pid|System management is locked|unable to lock database'
 # Escrita pela app_sudo quando a pessoa não deu a senha (fechou a janela ou errou três vezes).
 SUDO_NO_PASSWORD='hangar: a senha de administrador não foi informada'
 # Escrita pela app_sudo quando o sudo aceita a senha mas não a guarda para o comando seguinte.
@@ -211,6 +290,8 @@ sudo_error_code() { # sudo_error_code <arquivo com a saída>
     echo sem-sudo
   elif grep -qF "$SUDO_NO_PASSWORD" "$1"; then
     echo senha-cancelada
+  elif grep -qiE "$PKG_LOCKED_RE" "$1"; then
+    echo pacotes-ocupados
   elif grep -qiE "$PKG_STALE_RE" "$1"; then
     echo pacotes-desatualizados
   elif grep -qiE "$SUDO_WRONG_RE" "$1"; then
@@ -344,9 +425,10 @@ detecta_pkg() {
     case "$p" in
       # No --app ninguém responde ao [S/n] do pacman.
       pacman)  if [ "$APP" = 1 ]; then echo "sudo pacman -S --needed --noconfirm"; else echo "sudo pacman -S --needed"; fi ;;
-      apt-get) echo "sudo apt-get install -y" ;;
+      # Sem o frontend não interativo o debconf pergunta a quem não está lá; a trava espera 2 min antes de falhar.
+      apt-get) echo "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120" ;;
       dnf)     echo "sudo dnf install -y" ;;
-      zypper)  echo "sudo zypper install -y" ;;
+      zypper)  echo "sudo zypper --non-interactive install" ;;
       apk)     echo "sudo apk add" ;;
       brew)    echo "brew install" ;;   # brew nunca com sudo, de propósito
     esac
@@ -505,19 +587,38 @@ if [ "$TAILSCALE" = nao ]; then
   nota "Tailscale: não usar (--tailscale=nao), mesmo se já estiver instalado"
 elif [ "$TAILSCALE" = sim ]; then
   QUER_TAILSCALE=1; ok "Tailscale: usar fora de casa (--tailscale=sim)"
+elif [ "$TEM_TTY" = 1 ]; then
+  # O Hangar Connect é o padrão para fora de casa: não instala nada aqui, liga no app depois do fim.
+  # Quem já usa o Tailscale segue nele com Enter. O --yes pergunta também, como o -Sim do Windows:
+  # a escolha decide se algo de terceiro entra na máquina.
+  PADRAO_ACESSO=1
+  echo "  Como o celular vai falar com este PC fora do Wi-Fi de casa?"
+  echo "    1) Hangar Connect — nada a instalar agora; você liga no app depois de instalar."
+  echo "    2) Tailscale      — rede privada entre PC e celular; instala o Tailscale nos dois (pede a senha)."
+  echo "    3) Só no Wi-Fi    — o celular entra só quando estiver na mesma rede do PC."
+  command -v tailscale >/dev/null && { PADRAO_ACESSO=2; nota "O Tailscale já está instalado: Enter continua usando ele."; }
+  while :; do
+    printf '  1, 2 ou 3 (Enter = %s): ' "$PADRAO_ACESSO"
+    R_ACESSO=''
+    read -r R_ACESSO <&3 || R_ACESSO=''
+    case ${R_ACESSO:-$PADRAO_ACESSO} in
+      1) ACESSO=connect; ok "fora de casa: Hangar Connect (ligar no app ao terminar)"; break ;;
+      2) ACESSO=tailscale; QUER_TAILSCALE=1; ok "fora de casa: Tailscale"; break ;;
+      3) ACESSO=wifi; ok "só no Wi-Fi de casa"; break ;;
+      *) erro "responda 1, 2 ou 3" ;;
+    esac
+  done
 elif command -v tailscale >/dev/null; then
-  QUER_TAILSCALE=1; ok "Tailscale já instalado — vai ser usado"
+  QUER_TAILSCALE=1; ACESSO=tailscale; ok "Tailscale já instalado — vai ser usado"
 else
-  echo "  Você vai usar o Hangar fora de casa (celular fora do Wi-Fi do PC)?"
-  nota "Sim = instala o Tailscale, uma rede privada entre o PC e o celular, sem abrir"
-  nota "nada para a internet. Não = só no mesmo Wi-Fi. Dá pra mudar depois: ./install.sh"
-  # `|| true`: um "não" aqui é resposta, não falha — sem ele o set -e derrubaria o instalador.
-  _pergunta "Usar fora de casa (instalar Tailscale)?" && QUER_TAILSCALE=1 || true
+  ACESSO=connect
+  nota "fora de casa: o Hangar Connect se liga no app, depois de instalar (nada foi perguntado; Tailscale: --tailscale=sim)"
 fi
 fi
 # Sem passo 0 (--update, --check) ninguém respondeu nada, e o padrão é NÃO mexer no Tailscale:
 # o --update é o hook do `git pull`, onde um `sudo tailscale up` esperaria senha por 5 minutos.
 QUER_TAILSCALE=${QUER_TAILSCALE:-0}
+ACESSO=${ACESSO:-}
 # Estado da etapa "tailscale" do assistente; vazio = a etapa não existe nesta instalação.
 TS_STATE=''
 [ "$QUER_TAILSCALE" = 1 ] && TS_STATE=ok
@@ -531,22 +632,23 @@ precisa_home() { # precisa_home <rótulo> <cmd> <comando de instalação> <pra q
   echo "  .. $rotulo não encontrado ($porque)"
   nota "$instalacao"
   if [ "$UPDATE" = 1 ]; then erro "$rotulo faltando (--update não instala dependência)"; PENDENTE+=("$rotulo"); return 1; fi
+  local rc=0
   if ask "Instalar agora? (vai pro teu \$HOME, sem sudo)"; then
     mark_item "$cmd" fazendo "$rotulo"
-    # A saída inteira vai ao log se falhar: instaladores como o do fnm dizem a causa no stdout.
-    # O resultado é conferido logo abaixo.
-    local saida; saida=$(mktemp)
-    eval "$instalacao" >"$saida" 2>&1 || true
+    # A saída aparece na hora (e cai no log): instaladores como o do fnm dizem a causa no stdout. Download
+    # parado não segura a etapa para sempre. O resultado é conferido logo abaixo.
+    com_vivo "$cmd" $PRAZO 900 bash -c "$instalacao" </dev/null || rc=$?
     # O instalador põe em ~/.local/bin (e o fnm em aliases/default/bin), fora do PATH DESTE shell:
     # sem terminal interativo o .bashrc que os acrescenta não carrega.
     export PATH="$HOME/.local/bin:$HOME/.local/share/fnm:$FNM_NODE:$PATH"
     hash -r 2>/dev/null || true
-    if command -v "$cmd" >/dev/null; then rm -f "$saida"; ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0; fi
-    cat "$saida" >> "$LOG"; rm -f "$saida"
+    if command -v "$cmd" >/dev/null; then ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0; fi
   fi
   erro "$rotulo continua faltando"; mark_item "$cmd" falhou "$rotulo"
-  # Código do primeiro que faltou: agente tem frase própria; o resto quase sempre é download que não veio.
-  if [ "$cmd" = claude ]; then DEPS_ERROR=${DEPS_ERROR:-agente-nao-instalou}
+  # Código do primeiro que faltou: prazo estourado é download parado; agente tem frase própria; o resto
+  # quase sempre é download que não veio.
+  if prazo_estourou "$rc" 900; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
+  elif [ "$cmd" = claude ]; then DEPS_ERROR=${DEPS_ERROR:-agente-nao-instalou}
   else DEPS_ERROR=${DEPS_ERROR:-$(net_code)}; fi
   PENDENTE+=("$rotulo"); return 1
 }
@@ -565,15 +667,23 @@ precisa_root() { # precisa_root <rótulo> <cmd> <pacote> <pra quê>
   if [ "$UPDATE" = 1 ]; then erro "$rotulo faltando (--update não instala dependência)"; PENDENTE+=("$rotulo"); return 1; fi
   if ask_senha "Rodar esse comando?"; then
     mark_item "$cmd" fazendo "$rotulo"
-    # O sudo do gerenciador passa pela app_sudo. A saída também vai para um arquivo: é dela que sai
-    # o código da falha para o app.
-    local instala=$PKG saida
-    [ "${PKG%% *}" = sudo ] && instala="app_sudo 'instalar o $rotulo' ${PKG#sudo }"
+    # O sudo do gerenciador passa pela app_sudo, e o prazo vale depois da senha. A saída também vai para
+    # um arquivo: é dela que sai o código da falha para o app. No terminal o gerenciador pode perguntar:
+    # o prazo de lá deixa o comando no grupo do terminal (outro grupo pararia a leitura do teclado).
+    local prazo="$PRAZO_FG 900" saida rc=0
+    [ "$APP" = 1 ] && prazo="$PRAZO 900"
+    # Sem aspas de propósito: o gerenciador e o prazo são palavras fixas, sem espaço dentro de nenhuma.
+    local -a instala=($prazo $PKG)
+    [ "${PKG%% *}" = sudo ] && instala=(app_sudo "instalar o $rotulo" $prazo ${PKG#sudo })
     saida=$(mktemp)
-    if eval "$instala $pacote" 2>&1 | tee "$saida"; then
+    # O com_vivo roda no subshell do cano: o início do prazo é marcado aqui.
+    PRAZO_T0=$SECONDS
+    com_vivo "$cmd" "${instala[@]}" $pacote 2>&1 | tee "$saida" || rc=$?
+    if [ "$rc" = 0 ]; then
       rm -f "$saida"; ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0
     fi
-    DEPS_ERROR=${DEPS_ERROR:-$(sudo_error_code "$saida")}
+    if prazo_estourou "$rc" 900; then DEPS_ERROR=${DEPS_ERROR:-download-parado}
+    else DEPS_ERROR=${DEPS_ERROR:-$(sudo_error_code "$saida")}; fi
     rm -f "$saida"
   fi
   erro "$rotulo continua faltando"; mark_item "$cmd" falhou "$rotulo"; PENDENTE+=("$rotulo"); return 1
@@ -608,7 +718,9 @@ if [ "$(uname -s)" = Darwin ] && ! command -v tmux >/dev/null && [ "$CHECK" = 0 
   fi
 fi
 precisa_root "tmux"        tmux   tmux 'sem ele não existe sessão' || true
-CLAUDE_INSTALL='curl -fsSL https://claude.ai/install.sh | bash'
+# Transferência parada por um minuto desiste, em vez de esperar o prazo inteiro.
+CURL_PARADO='--speed-limit 1024 --speed-time 60'
+CLAUDE_INSTALL="curl -fsSL $CURL_PARADO https://claude.ai/install.sh | bash"
 ACHADOS=''
 for a in $TODOS_AGENTES; do command -v "$(programa_agente "$a")" >/dev/null && ACHADOS="$ACHADOS $a"; done
 # Só o --avancado pergunta: o guiado tem duas perguntas e decide o resto pelo que já está no disco.
@@ -653,7 +765,7 @@ elif ! command -v npm >/dev/null; then
   # O instalador do fnm para sem o unzip; curl ele já tem, porque chegou por curl.
   precisa_root "unzip" unzip unzip 'o instalador do Node (fnm) descompacta com ele' || true
   precisa_home "Node 20+" node \
-    'curl -fsSL https://fnm.vercel.app/install | bash && "$HOME/.local/share/fnm/fnm" install 22 && "$HOME/.local/share/fnm/fnm" default 22' \
+    "curl -fsSL $CURL_PARADO https://fnm.vercel.app/install | bash"' && "$HOME/.local/share/fnm/fnm" install 22 && "$HOME/.local/share/fnm/fnm" default 22' \
     "$PRA_QUE_NODE" || true
 elif ! node -e 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)' 2>/dev/null; then
   erro "Node 20+ é necessário (atual: $(node --version))"; mark_item node falhou "Node 20+"; PENDENTE+=("Node 20+")
@@ -669,11 +781,10 @@ else falta "git ausente — o painel de git e o chip de branch ficam vazios"; ma
 # `UPDATE = 0` nos dois: o --update é o hook do `git pull` e nada ali pode parar pedindo senha.
 # O app liga cada item à última etapa que começou: a Tailscale abre a dela e devolve a vez.
 [ -n "$TS_STATE" ] && mark_step tailscale fazendo
-# No --app o script da Tailscale, que chama sudo por dentro, roda inteiro como administrador: o
-# sudo de dentro já é root e não pede nada. No terminal, como sempre.
+# O script da Tailscale, que chama sudo por dentro, roda inteiro como administrador: o sudo de dentro
+# já é root e não pede nada. O prazo vale para o script todo: o apt dele pode esperar a trava sem fim.
 ts_install() {
-  if [ "$APP" = 1 ]; then app_sudo "instalar a Tailscale" sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'
-  else curl -fsSL https://tailscale.com/install.sh | sh; fi
+  app_sudo "instalar a Tailscale" $PRAZO 600 sh -c "curl -fsSL $CURL_PARADO https://tailscale.com/install.sh | sh"
 }
 # O link do login sai no stderr do `tailscale up`; no --app ele vira marca e o app abre o navegador.
 tailscale_up() {
@@ -688,6 +799,16 @@ tailscale_up() {
   done
   return "${PIPESTATUS[0]}"
 }
+# O login e o prazo da Tailscale aparecem aqui e de novo ao publicar: a pendência sai uma vez só.
+TS_NOTED=' '
+anota_ts() { # anota_ts <texto> <código>
+  case $TS_NOTED in *" $2 "*) return 0 ;; esac
+  TS_NOTED="$TS_NOTED$2 "
+  anota_problema "$1" "$2"
+}
+TS_SEM_RESPOSTA="tailscale status não respondeu em 15 s — o Tailscale deste PC está parado ou travado; rode ./install.sh de novo"
+# 1 quando o status já estourou o prazo aqui: publicar perguntaria de novo e esperaria outros 15 s à toa.
+TS_TRAVADO=0
 if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ] && command -v tailscale >/dev/null; then
   mark_item tailscale ok Tailscale
 fi
@@ -695,10 +816,17 @@ if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ] && ! command -v tailscale >/de
   nota "Tailscale: instalação do sistema."
   if ask_senha "Instalar o Tailscale agora (vai pedir a senha)?"; then
     mark_item tailscale fazendo Tailscale
-    if ts_install && command -v tailscale >/dev/null; then
+    TS_RC=0
+    com_vivo tailscale ts_install || TS_RC=$?
+    if [ "$TS_RC" = 0 ] && command -v tailscale >/dev/null; then
       ok "Tailscale instalado"; mark_item tailscale ok Tailscale
     else
-      anota_problema "instalação do Tailscale falhou"; QUER_TAILSCALE=0; TS_STATE=pendente
+      if prazo_estourou "$TS_RC" 600; then
+        anota_problema "instalação do Tailscale passou de 10 min e foi parada — rode ./install.sh de novo" tailscale-prazo
+      else
+        anota_problema "instalação do Tailscale falhou"
+      fi
+      QUER_TAILSCALE=0; TS_STATE=pendente
       mark_item tailscale falhou Tailscale
     fi
   else
@@ -706,16 +834,24 @@ if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ] && ! command -v tailscale >/de
   fi
 fi
 if [ "$UPDATE" = 0 ] && [ "$QUER_TAILSCALE" = 1 ]; then
-  if tailscale status >/dev/null 2>&1; then
+  TS_RC=0; PRAZO_T0=$SECONDS
+  $PRAZO 15 tailscale status >/dev/null 2>&1 || TS_RC=$?
+  if [ "$TS_RC" = 0 ]; then
     mark_item tailscale-conta ok "conta Tailscale"
+  elif prazo_estourou "$TS_RC" 15; then
+    # Travado não é falta de login: um `tailscale up` agora só esperaria os 5 min.
+    anota_ts "$TS_SEM_RESPOSTA" tailscale-prazo
+    TS_TRAVADO=1; TS_STATE=pendente; mark_item tailscale pendente Tailscale
   else
     echo "  Falta entrar no Tailscale: vai abrir um link, faça login no navegador (até 5 min)."
     if ask_senha "Entrar agora (vai pedir a senha)?"; then
       mark_item tailscale-conta fazendo "conta Tailscale"
-      if tailscale_up; then
+      TS_RC=0
+      com_vivo tailscale-conta tailscale_up || TS_RC=$?
+      if [ "$TS_RC" = 0 ]; then
         mark_item tailscale-conta ok "conta Tailscale"
       else
-        anota_problema "login no Tailscale não concluiu — depois: sudo tailscale up e ./install.sh" tailscale-login
+        anota_ts "login no Tailscale não concluiu — depois: sudo tailscale up e ./install.sh" tailscale-login
         TS_STATE=pendente; mark_item tailscale-conta pendente "conta Tailscale"
       fi
     fi
@@ -742,12 +878,17 @@ mark_item backend ok "servidor do Hangar"
 say "Binários Rust"
 RUST_RC=0
 if [ "$PACOTE" = 1 ]; then RUST_RC=pacote
-else ./scripts/install-server-binaries.sh || RUST_RC=$?; fi
+else com_vivo rust $PRAZO 900 ./scripts/install-server-binaries.sh </dev/null || RUST_RC=$?; fi
 case "$RUST_RC" in
   pacote) ok "hangar-server e hangar-cano: vieram no pacote"; mark_item rust ok "servidor rápido" ;;
   0) ok "hangar-server e hangar-cano em ~/.hangar/bin"; mark_item rust ok "servidor rápido" ;;
   2) anota_problema "sem binários Rust para esta máquina — sem eles a tela web e o ditado não funcionam"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
-  *) anota_problema "binários Rust não baixaram — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)"; mark_item rust pendente "servidor rápido" ;;
+  *) if prazo_estourou "$RUST_RC" 900; then
+       anota_problema "binários Rust não baixaram (o download passou de 15 min e foi parado) — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)" download-parado
+     else
+       anota_problema "binários Rust não baixaram — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)"
+     fi
+     mark_item rust pendente "servidor rápido" ;;
 esac
 # Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
 # binários: no checkout novo o hangar-server só existe a partir daqui.
@@ -761,13 +902,18 @@ fi
 
 for a in $AGENTES_NOVOS; do
   mark_item "$a" fazendo "$(nome_agente "$a")"
-  if gira "instalando $(nome_agente "$a")" ./scripts/hangar-server-command harness-setup install "$a"; then
+  AG_RC=0
+  com_vivo "$a" gira "instalando $(nome_agente "$a")" $PRAZO 900 ./scripts/hangar-server-command harness-setup install "$a" </dev/null || AG_RC=$?
+  if [ "$AG_RC" = 0 ]; then
     export PATH="$HOME/.local/bin:$PATH"; hash -r 2>/dev/null || true
     if command -v "$(programa_agente "$a")" >/dev/null; then ok "$(nome_agente "$a") instalado"; mark_item "$a" ok "$(nome_agente "$a")"
     else
       anota_problema "$(nome_agente "$a") instalou, mas o comando $(programa_agente "$a") não aparece no PATH — abra outro terminal e rode ./install.sh de novo" agente-nao-instalou
       mark_item "$a" falhou "$(nome_agente "$a")"
     fi
+  elif prazo_estourou "$AG_RC" 900; then
+    anota_problema "$(nome_agente "$a") não instalou em 15 min e foi parado — instale pelo painel Harnesses do app" agente-nao-instalou
+    mark_item "$a" falhou "$(nome_agente "$a")"
   else
     anota_problema "$(nome_agente "$a") não instalou — instale pelo painel Harnesses do app ou veja a saída acima" agente-nao-instalou
     mark_item "$a" falhou "$(nome_agente "$a")"
@@ -897,7 +1043,7 @@ if [ -n "$LIBMPV_CMD" ] && [ "$UPDATE" = 0 ]; then
   nota "sudo $LIBMPV_CMD     <- precisa de senha de administrador"
   if ask_senha "Rodar esse comando?"; then
     # $LIBMPV_CMD sem aspas de propósito: só palavras fixas, sem espaço dentro de nenhuma.
-    app_sudo "instalar a libmpv, que toca os vídeos dentro do app" $LIBMPV_CMD \
+    com_vivo nativo app_sudo "instalar a libmpv, que toca os vídeos dentro do app" $PRAZO 900 $LIBMPV_CMD \
       || falta "a libmpv não instalou — os vídeos abrem no player do sistema (tente: sudo $LIBMPV_CMD)"
   else
     falta "sem a libmpv os vídeos abrem no player do sistema (depois: sudo $LIBMPV_CMD)"
@@ -911,7 +1057,8 @@ if [ "$SEM_NATIVO" = 1 ]; then
   # native-latest por cima do binário aberto.
   ok "pulado (--sem-nativo): o app já está nesta máquina"
   mark_item nativo ok "app do Hangar"
-  ./scripts/install-libmpv.sh || true
+  # Folga sobre o prazo de 900 s do brew lá dentro.
+  com_vivo nativo $PRAZO 960 ./scripts/install-libmpv.sh </dev/null || true
 else
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) NATIVO_APP="$HOME/.local/bin/hangar-native" ;;
@@ -921,15 +1068,27 @@ esac
 if [ -z "$NATIVO_APP" ]; then
   ./scripts/install-native.sh || true
   falta "sem app nativo para esta máquina — use o Hangar pelo navegador"
-elif ./scripts/install-native.sh && [ -e "$NATIVO_APP" ]; then
-  ok "app nativo instalado (lançador \"Hangar\")"
-  mark_item nativo ok "app do Hangar"
-  if [ -x "$HOME/.local/bin/hangar-native" ] && [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
-    ABRIR_NATIVO=1
-  fi
 else
-  anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
-  mark_item nativo pendente "app do Hangar"
+  NATIVO_RC=0
+  com_vivo nativo $PRAZO 900 ./scripts/install-native.sh </dev/null || NATIVO_RC=$?
+  if [ "$NATIVO_RC" = 0 ] && [ -e "$NATIVO_APP" ]; then
+    ok "app nativo instalado (lançador \"Hangar\")"
+    mark_item nativo ok "app do Hangar"
+    if [ -x "$HOME/.local/bin/hangar-native" ] && [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
+      ABRIR_NATIVO=1
+    fi
+  # A release ainda sem o build deste sistema: o app instalado segue, e a falha do build não segura a atualização.
+  elif [ "$NATIVO_RC" = 3 ] && [ -e "$NATIVO_APP" ]; then
+    falta "a release ainda não tem o app nativo deste sistema; o instalado continua na versão de antes"
+    mark_item nativo ok "app do Hangar (versão anterior)"
+    echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
+  elif prazo_estourou "$NATIVO_RC" 900; then
+    anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)" download-parado
+    mark_item nativo pendente "app do Hangar"
+  else
+    anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
+    mark_item nativo pendente "app do Hangar"
+  fi
 fi
 fi
 
@@ -977,11 +1136,12 @@ mark_item rede-local ok "rede de casa"
 if [ "$UPDATE" = 1 ]; then
   ok "pulado no --update (firewall e Tailscale pedem senha; nada aqui muda com git pull)"
 else
-echo "  Duas formas, e elas não competem:"
+echo "  Três formas, e elas não competem:"
 echo "    LAN       — celular no mesmo Wi-Fi. Precisa liberar as portas no firewall."
+echo "    Connect   — de QUALQUER lugar, pela conta do Hangar Connect (liga no app)."
 echo "    Tailscale — VPN pessoal. Funciona de QUALQUER lugar sem expor nada pra internet."
-nota "Fora de casa, use Tailscale. NUNCA abra porta pra internet pública: o app roda o"
-nota "claude como VOCÊ, então um host exposto é execução remota na sua máquina."
+nota "Fora de casa, use o Connect ou o Tailscale. NUNCA abra porta pra internet pública: o app"
+nota "roda o claude como VOCÊ, então um host exposto é execução remota na sua máquina."
 
 porta_liberada() { # 0 = já tem regra pra esta porta
   if command -v ufw >/dev/null; then
@@ -1019,44 +1179,89 @@ else
 fi
 [ "${#PROBLEMAS[@]}" -gt "$CEL_N" ] && mark_step celular pendente || mark_step celular ok
 
+# Com o HTTPS ou o Serve desligado no tailnet, o serve imprime o link de habilitar e fica esperando: o
+# prazo devolve a vez em todo modo, e o link sai na hora (marca no --app) e vai para a pendência.
+tailscale_serve() { # tailscale_serve <arquivo que guarda a saída>
+  app_sudo "publicar o Hangar na Tailscale" $PRAZO 60 "$(ts_bin)" serve --bg "$PORTA_FIM" 2>&1 | tee "$1" | while IFS= read -r linha; do
+    printf '%s\n' "$linha"
+    case $linha in
+      *https://login.tailscale.com/*)
+        if [ "$APP" = 1 ]; then
+          echo "##HANGAR-LINK## tailscale-https $(printf '%s\n' "$linha" | grep -o 'https://login\.tailscale\.com/[^[:space:]]*')"
+        fi ;;
+    esac
+  done
+  return "${PIPESTATUS[0]}"
+}
+# 0 = o / do 443 aponta para a porta deste Hangar. Só "tem 443" deixava passar um 443 antigo que serve
+# outra coisa; o slot da prévia de projeto (10000) também fica de fora.
+serve_aponta_porta() {
+  local js
+  js=$($PRAZO 15 tailscale serve status --json 2>/dev/null | tr -d ' \t\r\n') || return 1
+  printf '%s' "$js" | grep -Eq "\"[^\"]*:443\":\{\"Handlers\":\{([^{}]*\{[^{}]*\},)*\"/\":\{[^{}]*\"Proxy\":\"http://(127\.0\.0\.1|localhost):$PORTA_FIM/?\""
+}
 publica_tailscale() { # grava CP_PUBLIC_URL com o https do tailnet; o serve precisa de root (ou operator)
-  local nome saida_serve teto='' codigo=outro
-  nome=$(tailscale status --json 2>/dev/null | "$SRV" tailscale-dns-name 2>/dev/null || true)
-  [ -n "$nome" ] || { falta "Tailscale sem login — sudo tailscale up e ./install.sh de novo"; TS_STATE=pendente; return 1; }
+  local nome saida rc=0 link st_rc=0
+  [ "$TS_TRAVADO" = 0 ] || return 1
+  PRAZO_T0=$SECONDS
+  nome=$($PRAZO 15 tailscale status --json 2>/dev/null | "$SRV" tailscale-dns-name 2>/dev/null; exit "${PIPESTATUS[0]}") || st_rc=$?
+  if prazo_estourou "$st_rc" 15; then
+    anota_ts "$TS_SEM_RESPOSTA" tailscale-prazo
+    TS_TRAVADO=1; TS_STATE=pendente; mark_item tailscale pendente Tailscale; return 1
+  fi
+  if [ -z "$nome" ]; then
+    anota_ts "Tailscale sem login — sudo tailscale up e ./install.sh de novo" tailscale-login
+    TS_STATE=pendente; return 1
+  fi
   nota "Publicar o Hangar no Tailscale precisa da senha (tailscale serve)."
   ask_senha "Publicar agora (vai pedir a senha)?" || { nota "pulado — depois: ./install.sh"; return 1; }
-  # No --app ninguém responde ao convite que o serve imprime com o HTTPS desligado: o teto devolve a
-  # vez ao app, que mostra a pendência com "Conferir de novo".
-  [ "$APP" = 1 ] && teto="$PRAZO 60"
-  if saida_serve=$(app_sudo "publicar o Hangar na Tailscale" $teto "$(ts_bin)" serve --bg "$PORTA_FIM" 2>&1) \
-     && tailscale serve status --json 2>/dev/null | grep -q '"443"'; then
+  saida=$(mktemp)
+  com_vivo tailscale-https tailscale_serve "$saida" || rc=$?
+  if [ "$rc" = 0 ] && serve_aponta_porta; then
+    rm -f "$saida"
     grep -q '^CP_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null && sed -i.bak '/^CP_PUBLIC_URL=/d' "$ENV_FILE" && rm -f "$ENV_FILE.bak"
     printf 'CP_PUBLIC_URL=https://%s\n' "$nome" >> "$ENV_FILE"
     ok "publicado no Tailscale: https://$nome"
     mark_item tailscale-https ok "endereço seguro (HTTPS)"
-  else
-    printf '%s\n' "$saida_serve" | grep -qiE 'https|not enabled' && codigo=tailscale-https
-    anota_problema "tailscale serve falhou — HTTPS do tailnet desligado? Habilite em https://login.tailscale.com/admin/dns (HTTPS Certificates) e rode ./install.sh de novo" "$codigo"
-    TS_STATE=pendente; mark_item tailscale-https pendente "endereço seguro (HTTPS)"
-    return 1
+    return 0
   fi
+  link=$(grep -o 'https://login\.tailscale\.com/[^[:space:]]*' "$saida" | head -1 || true)
+  if [ -n "$link" ] || grep -qiE 'not enabled|HTTPS.*disabled' "$saida"; then
+    anota_problema "o HTTPS da Tailscale está desligado — habilite em ${link:-https://login.tailscale.com/admin/dns} e rode ./install.sh de novo" tailscale-https
+  elif [ "$rc" = 0 ]; then
+    anota_problema "tailscale serve terminou, mas o 443 não aponta para a porta $PORTA_FIM — confira com: tailscale serve status"
+  elif prazo_estourou "$rc" 60; then
+    # Mesmo código do Windows: o serve que não volta é, quase sempre, o HTTPS ou o Serve desligado no tailnet.
+    anota_problema "o tailscale serve ficou esperando o HTTPS ou o Serve ser habilitado no tailnet e foi parado em 60 s — habilite em https://login.tailscale.com/admin/dns e rode ./install.sh de novo" tailscale-https
+  else
+    anota_problema "tailscale serve falhou (código $rc) — veja a saída acima e rode ./install.sh de novo"
+  fi
+  rm -f "$saida"
+  TS_STATE=pendente; mark_item tailscale-https pendente "endereço seguro (HTTPS)"
+  return 1
 }
 # Compartilhar sessão liga o Funnel pelo backend, que roda como este usuário: sem operador o tailscaled recusa.
 # Não depende do `serve` ter passado; só a instalação nova chega aqui (o --update não pode pedir senha).
 operador_tailscale() {
-  local u="${USER:-$(id -un)}"
+  local u="${USER:-$(id -un)}" rc=0
   command -v tailscale >/dev/null || return 0
   sudo -n true 2>/dev/null || ask_senha "Liberar o Funnel para compartilhar sessão (vai pedir a senha)?" \
     || { nota "pulado — para compartilhar sessão: sudo tailscale set --operator=$u"; return 0; }
-  if app_sudo "liberar o compartilhamento de sessão" "$(ts_bin)" set --operator="$u" >/dev/null 2>&1; then ok "Tailscale: $u pode ligar o Funnel (compartilhar sessão)"
+  PRAZO_T0=$SECONDS
+  app_sudo "liberar o compartilhamento de sessão" $PRAZO 15 "$(ts_bin)" set --operator="$u" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 0 ]; then ok "Tailscale: $u pode ligar o Funnel (compartilhar sessão)"
+  elif prazo_estourou "$rc" 15; then
+    anota_ts "tailscale set --operator não respondeu em 15 s — compartilhar sessão vai pedir: sudo tailscale set --operator=$u" tailscale-prazo
+    TS_STATE=pendente
   else anota_problema "tailscale set --operator falhou — compartilhar sessão vai pedir: sudo tailscale set --operator=$u"; TS_STATE=pendente; fi
 }
 if [ -n "$TS_STATE" ]; then
   mark_step tailscale fazendo
-  if [ "$QUER_TAILSCALE" = 1 ]; then publica_tailscale || true; operador_tailscale; fi
+  # Tailscale travado: o set --operator só esperaria outro prazo.
+  if [ "$QUER_TAILSCALE" = 1 ]; then publica_tailscale || true; [ "$TS_TRAVADO" = 1 ] || operador_tailscale; fi
   mark_step tailscale "$TS_STATE"
 else
-  nota "sem Tailscale: o celular entra pelo Wi-Fi do PC. Fora de casa? ./install.sh e responda Sim."
+  nota "sem Tailscale: o celular entra pelo Wi-Fi do PC. Fora de casa? Ligue o Hangar Connect no app."
 fi
 
 fi
@@ -1069,6 +1274,13 @@ if [ "$APP" = 1 ] && [ "$(uname -s)" != Darwin ] && ! systemctl --user show-envi
   fail_with sem-systemd "sem systemd de usuário nesta máquina — o Hangar não tem como iniciar sozinho"
 fi
 SERV_N=${#PROBLEMAS[@]}
+run_services_setup() { # run_services_setup [quieto]: a falha e o prazo estourado viram pendência
+  local only='' rc=0
+  [ "$FRONTEND" = 0 ] && only=--backend-only
+  com_vivo servicos quiet_if "${1:-}" $PRAZO 900 ./scripts/services-setup.sh $only </dev/null || rc=$?
+  if prazo_estourou "$rc" 900; then anota_problema "services-setup.sh passou de 15 min e foi parado"
+  elif [ "$rc" != 0 ]; then anota_problema "services-setup.sh falhou (exit $rc)"; fi
+}
 # macOS: o serviço é um LaunchAgent (scripts/services-launchd.sh); o backend serve a interface.
 if [ "$(uname -s)" = Darwin ]; then
   if [ -f "$HOME/Library/LaunchAgents/br.dev.hangar.backend.plist" ]; then
@@ -1099,20 +1311,14 @@ elif systemctl --user list-unit-files hangar-backend.service >/dev/null 2>&1 &&
   # não derruba a conexão SSE do celular à toa.
   # O rc do setup e o is-active cobrem furos diferentes: o rc pega "setup falhou com o serviço
   # velho ainda de pé" (pareceria ok), e o is-active pega "setup saiu 0 mas o serviço não subiu".
-  SETUP_RC=0
-  if [ "$FRONTEND" = 0 ]; then ./scripts/services-setup.sh --backend-only >/dev/null || SETUP_RC=$?
-  else ./scripts/services-setup.sh >/dev/null || SETUP_RC=$?; fi
-  [ "$SETUP_RC" != 0 ] && anota_problema "services-setup.sh falhou (exit $SETUP_RC)"
+  run_services_setup quieto
   [ "$(systemctl --user is-active hangar-backend.service 2>/dev/null)" = active ] \
     && ok "serviços atualizados (active)" \
     || anota_problema "serviços atualizados mas o hangar-backend não está active"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
 elif [ "$SERVICES" = 1 ] && ask "Rodar backend+frontend como serviços de usuário (sobrevivem a fechar o terminal)?"; then
-  SETUP_RC=0
-  if [ "$FRONTEND" = 0 ]; then ./scripts/services-setup.sh --backend-only || SETUP_RC=$?
-  else ./scripts/services-setup.sh || SETUP_RC=$?; fi
-  [ "$SETUP_RC" != 0 ] && anota_problema "services-setup.sh falhou (exit $SETUP_RC)"
+  run_services_setup
   [ "$(systemctl --user is-active hangar-backend.service 2>/dev/null)" = active ] \
     || anota_problema "serviços instalados mas o hangar-backend não está active"
   linger_falta && nota "Pra sobreviver a logout/reboot também: loginctl enable-linger \$USER"
@@ -1122,26 +1328,68 @@ fi
 mark_item_since servicos "$SERV_N" "início automático"
 SEND_N=${#PROBLEMAS[@]}
 
+# O servidor abre a porta antes de terminar a preparação e, até lá, responde 503 server_starting em toda
+# rota fora da saúde. Nessa preparação ele grava o settings.json, o .claude.json, agents/ e skills/, os
+# mesmos arquivos do install-hangar-send.sh. O porteiro vem antes do login: o pedido sem token basta.
+wait_server_ready() { # 0 = pronto; 1 = ainda subindo no fim do prazo
+  if ! command -v curl >/dev/null; then
+    nota "sem curl: o registro do hangar-send não espera o servidor terminar de subir"
+    return 0
+  fi
+  local fim=$(( $(date +%s) + 120 )) code
+  while :; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORTA_FIM/api/status" 2>/dev/null) || true
+    case "$code" in 503|000) ;; *) return 0 ;; esac
+    [ "$(date +%s)" -lt "$fim" ] || return 1
+    sleep 1
+  done
+}
+# Sem o serviço de pé ninguém disputa os arquivos, e esperar só atrasaria.
+backend_active() {
+  if [ "$(uname -s)" = Darwin ]; then ./scripts/services-launchd.sh --ativo >/dev/null 2>&1
+  else [ "$(systemctl --user is-active hangar-backend.service 2>/dev/null)" = active ]; fi
+}
+lines_of() { # lines_of <prefixo> <máximo> <arquivo>: as linhas com o prefixo, sem ele, numa linha só
+  awk -v p="^$1:" -v max="$2" '$0 ~ p { sub(p "[[:space:]]*", ""); if (NF && n < max) printf "%s%s", (n++ ? "; " : ""), $0 }' "$3"
+}
+# Roda o install-hangar-send.sh com o servidor pronto. A falha vira pendência `hangar-send` com as linhas
+# `erro:` dele na frase (uma linha só: a marca do app é por linha).
+run_hangar_send() { # run_hangar_send <frase da falha> <frase do ok, vazia = nada> [quieto]
+  local err motivo extra wait_note=''
+  err=$(mktemp)
+  SEND_RC=0
+  if backend_active && ! com_vivo hangar-send wait_server_ready; then
+    wait_note="o servidor não terminou de subir em 120 s"
+    erro "$wait_note; o registro segue assim mesmo"
+  fi
+  com_vivo hangar-send quiet_if "${3:-}" $PRAZO 600 env HANGAR_SERVER_OLD_WARNS="$SERVER_OLD_WARNS" ./scripts/install-hangar-send.sh 2>"$err" || SEND_RC=$?
+  cat "$err" >&2
+  motivo=$(lines_of erro 4 "$err")
+  if [ -z "$motivo" ] && [ "$SEND_RC" != 0 ]; then
+    motivo=$(lines_of aviso 2 "$err")
+    [ -n "$motivo" ] || motivo=$(awk 'NF { l = $0 } END { print l }' "$err")
+  fi
+  rm -f "$err"
+  # A espera estourada vem primeiro: a disputa pelos arquivos costuma ser a causa das linhas erro:.
+  extra=$motivo
+  [ -z "$wait_note" ] || extra="$wait_note${motivo:+; $motivo}"
+  case "$SEND_RC" in
+    0) if [ -n "$wait_note" ]; then anota_problema "hangar-send: $wait_note" hangar-send
+       elif [ -n "$2" ]; then ok "$2"; fi ;;
+    3) anota_problema "hangar-send + skills: parte ficou pendente: ${extra:-veja os avisos acima}" hangar-send ;;
+    *) if prazo_estourou "$SEND_RC" 600; then anota_problema "$1: o registro passou de 10 min e foi parado${extra:+; $extra}" hangar-send
+       else anota_problema "$1 (exit $SEND_RC)${extra:+: $extra}" hangar-send; fi ;;
+  esac
+}
+
 if [ -e "$HOME/.local/bin/hangar-send" ]; then
   # O binário é symlink (atualiza sozinho), mas o bloco "Sessões-irmãs" do ~/.claude/CLAUDE.md
   # sai de um heredoc deste script: sem re-rodar, as sessões novas leem o protocolo VELHO.
-  SEND_RC=0
-  HANGAR_SERVER_OLD_WARNS=$SERVER_OLD_WARNS ./scripts/install-hangar-send.sh >/dev/null || SEND_RC=$?
-  case "$SEND_RC" in
-    0) ok "hangar-send + skills atualizados" ;;
-    3) anota_problema "hangar-send + skills: parte ficou pendente (veja os avisos e erros acima)" ;;
-    *) anota_problema "hangar-send + skills falharam ao atualizar" ;;
-  esac
+  run_hangar_send "hangar-send + skills falharam ao atualizar" "hangar-send + skills atualizados" quieto
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
 elif [ "$CPSEND" = 1 ] && ask "Instalar hangar-send + skills (sessões conversam entre si e se pareiam)?"; then
-  SEND_RC=0
-  HANGAR_SERVER_OLD_WARNS=$SERVER_OLD_WARNS ./scripts/install-hangar-send.sh || SEND_RC=$?
-  case "$SEND_RC" in
-    0) ;;
-    3) anota_problema "hangar-send + skills: parte ficou pendente (veja os avisos e erros acima)" ;;
-    *) anota_problema "hangar-send + skills não instalaram" ;;
-  esac
+  run_hangar_send "hangar-send + skills não instalaram" ""
 else
   nota "pulado — depois: ./scripts/install-hangar-send.sh"
 fi
@@ -1358,6 +1606,10 @@ else
 fi
 ITEM=3
 [ "$QUER_TAILSCALE" = 1 ] && { echo "   $ITEM. No celular: instale o app Tailscale e entre com a MESMA conta do PC."; ITEM=$((ITEM + 1)); }
+if [ "$ACESSO" = connect ]; then
+  echo "   $ITEM. Fora de casa: no app, abra Configurações > Máquinas e acesso > Connect e ligue o Connect desta máquina."
+  ITEM=$((ITEM + 1))
+fi
 linger_falta && echo "   $ITEM. Para o Hangar subir mesmo sem você logar no PC:  sudo loginctl enable-linger \$USER"
 cat <<EOF
    Algo não abriu?  hangar-doctor   (diz o que falta e como consertar)

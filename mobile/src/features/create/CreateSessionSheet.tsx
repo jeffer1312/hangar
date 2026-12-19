@@ -94,10 +94,13 @@ function PanelSelect({
 
 // `layout: 'form'`: o formulário completo em linhas (Nova sessão do menu); `'pair'`: só pasta e escolhas, dentro do aceite de
 // par, que manda o corpo pronto por `onPairBody`; o padrão é a conversa nova da inicial.
-export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial, onPairBody, pairName }: {
+export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial, onPairBody, pairName, onCreated }: {
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation; layout?: CreateLayout;
-  /** Quem abre já sabendo onde e com qual motor do Claude (o assistente do CLIProxyAPI); não vira escolha lembrada. */
-  initial?: { server?: string; engine?: string };
+  /** Quem abre já sabendo onde e com qual motor do Claude (o assistente do CLIProxyAPI); não vira escolha lembrada.
+   *  O Iniciar do Assistente traz também pasta, agente e o pedido, que aparece inteiro com o rótulo `promptLabel`. */
+  initial?: { server?: string; engine?: string; cwd?: string; provider?: string; prompt?: string; promptLabel?: string };
+  /** A sessão nasceu (com o nome que ganhou). */
+  onCreated?: (serverId: string, session: string) => void;
   /** No aceite de par: o pedido de abertura sem o nome, ou `null` enquanto as escolhas não assentaram. */
   onPairBody?: (body: PairOpenBody | null) => void;
   // O nome da sessão que o aceite de par vai abrir: a branch automática sai dele.
@@ -148,22 +151,28 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   }, [servers, activeId, home?.mode]);
   // O motor é de uma máquina: trocar a pílula de máquina descarta o pedido.
   const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
+  // Pasta e agente sugeridos valem na máquina sugerida; o pedido vai junto para qualquer uma.
+  const onSuggested = !initial?.server || initial.server === target?.id;
+  const initialProvider = onSuggested ? CREATE_SESSION_PROVIDERS.find((p) => p === initial?.provider) : undefined;
+  const initialCwd = onSuggested ? initial?.cwd : undefined;
   // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
   if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
   // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
   return target ? <AttachmentSlotContext.Provider value={attachmentSlot.current}>
     <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
-    onPairBody={onPairBody} pairName={pairName} />
+    onPairBody={onPairBody} pairName={pairName} initialProvider={initialProvider} initialCwd={initialCwd} initialPrompt={initial?.prompt} promptLabel={initial?.promptLabel} onCreated={onCreated} />
   </AttachmentSlotContext.Provider>
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
       : <Text accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
 }
 
-function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody, pairName }: {
+function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody, pairName,
+  initialProvider, initialCwd, initialPrompt, promptLabel, onCreated }: {
   active: Server; machines: Server[]; onPickMachine: (id: string) => void; machinePicked: { current: boolean }; suggestion: PlacementSuggestion | null; onTouched: () => void;
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation;
   layout: CreateLayout; initialEngine?: string; onPairBody?: (body: PairOpenBody | null) => void; pairName?: string;
+  initialProvider?: Provider; initialCwd?: string; initialPrompt?: string; promptLabel?: string; onCreated?: (serverId: string, session: string) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -219,7 +228,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [ruleTaken, setRuleTaken] = useState(false);
 
   // O inicial vem da sonda de providers, que segue o último provedor que o servidor guardou.
-  const [provider, setProvider] = useState<Provider>('claude');
+  const [provider, setProvider] = useState<Provider>(initialProvider ?? 'claude');
   // Sem terminal é o `headless_default` do servidor; só vai no pedido o que a pessoa escolher aqui.
   const [headlessPick, setHeadlessPick] = useState<boolean | null>(null);
   // Convidado não lê a configuração do dono: como no desktop, o servidor decide e a tela mostra sem terminal.
@@ -481,7 +490,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (!alive) return;
         setProviderProbe(probe);
         const preferred = CREATE_SESSION_PROVIDERS.find((p) => probe[p]?.default && probe[p]?.disponivel);
-        if (!providerTouched.current && !initialEngine && preferred && preferred !== provider && (providersTry === 0 || !probe[provider]?.disponivel)) {
+        if (!providerTouched.current && !initialEngine && !initialProvider && preferred && preferred !== provider && (providersTry === 0 || !probe[provider]?.disponivel)) {
           desired.current = { model: '', effort: '' };
           setProvider(preferred);
         }
@@ -780,9 +789,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   useEffect(() => {
     if (layout !== 'form' || prePicked.current) return;
     prePicked.current = true;
-    const saved = readProject(active.id);
+    const saved = initialCwd ? { cwd: initialCwd } : readProject(active.id);
     if (saved) void handlePick(saved.cwd);
-  }, [layout, active.id, handlePick]);
+  }, [layout, active.id, handlePick, initialCwd]);
 
   // Uma leitura por abertura, para todos os seletores de pasta desta tela. Só agrupa worktrees: sem
   // ela (convidado, falha) a lista sai plana como antes.
@@ -834,7 +843,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     };
   const choicesReady = defaultsReady && !(canHeadless && modeUnknown && !agyExtra) && !bindingBlocked && !seedPending && !modelsLoading && codexReady && agyReady && !providersLoading && (!providersError || providerTouched.current);
   const opening = { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), remember_provider: true };
-  const body = picked && choicesReady ? { ...opening, cwd: picked, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
+  const body = picked && choicesReady ? { ...opening, cwd: picked, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}),
+    ...(initialPrompt?.trim() ? { initial_prompt: initialPrompt } : {}) } : null;
   // O aceite de par pede o mesmo corpo, com a pasta opcional; o nome é do campo do aceite.
   // Os mesmos bloqueios do Criar: branch nova com nome já usado ou contexto do Codex sendo gravado.
   const pairBlocked = contextBusy || !!(worktree?.new_branch && branchTaken);
@@ -1491,6 +1501,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     // Quem cancelou já saiu: a sessão nasceu e fica na lista, sem puxar a pessoa de volta.
     const open = (session: string) => {
       resetCreatedChat(born.id, session);
+      onCreated?.(born.id, session);
       if (mounted.current) router.replace(`/s/${born.id}/${session}` as never);
     };
     try {
@@ -1651,6 +1662,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
                 onPress={() => setBranchOpen(true)} /> : null}
             </RowGroup>
             {ruleLine}
+            {initialPrompt ? <View style={[styles.group, styles.prompt]}>
+              <Text style={styles.hint}>{promptLabel}</Text>
+              <Text selectable style={styles.promptText}>{initialPrompt}</Text>
+            </View> : null}
             {/* Os seis agentes à vista, como o seletor do PC: um menu preso à linha cortava os de baixo. */}
             <ProviderTrack value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
             <RowGroup>
@@ -1818,6 +1833,8 @@ const styles = StyleSheet.create((theme) => ({
   folderScreen: { flex: 1, paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[3] },
   formScroll: { gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[8] },
   group: { backgroundColor: superficie(theme), borderRadius: theme.base.radius.lg, overflow: 'hidden' },
+  prompt: { padding: theme.base.space[3], gap: theme.base.space[1.5] },
+  promptText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   pillAnchor: { flexShrink: 1, minWidth: 0 },
   pickerWrap: { minHeight: 380, flex: 1 },
   more: { minHeight: 36, paddingHorizontal: theme.base.space[2], justifyContent: 'center' },

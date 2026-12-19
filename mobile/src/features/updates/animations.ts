@@ -1,10 +1,14 @@
 import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
+import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
+import { SlackAppAnimation } from './SlackAppAnimation';
+import { GoogleAppAnimation } from './GoogleAppAnimation';
+import { RemoteIntegrationsAnimation } from './RemoteIntegrationsAnimation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
 import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
@@ -39,6 +43,7 @@ import { RenameSuggestionAnimation } from './RenameSuggestionAnimation';
 import { SleepHiddenAnimation } from './SleepHiddenAnimation';
 import { SessionVaultAnimation } from './SessionVaultAnimation';
 import { TagsPlateAnimation } from './TagsPlateAnimation';
+import { SettingsGroupsAnimation } from './SettingsGroupsAnimation';
 import { UpdatesManualAnimation } from './UpdatesManualAnimation';
 import { VaultAnimation } from './VaultAnimation';
 import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
@@ -75,12 +80,16 @@ import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
+import { LoginExpiringAnimation } from './LoginExpiringAnimation';
+import { AssistantAnimation } from './AssistantAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
+  assistente: AssistantAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
+  'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
   'termos-antigravity': AntigravityTermsAnimation,
@@ -93,6 +102,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,
   'acoes-dos-avisos': NoticeActionsAnimation,
+  'settings-groups': SettingsGroupsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
   'cliproxy-assistente': CliproxyWizardAnimation,
@@ -156,8 +166,12 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
+  'slack-um-clique': SlackAppAnimation,
+  'google-um-clique': GoogleAppAnimation,
+  'integracoes-entre-maquinas': RemoteIntegrationsAnimation,
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
+  'aviso-login-vencendo': LoginExpiringAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

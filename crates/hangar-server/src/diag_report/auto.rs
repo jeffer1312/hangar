@@ -99,7 +99,7 @@ fn text<'a>(estado: &'a Map<String, Value>, key: &str) -> &'a str { estado.get(k
 /// A falha atual, se houver: o `ts` muda a cada escrita, então a chave leva também a versão e o erro.
 fn failure_key(estado: &Map<String, Value>, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     if text(estado, "fase") != "pronto" || estado.get("ok") != Some(&Value::Bool(false)) { return None; }
-    // Parada da máquina no meio de uma rodada de outra vida do servidor, ou índice fora do ar, não é falha a relatar.
+    // Falha passageira (`is_harmless`) não é falha a relatar.
     if crate::update::is_harmless(text(estado, "codigo")) { return None; }
     let at = chrono::DateTime::parse_from_rfc3339(text(estado, "ts")).ok()?;
     if now.signed_duration_since(at) > FRESH { return None; }
@@ -638,6 +638,8 @@ mod tests {
         assert_eq!(failure_key(&round(crate::update::INTERRUPTED), at()), None);
         assert_eq!(failure_key(&round("update_index_unreachable"), at()), None, "504 do GitHub no índice");
         assert!(failure_key(&round("update_index_unavailable"), at()).is_some(), "índice quebrado na publicação continua saindo");
+        assert_eq!(failure_key(&round("update_restart_wmi_unavailable"), at()), None, "reinício que o WMI recusou antes de parar algo");
+        assert!(failure_key(&round("update_restart_failed"), at()).is_some(), "reinício que falhou por outro motivo continua saindo");
         assert!(failure_key(&round(crate::update::ABANDONED), at()).is_some(), "abandonada nesta vida continua saindo");
         let home = tempfile::tempdir().unwrap();
         let t = telemetry(home.path());

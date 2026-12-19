@@ -7,7 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
-use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_priority};
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -519,6 +519,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         description: None, description_suggestion: None, description_auto_done: false,
         hooks_off: request.disable_hooks, auto_continue_off: request.bench_env.is_some(), scheduled_task: request.scheduled_task.clone(),
         bench_env: request.bench_env,
+        bench_isolation: request.bench_isolation.clone(),
     };
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
@@ -656,7 +657,7 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
         let path = row["id"].as_str()?.strip_prefix("claude:")?;
         let usage = quota_usage(Some(row), spent_mark(path), now);
         // A marca de limite gasto já pôs o uso em 100%; a leitura, que ainda não a viu, não decide.
-        let priority = usage.map(|usage| (usage < QUOTA_LIMIT).then(|| claude_priority(row["janelas"].as_array()?, now)).flatten()
+        let priority = usage.map(|usage| (usage < QUOTA_LIMIT).then(|| claude_row_priority(row, now)).flatten()
             .unwrap_or_else(|| Priority::from_usage(usage)));
         Some(QuotaAccount { id: row["id"].as_str()?.to_owned(), label: label(Some(row), path), usage,
             read: read(Some(row)), active: row["ativa"] == true, choice: path.to_owned(), priority })
@@ -854,9 +855,14 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
 
 /// A sessão da bancada só existe sem terminal (o ambiente limpo é montado no lançador sem terminal). O limpo e o sem
 /// memória só no Claude e no Codex: o `agy acp` não desliga skills, instruções globais, MCP nem memória do usuário, e
-/// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
+/// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o `link: true`.
 fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
-    let Some(env) = request.bench_env else { return Ok(()) };
+    let Some(env) = request.bench_env else {
+        return match request.bench_isolation {
+            Some(_) => Err(OpenError::new(400, "bench_isolation_without_bench_env", "bench_isolation só vale na sessão da bancada (bench_env)")),
+            None => Ok(()),
+        };
+    };
     if let Some((code, text)) = env.unsupported_by(provider) {
         return Err(OpenError::new(400, code, text).with_params(json!({"provider": provider.name()})));
     }
@@ -872,7 +878,7 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
         Some("code_mode")
     } else if request.jev == Some(true) {
         Some("jev")
-    } else if request.link {
+    } else if request.link == Some(true) {
         Some("link")
     } else {
         None
@@ -905,26 +911,38 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
         request.service_tier).is_none()
 }
 
+/// O esforço que a criação de sessão aceita para o agente; também confere o do cartão de tarefa do Assistente.
+///
+/// # Errors
+///
+/// 400 com os níveis do agente, ou que ele não escolhe esforço (Kimi).
+pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenError> {
+    let levels: &[&str] = match provider {
+        AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::Codex => return Err(OpenError::plain(400,
+            "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
+        AgentProvider::Claude => &EFFORT_CLAUDE,
+        AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
+        // `agy --effort` aceita os mesmos níveis do Claude.
+        AgentProvider::Antigravity => &EFFORT_CLAUDE,
+        AgentProvider::Kimi => {
+            return Err(OpenError::plain(400, format!("provider '{}' não aceita escolha de esforço aqui", provider.name())));
+        }
+    };
+    if levels.contains(&effort) {
+        Ok(())
+    } else {
+        Err(OpenError::plain(400, format!("effort: use um de {}", levels.join(", "))))
+    }
+}
+
 /// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
-    let name = provider.name();
     if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));
     }
     if let Some(effort) = effort {
-        let levels: &[&str] = match provider {
-            AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => &[],
-            AgentProvider::Codex => return Err(OpenError::plain(400,
-                "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
-            AgentProvider::Claude => &EFFORT_CLAUDE,
-            AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
-            // `agy --effort` aceita os mesmos níveis do Claude.
-            AgentProvider::Antigravity => &EFFORT_CLAUDE,
-            AgentProvider::Kimi => return Err(OpenError::plain(400, format!("provider '{name}' não aceita escolha de esforço aqui"))),
-        };
-        if !levels.is_empty() && !levels.contains(&effort) {
-            return Err(OpenError::plain(400, format!("effort: use um de {}", levels.join(", "))));
-        }
+        check_effort(provider, effort)?;
     }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {
         (PermissionMode::antigravity, &PermissionMode::ANTIGRAVITY)

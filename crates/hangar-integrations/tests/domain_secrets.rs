@@ -6,7 +6,7 @@ use hangar_integrations::guard::{
     MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, wrap_external_result,
 };
 use hangar_integrations::model::{
-    ApprovalDecision, AuthConfig, IntegrationConfig, IntegrationStatus, PermissionPolicy,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
     ToolAccess, ToolSummary, Transport, ValidationError,
 };
 use hangar_integrations::registry::{IntegrationRegistry, IntegrationUpdate, RegistryError};
@@ -37,8 +37,12 @@ fn gmail_instance(id: &str, name: &str, url: &str) -> IntegrationConfig {
         pinned: false,
         projects: vec![],
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     }
 }
 
@@ -72,8 +76,12 @@ fn domain_types_serialize_as_snake_case_and_validate_boundaries() {
         pinned: true,
         projects: vec!["/home/user/app".to_owned()],
         allowed_tools: BTreeSet::from(["read_query".to_owned()]),
+        account_label: None,
         created_at: 10.0,
         updated_at: 10.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
     };
     local.validate().expect("stdio local válido deve passar");
 
@@ -1150,4 +1158,194 @@ fn config_fingerprint_distinguishes_trailing_slash_in_mcp_path() {
         hangar_integrations::config_fingerprint(&trailing_slash),
         "caminhos `/mcp` e `/mcp/` devem gerar fingerprints distintos"
     );
+}
+
+fn slack_app_instance() -> IntegrationConfig {
+    serde_json::from_value(json!({
+        "id": "slack",
+        "name": "Slack",
+        "preset": "slack-app",
+        "transport": {"kind": "builtin", "service": "slack"},
+        "auth": {"kind": "oauth_hangar_app"},
+        "created_at": 1.0,
+        "updated_at": 1.0,
+    }))
+    .expect("contrato JSON da integração nativa deve ser lido")
+}
+
+#[test]
+fn model_builtin_transport_and_hangar_app_auth_follow_the_json_contract() {
+    let config = slack_app_instance();
+    assert_eq!(
+        config.transport,
+        Transport::Builtin {
+            service: BuiltinService::Slack
+        }
+    );
+    assert_eq!(config.auth, AuthConfig::OAuthHangarApp);
+    assert_eq!(config.account_label, None);
+
+    let encoded = serde_json::to_value(&config).expect("serializar integração nativa");
+    assert_eq!(encoded["transport"], json!({"kind": "builtin", "service": "slack"}));
+    assert_eq!(encoded["auth"], json!({"kind": "oauth_hangar_app"}));
+    assert!(
+        encoded.get("account_label").is_some_and(serde_json::Value::is_null),
+        "sem login, o rótulo sai null"
+    );
+
+    let mut labeled = config;
+    labeled.account_label = Some("Hangar Teste · contato".to_owned());
+    assert_eq!(
+        serde_json::to_value(&labeled).unwrap()["account_label"],
+        json!("Hangar Teste · contato")
+    );
+}
+
+#[test]
+fn model_builtin_and_hangar_app_auth_only_go_together_with_a_hangar_app_preset() {
+    slack_app_instance().validate().expect("Slack nativo com preset slack-app é válido");
+
+    let mut builtin_without_app_auth = slack_app_instance();
+    builtin_without_app_auth.auth = AuthConfig::None;
+    assert!(builtin_without_app_auth.validate().is_err());
+
+    let mut app_auth_over_http = slack_app_instance();
+    app_auth_over_http.transport = Transport::RemoteHttp {
+        url: "https://mcp.slack.com/mcp".to_owned(),
+        header_names: vec![],
+    };
+    assert!(app_auth_over_http.validate().is_err());
+
+    for preset in [None, Some("slack"), Some("nao-existe")] {
+        let mut config = slack_app_instance();
+        config.preset = preset.map(str::to_owned);
+        assert_eq!(
+            config.validate(),
+            Err(ValidationError::InvalidPreset),
+            "preset {preset:?} não tem app do Hangar"
+        );
+    }
+
+    let mut old_client_login = slack_app_instance();
+    old_client_login.transport = Transport::RemoteHttp {
+        url: "https://slack.com".to_owned(),
+        header_names: vec![],
+    };
+    old_client_login.auth = AuthConfig::OAuthDcr;
+    assert_eq!(
+        old_client_login.validate(),
+        Err(ValidationError::InvalidPreset),
+        "preset slack-app só entra pelo login do app do Hangar"
+    );
+
+    let mut blank_label = slack_app_instance();
+    blank_label.account_label = Some("  ".to_owned());
+    assert_eq!(blank_label.validate(), Err(ValidationError::InvalidAccountLabel));
+}
+
+const GMAIL_MCP: &str = "https://gmailmcp.googleapis.com/mcp/v1self";
+
+fn gmail_app_instance() -> IntegrationConfig {
+    serde_json::from_value(json!({
+        "id": "gmail",
+        "name": "Gmail",
+        "preset": "google-gmail-app",
+        "transport": {"kind": "remote_http", "url": GMAIL_MCP},
+        "auth": {"kind": "oauth_hangar_app"},
+        "created_at": 1.0,
+        "updated_at": 1.0,
+    }))
+    .expect("contrato JSON do Google pelo app do Hangar deve ser lido")
+}
+
+#[test]
+fn model_hangar_app_over_http_is_valid_only_at_the_preset_address() {
+    let config = gmail_app_instance();
+    config.validate().expect("Gmail do app do Hangar no endereço do preset é válido");
+    let encoded = serde_json::to_value(&config).expect("serializar");
+    assert_eq!(encoded["transport"], json!({"kind": "remote_http", "url": GMAIL_MCP, "header_names": []}));
+    assert_eq!(encoded["auth"], json!({"kind": "oauth_hangar_app"}));
+
+    let mut other_address = gmail_app_instance();
+    other_address.transport = Transport::RemoteHttp {
+        url: "https://drivemcp.googleapis.com/mcp/v1self".to_owned(),
+        header_names: vec![],
+    };
+    assert_eq!(
+        other_address.validate_for_write(None),
+        Err(ValidationError::InvalidPreset),
+        "outro endereço levaria o token embora"
+    );
+    other_address.validate().expect("na carga o endereço não se confere: o catálogo pode tê-lo mudado");
+
+    let mut builtin = gmail_app_instance();
+    builtin.transport = Transport::Builtin { service: BuiltinService::Slack };
+    assert_eq!(builtin.validate(), Err(ValidationError::InvalidPreset), "preset sem serviço nativo não serve o Slack");
+
+    let mut slack_over_http = slack_app_instance();
+    slack_over_http.transport = Transport::RemoteHttp { url: "https://slack.com".to_owned(), header_names: vec![] };
+    assert_eq!(
+        slack_over_http.validate(),
+        Err(ValidationError::InvalidPreset),
+        "preset com serviço nativo não entra por HTTP, nem no endereço dele"
+    );
+
+    let mut local = gmail_app_instance();
+    local.transport = Transport::LocalStdio { command: vec!["gmail-mcp".to_owned()], cwd: None, env_keys: vec![] };
+    assert!(matches!(local.validate(), Err(ValidationError::InvalidAuth(_))));
+
+    let mut manual_preset = gmail_app_instance();
+    manual_preset.preset = Some("google-gmail".to_owned());
+    assert_eq!(manual_preset.validate(), Err(ValidationError::InvalidPreset), "o projeto próprio não tem app do Hangar");
+}
+
+#[test]
+fn registry_loads_a_google_app_integration_at_an_old_address_with_the_others() {
+    let dir = tempdir().expect("criar tempdir");
+    let registry = IntegrationRegistry::new(dir.path());
+    registry.create(gmail_app_instance()).expect("criar o Gmail do app");
+    registry
+        .create(gmail_instance("gmail-pessoal", "Gmail Pessoal", "https://gmail.example.com/mcp"))
+        .expect("criar a outra integração");
+
+    // Catálogo de uma versão anterior gravou outro endereço para o mesmo preset.
+    let old_url = "https://gmailmcp.googleapis.com/mcp/v1";
+    let raw = std::fs::read_to_string(registry.path()).expect("ler config.json");
+    std::fs::write(registry.path(), raw.replace(GMAIL_MCP, old_url)).expect("gravar endereço antigo");
+
+    let loaded = registry.list().expect("o endereço antigo não corrompe o arquivo");
+    let ids: Vec<&str> = loaded.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["gmail", "gmail-pessoal"]);
+    let gmail = registry.get("gmail").unwrap().unwrap();
+    assert_eq!(gmail.transport, Transport::RemoteHttp { url: old_url.to_owned(), header_names: vec![] });
+
+    let renamed = IntegrationUpdate { name: Some("Gmail da casa".to_owned()), ..IntegrationUpdate::default() };
+    registry.update("gmail", renamed).expect("editar o nome mantém o endereço antigo");
+    let elsewhere = IntegrationUpdate {
+        transport: Some(Transport::RemoteHttp { url: "https://drivemcp.googleapis.com/mcp/v1self".to_owned(), header_names: vec![] }),
+        ..IntegrationUpdate::default()
+    };
+    assert!(matches!(
+        registry.update("gmail", elsewhere),
+        Err(RegistryError::Validation(ValidationError::InvalidPreset))
+    ));
+    let to_preset = IntegrationUpdate {
+        transport: Some(Transport::RemoteHttp { url: GMAIL_MCP.to_owned(), header_names: vec![] }),
+        ..IntegrationUpdate::default()
+    };
+    registry.update("gmail", to_preset).expect("voltar ao endereço do preset é aceito");
+}
+
+#[test]
+fn model_google_app_preset_refuses_another_login() {
+    for auth in [
+        AuthConfig::None,
+        AuthConfig::Bearer,
+        AuthConfig::OAuthDcr,
+        AuthConfig::OAuthManualClient { client_id: "meu-cliente".to_owned(), scopes: vec![] },
+    ] {
+        let mut config = gmail_app_instance();
+        config.auth = auth.clone();
+        assert_eq!(config.validate(), Err(ValidationError::InvalidPreset), "{auth:?}");
+    }
 }

@@ -7,30 +7,135 @@ use super::codes::{self, Fix};
 use super::failure::{AgentPhase, Failure, FailureAction, Outbox};
 use super::repo;
 use super::report::{self, Outcome, Payload};
-use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Runs, Screen, View};
+use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Question, Runs, Screen, View};
 use super::local::{self, LocalInstall};
-use super::marks::{End, Progress};
+use super::marks::{End, ItemRow, Progress};
 use super::phone::{self, Qr};
 use super::precheck::{self, Check, CheckRow};
-use super::run::{self, Kind, Options, RunRecord, SetupState};
+use super::run::{self, Access, Kind, Options, RunRecord, SetupState};
 use super::system;
 use super::tail::Tail;
 use crate::single_instance::AskpassRequest;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 const POLL_EVERY: Duration = Duration::from_millis(400);
 /// Voltas sem saída nova antes de perguntar se o processo ainda vive (~5 s).
 const QUIET_CHECKS: u32 = 12;
+/// Sem linha nova por este tempo (`##HANGAR-VIVO##` conta), a tela mostra "demorando" com Esperar mais e Parar.
+pub(super) const STALL_AFTER: Duration = Duration::from_secs(180);
+
+fn stalled(last_news: SystemTime, now: SystemTime) -> bool { now.duration_since(last_news).is_ok_and(|quiet| quiet >= STALL_AFTER) }
+
+/// O que "Pular por agora" tira da execução parada: só o que o script sabe pular.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Skip { Outside, Agent(&'static str) }
+
+/// A Tailscale vira o Connect; um agente sai da lista, desde que fique outro (o script exige um).
+fn skip_for(item: &str, access: Access, agents: &[&'static str]) -> Option<Skip> {
+    if item.starts_with("tailscale") && access == Access::Tailscale { return Some(Skip::Outside); }
+    agents.iter().copied().find(|a| *a == item).filter(|_| agents.len() > 1).map(Skip::Agent)
+}
+
+/// O que o "Parar" faz depois que o script sai.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AfterStop {
+    /// O painel de falha com Tentar de novo. `stalled`: parou porque nada andava, e o relatório sai como o de qualquer falha.
+    Fail { stalled: bool },
+    /// "Pular por agora": roda de novo com as escolhas já trocadas.
+    Rerun,
+    /// "Parar e recomeçar" da retomada: volta à tela 1 com as escolhas livres.
+    Restart,
+}
+
+/// No celular pela conta, a volta de 1 s procura o pedido de acesso a cada tantas voltas.
+const REQUESTS_EVERY: u32 = 3;
+
+/// O Connect pela conta nas etapas Acesso de fora e Celular: o que o servidor desta máquina respondeu e o que está em voo.
+#[derive(Default)]
+pub(super) struct AccountLink {
+    /// O `GET /api/connect`; `None` até a primeira leitura.
+    pub(super) status: Option<Result<connect::Shown, String>>,
+    reading: bool,
+    /// Numera leituras e envios: a leitura que saiu antes da resposta de um envio não a desfaz.
+    seq: u64,
+    pub(super) saving: bool,
+    pub(super) error: Option<String>,
+    /// "Já tenho conta"; o padrão é criar.
+    pub(super) login: bool,
+    pub(super) form: Option<connect::LinkForm>,
+    pub(super) email_step: Option<connect::EmailStep>,
+    /// Criar conta em voo: conta, e-mail e senha, que a etapa do código leva para o Reenviar.
+    signup: Option<(String, String, String)>,
+    /// "Fazer depois": vira a pendência `connect` de "Tudo pronto".
+    pub(super) deferred: bool,
+    /// Os pedidos de acesso da conta, lidos na etapa do celular.
+    pub(super) requests: Option<Result<Vec<connect::Device>, String>>,
+    requests_loading: bool,
+    /// Numera as leituras de pedidos: a que saiu antes do Liberar não desfaz a de depois.
+    requests_seq: u64,
+    /// O pedido com Liberar ou "Não sou eu" em voo, e (pedido, frase) da última resposta que falhou.
+    pub(super) answering: Option<String>,
+    pub(super) device_error: Option<(String, String)>,
+    /// "Mostrar código" do celular no mesmo Wi-Fi.
+    pub(super) qr_open: bool,
+    polling: bool,
+    ticks: u32,
+    /// O assistente está escondido: nada de voltas nem leituras até reabrir.
+    paused: bool,
+    /// O servidor desta instalação, montado da senha do `.env` uma vez por execução; sai quando ele recusa a senha.
+    api: Option<Api>,
+}
+
+impl AccountLink {
+    pub(super) fn ready(&self) -> bool { matches!(self.status, Some(Ok(connect::Shown::Ready))) }
+
+    fn next_seq(&mut self) -> u64 { self.seq += 1; self.seq }
+
+    /// Ligado ou ligando: o erro do envio que estourou o prazo já não vale e sai da tela.
+    fn status_read(&mut self, status: Result<connect::Shown, String>) {
+        if matches!(status, Ok(connect::Shown::Ready | connect::Shown::Starting | connect::Shown::Steps { .. })) { self.error = None; }
+        self.status = Some(status);
+    }
+
+    fn begin_requests(&mut self) -> u64 {
+        self.requests_loading = true;
+        self.requests_seq += 1;
+        self.requests_seq
+    }
+
+    /// Só a leitura mais nova vale; a resposta de uma anterior chega e é descartada.
+    fn requests_read(&mut self, seq: u64, requests: Result<Vec<connect::Device>, String>) {
+        if seq != self.requests_seq { return; }
+        (self.requests_loading, self.requests) = (false, Some(requests));
+    }
+
+    /// Recusou a senha guardada (o `.env` trocou): a próxima chamada lê o `.env` e monta o servidor de novo.
+    fn forget_refused<T>(&mut self, result: &Result<T, crate::api::Failure>) {
+        if matches!(result, Err(failure) if failure.status == Some(401)) { self.api = None; }
+    }
+}
+
+/// Reaberto com a instalação no `state.json`: acompanhar calado, perguntar, ou dar como interrompida.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumePlan { Follow, Ask, Gone }
+
+/// `now`: a identidade lida agora do pid gravado. Só a prova de que o processo acabou (sumiu, ou o número é de outro)
+/// dá a instalação como interrompida; leitura que falhou ainda pergunta. Sem hora de início gravada o pid nunca é adotado.
+fn resume_plan(started: &str, ended: bool, now: &run::Identity) -> ResumePlan {
+    if ended { ResumePlan::Follow } else if run::is_gone(started, now) { ResumePlan::Gone } else { ResumePlan::Ask }
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum AppCopy { Done(PathBuf), Skipped, Failed(String) }
+pub(crate) enum AppCopy { Done, Skipped, Failed(String) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AfterPassword { InstallGit, RefreshPackages }
 
-/// `Quiet` leva o pid e a hora de início: o processo só vale se for o mesmo que o app iniciou.
-enum Watch { Grew, Quiet(u32, String), Stop }
+/// `Quiet` leva o pid, a hora de início e se o app o lançou nesta abertura: o processo só vale se for o mesmo que o app
+/// iniciou.
+enum Watch { Grew, Quiet(u32, String, bool), Stop }
 
 pub(crate) struct SetupWizard {
     hangar: WeakEntity<Hangar>,
@@ -44,7 +149,7 @@ pub(crate) struct SetupWizard {
     pub(super) agents: Vec<&'static str>,
     agents_touched: bool,
     pub(super) installed: Vec<&'static str>,
-    pub(super) outside: bool,
+    pub(super) access: Access,
     pub(super) password_mode: PasswordMode,
     pub(super) password: Entity<InputState>,
     pub(super) confirm: Entity<InputState>,
@@ -110,12 +215,47 @@ pub(crate) struct SetupWizard {
     resumed_ended: bool,
     pub(super) viewing: Screen,
     pub(super) details_open: bool,
+    /// "Ver o que é enviado" do relatório da falha.
+    pub(super) report_open: bool,
+    /// O vídeo que o carrossel da instalação mostra e desde quando: a troca sozinha espera o escolhido à mão.
+    pub(super) slide: usize,
+    slide_at: Duration,
+    /// A volta que troca o carrossel sozinho está de pé (`want_slides`).
+    sliding: bool,
+    /// O anel da instalação andando até a porcentagem nova.
+    pub(super) ring: super::screens::Tween,
+    /// Quando a festa do "Tudo pronto" começou: toca uma vez só.
+    pub(super) celebration: super::screens::Celebration,
+    /// Quando a instalação começou (ou, ao reabrir, quando o arquivo dela foi criado): a conta do tempo que falta.
+    pub(super) install_since: Option<SystemTime>,
+    pub(super) link: AccountLink,
     pub(super) phone: Option<PhoneOutcome>,
     pub(super) qr: Qr,
+    /// Conta as execuções para o QR: a resposta de um pedido feito antes do `clear_run` não entra na tela.
+    qr_gen: u64,
     /// A conta Tailscale já respondeu `Running` ao `tailscale status`.
     pub(super) tailscale_running: bool,
     tailscale_checking: bool,
     ticks: u32,
+    /// Hora da última linha nova (ou do "Esperar mais"); no reabrir, a da última escrita no arquivo.
+    last_news: Option<SystemTime>,
+    /// "Demorando" na tela; muda no `tick`, que é quem vê o tempo passar.
+    pub(super) stall_shown: bool,
+    /// Parando pelo botão: o que fazer quando o script sair.
+    pub(super) stopping: Option<AfterStop>,
+    /// Pid do filho elevado do Windows que sobreviveu ao "Parar": "Tentar de novo" espera ele sair.
+    pub(super) elevated: Option<u32>,
+    /// "Parar e recomeçar" que esbarrou no elevado vivo: ao encerrá-lo, recomeça em vez de oferecer "Tentar de novo".
+    restart_after_elevated: bool,
+    elevated_busy: bool,
+    /// Reaberto com o script ainda rodando: a tela oferece acompanhar ou parar e recomeçar.
+    pub(super) resume_choice: bool,
+    /// A execução foi lançada nesta abertura: sem hora de início ainda, o pid é o que o app abriu e a identidade se lê agora.
+    launched_here: bool,
+    /// Uma volta do acompanhamento por vez: a que sobrou de uma execução parada morre no próximo `tick`.
+    poll_gen: u64,
+    /// "Já fiz" do aviso do HTTPS com o script ainda esperando a Tailscale.
+    pub(super) https_ack: bool,
     pub(super) focus: FocusHandle,
     /// Para fechar a janela de senha de fora de um update com a janela emprestada (`fail`/`finish`).
     window: AnyWindowHandle,
@@ -256,17 +396,19 @@ fn stop_plan(recorded: &str, now: &run::Identity) -> StopPlan {
 /// Pára o agente e espera ele sair — uma última escrita depois de desfazer passaria —; ainda vivo em 10 s, mata sem
 /// escolha. Só sinaliza com a identidade conferida agora; `false` = não deu para conferir ou ele sobreviveu à força (quem
 /// chama avisa e desfaz mesmo assim). Bloqueia: só fora da janela.
-pub(crate) fn stop_agent_process(pid: u32, started: &str) -> bool { stop_agent_marking(pid, started, None) }
+pub(crate) fn stop_agent_process(pid: u32, started: &str) -> bool { stop_process(pid, started, None, "agente") }
 
-/// `stop_agent_process`, marcando `signalled` logo antes do primeiro sinal.
-fn stop_agent_marking(pid: u32, started: &str, signalled: Option<&AtomicBool>) -> bool {
+/// O "Parar" do script de instalação: a mesma parada conferida do agente, com o grupo (Linux) ou a árvore (Windows).
+fn stop_script(pid: u32, started: &str) -> bool { stop_process(pid, started, None, "script") }
+
+fn stop_process(pid: u32, started: &str, signalled: Option<&AtomicBool>, what: &str) -> bool {
     match stop_plan(started, &run::read_identity(pid)) {
         StopPlan::Gone => {
-            crate::log_line(&format!("assistente: agente {pid} já não existe ou o número é de outro processo; nenhum sinal enviado"));
+            crate::log_line(&format!("assistente: {what} {pid} já não existe ou o número é de outro processo; nenhum sinal enviado"));
             return true;
         }
         StopPlan::Unverified => {
-            crate::log_line(&format!("assistente: agente {pid} sem identidade conferida; não foi parado"));
+            crate::log_line(&format!("assistente: {what} {pid} sem identidade conferida; não foi parado"));
             return false;
         }
         StopPlan::Signal => {}
@@ -278,7 +420,7 @@ fn stop_agent_marking(pid: u32, started: &str, signalled: Option<&AtomicBool>) -
         left => left,
     };
     match left {
-        Left::Alive => { crate::log_line(&format!("assistente: agente {pid} não saiu nem morto")); sweep_group(pid); false }
+        Left::Alive => { crate::log_line(&format!("assistente: {what} {pid} não saiu nem morto")); sweep_group(pid); false }
         Left::Exited => { sweep_group(pid); true }
         // Número reaproveitado: um grupo com ele já não é o do agente (o do agente sumiu antes de o número voltar).
         Left::Replaced => true,
@@ -293,7 +435,7 @@ pub(crate) fn sweep_group(pid: u32) {
         run::kill_group(pid);
         std::thread::sleep(Duration::from_millis(100));
     }
-    if run::group_alive(pid) { crate::log_line(&format!("assistente: grupo do agente {pid} ainda vivo")); }
+    if run::group_alive(pid) { crate::log_line(&format!("assistente: grupo {pid} ainda vivo")); }
 }
 
 /// Pára (se ainda roda) e desfaz. O `bool` diz que o agente não pôde ser parado: a pasta é desfeita mesmo assim, e a
@@ -406,9 +548,11 @@ impl SetupWizard {
             }
         }).detach();
         let (mode, dest) = local::fresh_here();
+        let machine = connect::machine_label(&super::super::invite::computer_name().unwrap_or_default());
+        let link = AccountLink { form: Some(connect::LinkForm::new(machine, Self::submit_link, window, cx)), ..AccountLink::default() };
         let mut wizard = Self {
             hangar, runtime, exe: std::env::current_exe().ok(), mode, dest, located: false,
-            agents: vec!["claude"], agents_touched: false, installed: Vec::new(), outside: false, password_mode: PasswordMode::Generate,
+            agents: vec!["claude"], agents_touched: false, installed: Vec::new(), access: Access::default(), password_mode: PasswordMode::Generate,
             password, confirm, precheck: None, pkg: None, started: false, preparing: None,
             git_ready: false, bootstrap: None, token: None, runs: Runs::default(), check_tail: None, install_tail: None, records: (None, None),
             polling: false, finished: false, failure: None,
@@ -416,8 +560,12 @@ impl SetupWizard {
             agents_ready: Vec::new(), agent: None, agent_runs: 0, report_base: None, report_secrets: Vec::new(), fix_sent: None, recovered: None,
             recovering: true,
             fix_mouse_wheel: false, vault: Vault::default(), waiting: Vec::new(), prompt: None, after_password: None,
-            opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Welcome, details_open: false, phone: None,
-            qr: Qr::Idle, tailscale_running: false, tailscale_checking: false, ticks: 0,
+            opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Choices(Question::Agents), details_open: false, report_open: false, slide: 0,
+            slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
+            install_since: None, link, phone: None,
+            qr: Qr::Idle, qr_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
+            last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
+            launched_here: false, poll_gen: 0, https_ack: false,
             focus: cx.focus_handle(), window: window.window_handle(), _subscriptions: subscriptions,
         };
         wizard.recover(if at_launch { Recover::Launch } else { Recover::Menu }, cx);
@@ -466,7 +614,7 @@ impl SetupWizard {
         self.located = true;
         self.agents = state.options.agents.iter().filter_map(|a| system::AGENTS.iter().find(|(id, _)| id == a).map(|(id, _)| *id)).collect();
         self.agents_touched = true;
-        self.outside = state.options.outside;
+        self.access = state.options.access;
         // Só a conferência começou: a senha do celular escolhida morava na memória e o `--check` não a grava. Para a conferência
         // e volta à tela 1 sem começar, para a pessoa escolher a senha de novo.
         let Some(install) = state.install else {
@@ -479,6 +627,7 @@ impl SetupWizard {
             self.password_mode = if token { PasswordMode::Keep } else { PasswordMode::Generate };
             return;
         };
+        let (install_pid, install_started) = (install.pid, install.started.clone());
         // O passo 0 já gravou a senha do celular: nunca uma senha nova no meio.
         self.password_mode = PasswordMode::Keep;
         (self.started, self.git_ready, self.precheck) = (true, true, Some(Vec::new()));
@@ -494,17 +643,58 @@ impl SetupWizard {
         self.bootstrap = run::state_dir().map(|dir| dir.join(run::bootstrap_name(cfg!(windows)))).filter(|p| p.is_file());
         self.read_tails(false);
         self.resumed_ended = self.runs.end().is_some();
+        // O "demorando" conta da última escrita no arquivo, não da hora em que o app reabriu.
+        let logs = [self.records.0.as_ref(), self.records.1.as_ref()].into_iter().flatten()
+            .filter_map(|r| std::fs::metadata(&r.log).and_then(|m| m.modified()).ok()).max();
+        self.last_news = Some(logs.unwrap_or_else(SystemTime::now));
+        // O tempo que falta conta do começo de verdade: a criação do primeiro arquivo da execução.
+        self.install_since = [self.records.0.as_ref(), self.records.1.as_ref()].into_iter().flatten()
+            .filter_map(|r| std::fs::metadata(&r.log).and_then(|m| m.created()).ok()).min();
         self.go(self.frontier_now(), cx);
         suspend_updates(true, cx);
         self.start_poll(window, cx);
+        // Com o FIM no arquivo, ou sem hora de início gravada, a identidade de agora não muda a decisão.
+        if self.resumed_ended || install_started.is_empty() {
+            return self.apply_resume(resume_plan(&install_started, self.resumed_ended, &run::Identity::Unknown), cx);
+        }
+        // No Windows a leitura abre um PowerShell: fora da janela, e a pergunta só aparece para o mesmo processo vivo.
+        let task = cx.background_executor().spawn(async move { run::read_identity(install_pid) });
+        cx.spawn(async move |this, cx| {
+            let now = task.await;
+            let _ = this.update(cx, |w, cx| {
+                // "Parar", uma falha ou outra execução chegaram antes: a resposta já não é desta.
+                let same = w.records.1.as_ref().is_some_and(|r| r.pid == install_pid && r.started == install_started);
+                if !same || !w.is_running() || w.stopping.is_some() { return; }
+                let plan = resume_plan(&install_started, w.runs.end().is_some(), &now);
+                w.apply_resume(plan, cx);
+            });
+        }).detach();
+    }
+
+    fn apply_resume(&mut self, plan: ResumePlan, cx: &mut Context<Self>) {
+        match plan {
+            ResumePlan::Follow => {}
+            ResumePlan::Ask => self.resume_choice = true,
+            ResumePlan::Gone => {
+                self.read_tails(true);
+                self.resumed_ended = self.runs.end().is_some();
+                if !self.resumed_ended {
+                    let screen = self.frontier_now();
+                    self.go(screen, cx);
+                    self.fail(Failure::app(None, tr("setup_failure_interrupted"), screen), cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn view(&self) -> View<'_> {
-        View { started: self.started, precheck_blocked: self.precheck.as_deref().is_some_and(precheck::blocked), runs: &self.runs,
-            failed_at: self.failure.as_ref().map(|f| f.screen), phone: self.phone }
+        View { started: self.started, precheck_blocked: self.precheck.as_deref().is_some_and(precheck::blocked), access: self.access,
+            agents: &self.agents, runs: &self.runs, failed_at: self.failure.as_ref().map(|f| f.screen), connect_ready: self.link.ready(),
+            connect_deferred: self.link.deferred, phone: self.phone }
     }
 
-    fn frontier_now(&self) -> Screen { flow::frontier(&flow::screens(self.outside), &self.view()) }
+    fn frontier_now(&self) -> Screen { flow::frontier(flow::steps(self.access), &self.view()) }
 
     pub(super) fn password_problem(&self, cx: &App) -> Option<PasswordProblem> {
         flow::phone_password(&self.password_mode, &self.password.read(cx).value(), &self.confirm.read(cx).value()).err()
@@ -518,7 +708,7 @@ impl SetupWizard {
     pub(super) fn is_running(&self) -> bool { self.started && !self.finished && self.failure.is_none() }
 
     fn options(&self) -> Options {
-        Options { agents: self.agents.iter().map(|a| a.to_string()).collect(), outside: self.outside, fix_mouse_wheel: self.fix_mouse_wheel }
+        Options { agents: self.agents.iter().map(|a| a.to_string()).collect(), access: self.access, fix_mouse_wheel: self.fix_mouse_wheel }
     }
 
     pub(super) fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,21 +740,30 @@ impl SetupWizard {
         // Só para provar telas sem mouse: `HANGAR_SETUP_DEMO=start` (só Wi-Fi) ou `start-fora` (com a Tailscale).
         let demo = std::env::var("HANGAR_SETUP_DEMO").unwrap_or_default();
         if demo.starts_with("start") && !self.started {
-            self.outside = demo == "start-fora";
+            self.access = if demo == "start-fora" { Access::Tailscale } else { Access::Home };
             if self.can_start(cx) { self.start(window, cx); }
         }
         cx.notify();
     }
 
+    /// As escolhas ficam livres antes de começar e depois de uma falha ou de parar (`choices_editable`).
     pub(super) fn toggle_agent(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.started { return; }
+        if !self.choices_editable() { return; }
         self.agents = flow::toggle_agent(&self.agents, id);
         self.agents_touched = true;
         cx.notify();
     }
 
-    pub(super) fn set_outside(&mut self, on: bool, cx: &mut Context<Self>) {
-        if !self.started { self.outside = on; cx.notify(); }
+    pub(super) fn set_access(&mut self, access: Access, cx: &mut Context<Self>) {
+        if self.choices_editable() { self.switch_access(access); cx.notify(); }
+    }
+
+    /// A etapa de acesso de fora some da lateral no Wi-Fi de casa: a falha e a tela que estavam nela vão para onde se vê.
+    fn switch_access(&mut self, access: Access) {
+        self.access = access;
+        let list = flow::screens(access);
+        if let Some(failure) = self.failure.as_mut().filter(|f| !list.contains(&f.screen)) { failure.screen = Screen::Choices(Question::Summary); }
+        if !list.contains(&self.viewing) { self.viewing = self.frontier_now(); }
     }
 
     pub(super) fn set_password_mode(&mut self, mode: PasswordMode, cx: &mut Context<Self>) {
@@ -576,6 +775,7 @@ impl SetupWizard {
         let before = self.frontier_now();
         self.token = flow::phone_password(&self.password_mode, &self.password.read(cx).value(), &self.confirm.read(cx).value()).ok().flatten();
         self.started = true;
+        self.install_since = Some(SystemTime::now());
         self.vault = Vault::new(askpass::new_code());
         suspend_updates(true, cx);
         self.continue_start(window, cx);
@@ -610,7 +810,7 @@ impl SetupWizard {
                     if let Some(row) = w.precheck.iter_mut().flatten().find(|r| r.check == Check::Git) { row.ok = true; }
                     w.continue_start(window, cx);
                 }
-                Err(why) => w.fail(Failure::app(None, format!("{}\n{why}", tr("setup_git_failed")), Screen::Prepare), cx),
+                Err(why) => w.fail(Failure::app(None, format!("{}\n{why}", tr("setup_git_failed")), Screen::Install), cx),
             });
         }).detach();
         cx.notify();
@@ -628,7 +828,7 @@ impl SetupWizard {
             let fetched = result.await.unwrap_or_else(|_| Err(String::new()));
             let _ = this.update_in(cx, |w, window, cx| match fetched {
                 Ok(path) => { w.bootstrap = Some(path); w.continue_start(window, cx); }
-                Err(why) => w.fail(Failure::app(None, tr("setup_failure_download").replace("{erro}", &why), Screen::Prepare), cx),
+                Err(why) => w.fail(Failure::app(None, tr("setup_failure_download").replace("{erro}", &why), Screen::Install), cx),
             });
         }).detach();
         cx.notify();
@@ -655,13 +855,14 @@ impl SetupWizard {
                     Kind::Install => { self.runs.install = Some(Progress::default()); self.install_tail = Some(Tail::new(log)); self.records.1 = Some(record); }
                 }
                 self.preparing = None;
+                (self.launched_here, self.last_news, self.stall_shown) = (true, Some(SystemTime::now()), false);
                 // A roda do mouse é consertada uma vez: a próxima tentativa não fecha as sessões de novo sem perguntar.
                 if kind == Kind::Install { self.fix_mouse_wheel = false; }
                 self.save_state();
                 self.learn_identity(pid, cx);
                 if !self.polling { self.start_poll(window, cx); }
             }
-            Err(why) => self.fail(Failure::app(None, tr("setup_failure_start").replace("{erro}", &why), Screen::Prepare), cx),
+            Err(why) => self.fail(Failure::app(None, tr("setup_failure_start").replace("{erro}", &why), Screen::Install), cx),
         }
         cx.notify();
     }
@@ -689,7 +890,7 @@ impl SetupWizard {
     }
 
     /// Pid e hora de início da execução que anda: a instalação, quando já começou.
-    fn active_run(&self) -> Option<(u32, String)> {
+    pub(super) fn active_run(&self) -> Option<(u32, String)> {
         self.records.1.as_ref().or(self.records.0.as_ref()).map(|r| (r.pid, r.started.clone()))
     }
 
@@ -710,21 +911,25 @@ impl SetupWizard {
 
     fn start_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.polling = true;
+        self.poll_gen += 1;
+        let generation = self.poll_gen;
         cx.spawn_in(window, async move |this, cx| {
             let mut quiet = 0u32;
             loop {
                 cx.background_executor().timer(POLL_EVERY).await;
-                let Ok(watch) = this.update_in(cx, |w, window, cx| w.tick(window, cx)) else { return };
+                let Ok(watch) = this.update_in(cx, |w, window, cx| w.tick(generation, window, cx)) else { return };
                 match watch {
                     Watch::Stop => return,
                     Watch::Grew => quiet = 0,
-                    Watch::Quiet(pid, started) => {
+                    Watch::Quiet(pid, started, ours) => {
                         quiet += 1;
                         if quiet % QUIET_CHECKS != 0 { continue; }
                         // A identidade lê o /proc (Linux) ou abre o PowerShell (Windows): fora da thread da janela.
-                        // Sem hora de início guardada: `Known` a guarda, `Gone` é prova de que acabou, `Unknown` conta como vivo.
+                        // Só a prova é morte (`run::gone`): leitura que falhou mantém o script vivo, e o "demorando" dá a saída.
+                        // Sem hora de início guardada, só o lançado nesta abertura a aprende: `Known` a guarda, `Gone` é o fim.
                         let (alive, learned) = cx.background_executor().spawn(async move {
-                            if !started.is_empty() { return (run::alive(pid, &started), None); }
+                            if !started.is_empty() { return (!run::gone(pid, &started), None); }
+                            if !ours { return (false, None); }
                             match run::read_identity(pid) {
                                 run::Identity::Known(id) => (true, Some(id)),
                                 run::Identity::Gone => (false, None),
@@ -732,17 +937,18 @@ impl SetupWizard {
                             }
                         }).await;
                         if let Some(id) = learned && this.update(cx, |w, _| w.set_started(pid, id)).is_err() { return; }
-                        if !alive && this.update(cx, |w, cx| w.process_gone(cx)).is_err() { return; }
+                        if !alive && this.update(cx, |w, cx| w.process_gone(generation, cx)).is_err() { return; }
                     }
                 }
             }
         }).detach();
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Watch {
-        if !self.polling { return Watch::Stop; }
+    fn tick(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Watch {
+        if !self.polling || generation != self.poll_gen { return Watch::Stop; }
         let before = self.frontier_now();
         let grew = self.read_tails(false);
+        if grew { self.last_news = Some(SystemTime::now()); }
         if self.runs.latest().is_some_and(Progress::mismatch) {
             if let Some((pid, started)) = self.active_run() {
                 // Sem identidade guardada não há o que conferir: nenhum sinal, o script termina sozinho.
@@ -768,7 +974,7 @@ impl SetupWizard {
                     return Watch::Grew;
                 }
                 Some(End::Failed) => {
-                    if let Some(failure) = self.runs.check.as_ref().map(|p| Failure::from_progress(p, Screen::Prepare)) { self.fail(failure, cx); }
+                    if let Some(failure) = self.runs.check.as_ref().map(|p| Failure::from_progress(p, Screen::Install)) { self.fail(failure, cx); }
                     return Watch::Stop;
                 }
                 None => {}
@@ -779,8 +985,141 @@ impl SetupWizard {
             return Watch::Stop;
         }
         self.follow(before, cx);
+        let stall = self.stall_now();
+        if stall != self.stall_shown { self.stall_shown = stall; cx.notify(); }
         if grew { cx.notify(); return Watch::Grew; }
-        self.active_run().map_or(Watch::Stop, |(pid, started)| Watch::Quiet(pid, started))
+        let ours = self.launched_here;
+        self.active_run().map_or(Watch::Stop, |(pid, started)| Watch::Quiet(pid, started, ours))
+    }
+
+    /// Nada novo há `STALL_AFTER` com o script de pé; a janela de senha aberta é a pessoa, não o script, que está demorando.
+    fn stall_now(&self) -> bool {
+        self.is_running() && self.stopping.is_none() && self.prompt.is_none() && self.waiting.is_empty() && self.active_run().is_some()
+            && self.last_news.is_some_and(|last| stalled(last, SystemTime::now()))
+    }
+
+    /// O item que está andando na execução de agora: o que o "demorando" nomeia.
+    pub(super) fn stalled_item(&self) -> Option<&ItemRow> { self.runs.latest().and_then(Progress::doing_item) }
+
+    pub(super) fn skip_offer(&self) -> Option<Skip> { skip_for(&self.stalled_item()?.id, self.access, &self.agents) }
+
+    pub(super) fn wait_more(&mut self, cx: &mut Context<Self>) {
+        (self.last_news, self.stall_shown) = (Some(SystemTime::now()), false);
+        cx.notify();
+    }
+
+    /// "Pular por agora": troca a escolha que o item parado representa, pára o script e roda de novo sem ela.
+    pub(super) fn skip_stalled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(skip) = self.skip_offer() else { return };
+        match skip {
+            Skip::Outside => self.switch_access(Access::Connect),
+            Skip::Agent(id) => { self.agents.retain(|a| *a != id); self.agents_touched = true; }
+        }
+        self.stop_run(AfterStop::Rerun, window, cx);
+    }
+
+    /// "Parar": a árvore inteira do script sai (no Linux o grupo do `setsid`; no Windows o `taskkill /T`), fora da janela, e
+    /// só então vem `after`. O filho elevado do Windows não morre com a árvore: sobrando, "Tentar de novo" espera por ele.
+    pub(super) fn stop_run(&mut self, after: AfterStop, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_running() || self.stopping.is_some() { return; }
+        let Some((pid, started)) = self.active_run() else { return };
+        let ours = self.launched_here;
+        (self.stopping, self.polling, self.resume_choice, self.stall_shown) = (Some(after), false, false, false);
+        // O script morre sem a senha que pediu.
+        for request in self.waiting.drain(..) { let _ = request.reply.send(None); }
+        self.close_prompt(cx);
+        let task = cx.background_executor().spawn(async move {
+            // Lançado agora e ainda sem hora de início lida: o pid é o que o app acabou de abrir.
+            let started = if started.is_empty() && ours { run::identity(pid).unwrap_or_default() } else { started };
+            let stopped = stop_script(pid, &started);
+            // Sem o arquivo do elevado não há o que conferir: no Windows a conferência abriria um PowerShell à toa. Conferência
+            // sem resposta não prova que ele saiu: fica a trava com o número do arquivo, e o "Encerrar" confere de novo.
+            (stopped, run::elevated_pid_file().exists().then(|| run::elevated_alive(&started).unwrap_or_else(|_| run::elevated_recorded())).flatten())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (stopped, elevated) = task.await;
+            let _ = this.update_in(cx, |w, window, cx| w.stopped_run(stopped, elevated, window, cx));
+        }).detach();
+        cx.notify();
+    }
+
+    fn stopped_run(&mut self, stopped: bool, elevated: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(after) = self.stopping.take() else { return };
+        // O que o script escreveu até sair entra em "Ver detalhes" e no relatório.
+        self.read_tails(true);
+        let screen = self.frontier_now();
+        if let Some(pid) = elevated {
+            (self.elevated, self.restart_after_elevated) = (Some(pid), matches!(after, AfterStop::Restart));
+            self.fail(Failure::app(Some("parado"), tr("setup_stop_elevated_alive"), screen), cx);
+            if let Some(failure) = self.failure.as_mut() { failure.fixes = vec![Fix::StopElevated]; }
+            return;
+        }
+        match after {
+            // Sem a identidade conferida nada foi sinalizado: se ele segue vivo, a trava do instalador avisa na próxima tentativa.
+            _ if !stopped => self.fail(Failure::app(Some("parado"), tr("setup_stop_not_confirmed"), screen), cx),
+            AfterStop::Rerun => self.rerun(window, cx),
+            AfterStop::Restart => self.restart_fresh(window, cx),
+            AfterStop::Fail { stalled } => {
+                self.fail(Failure::app(Some("parado"), tr("setup_code_parado"), screen), cx);
+                // Parar algo que andava é escolha da pessoa, não defeito: o relatório só sai se ela marcar.
+                if !stalled { self.send = false; }
+            }
+        }
+    }
+
+    /// "Encerrar com permissão de administrador": um UAC, e o painel volta a oferecer "Tentar de novo" quando ele saiu.
+    fn stop_elevated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pid) = self.elevated else { return };
+        if std::mem::replace(&mut self.elevated_busy, true) { return; }
+        let since = self.active_run().map(|(_, started)| started).unwrap_or_default();
+        let task = cx.background_executor().spawn(async move {
+            // Confere antes do UAC: saiu sozinho, libera sem pedir nada; o arquivo já aponta outro pid, este não é mais o nosso.
+            // Sem resposta da conferência, o UAC segue: o elevado confere o processo como administrador antes de encerrar.
+            if let Ok(now) = run::elevated_alive(&since) && now != Some(pid) { return (now, false); }
+            let stopped = run::stop_elevated(pid);
+            if let Err(why) = &stopped { crate::log_line(&format!("assistente: elevado {pid} não encerrado: {why}")); }
+            // A resposta do elevado (saiu ou foi encerrado) prova o fim mesmo com a conferência daqui sem resposta.
+            (run::elevated_alive(&since).unwrap_or(if stopped.is_ok() { None } else { Some(pid) }), true)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (still, asked) = task.await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                (w.elevated_busy, w.elevated) = (false, still);
+                if still.is_none() && std::mem::take(&mut w.restart_after_elevated) { return w.restart_fresh(window, cx); }
+                let can_drop_agent = w.agents.iter().any(|a| *a != "claude");
+                if let Some(failure) = w.failure.as_mut().filter(|f| f.code.as_deref() == Some("parado")) {
+                    if still.is_some() { failure.text = tr(if asked { "setup_stop_elevated_failed" } else { "setup_stop_elevated_alive" }); }
+                    else { (failure.text, failure.fixes) = (tr("setup_code_parado"), codes::buttons(Some("parado"), can_drop_agent)); }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    /// O que uma execução deixou e a próxima não herda (`rerun` e `restart_fresh`). A tela do celular volta a pedir: o código
+    /// antigo pode ser de outro acesso; o servidor do Connect também é lido de novo.
+    fn clear_run(&mut self) {
+        (self.failure, self.finished, self.runs) = (None, false, Runs::default());
+        (self.check_tail, self.install_tail, self.records) = (None, None, (None, None));
+        (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
+        (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
+        self.qr_gen += 1;
+        (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        self.restart_after_elevated = false;
+    }
+
+    /// "Parar e recomeçar" depois de parar: nada do que rodou fica, e a tela 1 volta com as escolhas livres.
+    fn restart_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        run::clear_state();
+        self.clear_run();
+        (self.started, self.polling, self.resume_choice, self.launched_here, self.bootstrap) = (false, false, false, false, None);
+        (self.last_news, self.stall_shown, self.install_since) = (None, false, None);
+        (self.token, self.vault, self.git_ready) = (None, Vault::default(), false);
+        self.password_mode = if local::read_install(&self.dest).token.is_some() { PasswordMode::Keep } else { PasswordMode::Generate };
+        suspend_updates(false, cx);
+        self.go(Screen::Choices(Question::Summary), cx);
+        self.recheck(window, cx);
     }
 
     /// `##HANGAR-LINK## tailscale-login`: abre o navegador uma vez por link novo. Com o dublê não abre sozinho (o link é de
@@ -793,8 +1132,9 @@ impl SetupWizard {
     }
 
     /// O processo sumiu: lê o que sobrou; sem `##HANGAR-FIM##`, a instalação foi interrompida.
-    fn process_gone(&mut self, cx: &mut Context<Self>) {
-        if !self.polling || self.read_tails(false) { return; }
+    fn process_gone(&mut self, generation: u64, cx: &mut Context<Self>) {
+        // A resposta pode chegar depois de um "Parar" e de outra execução: só vale para a volta que a pediu.
+        if !self.polling || generation != self.poll_gen || self.read_tails(false) { return; }
         self.read_tails(true);
         let ended = self.runs.latest().is_none_or(|p| p.end.is_some());
         if !ended { let screen = self.frontier_now(); self.fail(Failure::app(None, tr("setup_failure_interrupted"), screen), cx); }
@@ -851,7 +1191,7 @@ impl SetupWizard {
     fn start_report(&mut self, failure: Failure, mut secrets: Vec<String>, cx: &mut Context<Self>) {
         self.report_gen += 1;
         let generation = self.report_gen;
-        (self.report, self.send) = (None, true);
+        (self.report, self.send, self.report_open) = (None, true, false);
         self.report_about = Some(failure.clone());
         let logs: Vec<(String, PathBuf)> = [("check", self.records.0.as_ref()), ("install", self.records.1.as_ref())].into_iter()
             .filter_map(|(run, record)| record.map(|r| (run.to_owned(), r.log.clone()))).collect();
@@ -960,7 +1300,7 @@ impl SetupWizard {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |w, cx| {
-                w.app_copy = Some(match result { Ok(path) => AppCopy::Done(path), Err(why) => AppCopy::Failed(why) });
+                w.app_copy = Some(match result { Ok(_) => AppCopy::Done, Err(why) => AppCopy::Failed(why) });
                 cx.notify();
             });
         }).detach();
@@ -968,12 +1308,7 @@ impl SetupWizard {
 
     fn connect_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let install = local::read_install(&self.dest);
-        let Some(token) = install.token.clone() else {
-            // Sem conferir o lugar do `.env`, o motivo dessa falha entra no lugar do caminho.
-            let env = local::env_file(std::env::home_dir().as_deref(), &self.dest).map_or_else(|e| e, |env| env.display().to_string());
-            self.connection = Some(Err(tr("setup_connection_missing").replace("{path}", &env)));
-            return;
-        };
+        let Some(token) = install.token.clone() else { self.connection = Some(Err(self.connection_missing())); return };
         let address = local::address(install.port);
         // Escondido com o app já ligado a um servidor: não troca de servidor calado; conecta no "Abrir Hangar".
         let me = cx.entity_id();
@@ -986,20 +1321,33 @@ impl SetupWizard {
         let _ = self.hangar.update(cx, |hangar, cx| hangar.setup_connect(address, token, window, cx));
     }
 
-    pub(super) fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// O elevado do Windows segue vivo depois do "Parar": um script novo bateria na trava que ele segura.
+    pub(super) fn retry_blocked(&self) -> bool { self.elevated.is_some() || self.stopping.is_some() }
+
+    /// O que o `retry` confere antes de rodar o script de novo.
+    fn can_retry(&self) -> bool {
         // Pendência não para o script: rodar de novo antes do FIM seria um segundo instalador na mesma pasta.
         // Agente trabalhando: a pasta é dele até ser desfeita (a reconferência entra pelo `Rechecking`, que não é ocupado).
-        if self.is_running() || self.refreshing || self.agent.as_ref().is_some_and(AgentRun::busy) { return; }
+        !(self.is_running() || self.refreshing || self.retry_blocked() || self.agents.is_empty()
+            || self.agent.as_ref().is_some_and(AgentRun::busy))
+    }
+
+    pub(super) fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_retry() { self.rerun(window, cx); }
+    }
+
+    /// As escolhas só mudam quando nada rodou ainda ou depois de uma falha (ou de parar): depois do fim elas não voltam ao script.
+    pub(super) fn choices_editable(&self) -> bool { !self.started || self.failure.is_some() }
+
+    /// Roda o script de novo com as escolhas de agora; `retry` confere antes se pode, e o "Pular" chega aqui já parado.
+    fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Sem agente a caminho da reconferência, a senha de administrador guardada para o relatório dele sai da memória.
         if self.agent.is_none() { self.report_secrets.clear(); }
         // Sair da falha por qualquer botão de tentar de novo entrega o relatório dela.
         self.send_before_leaving(cx);
         let before = self.frontier_now();
-        (self.failure, self.finished, self.started) = (None, false, true);
-        self.runs = Runs::default();
-        (self.check_tail, self.install_tail, self.records) = (None, None, (None, None));
-        (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
-        (self.qr, self.tailscale_running) = (Qr::Idle, false);
+        self.clear_run();
+        (self.started, self.install_since) = (true, Some(SystemTime::now()));
         // A senha escolhida continua em `token`; sem ela, o instalador mantém a do `.env` ou gera uma.
         // A senha pedida pelo botão da frase (pacotes) vale para o script que roda agora: não pergunta de novo.
         let kept = self.vault.password().map(str::to_owned);
@@ -1014,6 +1362,7 @@ impl SetupWizard {
         let busy = self.agent.as_ref().is_some_and(AgentRun::busy);
         match action {
             FailureAction::ToggleDetails => { self.details_open = !self.details_open; cx.notify(); }
+            FailureAction::ToggleReport => { self.report_open = !self.report_open; cx.notify(); }
             // Agente trabalhando: nada sobe na pasta que ele edita, e o relatório espera ele terminar.
             FailureAction::Fix(_) | FailureAction::AskAgent(_) | FailureAction::ToggleSend if busy => {}
             FailureAction::ToggleSend => if self.report_about.is_some() { self.send = !self.send; cx.notify(); },
@@ -1069,15 +1418,16 @@ impl SetupWizard {
     }
 
     pub(super) fn ask_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {
-        // Um agente por falha; nunca durante a recuperação de um conserto interrompido (ela apaga a anotação no fim).
-        if self.agent.is_some() || self.refreshing || self.recovering || self.failure.is_none() {
+        // Um agente por falha; nunca durante a recuperação de um conserto interrompido (ela apaga a anotação no fim), nem com o
+        // elevado do Windows vivo: a reconferência dele bateria na trava que o elevado segura.
+        if self.agent.is_some() || self.refreshing || self.recovering || self.failure.is_none() || self.elevated.is_some() {
             // Só o nome da fase: a de falha leva o texto livre do agente, que não vai ao diário.
             let phase = self.agent.as_ref().map(|run| match &run.phase {
                 AgentPhase::Failed(_) => "Failed".to_owned(),
                 other => format!("{other:?}"),
             });
-            crate::log_line(&format!("setup: pedido de ajuda recusado (agente={phase:?} atualizando={} recuperando={} falha={})",
-                self.refreshing, self.recovering, self.failure.is_some()));
+            crate::log_line(&format!("setup: pedido de ajuda recusado (agente={phase:?} atualizando={} recuperando={} falha={} elevado={})",
+                self.refreshing, self.recovering, self.failure.is_some(), self.elevated.is_some()));
             return;
         }
         let (Some(report), Some(state_dir)) = (self.report.clone(), run::state_dir()) else {
@@ -1176,10 +1526,13 @@ impl SetupWizard {
     }
 
     /// Reconfere rodando o script inteiro, como o "Tentar de novo": passou vai a "Tudo pronto", falhou volta ao painel.
+    /// Sem como rodar agora (o elevado do Windows segura a trava, nenhum agente escolhido), o conserto fecha como não
+    /// reconferido: esperar uma reconferência que nunca começa deixaria o painel preso.
     fn recheck_after_agent(&mut self, restored: repo::Restored, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.agent.as_mut() else { return };
         (run.restored, run.phase) = (Some(restored), AgentPhase::Rechecking);
-        self.retry(window, cx);
+        if !self.can_retry() { return self.finish_agent(report::Recheck::NotRun(tr("setup_agent_not_rechecked")), cx); }
+        self.rerun(window, cx);
     }
 
     /// "Parar" (`timer: None`) ou o teto de 20 min da execução `timer`; o `taskkill` do Windows roda fora da janela.
@@ -1195,7 +1548,8 @@ impl SetupWizard {
             return cx.notify();
         }
         let (started, number, signalled) = (run.started.clone(), run.number, run.stopped.clone());
-        let stop = cx.background_executor().spawn(async move { stop_agent_marking(pid, &started, Some(&signalled)) });
+        // Marca `signalled` logo antes do primeiro sinal.
+        let stop = cx.background_executor().spawn(async move { stop_process(pid, &started, Some(&signalled), "agente") });
         // Sobreviveu: a tela diz que não parou, e a saída com erro dele volta a contar como falha. Só vale para esta
         // execução ainda rodando: depois do `Exit` (ou em outra execução) a resposta não muda nada.
         cx.spawn(async move |this, cx| {
@@ -1303,7 +1657,17 @@ impl SetupWizard {
                 cx.notify();
             }
             Fix::OpenStore => cx.open_url(codes::STORE_URL),
-            Fix::OpenTailscaleSettings => cx.open_url(super::screens::TAILSCALE_DNS),
+            // O link que a Tailscale imprimiu liga o HTTPS da máquina direto; sem ele, a página de DNS da conta.
+            Fix::OpenTailscaleSettings => {
+                let url = self.runs.latest().and_then(|p| p.link("tailscale-https")).unwrap_or(super::screens::TAILSCALE_DNS).to_owned();
+                cx.open_url(&url);
+            }
+            // A troca só vale com a nova execução: recusada, o acesso escolhido continua o mesmo.
+            Fix::UseConnect | Fix::SkipOutside => if self.can_retry() {
+                if let Some(access) = fix.access() { self.switch_access(access); }
+                self.rerun(window, cx);
+            },
+            Fix::StopElevated => self.stop_elevated(window, cx),
             Fix::OpenDeveloperSettings => cx.open_url(codes::DEVELOPER_SETTINGS_URL),
             Fix::TailscaleLogin => {
                 let url = self.runs.latest().and_then(|p| p.link("tailscale-login")).unwrap_or(codes::TAILSCALE_LOGIN_URL).to_owned();
@@ -1311,11 +1675,11 @@ impl SetupWizard {
             }
             Fix::UpdateApp => cx.open_url(if crate::i18n::english() { codes::DOWNLOAD_URL_EN } else { codes::DOWNLOAD_URL }),
             // Só aparece com outro agente escolhido (`codes::buttons`): segue sem o Claude Code, que é o que o script cobra.
-            Fix::InstallLater => {
+            Fix::InstallLater => if self.can_retry() && self.agents.iter().any(|a| *a != "claude") {
                 self.agents.retain(|a| *a != "claude");
                 self.agents_touched = true;
-                self.retry(window, cx);
-            }
+                self.rerun(window, cx);
+            },
             Fix::RefreshPackages => {
                 self.after_password = Some(AfterPassword::RefreshPackages);
                 let reason = tr("setup_sudo_reason").replace("{motivo}", &tr("setup_sudo_reason_packages"));
@@ -1327,12 +1691,17 @@ impl SetupWizard {
                 chrome::confirm_alert(window, cx, tr("setup_fix_mouse_wheel"), tr("setup_fix_mouse_wheel_confirm"), tr("setup_continue"),
                     ButtonVariant::Danger, move |window, cx| {
                         let _ = this.update(cx, |w, cx| {
-                            if w.is_running() || w.refreshing { return; }
+                            if !w.can_retry() { return; }
                             w.fix_mouse_wheel = true;
-                            w.retry(window, cx);
+                            w.rerun(window, cx);
                         });
                         true
                     });
+            }
+            // O Connect liga pela página dele: o assistente sai da frente com o app já ligado a este computador.
+            Fix::OpenConnect => {
+                self.open_hangar(window, cx);
+                let _ = self.hangar.update(cx, |hangar, cx| hangar.open_settings(super::super::settings::Page::Connect, window, cx));
             }
         }
     }
@@ -1359,35 +1728,61 @@ impl SetupWizard {
 
     fn follow(&mut self, before: Screen, cx: &mut Context<Self>) {
         let next = flow::follow(self.viewing, before, self.frontier_now());
-        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); }
+        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); self.want_connect(false, cx); self.want_slides(cx); }
     }
 
     pub(super) fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.viewing = screen;
         // A tela 5 pede o QR ao abrir, só depois do fim da instalação (o backend está de pé).
         self.want_qr(cx);
+        self.want_connect(true, cx);
+        self.want_slides(cx);
         cx.notify();
     }
 
-    /// Só pede o código quando ele ainda não foi pedido: Failed e NoAddress esperam o botão da tela.
+    /// Só pede o código quando ele ainda não foi pedido: Failed e NoAddress esperam o botão da tela. Com o Connect, só
+    /// depois de saber que ele não ligou: ligado, o QR é a opção do mesmo Wi-Fi e sai pelo "Mostrar código".
     fn want_qr(&mut self, cx: &mut Context<Self>) {
-        if self.viewing == Screen::Phone && matches!(self.qr, Qr::Idle) && flow::status(Screen::Phone, &self.view()) != flow::Status::Pending { self.load_qr(cx); }
+        let by_account = self.access == Access::Connect && (self.link.status.is_none() || phone::by_account(self.access, self.link.ready()));
+        if self.viewing == Screen::Phone && matches!(self.qr, Qr::Idle) && !by_account
+            && flow::status(Screen::Phone, &self.view()) != flow::Status::Pending { self.load_qr(cx); }
+    }
+
+    /// O servidor desta instalação, pela senha do `.env`, lido só na primeira chamada; sem ela, a frase de onde ela deveria estar.
+    fn local_api(&mut self) -> Result<Api, String> {
+        if let Some(api) = &self.link.api { return Ok(api.clone()); }
+        let install = local::read_install(&self.dest);
+        let api = install.token.as_ref().and_then(|token| crate::api::Api::new(&local::address(install.port), token).ok())
+            .ok_or_else(|| self.connection_missing())?;
+        self.link.api = Some(api.clone());
+        Ok(api)
+    }
+
+    /// A senha do servidor faltando no `.env`: a frase diz onde ela deveria estar.
+    fn connection_missing(&self) -> String {
+        // Sem conferir o lugar do `.env`, o motivo dessa falha entra no lugar do caminho.
+        let env = local::env_file(std::env::home_dir().as_deref(), &self.dest).map_or_else(|e| e, |env| env.display().to_string());
+        tr("setup_connection_missing").replace("{path}", &env)
     }
 
     pub(super) fn load_qr(&mut self, cx: &mut Context<Self>) {
         if matches!(self.qr, Qr::Loading | Qr::Shown { .. }) { return; }
-        let install = local::read_install(&self.dest);
-        let Some(api) = install.token.as_ref().and_then(|token| crate::api::Api::new(&local::address(install.port), token).ok()) else {
-            let env = local::env_file(std::env::home_dir().as_deref(), &self.dest).map_or_else(|e| e, |env| env.display().to_string());
-            self.qr = Qr::Failed(tr("setup_connection_missing").replace("{path}", &env));
-            return cx.notify();
+        let access = self.access;
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.qr = Qr::Failed(why); return cx.notify(); }
         };
         self.qr = Qr::Loading;
+        let generation = self.qr_gen;
         let (done, result) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move { let _ = done.send(phone::load(api).await); });
+        self.runtime.spawn(async move { let _ = done.send(phone::load(api, access).await); });
         cx.spawn(async move |this, cx| {
             let loaded = result.await.unwrap_or_else(|_| Err(tr("connection_failed")));
             let _ = this.update(cx, |w, cx| {
+                // Outra execução já limpou o QR (e pode ter pedido o dela): esta resposta é velha.
+                if w.qr_gen != generation { return; }
+                // O acesso mudou durante o pedido: o código é do outro; a tela volta a pedir o certo.
+                if w.access != access { w.qr = Qr::Idle; w.want_qr(cx); return cx.notify(); }
                 w.qr = match loaded {
                     Ok(phone::Offer { pairing: Some(pairing), connect }) => Qr::Shown { url: pairing.url, tailscale: pairing.tailscale,
                         image: Arc::new(Image::from_bytes(ImageFormat::Svg, pairing.svg)), connect },
@@ -1397,6 +1792,235 @@ impl SetupWizard {
                 cx.notify();
             });
         }).detach();
+        cx.notify();
+    }
+
+    /// Roda no tokio do app (o `reqwest` precisa dele) e entrega a resposta de volta na janela.
+    fn on_runtime<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move { let _ = tx.send(task.await); });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            let _ = this.update(cx, |w, cx| done(w, result, cx));
+        }).detach();
+    }
+
+    /// `on_runtime` para a resposta que precisa da janela (campos novos, o código que se apaga).
+    fn on_runtime_in<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move { let _ = tx.send(task.await); });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            let _ = this.update_in(cx, |w, window, cx| done(w, result, window, cx));
+        }).detach();
+    }
+
+    /// As etapas do Connect pela conta, à vista, com o servidor desta máquina já de pé para responder.
+    fn on_account_screen(&self) -> bool {
+        !self.link.paused && self.access == Access::Connect && matches!(self.viewing, Screen::Outside | Screen::Phone) && flow::backend_up(&self.runs)
+    }
+
+    pub(super) fn connect_view(&self) -> flow::ConnectView {
+        flow::connect_view(flow::backend_up(&self.runs), self.link.status.as_ref(), self.link.saving)
+    }
+
+    /// Escondido com o script rodando, o Connect para de reler; ao voltar, relê como quem acabou de abrir a etapa.
+    pub(super) fn set_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.link.paused = hidden;
+        if !hidden { self.want_connect(true, cx); self.want_slides(cx); }
+    }
+
+    /// `entering`: a pessoa acabou de abrir a etapa, e o estado é lido de novo (também depois de reabrir o app). Fora isso só
+    /// garante a volta de 1 s.
+    fn want_connect(&mut self, entering: bool, cx: &mut Context<Self>) {
+        if !self.on_account_screen() { return; }
+        if (entering || self.link.status.is_none()) && !self.link.reading { self.read_connect(cx); }
+        if entering && self.viewing == Screen::Phone && self.link.ready() && !self.link.requests_loading { self.read_requests(cx); }
+        if self.link.polling { return; }
+        self.link.polling = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(connect::POLL_EVERY).await;
+            if !this.update(cx, |w, cx| w.connect_tick(cx)).unwrap_or(false) { break; }
+        }).detach();
+    }
+
+    /// Uma volta: ligando, relê o estado a cada segundo; no celular pela conta, procura o pedido de acesso.
+    fn connect_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.on_account_screen() { self.link.polling = false; return false; }
+        self.link.ticks = self.link.ticks.wrapping_add(1);
+        let linking = self.link.saving || matches!(self.connect_view(), flow::ConnectView::Linking(_));
+        if self.viewing == Screen::Outside && linking && !self.link.reading { self.read_connect(cx); }
+        if self.viewing == Screen::Phone && self.link.ready() && self.link.ticks % REQUESTS_EVERY == 0 && !self.link.requests_loading {
+            self.read_requests(cx);
+        }
+        true
+    }
+
+    pub(super) fn read_connect(&mut self, cx: &mut Context<Self>) {
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.status = Some(Err(why)); return cx.notify(); }
+        };
+        self.link.reading = true;
+        let seq = self.link.next_seq();
+        self.on_runtime(async move { connect::read_status(&api).await }, cx, move |w, result, cx| {
+            w.link.reading = false;
+            w.link.forget_refused(&result);
+            if seq != w.link.seq { return; }
+            w.link.status_read(result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_status).map(|status| connect::shown(&status)));
+            // Sem o Connect ligado o celular volta ao QR, que esperava esta resposta.
+            w.want_qr(cx);
+            cx.notify();
+        });
+    }
+
+    fn read_requests(&mut self, cx: &mut Context<Self>) {
+        let Ok(api) = self.local_api() else { return };
+        let seq = self.link.begin_requests();
+        self.on_runtime(async move { connect::read_account_devices(&api).await }, cx, move |w, result, cx| {
+            w.link.forget_refused(&result);
+            w.link.requests_read(seq, result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_devices));
+            cx.notify();
+        });
+    }
+
+    /// Liberar vale para todas as máquinas da conta: a mesma confirmação da página do Connect.
+    pub(super) fn confirm_release(&mut self, device: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        chrome::confirm_alert(window, cx, crate::i18n::tr_shared("connect_account_device_release_title", &[("name", &name)]),
+            crate::i18n::tr_shared("connect_account_device_release_body", &[]), crate::i18n::tr_shared("connect_account_device_release", &[]),
+            ButtonVariant::Primary, move |_, cx| {
+                let _ = this.update(cx, |w, cx| w.answer_request(device.clone(), true, cx));
+                true
+            });
+    }
+
+    /// Liberar ou "Não sou eu" no pedido do celular: a mesma chamada da página do Connect.
+    pub(super) fn answer_request(&mut self, device: String, release: bool, cx: &mut Context<Self>) {
+        if self.link.answering.is_some() { return; }
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.device_error = Some((device, why)); return cx.notify(); }
+        };
+        (self.link.answering, self.link.device_error) = (Some(device.clone()), None);
+        self.on_runtime(async move { connect::answer_account_device(&api, &device, release).await }, cx, |w, result, cx| {
+            w.link.forget_refused(&result);
+            let device = w.link.answering.take().unwrap_or_default();
+            w.link.device_error = result.err().map(|error| (device, connect::failure_text(&error)));
+            w.read_requests(cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Criar conta pede o e-mail; a ligação gravada que parou volta sempre pelo "entrar".
+    pub(super) fn creating_account(&self) -> bool {
+        !self.link.login && !matches!(self.connect_view(), flow::ConnectView::Form { relink: true })
+    }
+
+    pub(super) fn set_login(&mut self, login: bool, cx: &mut Context<Self>) {
+        if !self.link.saving { (self.link.login, self.link.error) = (login, None); cx.notify(); }
+    }
+
+    /// Só com o servidor de pé: o `POST /api/connect/link` vai ao mesmo servidor do QR, com o corpo e o prazo da página.
+    pub(super) fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.saving || !flow::backend_up(&self.runs) { return; }
+        let create = self.creating_account();
+        // O servidor antes do formulário: faltando o `.env`, a senha digitada fica no campo em vez de se perder.
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.error = Some(why); return cx.notify(); }
+        };
+        let Some(form) = &self.link.form else { return };
+        let request = match form.take_request(create, window, cx) {
+            Ok(request) => request,
+            Err(error) => { self.link.error = Some(error); return cx.notify(); }
+        };
+        (self.link.saving, self.link.error) = (true, None);
+        self.link.signup = request.signup();
+        let creating = self.link.signup.is_some();
+        self.link.next_seq();
+        self.on_runtime_in(request.send(api), window, cx, move |w, result, window, cx| w.linked(result, creating, window, cx));
+        self.want_connect(false, cx);
+        cx.notify();
+    }
+
+    /// "Tentar de novo" da ligação que parou, sem pedir a senha (a ligação está gravada).
+    pub(super) fn retry_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.saving { return; }
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.error = Some(why); return cx.notify(); }
+        };
+        (self.link.saving, self.link.error) = (true, None);
+        self.link.next_seq();
+        self.on_runtime_in(async move { connect::retry_link(&api).await }, window, cx, |w, result, window, cx| w.linked(result, false, window, cx));
+        cx.notify();
+    }
+
+    fn linked(&mut self, result: Result<Value, crate::api::Failure>, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.link.forget_refused(&result);
+        self.link.saving = false;
+        self.link.next_seq();
+        let reply = connect::link_reply(result, creating);
+        if let Some((account, email, password)) = self.link.signup.take().filter(|_| reply.created) {
+            self.link.email_step = Some(connect::EmailStep::new(account, Some((email, password)), Self::email_enter, window, cx));
+        }
+        if reply.to_login { self.link.login = true; }
+        match reply.status {
+            Ok(status) => self.link.status = Some(Ok(connect::shown(&status))),
+            // O envio pode ter estourado o prazo com o servidor já ligado: relê em vez de supor.
+            Err(error) => { self.link.error = Some(error); self.read_connect(cx); }
+        }
+        cx.notify();
+    }
+
+    fn email_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.link.email_step.as_ref().map(connect::EmailStep::waits_code) {
+            Some(false) => self.email_send(window, cx),
+            Some(true) => self.email_confirm(cx),
+            None => {}
+        }
+    }
+
+    pub(super) fn email_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = &mut self.link.email_step else { return };
+        let Some((account, email, password)) = step.begin_send(window, cx) else { return cx.notify() };
+        self.on_runtime_in(connect::send_email_code(account, email, password), window, cx, |w, result, window, cx| {
+            if let Some(step) = &mut w.link.email_step { step.sent_reply(result, false, window, cx); }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn email_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(step) = &mut self.link.email_step else { return };
+        let Some((account, code)) = step.begin_confirm(cx) else { return };
+        self.on_runtime(connect::confirm_email_code(account, code), cx, |w, result, cx| {
+            match result {
+                Ok(()) => w.link.email_step = None,
+                Err(error) => if let Some(step) = &mut w.link.email_step { step.refused(error); },
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_email(&mut self, cx: &mut Context<Self>) { self.link.email_step = None; cx.notify(); }
+
+    /// "Fazer depois": o Hangar já funciona em casa, e o Connect fica lembrado em "Tudo pronto" (pendência `connect`).
+    pub(super) fn defer_connect(&mut self, cx: &mut Context<Self>) {
+        self.link.deferred = true;
+        let next = flow::next(flow::screens(self.access), Screen::Outside);
+        self.go(next, cx);
+    }
+
+    /// "Mostrar código" do celular no mesmo Wi-Fi.
+    pub(super) fn toggle_phone_qr(&mut self, cx: &mut Context<Self>) {
+        self.link.qr_open = !self.link.qr_open;
+        if self.link.qr_open { self.load_qr(cx); }
         cx.notify();
     }
 
@@ -1418,21 +2042,71 @@ impl SetupWizard {
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        let previous = flow::prev(&flow::screens(self.outside), self.viewing);
+        let previous = flow::prev(flow::screens(self.access), self.viewing);
         self.go(previous, cx);
     }
 
+    /// A etapa escolhida na lateral: "Suas escolhas" abre no resumo depois de começar, e na primeira pergunta antes.
+    pub(super) fn go_step(&mut self, step: Screen, cx: &mut Context<Self>) {
+        let screen = match step {
+            Screen::Choices(_) if matches!(self.viewing, Screen::Choices(_)) => self.viewing,
+            Screen::Choices(_) if self.started => Screen::Choices(Question::Summary),
+            Screen::Choices(_) => Screen::Choices(Question::Agents),
+            other => other,
+        };
+        self.go(screen, cx);
+    }
+
+    /// As bolinhas do carrossel da instalação.
+    pub(super) fn set_slide(&mut self, slide: usize, cx: &mut Context<Self>) { (self.slide, self.slide_at) = (slide, super::screens::clock()); cx.notify(); }
+
+    /// O carrossel só troca sozinho com a instalação à vista: fora dela, ou com o assistente escondido, a volta para, como a
+    /// do Connect.
+    fn slides_wanted(&self) -> bool { self.viewing == Screen::Install && !self.link.paused }
+
+    fn want_slides(&mut self, cx: &mut Context<Self>) {
+        if self.sliding || !self.slides_wanted() { return; }
+        self.sliding = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(super::screens::SLIDE_EVERY).await;
+            if !this.update(cx, |w, cx| w.auto_slide(cx)).unwrap_or(false) { break; }
+        }).detach();
+    }
+
+    /// Uma volta do carrossel; `false` encerra a volta.
+    fn auto_slide(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.slides_wanted() { self.sliding = false; return false; }
+        let now = super::screens::clock();
+        let showing = self.failure.is_none() && chrome::motion_allowed(cx);
+        if !showing || !super::screens::slide_due(self.slide_at, now) { return true; }
+        (self.slide, self.slide_at) = ((self.slide + 1) % 3, now);
+        cx.notify();
+        true
+    }
+
     pub(super) fn press_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = flow::screens(self.outside);
-        match flow::primary(self.viewing, self.started) {
+        let list = flow::screens(self.access);
+        // Depois de uma falha ou de parar, o resumo roda de novo com as escolhas novas.
+        match flow::primary(self.viewing, self.started && self.failure.is_none()) {
+            Primary::Start if self.failure.is_some() => self.retry(window, cx),
             Primary::Start => self.start(window, cx),
             Primary::Continue => {
-                let target = if self.viewing == Screen::Welcome { self.frontier_now() } else { flow::next(&list, self.viewing) };
+                // Depois de começar, as perguntas só mostram as escolhas: Continuar volta ao andamento.
+                let target = match self.viewing {
+                    Screen::Choices(_) if self.started && self.failure.is_none() => self.frontier_now(),
+                    _ => flow::next(list, self.viewing),
+                };
                 self.go(target, cx);
             }
             Primary::PhoneConnected => self.finish_phone(PhoneOutcome::Connected, cx),
             Primary::OpenHangar => self.open_hangar(window, cx),
         }
+    }
+
+    /// "Já fiz" do aviso do HTTPS: depois do fim confere rodando de novo; antes, o script ainda espera a Tailscale e segue
+    /// sozinho quando ela aceitar.
+    pub(super) fn https_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.runs.end().is_some() { self.send_before_leaving(cx); self.retry(window, cx); } else { self.https_ack = true; cx.notify(); }
     }
 
     pub(super) fn finish_phone(&mut self, outcome: PhoneOutcome, cx: &mut Context<Self>) {
@@ -1539,7 +2213,7 @@ impl SetupWizard {
                 self.prompt = None;
                 window.defer(cx, |window, cx| window.close_dialog(cx));
                 if self.after_password.take().is_some() {
-                    let screen = self.failure.as_ref().map_or(Screen::Prepare, |f| f.screen);
+                    let screen = self.failure.as_ref().map_or(Screen::Install, |f| f.screen);
                     self.fail(Failure::app(Some("sem-sudo"), format!("{}\n{why}", tr("setup_code_sem_sudo")), screen), cx);
                 }
                 cx.notify();
@@ -1571,7 +2245,7 @@ impl SetupWizard {
         self.prompt = None;
         for request in self.waiting.drain(..) { let _ = request.reply.send(None); }
         if self.after_password.take() == Some(AfterPassword::InstallGit) {
-            self.fail(Failure::app(Some("senha-cancelada"), tr("setup_sudo_cancelled"), Screen::Prepare), cx);
+            self.fail(Failure::app(Some("senha-cancelada"), tr("setup_sudo_cancelled"), Screen::Install), cx);
         }
         cx.notify();
     }
@@ -1621,5 +2295,80 @@ mod tests {
         assert_eq!(stop_plan("100", &run::Identity::Unknown), StopPlan::Unverified);
         assert_eq!(stop_plan("", &known("")), StopPlan::Unverified);
         assert_eq!(stop_plan("", &known("100")), StopPlan::Unverified);
+    }
+
+    #[test]
+    fn quiet_for_three_minutes_is_slow() {
+        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(!stalled(last, last + STALL_AFTER - Duration::from_secs(1)));
+        assert!(stalled(last, last + STALL_AFTER));
+        assert!(stalled(last, last + STALL_AFTER * 10));
+        // Relógio que voltou (hora do sistema trocada) não vira "demorando".
+        assert!(!stalled(last, last - Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn skip_only_what_the_script_can_go_without() {
+        let two = ["claude", "codex"];
+        assert_eq!(skip_for("tailscale-https", Access::Tailscale, &two), Some(Skip::Outside));
+        assert_eq!(skip_for("tailscale-conta", Access::Tailscale, &two), Some(Skip::Outside));
+        assert_eq!(skip_for("tailscale-https", Access::Connect, &two), None);
+        assert_eq!(skip_for("codex", Access::Home, &two), Some(Skip::Agent("codex")));
+        // O único agente não sai: o script exige um.
+        assert_eq!(skip_for("claude", Access::Home, &["claude"]), None);
+        // Item sem opção no script: só Esperar mais e Parar.
+        assert_eq!(skip_for("servidor", Access::Tailscale, &two), None);
+        assert_eq!(skip_for("kimi", Access::Home, &two), None);
+    }
+
+    #[test]
+    fn resume_asks_only_with_a_live_identity() {
+        let known = |id: &str| run::Identity::Known(id.to_owned());
+        let started = "133456789012345678";
+        assert_eq!(resume_plan(started, false, &known(started)), ResumePlan::Ask);
+        // A leitura falhou (PowerShell lento): ainda pergunta, nunca dá como morta sem prova.
+        assert_eq!(resume_plan(started, false, &run::Identity::Unknown), ResumePlan::Ask);
+        // O processo sumiu, ou o número já é de outro: interrompida, sem "ainda está rodando".
+        assert_eq!(resume_plan(started, false, &run::Identity::Gone), ResumePlan::Gone);
+        assert_eq!(resume_plan(started, false, &known("100")), ResumePlan::Gone);
+        // Sem hora de início gravada o pid pode ser de outro: interrompida, nunca adotada.
+        assert_eq!(resume_plan("", false, &known("100")), ResumePlan::Gone);
+        assert_eq!(resume_plan("", false, &run::Identity::Unknown), ResumePlan::Gone);
+        // O FIM já está no arquivo: só mostra o fim.
+        assert_eq!(resume_plan("", true, &run::Identity::Unknown), ResumePlan::Follow);
+        assert_eq!(resume_plan("100", true, &run::Identity::Gone), ResumePlan::Follow);
+    }
+
+    #[test]
+    fn a_requests_reading_from_before_the_answer_never_undoes_the_newer_one() {
+        // A velha chega depois da nova: descartada.
+        let mut link = AccountLink::default();
+        let (before, after) = (link.begin_requests(), link.begin_requests());
+        link.requests_read(after, Ok(Vec::new()));
+        link.requests_read(before, Err("velha".to_owned()));
+        assert!(matches!(&link.requests, Some(Ok(list)) if list.is_empty()));
+        assert!(!link.requests_loading);
+        // A velha chega antes: descartada, e a nova segue esperada.
+        let mut link = AccountLink::default();
+        let (before, after) = (link.begin_requests(), link.begin_requests());
+        link.requests_read(before, Err("velha".to_owned()));
+        assert!(link.requests.is_none() && link.requests_loading);
+        link.requests_read(after, Ok(Vec::new()));
+        assert!(!link.requests_loading && link.requests.is_some());
+    }
+
+    #[test]
+    fn linked_or_linking_clears_the_send_error_and_the_rest_keeps_it() {
+        for shown in [connect::Shown::Ready, connect::Shown::Starting, connect::Shown::Steps { at: 0, download: None }] {
+            let mut link = AccountLink { error: Some("prazo".to_owned()), ..AccountLink::default() };
+            link.status_read(Ok(shown));
+            assert_eq!(link.error, None);
+        }
+        for read in [Ok(connect::Shown::Unlinked), Ok(connect::Shown::Stopped), Err("caiu".to_owned())] {
+            let mut link = AccountLink { error: Some("senha errada".to_owned()), ..AccountLink::default() };
+            link.status_read(read);
+            assert_eq!(link.error.as_deref(), Some("senha errada"));
+            assert!(link.status.is_some());
+        }
     }
 }

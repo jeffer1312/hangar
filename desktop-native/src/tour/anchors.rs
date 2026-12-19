@@ -30,6 +30,8 @@ pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
+/// O cartão "Onde ele pensa" de Configurações › Assistente.
+pub const ASSISTANT_ENGINES: &str = "settings-assistant-engines";
 pub const MEMORY_TEAM: &str = "settings-memory-team";
 pub const MEMORY_FIRST_PROMPT: &str = "settings-memory-first-prompt";
 pub const MEMORY_SYNC: &str = "settings-memory-sync";
@@ -98,9 +100,12 @@ const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
 
-/// A posição das abas só chega no quadro seguinte ao de abrir o Status.
-pub(crate) fn dismiss_missing_news(id: &str, status_available: bool) -> bool {
-    matches!(id, MEMORY_SEMANTIC | MEMORY_SYNC | MEMORY_TEAM) || (id == STATUS_TABS && !status_available)
+/// A posição das abas só chega no quadro seguinte ao de abrir o Status. O cartão do Google de um clique só existe
+/// quando o servidor o oferece: com o catálogo já carregado sem ele, a novidade sai da fila.
+pub(crate) fn dismiss_missing_news(id: &str, status_available: bool, google_card_missing: bool) -> bool {
+    matches!(id, MEMORY_SEMANTIC | MEMORY_SYNC | MEMORY_TEAM)
+        || (id == STATUS_TABS && !status_available)
+        || (id == GOOGLE_APP && google_card_missing)
 }
 
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
@@ -127,8 +132,16 @@ pub const EXT_FLOAT_MARK: &str = "ext-float-mark";
 pub const THEMES_GALLERY: &str = "settings-themes";
 /// A seção "Encontradas nos seus agentes" da página Integrações; só registra com algum MCP achado.
 pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
+/// O cartão do Slack no catálogo das Integrações, que conecta pelo app do Hangar.
+pub const SLACK_APP: &str = "settings-integrations-slack";
+/// O cartão do Gmail de um clique no catálogo das Integrações, o primeiro dos três do Google pelo app do Hangar.
+pub const GOOGLE_APP: &str = "settings-integrations-google";
+/// A seção "Em outras máquinas" da página Integrações; só existe com outra máquina do dono listada.
+pub const INTEGRATIONS_REMOTE: &str = "settings-integrations-remote";
 /// O botão "Central" na barra do topo; só aparece com a tela inicial Central (Beta) ligada.
 pub const TOPBAR_CENTRAL: &str = "topbar-central";
+/// O botão "Assistente" na barra do topo, ao lado da Central, com a contagem dos cartões abertos.
+pub const TOPBAR_ASSISTANT: &str = "topbar-assistant";
 /// A caixa de conversa da Central (logo, texto, pasta, máquina, conta e terminal); só existe na tela da Central.
 pub const CENTRAL_COMPOSER: &str = "central-composer";
 /// O botão ⋯ do cabeçalho da árvore de arquivos, com ignorados pelo Git, editores e gerenciador de arquivos.
@@ -137,13 +150,14 @@ pub const TREE_ACTIONS: &str = "tree-actions";
 pub const NEW_FOLDER: &str = "create-new-folder";
 /// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
 pub const ADD_ROOT: &str = "create-add-root";
+pub const SETTINGS_GROUPS: &str = "settings-groups";
 /// A entrada Chaves de API em Configurações.
 pub const API_KEYS: &str = "settings-api-keys";
 pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, API_KEYS];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }
@@ -154,12 +168,18 @@ mod tests {
 
     #[test]
     fn status_news_waits_for_layout_but_does_not_block_other_tips_after_leaving() {
-        assert!(!dismiss_missing_news(STATUS_TABS, true));
-        assert!(dismiss_missing_news(STATUS_TABS, false));
-        assert!(!dismiss_missing_news(HEALTH_ICON, false));
+        assert!(!dismiss_missing_news(STATUS_TABS, true, false));
+        assert!(dismiss_missing_news(STATUS_TABS, false, false));
+        assert!(!dismiss_missing_news(HEALTH_ICON, false, true));
         for id in [MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM] {
-            assert!(dismiss_missing_news(id, false));
+            assert!(dismiss_missing_news(id, false, false));
         }
+    }
+
+    #[test]
+    fn google_news_waits_for_the_catalog_and_leaves_when_the_card_is_not_served() {
+        assert!(!dismiss_missing_news(GOOGLE_APP, true, false));
+        assert!(dismiss_missing_news(GOOGLE_APP, true, true));
     }
 
     #[test]

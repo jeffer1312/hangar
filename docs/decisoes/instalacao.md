@@ -39,6 +39,36 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pendência sem código; as com código são extras e vão ao portão do fim. A senha do celular recusa
   ASCII não visível (acento), `#`, `$`, aspas, `\` e espaço (o `.env` é lido pelo python-dotenv; o app nativo monta o cabeçalho só com ASCII visível; o login do celular e do desktop recusa token com espaço). Ver
   [a entrada](#modo---app-o-assistente-responde-pelas-telas).
+- **Todo comando externo do instalador tem prazo; esperar pela pessoa vira pendência com o link.**
+  Download, winget, `git`, `tailscale` (o `serve` com 60 s), instalador dos agentes, o processo
+  elevado do Windows (120 s) e qualquer outro comando de fora rodam com prazo, nos dois sistemas e também no
+  `--update`/`-Update`; o estouro para o comando com os filhos (no Windows, `taskkill /T`, como em
+  [windows.md](windows.md)). Quando o comando espera uma ação da pessoa (ligar o HTTPS ou o Serve do
+  tailnet, entrar na conta), o link sai na hora no terminal, no log e no app, e a etapa termina como
+  pendência com código (`tailscale-https`, `tailscale-login`, `tailscale-prazo`, `download-parado`…);
+  nunca "Enter para tentar de novo" nem espera sem fim. Toda saída de erro leva `##HANGAR-ERRO## <código>`
+  e `##HANGAR-FALHA## <frase>`, com os mesmos códigos nos dois sistemas; erro não previsto sai como
+  `inesperado`, com a linha na frase. [Motivo](#instalador-que-não-trava-prazo-em-tudo-e-connect-por-padrão-18122026).
+- **Fora de casa: Hangar Connect por padrão, Tailscale opcional.** A pergunta tem três respostas
+  (Connect, Tailscale, só no Wi-Fi); o Enter é o Connect, ou a Tailscale quando ela já está instalada.
+  O instalador não instala nem chama nada do Connect: o app o liga depois, com o servidor de pé
+  (`backend-no-ar ok` no Windows, fim do script no Linux), pela rota que o servidor já tem
+  (`POST /api/connect/link`), sem rota nova nem `CLIENT_API` novo. O script segue recebendo só
+  `--tailscale=sim|nao`/`-Tailscale sim|nao` (Connect e só Wi-Fi passam `nao`). O `state.json` do
+  assistente grava `access` e também `outside`, para o app antigo retomar depois de voltar de versão;
+  o QR segue a escolha (`rede_local` sem Tailscale). [Motivo](#instalador-que-não-trava-prazo-em-tudo-e-connect-por-padrão-18122026).
+- **Contrato app ⇄ script no protocolo 2; o app aceita 1 e 2.** O 2 acrescenta
+  `##HANGAR-VIVO## <item>` (a cada 15 s, enquanto um comando longo trabalha calado) e
+  `##HANGAR-LINK## tailscale-https <url>`, e o `##HANGAR-PENDENCIA##` sai na hora nos dois sistemas.
+  O app aceita os dois porque só o bootstrap é do commit do app: o `install.sh`/`install.ps1` vem do
+  pacote publicado. Com o 1, o app não recebe o link nem a marca de vida, e o aviso de "demorando" usa
+  a hora da última linha. [Motivo](#instalador-que-não-trava-prazo-em-tudo-e-connect-por-padrão-18122026).
+- **O registro do `hangar-send` espera o servidor pronto e usa a trava do servidor.** Com o serviço
+  de pé, o 7b do `install.ps1` e o passo equivalente do `install.sh` só começam quando a rota
+  protegida para de responder 503 `server_starting` (prazo de 120 s; estourado, o registro segue e
+  avisa). O `hangar-registration` troca arquivo por `hangar_core::fs::replace` e o `mcp-register`
+  pega a `config_lock` no `.claude.json` e no `settings.json`, a mesma do servidor.
+  [Motivo](#instalador-que-não-trava-prazo-em-tudo-e-connect-por-padrão-18122026).
 - **O instalador exige UM agente de código, não o Claude Code.** Usa os que já existem; nenhum →
   instala o Claude Code (o padrão). `--agentes=`/`-Agentes` e o `--avancado` escolhem; o comando
   dos que não são o Claude sai de `app/harness_commands.py`, a mesma tabela do painel de
@@ -148,7 +178,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   workflow e no `update.rs`); a `native-latest` continua só da main. Branch sem release, ou sem o
   build da plataforma, mantém o app e avisa na página Sobre, nunca cai na main calada. Trocar de
   canal aceita versão de contagem menor porque o CI embute a branch (`HANGAR_NATIVE_CHANNEL`); build
-  local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`.
+  local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`;
+  manifesto legível sem o build deste sistema sai 3, sem marca, e o instalador com o app já instalado
+  o mantém sem pendência, para a falha de um build do app não segurar a atualização do servidor. Sem
+  app instalado, ou com o manifesto ilegível, segue pendência. O motor `git` lê o 3 como aviso; o passo
+  de atualização que roda o script com `-Forcar` segue falhando com ele, por falta da prova.
 - **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `npm ci` por
   hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI
@@ -273,7 +307,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   membros pelo caminho do wrapper na worktree e reaproveita as dependências externas entre elas.
   A cada 24 horas, durante um build, o script poda os intermediários marcados de worktrees que
   saíram do registro do Git e do disco, sob a trava de build, também no target configurado pelo
-  usuário. Dependências externas ficam fora dessa poda. Sem a marca da worktree dona (target passado
+  usuário. Cada build marca como usadas as unidades da própria worktree. A cada hora, acima de
+  `HANGAR_CARGO_CACHE_GB` (padrão 20) nos intermediários marcados, saem primeiro as unidades usadas há
+  mais tempo pelas outras worktrees deste clone; ficam as da worktree que compila, as de outro clone e
+  as usadas nas últimas 6 horas, que podem estar em teste fora da trava. Dependências externas
+  ficam fora dessas podas. Sem a marca da worktree dona (target passado
   por `--target-dir`), o wrapper não entra.
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
@@ -439,8 +477,22 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   do formato segue `update_index_unavailable`, que segura e sai como relatório: é a publicação quebrada.
   Origem: relatório `hnzvgu7k` (10/12/2026), um 504 do GitHub nas três tentativas segurou a
   atualização automática da máquina por 24 h.
+- **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
+  segura nem sai como relatório, e a volta não reinicia nada.** O `windows-tasks.ps1` não lê os
+  processos do backend, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
+  algum. Com essa linha, a volta só devolve o `current` e confere que a versão anterior, que nunca
+  caiu (o mesmo processo), responde; a rodada seguinte tenta de novo e a telemetria o conta. Se ela
+  não responder, a volta reinicia como sempre e a falha é `update_restart_failed`, que segura e
+  relata. A 3ª recusa seguida (`recusas_wmi` no estado) também vira `update_restart_failed`, ainda
+  sem reiniciar: sem o teto, o WMI parado de vez baixaria e trocaria a versão toda hora sem aviso.
+  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
+- **Integração de tipo novo não sobrevive à volta de versão.** A versão anterior recusa o
+  `integrations/config.json` inteiro quando uma integração usa transporte ou login que ela não
+  conhece (`RegistryError::Corrupted`): todas somem da tela até atualizar de novo, sem nada apagado.
+  Antes de voltar, apague a integração nova ou tire a entrada dela do `config.json`.
+  [Motivo](#integração-de-tipo-novo-e-a-volta-de-versão-15122026).
 - **Modo desenvolvedor: o `current` aponta para um checkout sem `manifest.json`.** Atualizar é
   `git pull --ff-only` na branch dele e reiniciar, sem recompilar; árvore editada, sem upstream ou à
   frente recusa com o motivo. O laço automático do Python segue no motor `git` ali, e o executor do
@@ -501,6 +553,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Integração de tipo novo e a volta de versão (15/12/2026)
+
+O Slack pelo app do Hangar grava a integração com `transport: builtin` e `auth: oauth_hangar_app`.
+A versão anterior lê o `config.json` com tipos fechados e valida o arquivo inteiro de uma vez
+(`crates/hangar-integrations/src/registry.rs`, `read_unlocked`): um valor que ela não conhece vira
+`RegistryError::Corrupted` e nenhuma integração carrega. Já era assim para qualquer tipo novo; o
+Slack só foi o primeiro a cair nisso numa volta de versão. A escrita lê antes de gravar, então a
+versão antiga não sobrescreve o arquivo, e atualizar de novo devolve tudo. Para voltar e manter as
+outras integrações: apagar a integração nova antes, ou tirar a entrada dela do `config.json` à mão.
 
 ## A cópia dos hooks sobrevive à volta de versão (18/11/2026)
 
@@ -1062,6 +1124,52 @@ instaladores e no app.
 Sudo sem terminal, medido em [O `sudo` sem terminal: `sudo -S`, não `SUDO_ASKPASS`](#o-sudo-sem-terminal-sudo--s-não-sudo_askpass):
 a senha entra pelo `sudo -S`, porque o `sudo-rs` do Ubuntu não aceita `-A` nem lê `SUDO_ASKPASS`, e
 o script da Tailscale roda inteiro como administrador dentro de `sh -c`.
+
+## Instalador que não trava: prazo em tudo e Connect por padrão (18/12/2026)
+
+**O caso.** Uma instalação nova pelo assistente, no Windows, ficou parada no 5d/8. O
+`tailscale serve` esperava que o HTTPS ou o Serve fosse ligado no tailnet: ele imprime o link de
+ligar e espera. A saída só era lida no fim (`Out-String`) e o comando não tinha prazo, então o link
+nunca apareceu e a etapa ficou em "fazendo". Ligado o HTTPS, passou na hora. O assistente não tinha
+como parar, não deixava trocar a escolha da primeira tela, e fechar e reabrir o app voltava ao mesmo
+processo travado, que seguia segurando a trava `Local\HangarInstall` (um relatório de diagnóstico do
+mesmo dia e da mesma versão, provavelmente da mesma máquina, mostra a atualização automática recusada
+por ela uma hora depois). O QR do celular saiu com
+o endereço do Tailscale e falhou num celular sem Tailscale, e a pessoa perguntou se a conta da
+Tailscale precisava ser da empresa (não precisa).
+
+**A auditoria (18/12, leitura do código, Linux, macOS e Windows)** achou 56 pontos com arquivo e linha.
+Os que travam: o `serve` sem prazo (também no `-Update`, pelo hook do `git pull`); o
+`Start-Process -Verb RunAs -Wait` do elevado, que espera para sempre um UAC sem resposta; o
+`tailscale serve status` sem prazo; o assistente sem prazo por etapa nem botão de parar, e a retomada
+pendurada no processo vivo. O Linux já limitava o `serve` a 60 s no `--app`, mas jogava o link fora.
+O resto: winget, psmux, o instalador do Claude, downloads e `git` sem prazo; pendências do Windows
+emitidas só no fim; saídas de erro sem código.
+
+**Os relatórios de instalação dos 30 dias anteriores** são 8, todos Windows e todos na etapa de
+preparo (winget que não instalou, `git pull` com mudança local, a trava de outra instalação). Sete
+vieram sem código e caíram em "falha não prevista"; nenhum tem código `tailscale-*`, porque a trava do
+`serve` nunca chegava à tela de falha. Daí o código em toda saída de erro e o `inesperado` com a
+linha.
+
+**Connect por padrão.** Fora de casa pedia Tailscale no PC e no celular, mais o HTTPS do tailnet, o
+passo que travou. O Connect não instala nada na máquina e entra pela conta; o app o liga com o
+servidor de pé porque é o servidor que atende o `POST /api/connect/link`. A Tailscale fica como
+escolha, e "Usar o Connect no lugar" resolve a pendência `tailscale-*` sem rodar a Tailscale de novo.
+
+**Protocolo 2 e as duas versões.** Quem já tem pacote roda o instalador do pacote publicado, não o do
+commit do app (`bootstrap.sh` e `bootstrap.ps1` chamam o `install.*` do `current`); um app que
+exigisse o 2 barraria toda máquina até o pacote novo sair.
+
+**O `hangar-send` no fim do Windows.** A pendência aparecia na instalação nova e nunca no `-Update`.
+A causa provável, pelo código (a linha exata da falha não foi vista): o 7b começava quando a porta abria,
+mas o servidor abre a porta antes de terminar a preparação e, nela, grava `~/.claude.json`,
+`~/.claude/settings.json`, `agents/` e `skills/`, os mesmos arquivos do `install-hangar-send.sh`. O
+registro trocava o arquivo com `rename` simples, sem a repetição do `hangar_core::fs::replace` (no
+Windows a troca falha por um instante com outro processo segurando o arquivo) e sem a `config_lock`.
+No `-Update` nada é regravado, por isso passava. Não é alarme falso: com o `set -e`, o
+`mcp-register` falhando pula skills, agentes e o bloco do `CLAUDE.md`, e o servidor não refaz o MCP
+`hangar` nem o bloco. A prova é a instalação nova no Windows de teste terminar sem a pendência.
 
 ## Atualizar para no binário publicado (06/10/2026)
 

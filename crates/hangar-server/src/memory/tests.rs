@@ -294,7 +294,7 @@ async fn memory_http_unbind_recovers_after_a_folder_becomes_a_repository() {
 }
 
 #[tokio::test]
-async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
+async fn memory_meaning_search_is_refused_without_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     headless(home, "alpha");
@@ -306,12 +306,30 @@ async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
     assert_eq!(status["state"], "off");
     assert_eq!(status["available"], false);
     assert_eq!(status["enabled"], false);
-    let mut change = json!({"action":"semantic","enabled":true,"consent_id":status["consent_id"]});
-    post(&app, change.clone(), Some(SID), StatusCode::FORBIDDEN).await;
-    change["scope_id"] = initial["scope_id"].clone();
-    post(&app, change.clone(), None, StatusCode::BAD_REQUEST).await;
+    config_request(
+        &app,
+        Some(json!({"enabled":true,"semantic":true})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     let read = post(&app, search, None, StatusCode::OK).await;
     assert_eq!(read["semantic"]["enabled"], false);
+}
+
+#[tokio::test]
+async fn a_search_choice_from_a_screen_opened_before_the_memory_was_turned_off_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    config_request(&app, Some(json!({"enabled":false})), StatusCode::OK).await;
+    for change in [
+        json!({"enabled":true,"semantic":false}),
+        json!({"enabled":true,"first_prompt":true}),
+    ] {
+        config_request(&app, Some(change), StatusCode::CONFLICT).await;
+    }
+    assert!(!hangar_memory::settings::read(home).unwrap().enabled);
 }
 
 #[tokio::test]
@@ -411,7 +429,7 @@ async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results(
                 continue;
             }
             "share" => {
-                hangar_memory::privacy::share(
+                hangar_memory::privacy::exclude_guest_session(
                     &st.hangar_dir,
                     hangar_memory::privacy::Identity::life(NAME, &format!("k:{KEY}")),
                 )
@@ -558,6 +576,35 @@ async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
 }
 
 #[tokio::test]
+async fn memory_save_and_read_name_the_project_only_in_the_project_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let save = |note: Value| json!({"action":"save","note":note});
+    let owner = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    let scope_id = owner["scope_id"].as_str().unwrap().to_owned();
+
+    let saved = post(&api, save(json!({"title":"Fila","body":"Ordem de chegada."})), Some(SID), StatusCode::OK).await;
+    let listed = places(&api, false, StatusCode::OK).await;
+    let listed = listed["projects"].as_array().unwrap().iter().find(|p| p["id"] == scope_id).expect("projeto na lista");
+    let expected = json!({"id": scope_id, "label": listed["label"]});
+    assert_eq!(saved["project"], expected);
+    assert_eq!(listed["label"], "alpha");
+    let id = saved["note"]["id"].as_str().unwrap();
+    let read = post(&api, json!({"action":"read","id":id}), Some(SID), StatusCode::OK).await;
+    assert_eq!(read["project"], expected);
+    let edited = post(&api, save(json!({"id":id,"expected_revision":1,"title":"Fila","body":"Ordem."})), Some(SID), StatusCode::OK).await;
+    assert_eq!(edited["project"], expected);
+
+    let personal = post(&api, save(json!({"title":"Sem emojis","body":"Nunca.","layer":"pessoal"})), Some(SID), StatusCode::OK).await;
+    assert!(personal.get("project").is_none(), "{personal}");
+    let read = post(&api, json!({"action":"read","id":personal["note"]["id"]}), Some(SID), StatusCode::OK).await;
+    assert!(read.get("project").is_none(), "{read}");
+    let found = post(&api, json!({"action":"search","query":"fila"}), Some(SID), StatusCode::OK).await;
+    assert!(found.get("project").is_none(), "{found}");
+}
+
+#[tokio::test]
 async fn memory_layer_history_marks_the_conversation_as_exposed() {
     let tmp = tempfile::tempdir().unwrap();
     headless(tmp.path(), "alpha");
@@ -574,10 +621,10 @@ async fn memory_layer_history_marks_the_conversation_as_exposed() {
         .unwrap();
     let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
     assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
-    // A conversa que viu o conteúdo privado não pode mais receber convidados.
+    // O convidado não leva para uma sessão dele a conversa que viu o conteúdo privado.
     let life = format!("k:{KEY}");
     let identity = hangar_memory::privacy::Identity::life(NAME, &life);
-    assert!(hangar_memory::privacy::share(&hangar, identity).is_err());
+    assert!(hangar_memory::privacy::exclude_guest_session(&hangar, identity).is_err());
 }
 
 #[tokio::test]
@@ -613,7 +660,11 @@ async fn memory_first_prompt_finds_a_personal_note() {
     assert!(text.contains("pessoal:notes/lista-de-encomendas") && text.contains("Confirmar o pacote"), "{text}");
 }
 
-async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
+pub(in crate::memory) async fn config_request(
+    app: &Router,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")
             .header("content-type", "application/json")
@@ -971,20 +1022,29 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("index.md").is_file());
 }
 
-/// A bancada sem memória (e a limpa) não alcança a memória do Hangar nem pelas tools; as outras sessões alcançam.
+/// Nenhuma sessão da bancada alcança a memória do Hangar; as outras sessões alcançam.
 #[test]
-fn a_bench_session_without_memory_is_kept_out_of_the_memory() {
+fn every_bench_session_is_kept_out_of_the_memory() {
     let home = tempfile::tempdir().unwrap();
     let sidecars = home.path().join(".hangar/claude-headless");
     fs::create_dir_all(&sidecars).unwrap();
-    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), false), ("normal", None, false)];
+    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), true), ("normal", None, false)];
     for (i, (name, bench, without)) in cases.into_iter().enumerate() {
         let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
         if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
         fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
-        assert_eq!(super::bench_without_memory(home.path(), name), without, "{name}");
+        assert_eq!(super::bench_session(home.path(), name).unwrap(), without, "{name}");
     }
-    assert!(!super::bench_without_memory(home.path(), "ausente"));
+    assert!(!super::bench_session(home.path(), "ausente").unwrap());
+    // Sidecar ou registro ilegível não abre a porta.
+    fs::write(sidecars.join("quebrado.json"), "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "quebrado"), Err(super::Error::Unavailable)));
+    let key = "ab".repeat(16);
+    fs::write(sidecars.join("semregistro.json"), json!({"name": "semregistro", "key": key, "cwd": "/w", "session_id": "55555555-5555-4555-8555-555555555555"}).to_string()).unwrap();
+    let record = crate::session_open::record::path(home.path(), &key).unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    assert!(matches!(super::bench_session(home.path(), "semregistro"), Err(super::Error::Unavailable)));
 }
 
 #[test]
@@ -1063,4 +1123,578 @@ async fn memory_layer_route_imports_into_a_topic_undoes_and_refuses_agents() {
     }
     let agent = json!({"action":"preview","layer":"pessoal","markdown":md});
     layer_post(&api, agent, true, StatusCode::FORBIDDEN).await;
+}
+
+async fn places(app: &Router, agent: bool, expected: StatusCode) -> Value {
+    let mut request = Request::get("/api/memory/places");
+    if agent {
+        request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
+    }
+    let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
+fn place_note(title: &str) -> hangar_memory::store::Draft {
+    hangar_memory::store::Draft {
+        title: title.into(),
+        body: format!("Corpo de {title}."),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn memory_places_list_projects_layers_and_team_drafts_only_to_the_owner() {
+    use hangar_memory::{access, layer, project, settings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let st = state(home);
+    let hangar_dir = st.hangar_dir.clone();
+    let root = hangar_dir.join("memory");
+    let generation = settings::read(&hangar_dir).unwrap().generation;
+    let save = |cwd: &Path, title: &str| {
+        access::in_project(&hangar_dir, generation, cwd, |store| store.save(place_note(title))).unwrap();
+    };
+    let (alpha, beta) = (home.join("alpha"), home.join("beta"));
+    fs::create_dir_all(&alpha).unwrap();
+    fs::create_dir_all(&beta).unwrap();
+    save(&alpha, "Fila");
+    save(&beta, "Cache");
+    save(&beta, "Porta");
+    let beta_id = project::resolve(&root, &beta).unwrap();
+    settings::pause(&root, &beta_id, true).unwrap();
+    // Registro de antes da pasta gravada: o projeto foi aberto só pelo rótulo.
+    let old_id = hangar_core::ids::sha256_hex(b"antigo");
+    project::open_store_with_label(&root, &old_id, Some("antigo")).unwrap().save(place_note("Velha")).unwrap();
+    layer::open(&root, layer::Layer::Personal).unwrap().save(place_note("Tom")).unwrap();
+    let team = root.join("team-local");
+    fs::create_dir_all(&team).unwrap();
+    fs::write(team.join(format!("{beta_id}.json")), r#"{"binding":null,"draft":{"id":null,"expected_revision":0,"title":"x","body":"y","rationale":"","applies_to":""},"preview":null}"#).unwrap();
+    fs::write(team.join(format!("{old_id}.json")), r#"{"binding":null,"draft":null,"preview":null}"#).unwrap();
+    fs::write(team.join(format!("{beta_id}.source.json")), r#"{"draft":{}}"#).unwrap();
+    // Dois projetos na mesma memória da empresa aparecem uma vez só.
+    let alpha_id = project::resolve(&root, &alpha).unwrap();
+    let binding = |name: &str, project: &str| {
+        json!({"binding":{"name":name,"card":{"org":"acme","project":project,"owner":"dono","address":"https://acme.example"},
+            "hosted":false,"account":"dono"},"draft":null,"preview":null})
+        .to_string()
+    };
+    fs::write(team.join(format!("{alpha_id}.json")), binding("wiki", &"a".repeat(64))).unwrap();
+    let other_id = hangar_core::ids::sha256_hex(b"outro");
+    fs::write(team.join(format!("{other_id}.json")), binding("wiki", &"b".repeat(64))).unwrap();
+
+    let api = super::router(Arc::new(st));
+    let body = places(&api, false, StatusCode::OK).await;
+    assert_eq!(body["layers"], json!([{"id":"pessoal","count":1},{"id":"conhecimento","count":0}]));
+    assert_eq!(body["team"], json!({"drafts":1,"orgs":[{"org":"acme","org_name":"acme","name":"wiki"}]}));
+    assert_eq!(body["semantic"], json!({"state":"off","indexed":0,"total":0}));
+    assert_eq!((&body["team_supported"], &body["sync_supported"]), (&json!(false), &json!(false)));
+    assert_eq!(body["storage_dir"], json!(root.join("private").to_string_lossy()));
+    let projects = body["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 3, "{projects:?}");
+    let find = |label: &str| projects.iter().find(|p| p["label"] == label).unwrap();
+    let (a, b, old) = (find("alpha"), find("beta"), find("antigo"));
+    assert_eq!((&a["count"], &b["count"], &old["count"]), (&json!(1), &json!(2), &json!(1)));
+    assert_eq!((&a["paused"], &b["paused"]), (&json!(false), &json!(true)));
+    assert_eq!(a["path"], json!(hangar_core::account_env::display_account_path(&alpha.canonicalize().unwrap())));
+    assert!(old.get("path").is_none(), "registro antigo aparece sem caminho");
+    let when = |p: &Value| chrono::DateTime::parse_from_rfc3339(p["last_at"].as_str().unwrap()).unwrap();
+    assert!(projects.iter().all(|p| p["dir"].is_string()));
+    assert!(projects.windows(2).all(|w| when(&w[0]) >= when(&w[1])), "{projects:?}");
+
+    // Nota nova muda o carimbo do store: a contagem guardada não é reaproveitada.
+    save(&alpha, "Outra");
+    let again = places(&api, false, StatusCode::OK).await;
+    assert_eq!(again["projects"][0]["label"], "alpha");
+    assert_eq!(again["projects"][0]["count"], 2);
+
+    // Ligada sem chave: o pior estado entre os projetos, e o pausado não conta notas.
+    settings::set_semantic_all(&hangar_dir, true, false).unwrap();
+    let semantic = places(&api, false, StatusCode::OK).await;
+    assert_eq!(semantic["semantic"], json!({"state":"no_key","indexed":0,"total":0}));
+
+    assert_eq!(places(&api, true, StatusCode::FORBIDDEN).await["code"], "memory_private");
+    settings::set(&hangar_dir, false).unwrap();
+    assert_eq!(places(&api, false, StatusCode::FORBIDDEN).await["code"], "memory_disabled");
+}
+
+#[tokio::test]
+async fn memory_places_rank_a_project_read_by_an_agent_and_skip_a_broken_draft() {
+    use hangar_memory::layer::Layer;
+    use hangar_memory::{access, project, settings, usage};
+
+    // Depois de qualquer nota gravada agora: o uso do agente é o movimento mais novo.
+    const READ_AT: i64 = 4_102_444_800;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let st = state(home);
+    let hangar_dir = st.hangar_dir.clone();
+    let root = hangar_dir.join("memory");
+    let generation = settings::read(&hangar_dir).unwrap().generation;
+    let (alpha, beta) = (home.join("alpha"), home.join("beta"));
+    for (cwd, title) in [(&alpha, "Fila"), (&beta, "Cache")] {
+        fs::create_dir_all(cwd).unwrap();
+        access::in_project(&hangar_dir, generation, cwd, |store| store.save(place_note(title))).unwrap();
+    }
+    let alpha_id = project::resolve(&root, &alpha).unwrap();
+    let read = usage::Event {
+        at: READ_AT,
+        project: alpha_id.clone(),
+        provider: "claude".into(),
+        action: usage::Action::Read,
+        result: usage::Outcome::Hit,
+        layer: Layer::Project,
+        note_ids: Vec::new(),
+        hits: 1,
+        label: None,
+    };
+    usage::record(&root, &read).unwrap();
+    let team = root.join("team-local");
+    fs::create_dir_all(&team).unwrap();
+    fs::write(team.join(format!("{alpha_id}.json")), "{corrompido").unwrap();
+
+    let api = super::router(Arc::new(st));
+    let body = places(&api, false, StatusCode::OK).await;
+    assert_eq!(body["team"], json!({"drafts":0,"orgs":[]}));
+    assert_eq!(body["projects"][0]["label"], "alpha", "{body}");
+    let at = chrono::DateTime::parse_from_rfc3339(body["projects"][0]["last_at"].as_str().unwrap()).unwrap();
+    assert_eq!(at.timestamp(), READ_AT);
+}
+
+async fn place_post(app: &Router, payload: Value, from: Option<&str>, agent: bool, expected: StatusCode) -> Value {
+    let mut request = Request::post("/api/memory/place").header("content-type", "application/json");
+    if agent {
+        request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
+    }
+    if let Some(from) = from {
+        request = request.extension(axum::extract::ConnectInfo(from.parse::<std::net::SocketAddr>().unwrap()));
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
+/// Projeto `alpha` com as notas dadas, gravadas sem sessão; devolve o estado e o id do projeto.
+fn place_project(home: &Path, titles: &[&str]) -> (AppState, String) {
+    use hangar_memory::{access, project, settings};
+
+    let st = state(home);
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let alpha = home.join("alpha");
+    fs::create_dir_all(&alpha).unwrap();
+    for title in titles {
+        access::in_project(&st.hangar_dir, generation, &alpha, |store| store.save(place_note(title))).unwrap();
+    }
+    let id = project::resolve(&st.hangar_dir.join("memory"), &alpha).unwrap();
+    (st, id)
+}
+
+fn agent_read(project: &str, id: &str, at: i64) -> hangar_memory::usage::Event {
+    use hangar_memory::layer::Layer;
+    use hangar_memory::usage;
+
+    usage::Event {
+        at,
+        project: project.into(),
+        provider: "claude".into(),
+        action: usage::Action::Read,
+        result: usage::Outcome::Hit,
+        layer: Layer::Project,
+        note_ids: vec![id.into()],
+        hits: 1,
+        label: None,
+    }
+}
+
+#[tokio::test]
+async fn memory_place_owner_lists_reads_pins_and_forgets_a_project_without_a_session() {
+    use hangar_memory::usage;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, project) = place_project(tmp.path(), &["Fila", "Cache", "Porta"]);
+    let root = st.hangar_dir.join("memory");
+    let api = super::router(Arc::new(st));
+    let place = format!("projeto:{project}");
+    let ask = |extra: Value| {
+        let mut body = json!({"place": place});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    let all = place_post(&api, ask(json!({"action":"list"})), None, false, StatusCode::OK).await;
+    assert_eq!((&all["total"], &all["paused"], &all["search_mode"]), (&json!(3), &json!(false), &json!("text")));
+    assert!(all.get("next_offset").is_none(), "{all}");
+    assert!(all.get("total_capped").is_none(), "sem texto a lista é completa: {all}");
+    let id_of = |title: &str| {
+        all["notes"].as_array().unwrap().iter().find(|n| n["title"] == title).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cache = id_of("Cache");
+    assert!(all["notes"].as_array().unwrap().iter().all(|n| n["uses"]["reads"] == 0));
+    usage::record(&root, &agent_read(&project, &cache, 4_102_444_800)).unwrap();
+
+    let first = place_post(&api, ask(json!({"action":"list","limit":2})), None, false, StatusCode::OK).await;
+    assert_eq!((first["notes"].as_array().unwrap().len(), &first["next_offset"]), (2, &json!(2)));
+    let rest = place_post(&api, ask(json!({"action":"list","limit":2,"offset":2})), None, false, StatusCode::OK).await;
+    assert_eq!(rest["notes"].as_array().unwrap().len(), 1);
+    assert!(rest.get("next_offset").is_none());
+
+    let used = place_post(&api, ask(json!({"action":"list","sort":"used"})), None, false, StatusCode::OK).await;
+    assert_eq!(used["notes"][0]["id"], cache);
+    assert_eq!(used["notes"][0]["uses"]["reads"], 1);
+    assert_eq!(used["notes"][0]["uses"]["last_provider"], "claude");
+    let never = place_post(&api, ask(json!({"action":"list","sort":"never"})), None, false, StatusCode::OK).await;
+    assert_eq!(never["total"], 2);
+    assert!(never["notes"].as_array().unwrap().iter().all(|n| n["id"] != cache.as_str()));
+    let found = place_post(&api, ask(json!({"action":"search","query":"Cache"})), None, false, StatusCode::OK).await;
+    assert_eq!(found["notes"][0]["id"], cache);
+    assert_eq!(found["notes"][0]["uses"]["reads"], 1);
+    let queried = place_post(&api, ask(json!({"action":"list","query":"Cache"})), None, false, StatusCode::OK).await;
+    assert_eq!((&queried["notes"][0]["id"], &queried["total_capped"]), (&json!(cache), &json!(false)));
+
+    let read = place_post(&api, ask(json!({"action":"read","id":cache})), None, false, StatusCode::OK).await;
+    let file = PathBuf::from(read["file"].as_str().unwrap());
+    assert!(file.is_file() && file.ends_with(format!("{cache}.md")), "{read}");
+    assert_eq!(read["uses"]["reads"], 1);
+    assert_eq!(read["uses"]["days"].as_array().unwrap().len(), 7);
+    let history = place_post(&api, ask(json!({"action":"history","id":cache})), None, false, StatusCode::OK).await;
+    assert_eq!(history["notes"].as_array().unwrap().len(), 1);
+
+    let stale = ask(json!({"action":"pin","id":cache,"pinned":true,"expected_revision":0}));
+    assert_eq!(place_post(&api, stale, None, false, StatusCode::CONFLICT).await["code"], "memory_conflict");
+    let pin = ask(json!({"action":"pin","id":cache,"pinned":true,"expected_revision":1}));
+    let pinned = place_post(&api, pin, None, false, StatusCode::OK).await;
+    assert_eq!((&pinned["note"]["pinned"], &pinned["note"]["revision"]), (&json!(true), &json!(2)));
+    assert_eq!(pinned["note"]["body"], "Corpo de Cache.");
+
+    let unconfirmed = ask(json!({"action":"forget","id":cache,"expected_revision":2}));
+    place_post(&api, unconfirmed, None, false, StatusCode::BAD_REQUEST).await;
+    let forget = ask(json!({"action":"forget","id":cache,"expected_revision":2,"confirm":true}));
+    assert_eq!(place_post(&api, forget, None, false, StatusCode::OK).await["deleted"], true);
+    place_post(&api, ask(json!({"action":"read","id":cache})), None, false, StatusCode::NOT_FOUND).await;
+    let forgot = &usage::recent(&root, 1).unwrap()[0];
+    assert_eq!((forgot.provider.as_str(), forgot.action), (usage::OWNER, usage::Action::Forget));
+    assert_eq!(forgot.label.as_deref(), Some("Cache"));
+
+    let teach = ask(json!({"action":"save","note":{"title":"Regra","body":"Sempre em fila.","kind":"decision"}}));
+    let taught = place_post(&api, teach, None, false, StatusCode::OK).await;
+    assert_eq!(taught["note"]["kind"], "decision");
+    let saved = &usage::recent(&root, 1).unwrap()[0];
+    assert_eq!((saved.provider.as_str(), saved.action), (usage::OWNER, usage::Action::Save));
+    let decisions = place_post(&api, ask(json!({"action":"list","kind":"decision"})), None, false, StatusCode::OK).await;
+    assert_eq!(decisions["total"], 1);
+    assert_eq!(decisions["notes"][0]["title"], "Regra");
+
+    let pause = ask(json!({"action":"pause","paused":true}));
+    let paused = place_post(&api, pause, None, false, StatusCode::OK).await;
+    assert_eq!(paused["paused"], true);
+    assert!(paused["semantic"].is_object(), "a pausa responde como o caminho com sessão: {paused}");
+    assert_eq!(place_post(&api, ask(json!({"action":"list"})), None, false, StatusCode::OK).await["paused"], true);
+    let export = place_post(&api, ask(json!({"action":"export"})), None, false, StatusCode::OK).await;
+    assert!(export["markdown"].as_str().unwrap().contains("Regra"));
+}
+
+#[tokio::test]
+async fn memory_place_unknown_projects_layer_ids_and_bad_places_are_refused() {
+    use hangar_memory::layer::Layer;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, _) = place_project(tmp.path(), &["Fila"]);
+    let api = super::router(Arc::new(st));
+    let missing = hangar_core::ids::sha256_hex(b"nenhum");
+    let layer_id = Layer::Personal.id().unwrap();
+    for place in [format!("projeto:{missing}"), format!("projeto:{layer_id}"), "projeto:abc".to_owned()] {
+        let body = json!({"place": place, "action": "list"});
+        let refused = place_post(&api, body, None, false, StatusCode::FORBIDDEN).await;
+        assert_eq!(refused["code"], "memory_unknown_project");
+    }
+    for place in [json!("projeto"), json!("outra"), json!(null)] {
+        place_post(&api, json!({"place": place, "action": "list"}), None, false, StatusCode::BAD_REQUEST).await;
+    }
+}
+
+#[tokio::test]
+async fn memory_place_layers_save_list_read_pin_forget_and_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(tmp.path());
+    let private = st.hangar_dir.join("memory/private");
+    let api = super::router(Arc::new(st));
+
+    let save = json!({"place":"pessoal","action":"save","note":{"title":"Tom","body":"Responder em português."}});
+    let saved = place_post(&api, save, None, false, StatusCode::OK).await;
+    let id = saved["note"]["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("pessoal:"), "{saved}");
+    let listed = place_post(&api, json!({"place":"pessoal","action":"list"}), None, false, StatusCode::OK).await;
+    assert_eq!((&listed["total"], &listed["notes"][0]["id"]), (&json!(1), &json!(id)));
+    assert_eq!(listed["notes"][0]["layer"], "pessoal");
+    assert!(listed.get("paused").is_none());
+
+    let read = place_post(&api, json!({"place":"pessoal","action":"read","id":id}), None, false, StatusCode::OK).await;
+    let file = PathBuf::from(read["file"].as_str().unwrap());
+    assert!(file.starts_with(private.join("_pessoal")) && file.is_file(), "{read}");
+    let unqualified = id.trim_start_matches("pessoal:");
+    let wrong = json!({"place":"pessoal","action":"read","id":unqualified});
+    place_post(&api, wrong, None, false, StatusCode::BAD_REQUEST).await;
+
+    let pin = json!({"place":"pessoal","action":"pin","id":id,"pinned":true,"expected_revision":1});
+    let pinned = place_post(&api, pin, None, false, StatusCode::OK).await;
+    assert_eq!((&pinned["note"]["id"], &pinned["note"]["pinned"]), (&json!(id), &json!(true)));
+    let forget = json!({"place":"pessoal","action":"forget","id":id,"expected_revision":2,"confirm":true});
+    assert_eq!(place_post(&api, forget, None, false, StatusCode::OK).await["deleted"], true);
+    let empty = place_post(&api, json!({"place":"pessoal","action":"list"}), None, false, StatusCode::OK).await;
+    assert_eq!(empty["total"], 0);
+
+    let no_topic = json!({"place":"conhecimento","action":"save","note":{"title":"Xwin","body":"Compila."}});
+    place_post(&api, no_topic, None, false, StatusCode::BAD_REQUEST).await;
+    let topic = json!({"place":"conhecimento","action":"save","note":{"title":"Xwin","body":"Compila.","topic":"rust"}});
+    let known = place_post(&api, topic, None, false, StatusCode::OK).await;
+    assert!(known["note"]["id"].as_str().unwrap().starts_with("conhecimento:rust/"), "{known}");
+    let pause = json!({"place":"conhecimento","action":"pause","paused":true});
+    place_post(&api, pause, None, false, StatusCode::BAD_REQUEST).await;
+    let sync = json!({"place":"pessoal","action":"sync","command":{"op":"status"}});
+    let refused = place_post(&api, sync, Some("127.0.0.1:2200"), false, StatusCode::BAD_REQUEST).await;
+    assert_eq!(refused["code"], "memory_invalid");
+
+    let md = "# cargo xwin\n\nCompila para Windows.";
+    let preview = json!({"place":"conhecimento","action":"preview","topic":"rust","markdown":md});
+    let preview = place_post(&api, preview, None, false, StatusCode::OK).await;
+    assert_eq!(preview["entries"][0]["id"], "rust/cargo-xwin");
+    let import = json!({"place":"conhecimento","action":"import","topic":"rust","markdown":md,
+        "digest":preview["digest"],"selected":["rust/cargo-xwin"]});
+    let imported = place_post(&api, import, None, false, StatusCode::OK).await;
+    assert_eq!(imported["imported"], 1);
+    let file = private.join("_conhecimento/rust/cargo-xwin.md");
+    assert!(file.is_file());
+    let undo = json!({"place":"conhecimento","action":"undo_import","batch":imported["batch"]});
+    assert_eq!(place_post(&api, undo, None, false, StatusCode::OK).await["undone"], true);
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn memory_place_refuses_agents_in_every_action_and_other_devices_for_team_and_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, project) = place_project(tmp.path(), &["Fila"]);
+    let api = super::router(Arc::new(st));
+    let place = format!("projeto:{project}");
+    let actions = [
+        json!({"action":"list"}),
+        json!({"action":"search","query":"Fila"}),
+        json!({"action":"read","id":"notes/fila"}),
+        json!({"action":"history","id":"notes/fila"}),
+        json!({"action":"save","note":{"title":"X","body":"Y"}}),
+        json!({"action":"forget","id":"notes/fila","expected_revision":1,"confirm":true}),
+        json!({"action":"pin","id":"notes/fila","pinned":true,"expected_revision":1}),
+        json!({"action":"pause","paused":true}),
+        json!({"action":"export"}),
+        json!({"action":"preview","markdown":"# A"}),
+        json!({"action":"import","markdown":"# A","digest":"x","selected":[]}),
+        json!({"action":"undo_import","batch":"x"}),
+        json!({"action":"share","id":"notes/fila"}),
+        json!({"action":"sync","command":{"op":"status"}}),
+    ];
+    for action in &actions {
+        for target in [json!(place), json!("pessoal")] {
+            let mut body = action.clone();
+            body["place"] = target;
+            let refused = place_post(&api, body, Some("127.0.0.1:2200"), true, StatusCode::FORBIDDEN).await;
+            assert_eq!(refused["code"], "memory_private", "{action}");
+        }
+    }
+    for action in [json!({"action":"share","id":"notes/fila"}), json!({"action":"sync","command":{"op":"status"}})] {
+        let mut body = action;
+        body["place"] = json!(place);
+        let refused = place_post(&api, body.clone(), None, false, StatusCode::FORBIDDEN).await;
+        assert_eq!(refused["code"], "memory_private");
+        place_post(&api, body, Some("192.168.0.9:2200"), false, StatusCode::FORBIDDEN).await;
+    }
+}
+
+#[tokio::test]
+async fn memory_place_share_creates_the_team_draft_and_asks_before_replacing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, project) = place_project(tmp.path(), &["Fila", "Cache"]);
+    let api = super::router(Arc::new(st));
+    let local = Some("127.0.0.1:2200");
+    let place = format!("projeto:{project}");
+    let listed = place_post(&api, json!({"place":place,"action":"list"}), None, false, StatusCode::OK).await;
+    let id_of = |title: &str| listed["notes"].as_array().unwrap().iter().find(|n| n["title"] == title).unwrap()["id"].clone();
+
+    let share = json!({"place":place,"action":"share","id":id_of("Fila")});
+    let shared = place_post(&api, share, local, false, StatusCode::OK).await;
+    assert_eq!(shared["draft"]["title"], "Fila", "{shared}");
+    let drafts = Request::post("/api/memory/team")
+        .extension(axum::extract::ConnectInfo("127.0.0.1:2200".parse::<std::net::SocketAddr>().unwrap()))
+        .body(Body::from(json!({"command":"drafts"}).to_string()))
+        .unwrap();
+    let response = api.clone().oneshot(drafts).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let drafts: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let mine = drafts["drafts"].as_array().unwrap().iter().find(|d| d["project"] == project).unwrap();
+    assert_eq!(mine["draft"]["title"], "Fila");
+    assert_eq!(mine["draft"]["body"], "Corpo de Fila.");
+    assert!(mine["source"].is_null(), "o dono preparou: {mine}");
+
+    let again = json!({"place":place,"action":"share","id":id_of("Cache")});
+    let exists = place_post(&api, again.clone(), local, false, StatusCode::CONFLICT).await;
+    assert_eq!(exists["code"], "memory_team_draft_exists");
+    let mut replace = again;
+    replace["replace"] = json!(true);
+    let replaced = place_post(&api, replace, local, false, StatusCode::OK).await;
+    assert_eq!(replaced["draft"]["title"], "Cache");
+
+    let layer = json!({"place":"pessoal","action":"share","id":"pessoal:notes/x"});
+    place_post(&api, layer, local, false, StatusCode::BAD_REQUEST).await;
+    let status = json!({"place":place,"action":"sync","command":{"op":"status"}});
+    assert!(place_post(&api, status, local, false, StatusCode::OK).await["links"].is_array());
+}
+
+#[tokio::test]
+async fn memory_place_read_counts_the_days_by_the_given_clock() {
+    use hangar_memory::usage;
+
+    // 15/01/2027, longe de virada de dia e de horário de verão.
+    const NOW: i64 = 1_800_000_000;
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, project) = place_project(tmp.path(), &["Fila"]);
+    let root = st.hangar_dir.join("memory");
+    let st = Arc::new(st);
+    let listed = super::place::handle(
+        st.clone(),
+        json!({"place": format!("projeto:{project}"), "action": "list"}).as_object().unwrap().clone(),
+        false,
+        NOW,
+    )
+    .await;
+    let listed: Value = serde_json::from_slice(&to_bytes(listed.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let id = listed["notes"][0]["id"].as_str().unwrap().to_owned();
+    usage::record(&root, &agent_read(&project, &id, NOW - 86_400)).unwrap();
+    usage::record(&root, &agent_read(&project, &id, NOW)).unwrap();
+    usage::record(&root, &agent_read(&project, &id, NOW)).unwrap();
+
+    let body = json!({"place": format!("projeto:{project}"), "action": "read", "id": id});
+    let read = super::place::handle(st, body.as_object().unwrap().clone(), false, NOW).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let read: Value = serde_json::from_slice(&to_bytes(read.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(read["uses"]["reads"], 3);
+    assert_eq!(read["uses"]["days"], json!([0, 0, 0, 0, 0, 1, 2]));
+    assert_eq!(read["uses"]["last_at"], NOW);
+}
+
+#[tokio::test]
+async fn memory_place_listing_with_text_says_when_the_search_hit_its_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let titles: Vec<String> = (0..=100).map(|n| format!("Fila {n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let (st, project) = place_project(tmp.path(), &titles);
+    let api = super::router(Arc::new(st));
+    let body = json!({"place": format!("projeto:{project}"), "action": "list", "query": "Fila", "limit": 30});
+    let listed = place_post(&api, body, None, false, StatusCode::OK).await;
+    assert_eq!((&listed["total"], &listed["total_capped"]), (&json!(100), &json!(true)), "{}", listed["total"]);
+    assert_eq!((listed["notes"].as_array().unwrap().len(), &listed["next_offset"]), (30, &json!(30)));
+}
+
+#[tokio::test]
+async fn memory_http_owner_forget_drops_the_use_of_the_note() {
+    use hangar_memory::usage;
+
+    const AT: i64 = 1_800_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    let root = home.join(".hangar").join("memory");
+    let scope_id = post(&app, json!({"action":"search"}), None, StatusCode::OK).await["scope_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let save = json!({"action":"save","scope_id":scope_id,"note":{"title":"Fila","body":"Ordem de chegada.","expected_revision":0}});
+    let id = post(&app, save, None, StatusCode::OK).await["note"]["id"].as_str().unwrap().to_owned();
+    usage::record(&root, &agent_read(&scope_id, &id, AT)).unwrap();
+    let forget = json!({"action":"forget","scope_id":scope_id,"id":id,"expected_revision":1,"confirm":true});
+    assert_eq!(post(&app, forget, None, StatusCode::OK).await["deleted"], true);
+    // O dono esquece sem o registro do agente: o ID reaproveitado não herda as leituras.
+    let uses = usage::note_uses(&root, &scope_id, std::slice::from_ref(&id), AT).unwrap();
+    assert_eq!(uses[&id].reads, 0);
+}
+
+#[tokio::test]
+async fn memory_place_undo_import_drops_the_use_of_the_undone_notes() {
+    use hangar_memory::layer::Layer;
+    use hangar_memory::usage;
+
+    const AT: i64 = 1_800_000_000;
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(tmp.path());
+    let root = st.hangar_dir.join("memory");
+    let api = super::router(Arc::new(st));
+    let md = "# cargo xwin\n\nCompila para Windows.";
+    let preview = json!({"place":"conhecimento","action":"preview","topic":"rust","markdown":md});
+    let preview = place_post(&api, preview, None, false, StatusCode::OK).await;
+    let import = json!({"place":"conhecimento","action":"import","topic":"rust","markdown":md,
+        "digest":preview["digest"],"selected":["rust/cargo-xwin"]});
+    let imported = place_post(&api, import, None, false, StatusCode::OK).await;
+    let id = "conhecimento:rust/cargo-xwin".to_owned();
+    let mut read = agent_read("p1", &id, AT);
+    read.layer = Layer::Knowledge;
+    usage::record(&root, &read).unwrap();
+    let undo = json!({"place":"conhecimento","action":"undo_import","batch":imported["batch"]});
+    assert_eq!(place_post(&api, undo, None, false, StatusCode::OK).await["undone"], true);
+    let uses = usage::note_uses(&root, "p1", std::slice::from_ref(&id), AT).unwrap();
+    assert_eq!(uses[&id].reads, 0);
+}
+
+#[tokio::test]
+async fn memory_place_share_keeps_the_agent_that_wrote_the_summary() {
+    use hangar_memory::{access, project, settings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let st = state(home);
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let alpha = home.join("alpha");
+    fs::create_dir_all(&alpha).unwrap();
+    let mut note = place_note("Fila");
+    note.evidence = Some(json!({"provider":"codex","conversation":"Revisão da fila"}).to_string());
+    let saved = access::in_project(&st.hangar_dir, generation, &alpha, |store| store.save(note)).unwrap();
+    let project = project::resolve(&st.hangar_dir.join("memory"), &alpha).unwrap();
+    let api = super::router(Arc::new(st));
+    let share = json!({"place": format!("projeto:{project}"), "action":"share","id": saved.id});
+    place_post(&api, share, Some("127.0.0.1:2200"), false, StatusCode::OK).await;
+    let drafts = Request::post("/api/memory/team")
+        .extension(axum::extract::ConnectInfo("127.0.0.1:2200".parse::<std::net::SocketAddr>().unwrap()))
+        .body(Body::from(json!({"command":"drafts"}).to_string()))
+        .unwrap();
+    let response = api.clone().oneshot(drafts).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let drafts: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let mine = drafts["drafts"].as_array().unwrap().iter().find(|d| d["project"] == project).unwrap();
+    assert_eq!(mine["source"], "codex", "{mine}");
+}
+
+#[tokio::test]
+async fn memory_places_list_a_project_that_could_not_be_counted() {
+    use hangar_memory::project;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, id) = place_project(tmp.path(), &["Fila"]);
+    // Uma pasta no lugar da trava que a gravação deixou: ler as notas do projeto falha.
+    let lock = project::project_dir(&st.hangar_dir.join("memory"), &id, None).unwrap().join(".hangar").join("store.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let api = super::router(Arc::new(st));
+    let body = places(&api, false, StatusCode::OK).await;
+    assert_eq!((&body["projects"][0]["id"], &body["projects"][0]["count"]), (&json!(id), &json!(0)), "{body}");
 }

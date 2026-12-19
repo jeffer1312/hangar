@@ -749,6 +749,23 @@ fn asked_items(row: &SessionRow) -> Vec<(String, Vec<(String, String)>)> {
     }
 }
 
+static CITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+    r"(?i)(?:^|[\s(`'\x22])(/[^\s`'\x22()<>]+\.(?:png|jpe?g|gif|webp|avif|bmp|svg|html|pdf|mp4|webm|mov))\b").unwrap());
+
+/// Imagem, página e vídeo citados por caminho absoluto no contexto e na pergunta, inteiros: o corte do contexto
+/// não os perde, e o app só os mostra quando o pai os cita na resposta dele.
+fn cited_files(context: Option<&str>, items: &[(String, Vec<(String, String)>)]) -> Vec<String> {
+    let texts = context.into_iter().map(str::to_owned).chain(items.iter().flat_map(|(question, options)|
+        std::iter::once(question.clone()).chain(options.iter().flat_map(|(label, description)| [label.clone(), description.clone()]))));
+    let mut files: Vec<String> = Vec::new();
+    for text in texts {
+        for found in CITED.captures_iter(&text) {
+            if !files.iter().any(|f| f == &found[1]) { files.push(found[1].to_owned()); }
+        }
+    }
+    files
+}
+
 /// Texto da filha logo antes da pergunta `call`, no mesmo turno; pergunta sem a chamada não tem contexto.
 /// `None` quando a chamada ainda não está na janela lida: quem chama lê de novo na próxima volta.
 fn context_of(events: &[ChatEvent], call: Option<&str>) -> Option<Option<String>> {
@@ -817,6 +834,11 @@ fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&Inter
     }
     if let Some(context) = context.filter(|context| !context.trim().is_empty()) {
         text.push_str(&format!("\nContexto da filha:\n{}", tail(context, CONTEXT_CHARS)));
+    }
+    let files = cited_files(context, &items);
+    if !files.is_empty() {
+        text.push_str(&format!("\nArquivos que a filha citou (o dono só os vê num texto da sua resposta, um caminho absoluto por linha, \
+            antes de perguntar; dentro da pergunta não aparecem):\n{}", files.join("\n")));
     }
     text.push_str(&format!("\nResponda com child_answer (alvo {child}, interaction_id {id})."));
     text.push_str(&format!("\nSem a tool child_answer: {ANSWER_COMMAND} {child} {id} <n.º da opção | \"{}resposta livre\">.", hangar_delegation::answer::TEXT_PREFIX));
@@ -2166,6 +2188,19 @@ mod tests {
         let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None);
         assert!(text.contains(&format!("{}…", "é".repeat(ASK_CHARS))), "{text}");
         assert!(!text.contains(&"é".repeat(ASK_CHARS + 1)));
+    }
+
+    /// Imagem citada no contexto (mesmo além do corte) ou numa opção vai inteira, uma vez, para o pai citar fora da pergunta.
+    #[test]
+    fn the_notice_lists_the_files_the_child_cited() {
+        let mut row = asking("q1", "toolu_1");
+        row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
+            "question": "Qual fica?", "options": [{"label": "A", "description": "como em /tmp/m/02-b.png"}, {"label": "B", "description": ""}]}]}));
+        let context = format!("Mock: /tmp/m/01-a.png e (/tmp/m/02-b.png).\n{}", "x".repeat(CONTEXT_CHARS));
+        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), false, Reask::New, Some(&context));
+        assert!(text.contains("dentro da pergunta não aparecem):\n/tmp/m/01-a.png\n/tmp/m/02-b.png\nResponda com child_answer"), "{text}");
+        let plain = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, Some("sem arquivo /tmp/a.rs"));
+        assert!(!plain.contains("Arquivos que a filha citou"), "{plain}");
     }
 
     /// O pai lê a descrição de cada opção e o texto da filha antes da pergunta, cortado; sem texto, o bloco não sai.

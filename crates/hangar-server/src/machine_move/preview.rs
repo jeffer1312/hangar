@@ -67,8 +67,6 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
         Some(Ok(spec)) => spec,
         _ => return Err(OpenError::new(409, "machine_move_session_unreadable", "o registro da sessão não foi lido")),
     };
-    let sid = row.jsonl.as_deref().map(crate::locate::session_key);
-    super::outgoing::check_privacy(&st.hangar_dir, &spec, sid.as_deref())?;
     let git_cwd = row.git_cwd.clone().or_else(|| row.cwd.clone()).ok_or_else(|| OpenError::new(409, "machine_move_no_git", "a sessão não está num repositório git"))?;
     let (dir, h) = (git_cwd.clone(), home.clone());
     let (url, branch, repo) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {

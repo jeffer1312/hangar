@@ -40,20 +40,27 @@ pub(crate) fn exhausted(row: &Value) -> bool {
 
 /// Pastas de config na ordem de tentativa; `None` é a conta padrão (o ambiente do servidor). A
 /// padrão vai primeiro salvo leitura dela esgotada; as outras só com leitura boa e folga, pela
-/// menor semana gasta.
+/// menor semana gasta. Conta Pro abaixo do limite, a padrão inclusive, vai depois das maiores abaixo dele.
 pub fn order(rows: &[Value]) -> Vec<Option<String>> {
     let claude: Vec<&Value> = rows.iter().filter(|r| r["provedor"] == "claude").collect();
-    let default_exhausted = claude.iter().any(|r| r["ativa"] == true && exhausted(r));
-    let mut others: Vec<&Value> = claude.into_iter().filter(|r| r["ativa"] != true && r["estado"] == "lida"
+    let default = claude.iter().find(|r| r["ativa"] == true);
+    let mut others: Vec<&Value> = claude.iter().copied().filter(|r| r["ativa"] != true && r["estado"] == "lida"
         && r["janelas"].as_array().is_some_and(|w| !w.is_empty()) && !exhausted(r)).collect();
     let week = |r: &Value| r["janelas"].as_array().into_iter().flatten().filter(|j| j["rotulo"] == "7d")
         .filter_map(|j| j["pct"].as_f64()).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).unwrap_or(0.0);
-    others.sort_by(|a, b| week(a).total_cmp(&week(b)));
-    let mut out: Vec<Option<String>> = if default_exhausted { Vec::new() } else { vec![None] };
-    out.extend(others.iter().map(|r| {
+    let now = crate::accounts::quotas::now();
+    let below = |r: &Value| r["janelas"].as_array().and_then(|w| hangar_quota_priority::general_usage(w, now))
+        .is_none_or(|u| u < hangar_quota_priority::QUOTA_LIMIT);
+    // A ordem de `Priority::for_plan`: abaixo do limite primeiro, e ali a Pro atrás; acima dele, só a semana.
+    let small = |r: &Value| hangar_quota_priority::is_small_plan_row(r) && below(r);
+    others.sort_by(|a, b| (!below(a), small(a)).cmp(&(!below(b), small(b))).then(week(a).total_cmp(&week(b))));
+    let mut out: Vec<Option<String>> = others.iter().map(|r| {
         let id = r["id"].as_str().unwrap_or("");
         Some(id.strip_prefix("claude:").unwrap_or(id).to_owned())
-    }));
+    }).collect();
+    if !default.is_some_and(|r| exhausted(r)) {
+        out.insert(if default.is_some_and(|r| small(r)) { others.partition_point(|r| below(r) && !small(r)) } else { 0 }, None);
+    }
     if out.is_empty() { out.push(None); }
     out
 }
@@ -141,6 +148,8 @@ impl Cli {
                 return Err(failed(e));
             }
             let (mut stdin, mut out, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+            // Pedido cancelado ou prazo estourado não matam o Claude no meio da renovação do token.
+            let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
             let input = crate::orchestration::codec::encode_utf8_replace(prompt);
             let done = tokio::time::timeout(limit, async {
                 let write = async { let r = stdin.write_all(&input).await; drop(stdin); r };
@@ -148,18 +157,18 @@ impl Cli {
                 let (w, ro, re) = tokio::join!(write, out.read_to_end(&mut o), err.read_to_end(&mut e));
                 // Pipe fechado cedo pelo CLI não é falha: o código de saída diz.
                 let _ = w;
-                let status = child.wait().await;
+                let status = process.child().wait().await;
                 (ro.and(re).and(status), o, e)
             }).await;
-            crate::terminal_process::finish(&mut tree).await;
+            process.stop().await;
             match done {
                 Ok((Ok(status), o, e)) => Ok(Output {
                     code: status.code().map_or(-1, i64::from),
                     stdout: String::from_utf8_lossy(&o).replace("\r\n", "\n").replace('\r', "\n"),
                     stderr: String::from_utf8_lossy(&e).replace("\r\n", "\n").replace('\r', "\n"),
                 }),
-                Ok((Err(e), _, _)) => { let _ = child.wait().await; Err(format!("claude -p falhou ao ler a saída: {}", e.kind())) }
-                Err(_) => { let _ = child.wait().await; Err(format!("claude -p excedeu o tempo ({} s)", limit.as_secs())) }
+                Ok((Err(e), _, _)) => Err(format!("claude -p falhou ao ler a saída: {}", e.kind())),
+                Err(_) => Err(format!("claude -p excedeu o tempo ({} s)", limit.as_secs())),
             }
         })
     }
@@ -182,6 +191,23 @@ impl Runner for Cli {
 mod reading_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_pro_account_goes_after_the_larger_ones() {
+        let row = |id: &str, active: bool, plan: &str, week: f64| json!({"id": format!("claude:{id}"), "provedor": "claude",
+            "estado": "lida", "ativa": active, "plano": plan, "janelas": [{"rotulo": "5h", "pct": 10.0}, {"rotulo": "7d", "pct": week}]});
+        let some = |id: &str| Some(id.to_owned());
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0), row("/max", false, "max", 60.0)]), [some("/max"), None]);
+        assert_eq!(order(&[row("/max", true, "max", 60.0), row("/pro", false, "pro", 5.0), row("/b", false, "max", 70.0)]),
+            [None, some("/b"), some("/pro")]);
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0)]), [None], "só a Pro: ela continua valendo");
+        let full = |id: &str, plan: &str, five: f64| json!({"id": format!("claude:{id}"), "provedor": "claude", "estado": "lida",
+            "ativa": false, "plano": plan, "janelas": [{"rotulo": "5h", "pct": five}, {"rotulo": "7d", "pct": 40.0}]});
+        assert_eq!(order(&[row("/pro", true, "pro", 5.0), full("/max", "max", 98.0)]), [None, some("/max")],
+            "Max a 98% não passa na frente da Pro com folga");
+        assert_eq!(order(&[row("/max", true, "max", 60.0), full("/b", "max", 98.0), full("/pro", "pro", 10.0)]),
+            [None, some("/pro"), some("/b")]);
+    }
 
     #[test]
     fn choice_without_a_default_reading_or_with_an_old_one_is_logged() {

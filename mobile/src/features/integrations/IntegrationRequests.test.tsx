@@ -61,10 +61,13 @@ vi.mock('react-native', async (original) => {
   };
 });
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('expo-linking', () => ({ openURL: mocks.openURL }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
+  // A seção das outras máquinas lê a própria rota; sem máquina, ela some.
+  listRemoteIntegrations: async () => [],
   answerIntegrationApproval: mocks.answerIntegrationApproval,
   listCatalog: mocks.listCatalog,
   listIntegrations: mocks.listIntegrations,
@@ -86,7 +89,7 @@ vi.mock('../machines/parts', () => ({
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
-vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }) }));
+vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }), isIconName: () => true }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: mocks.toastOk, erro: mocks.toastErro } }));
 vi.mock('../pair/identities', () => ({ useIdentities: () => mocks.useIdentities() }));
 
@@ -279,7 +282,7 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-1"
         server={srv}
         integration={oauthView()}
         onClose={vi.fn()}
@@ -289,7 +292,7 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
     );
   });
 
-  const authBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`);
+  const authBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`);
   expect(authBtn).not.toBeNull();
   await act(async () => { authBtn!.click(); });
 
@@ -299,6 +302,22 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
   });
   expect(mocks.openURL).toHaveBeenCalledWith('https://mcp.notion.com/authorize?state=xyz');
   expect(container.textContent).toContain(m.integrations_oauth_started());
+});
+
+it('Adicionar token só aparece para bearer de tipo conhecido', async () => {
+  const srv = { id: 'a', label: 'A', baseUrl: 'http://192.168.1.10:8765', token: 't' };
+  const bearer = oauthView({ id: 'github', name: 'GitHub', preset: null, auth: { kind: 'bearer' } });
+  const addToken = () => container.querySelector(`button[aria-label="${m.integrations_add_token()}"]`);
+  for (const [view, offered] of [
+    [bearer, true],
+    [{ ...bearer, id: 'futura', transport: { kind: 'websocket' } } as unknown as IntegrationView, false],
+  ] as const) {
+    mocks.listIntegrationTools.mockResolvedValueOnce([]);
+    await act(async () => {
+      root.render(<IntegrationDetailSheet keep="detail-test-2" server={srv} integration={view} onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} />);
+    });
+    expect(addToken() !== null).toBe(offered);
+  }
 });
 
 it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOnDesktop com authorize_url', async () => {
@@ -315,7 +334,7 @@ it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOn
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-3"
         server={srv}
         integration={oauthView({ id: 'gmail-pessoal', name: 'Gmail Pessoal', preset: 'google-gmail' })}
         onClose={vi.fn()}
@@ -326,7 +345,7 @@ it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOn
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
   });
 
   expect(mocks.openURL).not.toHaveBeenCalled();
@@ -353,7 +372,7 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   const onChanged = vi.fn();
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-4"
         server={srv}
         integration={oauthView({ status: 'ready' })}
         onClose={vi.fn()}
@@ -364,7 +383,7 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
   });
   expect(container.textContent).toContain(m.integrations_err_auth_expired());
   expect(onChanged).toHaveBeenCalled();
@@ -398,7 +417,7 @@ it('editor de preset Google exibe guia curto, endereço de retorno com Copiar e 
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-5"
         server={bucket('a').server}
         preset={googlePreset}
         existingIds={['google-gmail']}
@@ -433,7 +452,7 @@ it('Drive reaproveita só a origem escolhida sem impedir o preenchimento manual'
   const clientId = () => container.querySelector(`textarea[aria-label="${m.integrations_field_client_id()}"]`);
 
   const renderEditor = (items: typeof sources) => act(async () => {
-    root.render(<IntegrationEditorSheet server={srv} preset={drive} existingIds={sources.map((source) => source.id)}
+    root.render(<IntegrationEditorSheet keep="editor-test-6" server={srv} preset={drive} existingIds={sources.map((source) => source.id)}
       existingIntegrations={items} onClose={vi.fn()} onSaved={onSaved} />);
   });
   await renderEditor(sources);
@@ -548,7 +567,7 @@ it('editar integração com preset preserva url_editable=false, modos de auth pe
 
   await act(async () => { root.render(<IntegrationsScreen />); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Gmail Pessoal"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Gmail Pessoal, "]')!.click();
   });
   await act(async () => {
     container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_edit()}"]`)!.click();
@@ -575,7 +594,7 @@ async function setField(label: string, value: string) {
 it('editor rejeita cabeçalhos e variáveis de ambiente malformados ou cabeçalhos reservados MCP', async () => {
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-7"
         server={bucket('a').server}
         existingIds={[]}
         onClose={vi.fn()}
@@ -646,7 +665,7 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-8"
         server={srv}
         editing={remoteItem}
         existingIds={['custom-http']}
@@ -694,7 +713,7 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-9"
         key="stdio"
         server={srv}
         editing={stdioItem}
@@ -772,7 +791,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   const srv = bucket('a').server;
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-10"
         server={srv}
         existingIds={[]}
         onClose={vi.fn()}
@@ -812,7 +831,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   // Local stdio: aspas sem fechamento bloqueiam envio.
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-11"
         key="unclosed-cmd"
         server={srv}
         existingIds={[]}
@@ -846,7 +865,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   mocks.updateIntegration.mockResolvedValue({ ...stdioSpaces, name: 'Renomeada' });
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-12"
         key="edit-spaces-name"
         server={srv}
         editing={stdioSpaces}
@@ -867,7 +886,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   // Muda só cwd e env com espaço final: reutiliza command original e preserva espaço final.
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-13"
         key="edit-spaces-cwd"
         server={srv}
         editing={stdioSpaces}
@@ -902,7 +921,7 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
   mocks.updateIntegration.mockResolvedValueOnce(remoteItem);
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-14"
         key="edit-remote-secret"
         server={srv}
         editing={remoteItem}
@@ -932,7 +951,7 @@ it('listagem de ferramentas antiga não sobrescreve ferramentas retornadas por t
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-15"
         server={srv}
         integration={oauthView({ status: 'ready' })}
         onClose={vi.fn()}
@@ -943,7 +962,7 @@ it('listagem de ferramentas antiga não sobrescreve ferramentas retornadas por t
   });
 
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
   });
   expect(container.textContent).toContain('fresh_tool');
 
@@ -1022,7 +1041,7 @@ it('editor omite policy/projects inalterados, preserva escopos com vírgula, lim
 
   await act(async () => {
     root.render(
-      <IntegrationEditorSheet
+      <IntegrationEditorSheet keep="editor-test-16"
         server={srv}
         editing={existing}
         existingIds={['oauth-comma']}
@@ -1071,7 +1090,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
 
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-17"
         server={srv}
         integration={oauthView({ status: 'ready', enabled: true })}
         onClose={vi.fn()}
@@ -1120,7 +1139,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'read_free_ask_write', allowed_tools: ['create_issue'] }));
   mocks.listIntegrationTools.mockResolvedValueOnce([allowedTool]);
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_read_free_ask_write()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_ask_write_title()}"]`)!.click();
   });
   const revokeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} create_issue"]`);
   expect(revokeBtn).not.toBeNull();
@@ -1146,7 +1165,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   });
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-18"
         key="oauth-ready-clear"
         server={srv}
         integration={oauthView({ status: 'auth_required' })}
@@ -1157,12 +1176,12 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
     );
   });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_authorize()}"]`)!.click();
+    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
   });
   expect(container.textContent).toContain('exige loopback');
   await act(async () => {
     root.render(
-      <IntegrationDetailSheet
+      <IntegrationDetailSheet keep="detail-test-18"
         key="oauth-ready-clear"
         server={srv}
         integration={oauthView({ status: 'ready' })}
@@ -1187,7 +1206,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
 
   await act(async () => { root.render(<IntegrationsScreen />); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Só em A"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
   });
   expect(container.querySelector('section[aria-label="Só em A"]')).not.toBeNull();
 
@@ -1216,7 +1235,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
   mocks.listCatalog.mockResolvedValueOnce([]);
   await act(async () => { refreshBtn().click(); });
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label="Só em A"]')!.click();
+    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
   });
   mocks.listIntegrationTools.mockClear();
   mocks.listIntegrations.mockResolvedValueOnce([]);

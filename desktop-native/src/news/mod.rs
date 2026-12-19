@@ -1,7 +1,11 @@
 //! Animações das novidades da atualização: cada uma é desenhada com as mesmas partes do app que ela mostra.
 
+mod video;
+pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
+
 mod account_tags;
 mod api_keys;
+mod assistant;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -26,6 +30,7 @@ mod code_comments;
 mod compact_idle;
 mod context_chips;
 mod expanded_top_actions;
+mod assistant_engines;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -41,6 +46,7 @@ mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
 mod login_browser;
+mod login_expiring;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
@@ -81,6 +87,9 @@ mod session_description;
 mod session_ports;
 mod session_order;
 mod sleep_hidden;
+mod slack_app;
+mod google_app;
+mod remote_integrations;
 mod speech_pause;
 mod speed_choice;
 mod session_vault;
@@ -88,7 +97,9 @@ mod telemetry_consent;
 mod tour;
 mod tours_by_area;
 mod tree_actions;
+mod settings_groups;
 mod updates_manual;
+mod usage_card_harnesses;
 mod tutorial_gallery;
 mod visual_card_dismiss;
 mod visual_screens;
@@ -131,6 +142,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
@@ -161,6 +173,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "scheduled-tasks" => Some(scheduled_tasks::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
+        "settings-groups" => Some(settings_groups::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
@@ -223,6 +236,9 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
+        "slack-um-clique" => Some(slack_app::render),
+        "google-um-clique" => Some(google_app::render),
+        "integracoes-entre-maquinas" => Some(remote_integrations::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),
@@ -231,6 +247,9 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),
+        "aviso-login-vencendo" => Some(login_expiring::render),
+        "assistente" => Some(assistant::render),
+        "usage-card-by-harness" => Some(usage_card_harnesses::render),
         _ => None,
     }
 }

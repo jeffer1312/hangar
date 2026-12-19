@@ -147,9 +147,11 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   referência de comportamento. Quem implementa num cliente leva ao outro no mesmo trabalho ou deixa
   a pendência dita no relato.
 - **Todo texto de interface vem de `m.<chave>()`** (Paraglide). `pt.json` e `en.json` no mesmo
-  commit. Dado do servidor não vira chave. A trava `i18nGuard.test.ts` só desce. Rótulo de
-  stub/fixture de teste que vive em árvore varrida pela trava é identificador (`abrir-term`),
-  nunca frase. O Paraglide compila com `locale-modules` em todo lugar (scripts e `vite.config.ts`):
+  commit. Dado do servidor não vira chave, nem o texto que o Assistente monta nele (mensagens e
+  linhas de "O que ele conferiu",
+  [motivo](docs/decisoes/frontend.md#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026)).
+  A trava `i18nGuard.test.ts` só desce. Rótulo de stub/fixture de teste que vive em árvore varrida
+  pela trava é identificador (`abrir-term`), nunca frase. O Paraglide compila com `locale-modules` em todo lugar (scripts e `vite.config.ts`):
   um módulo por mensagem deixava os testes 3 a 4 vezes mais lentos.
   [Medição](docs/decisoes/frontend.md#paraglide-compila-um-módulo-por-idioma-11102026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
@@ -220,7 +222,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   descrição reexecuta o check sem commit novo (`pr-description.yml`). No Claude Code, o hook do
   `gh pr create` avisa antes, recusando a abertura sem a seção ou com trava do diff falhando; o pre-push só avisa. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
-  sem cota (check NEUTRAL) não segura o merge: vale a revisão local do head. Quem mescla corrige
+  sem cota (check NEUTRAL) ou que pulou o PR por filtro de caminho (check SKIPPED) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito
   com a `main`), publica e mescla; só decisão de produto ou de rumo vira comentário para o autor. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
@@ -267,9 +269,10 @@ diverge, vale a `rust-crate-architecture`.
 
 ### Issue tracker
 
-Markdown versionado, não GitHub Issues: spec em `docs/superpowers/specs/`, tickets como Tasks de um
-plano em `docs/superpowers/plans/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra
-de progresso e de onde `skills/orquestrar` recorta a Task do executor. O formato de `### Task N:`
+Markdown versionado, não GitHub Issues: spec em `docs/specs/`, tickets como Tasks de um plano em
+`docs/planos/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra de progresso e de
+onde `skills/orquestrar` recorta a Task do executor. Os dois também leem `docs/superpowers/plans/`,
+a pasta padrão do plugin Superpowers. O formato de `### Task N:`
 e `- [ ] **Step N: …**` é casado por regex e não é livre. Ver
 [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 

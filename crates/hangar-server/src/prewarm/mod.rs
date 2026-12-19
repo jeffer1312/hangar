@@ -49,7 +49,7 @@ pub fn adoptable(request: &SessionOpenRequest) -> Result<(), OpenError> {
         (request.headless == Some(false), "sessão com terminal"),
         (set(&request.engine) || request.engine_account.is_some(), "motor"),
         (request.branch.is_some() || request.new_branch || request.base.is_some(), "worktree"),
-        (request.link, "sessão ligada"),
+        (request.link == Some(true), "sessão ligada"),
         (request.creator.is_some(), "sessão com criadora"),
         (request.read_only, "só leitura"),
         (request.codex_account.is_some() || set(&request.omp_profile), "outro provedor"),

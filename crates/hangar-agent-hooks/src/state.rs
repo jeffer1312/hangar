@@ -46,6 +46,10 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
     let sid = event.get("session_id").unwrap_or(&Value::Null);
     let base = context.config_base()?;
     let name = name.as_str().unwrap_or_default();
+    // A retomada traz a conversa com a lista dentro; as outras origens começam sem ela.
+    if name == "SessionStart" && event.get("source").and_then(Value::as_str) != Some("resume") {
+        crate::sessions::forget(context, sid);
+    }
     if let Some(state) = state_of(name)
         && truthy(sid)
     {
@@ -129,7 +133,7 @@ fn remember_write(context: &Context, base: &Path, sid: &Value, root: &str) -> Op
 /// A pasta nasce antes de conferir a chave, como no Python (chave que não é texto deixava a pasta).
 /// Falha de disco segue sem saída e com 0, mas deixa a linha no log privado: sem ela, a lista ficava
 /// sem estado e sem pista.
-fn marker(context: &Context, base: &Path, folder: &str, key: &Value, payload: &Value) -> Option<()> {
+pub(crate) fn marker(context: &Context, base: &Path, folder: &str, key: &Value, payload: &Value) -> Option<()> {
     let dir = base.join(folder);
     if let Err(error) = std::fs::create_dir_all(&dir) {
         crate::log::record(context, LOG, &format!("{folder} não criada ({error})"));

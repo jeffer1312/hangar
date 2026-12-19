@@ -146,7 +146,7 @@ struct Plan { id: String, plan: String, path: Option<String> }
 struct Suggest { texto: String, mostrada: bool }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AgentEvent { agent_id: String, estado: AgentState, at: Option<i64> }
+struct AgentEvent { agent_id: String, estado: AgentState, at: Option<i64>, #[serde(default)] foreground: bool }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentSent { id: String, is_delivered: bool, reason: Option<String>, attempted_at: Option<i64> }
@@ -433,7 +433,10 @@ async fn state_event(State(st): State<Arc<RouteState>>, Json(body): Json<Envelop
     // Todo fim de turno confere o limite: o aviso de limite semanal não chega com motivo `error`.
     let turn_end = body.estado == "idle";
     let turn_start = body.turn_start.unwrap_or(body.estado == "working");
+    let estado = body.estado.clone();
+    let left = body.motivo.clone();
     if let Err(error) = st.store.record_state(&identity.binding, body.estado, body.motivo, Instant::now()) { return fail(error); }
+    crate::session_open::fallen::note_state(&identity.name, &identity.binding.key, &estado, left.as_deref());
     // O antes que sobrou de um turno interrompido não vale para o turno que começa.
     if turn_start && let Err(error) = st.sources.visual(&identity, VisualMoment::Start).await {
         tracing::warn!(session = %identity.name, code = error.0, "começo de turno: o antes pendente não foi descartado");
@@ -476,8 +479,8 @@ async fn visual(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Vis
 /// Sinal de ciclo de vida de um subagente (`agent.spawn`, fim do turno dele, retomada).
 async fn agent(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<AgentEvent>>) -> Response {
     let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
-    let AgentEvent { agent_id, estado, at } = body.body;
-    match st.store.record_agent(&identity.binding, &agent_id, estado, at) { Ok(()) => ok(), Err(error) => fail(error) }
+    let AgentEvent { agent_id, estado, at, foreground } = body.body;
+    match st.store.record_agent(&identity.binding, &agent_id, estado, at, foreground) { Ok(()) => ok(), Err(error) => fail(error) }
 }
 /// Resposta do `$.session.send` a um texto que o `/pull` entregou.
 async fn agent_sent(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<AgentSent>>) -> Response {

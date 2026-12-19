@@ -149,12 +149,13 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 65] = [
+pub const TIPS: [Tip; 71] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
+    sighted(step("assistant-engines", anchors::ASSISTANT_ENGINES, "tour_tip_assistant_engines_title", "tour_tip_assistant_engines_body")),
     sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
     sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
     sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
@@ -208,12 +209,17 @@ pub const TIPS: [Tip; 65] = [
     sighted(step("themes", anchors::THEMES_GALLERY, "tour_tip_themes_title", "tour_tip_themes_body")),
     sighted(step("machine-move", anchors::MACHINE_MOVE, "tour_tip_machine_move_title", "tour_tip_machine_move_body")),
     sighted(step("integrations-found", anchors::INTEGRATIONS_FOUND, "tour_tip_integrations_found_title", "tour_tip_integrations_found_body")),
+    sighted(step("slack-app", anchors::SLACK_APP, "tour_tip_slack_app_title", "tour_tip_slack_app_body")),
+    sighted(step("google-app", anchors::GOOGLE_APP, "tour_tip_google_app_title", "tour_tip_google_app_body")),
+    sighted(step("integrations-remote", anchors::INTEGRATIONS_REMOTE, "tour_tip_integrations_remote_title", "tour_tip_integrations_remote_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
+    sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),
     sighted(step("ext-float-mark", anchors::EXT_FLOAT_MARK, "tour_tip_ext_float_mark_title", "tour_tip_ext_float_mark_body")),
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
 ];
 

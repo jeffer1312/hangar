@@ -293,13 +293,18 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     for name in DROPPED.iter().chain(&SERVER_SECRETS).chain(&NOT_INHERITED) { env.remove(*name); }
     env.extend(ctx.display.iter().cloned());
     // A memória do Hangar injeta notas de conversas antigas pelos hooks (resumo na partida e lembrança a cada turno).
-    let memory_beta = !memory_off && hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
+    // Ela recusa toda sessão da bancada: os hooks ligados só colheriam `memory_disabled`.
+    let bench = spec.bench_env.is_some();
+    let memory_beta = !bench && hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
     env.extend(crate::session_open::claude::memory_pairs(memory_beta, |name| ctx.env.base.get(name).map(String::as_str)));
-    if memory_off {
-        use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
+    if bench {
+        use hangar_terminal_launch::{MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
         env.remove(MEMORY_BETA_ENV);
         env.remove(PREVIOUS_AUTO_MEMORY_ENV);
-        env.insert(AUTO_MEMORY_ENV.into(), "1".into());
+    }
+    // A memória do próprio Claude só sai no limpo e no sem memória.
+    if memory_off {
+        env.insert(hangar_terminal_launch::AUTO_MEMORY_ENV.into(), "1".into());
     }
     let key = &spec.key;
     env.insert("CP_SESSION_NAME".into(), spec.name.clone());
@@ -537,6 +542,30 @@ mod tests {
         let off = launch();
         assert_eq!(off.env[name], "0");
         assert!(!off.env.contains_key("HANGAR_MEMORY_BETA"));
+    }
+
+    /// A memória do Hangar recusa toda sessão da bancada: nenhuma sobe com os hooks dela. A memória do próprio
+    /// Claude só sai no limpo e no sem memória.
+    #[test]
+    fn bench_sessions_launch_without_the_hangar_memory_hooks() {
+        let case = case("create_claude_headless_then_launch");
+        let mut server = case.server_env();
+        let name = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+        server.insert(name.into(), "0".into());
+        let env = AccountEnvironment::from_map(server);
+        hangar_memory::settings::set(&env.home.join(".hangar"), true).unwrap();
+        let ctx = Context { env: &env, runtime_config: &Value::Null, plugin_roots: &[], bridge: None, engine_route: None, fast: false, display: &[] };
+        let launch = |bench| {
+            let mut spec = case.spec();
+            spec.bench_env = Some(bench);
+            plan(&spec, &case.meta(), &ctx).unwrap()
+        };
+        let user = launch(crate::session_open::BenchEnv::User);
+        assert!(!user.env.contains_key("HANGAR_MEMORY_BETA"));
+        assert_eq!(user.env[name], "0", "a memória do Claude segue a escolha do usuário");
+        let off = launch(crate::session_open::BenchEnv::UserNoMemory);
+        assert!(!off.env.contains_key("HANGAR_MEMORY_BETA"));
+        assert_eq!(off.env[name], "1");
     }
 
     #[test]

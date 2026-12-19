@@ -35,7 +35,11 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::model::{AuthConfig, IntegrationConfig, Transport, config_fingerprint};
+use crate::builtin::{
+    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, SlackFile, SlackFileError, SlackFileMeta, UserinfoFailure,
+    builtin_account, save_account_label, serve_builtin, slack_file,
+};
+use crate::model::{AuthConfig, BuiltinService, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
 use crate::registry::{IntegrationRegistry, RegistryError};
 use crate::secrets::{IntegrationSecrets, SecretStore, SecretStoreError};
@@ -80,6 +84,12 @@ impl Default for ClientConfig {
 pub trait TokenRefresher: Send + Sync {
     fn refresh<'a>(&'a self, integration_id: &'a str)
     -> BoxFuture<'a, Result<String, ClientError>>;
+
+    /// O provedor recusou `access_token` de vez (revogado, conta desativada): marca o login como expirado
+    /// se esse ainda for o token do cofre.
+    fn mark_rejected<'a>(&'a self, _integration_id: &'a str, _access_token: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Erros operacionais do cliente MCP e do gerenciador de ciclo de vida.
@@ -156,6 +166,7 @@ struct ManagerInner {
     tools_cache: Arc<ToolsCache>,
     config: ClientConfig,
     refresher: Option<Arc<dyn TokenRefresher>>,
+    builtin: BuiltinApi,
     slots: StdMutex<HashMap<String, Arc<Slot>>>,
     retired_cleanups: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
     shutting_down: AtomicBool,
@@ -288,6 +299,7 @@ impl McpClientManager {
                 tools_cache,
                 config,
                 refresher: None,
+                builtin: BuiltinApi::default(),
                 slots: StdMutex::new(HashMap::new()),
                 retired_cleanups: StdMutex::new(Vec::new()),
                 shutting_down: AtomicBool::new(false),
@@ -302,6 +314,106 @@ impl McpClientManager {
             .expect("with_refresher deve ser chamado antes de compartilhar o gerenciador");
         inner.refresher = Some(refresher);
         self
+    }
+
+    /// Usa este cliente das APIs dos serviços nativos (o mesmo do [`crate::OAuthManager`]).
+    pub fn with_builtin_api(mut self, api: BuiltinApi) -> Self {
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("with_builtin_api deve ser chamado antes de compartilhar o gerenciador");
+        inner.builtin = api;
+        self
+    }
+
+    /// Time e usuário donos do token de uma integração nativa, consultados no provedor; o rótulo da conta é
+    /// gravado se o token consultado ainda for o do cofre.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::AuthRequired`] sem token, [`ClientError::AuthExpired`] quando o provedor recusa o
+    /// token e a renovação falha, [`ClientError::Transport`] na falha que passa sozinha e
+    /// [`ClientError::Protocol`] nas outras recusas do provedor.
+    pub async fn builtin_account(
+        &self,
+        config: &IntegrationConfig,
+        service: BuiltinService,
+    ) -> Result<BuiltinAccount, ClientError> {
+        let secrets = self.inner.secrets.get(&config.id).await?.unwrap_or_default();
+        let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone())?;
+        let (account, used) = builtin_account(service, &self.inner.builtin, auth).await?;
+        save_account_label(self.inner.registry.clone(), &self.inner.secrets, &config.id, used, account.label()).await;
+        Ok(account)
+    }
+
+    /// Um anexo do Slack de uma integração pelo app do Hangar, com o token do cofre (renovado uma vez se o Slack o
+    /// recusar), até o teto que `cap` dá ao tipo dele (`None` recusa o tipo).
+    ///
+    /// # Errors
+    ///
+    /// [`SlackFileError::Login`] sem token ou com o login caído; as outras variantes dizem o que o Slack ou o teto recusou.
+    pub async fn slack_file(
+        &self,
+        config: &IntegrationConfig,
+        file_id: &str,
+        cap: impl FnOnce(&SlackFileMeta) -> Option<u64>,
+    ) -> Result<SlackFile, SlackFileError> {
+        if !matches!(config.transport, Transport::Builtin { service: BuiltinService::Slack }) {
+            return Err(SlackFileError::Failed(format!("a integração '{}' não é o Slack do app do Hangar", config.id)));
+        }
+        let secrets = self.inner.secrets.get(&config.id).await.map_err(|error| SlackFileError::Failed(ClientError::from(error).to_string()))?.unwrap_or_default();
+        let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone()).map_err(SlackFileError::Login)?;
+        slack_file(&self.inner.builtin, auth, file_id, cap).await
+    }
+
+    /// E-mail da conta Google de uma integração pelo app do Hangar, lido no userinfo com o token do cofre e gravado se
+    /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição. Só a renovação
+    /// recusada vira erro: o login caiu e o Testar não pode dizer que está pronto.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::AuthExpired`] quando o userinfo recusa o token e a renovação também é recusada.
+    pub async fn google_account_label(&self, config: &IntegrationConfig) -> Result<Option<String>, ClientError> {
+        let secrets = match self.inner.secrets.get(&config.id).await {
+            Ok(secrets) => secrets.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(%error, "não deu para ler o token para o nome da conta Google");
+                return Ok(None);
+            }
+        };
+        let auth = match builtin_auth(config, &secrets, None, self.inner.refresher.clone()) {
+            Ok(auth) => auth,
+            Err(error) => {
+                tracing::warn!(%error, "sem token para o nome da conta Google");
+                return Ok(None);
+            }
+        };
+        let api = &self.inner.builtin;
+        let mut token = auth.access_token;
+        let label = match crate::builtin::google_account_label(api, &token).await {
+            Ok(label) => label,
+            // Token vencido no cofre: renova uma vez, como no uso das ferramentas.
+            Err(UserinfoFailure::Unauthorized) => {
+                let Some(refresher) = auth.refresher else {
+                    tracing::warn!("userinfo do Google recusou o token e não há quem o renove; a conta fica sem nome");
+                    return Ok(None);
+                };
+                match refresher.refresh(&config.id).await {
+                    Ok(fresh) => token = Zeroizing::new(fresh),
+                    Err(error @ ClientError::AuthExpired(_)) => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(%error, "não deu para renovar o token para o nome da conta Google");
+                        return Ok(None);
+                    }
+                }
+                match crate::builtin::google_account_label(api, &token).await {
+                    Ok(label) => label,
+                    Err(_) => return Ok(None),
+                }
+            }
+            Err(UserinfoFailure::Other) => return Ok(None),
+        };
+        let registry = self.inner.registry.clone();
+        save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
+        Ok(Some(label))
     }
 
     /// Lista os `integration_id` com conexão atualmente ativa em memória.
@@ -464,7 +576,8 @@ impl McpClientManager {
         self.execute_with_oauth_retry_for(
             integration_id,
             expected_config_fp,
-            move |session, _config| {
+            move |session, config| {
+                let builtin = matches!(config.transport, Transport::Builtin { .. });
                 let params = params.clone();
                 let tool_name = tool_owned.clone();
                 let external_dispatched = external_dispatched.clone();
@@ -488,7 +601,7 @@ impl McpClientManager {
                     let response = handle
                         .await_response()
                         .await
-                        .map_err(|err| map_service_error(err, Some(&tool_name)))?;
+                        .map_err(|err| map_tool_error(err, &tool_name, builtin))?;
                     let result = match response {
                         ServerResult::CallToolResult(res) => res,
                         _ => {
@@ -1129,6 +1242,8 @@ impl McpClientManager {
             secrets,
             override_oauth_token,
             pending_stdio.clone_slot(),
+            self.inner.refresher.clone(),
+            &self.inner.builtin,
         );
 
         let (running, stdio_owned) = match tokio::time::timeout(connect_timeout, connect_fut).await
@@ -1415,11 +1530,16 @@ impl SessionFingerprint {
                     update_len_prefixed(&mut ctx, key.as_bytes());
                 }
             }
+            Transport::Builtin { service } => {
+                update_len_prefixed(&mut ctx, b"builtin");
+                update_len_prefixed(&mut ctx, service.as_str().as_bytes());
+            }
         }
         match &config.auth {
             AuthConfig::None => update_len_prefixed(&mut ctx, b"auth_none"),
             AuthConfig::Bearer => update_len_prefixed(&mut ctx, b"auth_bearer"),
             AuthConfig::OAuthDcr => update_len_prefixed(&mut ctx, b"auth_oauth_dcr"),
+            AuthConfig::OAuthHangarApp => update_len_prefixed(&mut ctx, b"auth_oauth_hangar_app"),
             AuthConfig::OAuthManualClient { client_id, scopes } => {
                 update_len_prefixed(&mut ctx, b"auth_oauth_manual");
                 update_len_prefixed(&mut ctx, client_id.trim().as_bytes());
@@ -1533,6 +1653,8 @@ async fn connect_transport(
     secrets: &IntegrationSecrets,
     override_oauth_token: Option<&str>,
     pending_stdio: Arc<StdMutex<Option<StdioOwned>>>,
+    refresher: Option<Arc<dyn TokenRefresher>>,
+    builtin: &BuiltinApi,
 ) -> Result<
     (
         RunningService<RoleClient, McpClientInfo>,
@@ -1550,9 +1672,37 @@ async fn connect_transport(
         }
         Transport::RemoteHttp { url, .. } => {
             let config_fp = config_fingerprint(config);
+            // O app do Hangar fala com o endereço do preset, mesmo que o gravado seja de um catálogo anterior.
+            let url = config.hangar_app_mcp_url().unwrap_or(url.as_str());
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
+        Transport::Builtin { service } => {
+            let auth = builtin_auth(config, secrets, override_oauth_token, refresher)
+                .map_err(ConnectFailure::Other)?;
+            let running = client_info()
+                .serve(serve_builtin(*service, builtin, auth))
+                .await
+                .map_err(map_init_error)?;
+            Ok((running, None))
+        }
     }
+}
+
+/// Token do cofre (ou o renovado em memória) e o renovador de uma integração pelo app do Hangar.
+fn builtin_auth(
+    config: &IntegrationConfig,
+    secrets: &IntegrationSecrets,
+    override_oauth_token: Option<&str>,
+    refresher: Option<Arc<dyn TokenRefresher>>,
+) -> Result<BuiltinAuth, ClientError> {
+    let config_fp = config_fingerprint(config);
+    let token = resolve_http_auth_header(&config.auth, config_fp, secrets, override_oauth_token)?
+        .ok_or_else(|| ClientError::AuthRequired("autenticação OAuth necessária".into()))?;
+    Ok(BuiltinAuth {
+        integration_id: config.id.clone(),
+        access_token: Zeroizing::new(token),
+        refresher,
+    })
 }
 
 /// O transporte e os segredos com as referências `${NOME}` resolvidas; `None` onde não havia nenhuma.
@@ -1574,6 +1724,7 @@ async fn resolve_references(
             .chain(cwd.iter().filter_map(|dir| dir.to_str()))
             .collect(),
         Transport::RemoteHttp { url, .. } => vec![url.as_str()],
+        Transport::Builtin { .. } => vec![],
     };
     let mut names: Vec<&str> = inline.iter().flat_map(|text| crate::env_refs::names_inline(text)).collect();
     let secret_refs = secrets
@@ -1622,6 +1773,7 @@ async fn resolve_references(
             url: inline(url)?,
             header_names: header_names.clone(),
         },
+        Transport::Builtin { service } => Transport::Builtin { service: *service },
     };
     if secret_refs == 0 {
         return Ok(Resolved { transport: Some(transport), secrets: None });
@@ -1760,7 +1912,7 @@ async fn connect_http(
 fn is_oauth_auth(auth: &AuthConfig) -> bool {
     matches!(
         auth,
-        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }
+        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
     )
 }
 
@@ -1780,7 +1932,7 @@ fn resolve_http_auth_header(
             };
             Ok(Some(token.as_str().to_owned()))
         }
-        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
+        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp => {
             if let Some(token) = override_oauth_token.filter(|t| !t.is_empty()) {
                 return Ok(Some(token.to_owned()));
             }
@@ -2029,6 +2181,16 @@ fn map_init_error(error: ClientInitializeError) -> ConnectFailure {
     }
 }
 
+/// Só o serviço nativo diz que o login caiu: servidor externo não marca a integração como expirada.
+fn map_tool_error(error: ServiceError, tool_name: &str, builtin: bool) -> OpError {
+    match error {
+        ServiceError::McpError(data) if builtin && data.code == AUTH_EXPIRED_CODE => {
+            OpError::Client(ClientError::AuthExpired(data.message.into_owned()))
+        }
+        other => map_service_error(other, Some(tool_name)),
+    }
+}
+
 fn map_service_error(error: ServiceError, tool_name: Option<&str>) -> OpError {
     match error {
         ServiceError::McpError(data) => {
@@ -2135,8 +2297,12 @@ mod tests {
             pinned: false,
             projects: vec![],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
+            share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
         }
     }
 

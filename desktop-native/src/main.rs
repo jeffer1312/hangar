@@ -55,7 +55,7 @@ mod markdown_streaming_tests;
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
 use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
+gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, Mail, QrCode, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
     Activity, Contrast, Droplet, Image, Keyboard, Layers, Lightbulb, List, Mic, Monitor, RefreshCw, Server, SlidersHorizontal, Type, Users,
     SquarePen, FilePlus, Wrench, Circle, CircleDashed, ChartColumn, Table, ListChecks, Download, Clock, Languages, Banknote,
     Zap, Rocket, MessageCircle, Key, Pencil, GripVertical, AudioLines, Volume2, VolumeX, Hash, LogOut, Smartphone, FolderTree, ChevronsDownUp, FileCode,
@@ -64,7 +64,8 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     ListOrdered, CornerUpRight, TextQuote, MousePointerClick, Code, Hourglass,
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
-    CircleQuestionMark, Pin]);
+    CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
+    AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
@@ -79,6 +80,16 @@ pub const BOT_ANTENNA: &str = "signals/bot-antenna.svg";
 pub const NO_TERMINAL: &str = "signals/no-terminal.svg";
 /// Logo de quem patrocina o Hangar (`assets/brand/sponsor.svg` da raiz), numa cor só, tingido pelo tema.
 pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
+/// Símbolos próprios das páginas de Configurações (`assets/settings/`), sem ícone equivalente no Lucide.
+pub const GLYPH_MEMORY: &str = "settings/memory.svg";
+pub const GLYPH_INTEGRATIONS: &str = "settings/integrations.svg";
+pub const GLYPH_ASSISTANT: &str = "settings/assistant.svg";
+/// Ícones das ferramentas de memória, um por ação: as fichas do `GLYPH_MEMORY` com o selo da ação no canto.
+pub const GLYPH_MEMORY_SAVE: &str = "memory/save.svg";
+pub const GLYPH_MEMORY_UPDATE: &str = "memory/update.svg";
+pub const GLYPH_MEMORY_SEARCH: &str = "memory/search.svg";
+pub const GLYPH_MEMORY_READ: &str = "memory/read.svg";
+pub const GLYPH_MEMORY_FORGET: &str = "memory/forget.svg";
 
 /// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
@@ -100,7 +111,7 @@ fn integration_logo(path: &str) -> Option<&'static [u8]> {
     macro_rules! logos { ($($name:literal),*) => {{ $(if path == concat!("integrations/", $name, ".svg") {
         return Some(include_bytes!(concat!("../assets/integrations/", $name, ".svg")));
     })* None }} }
-    logos!("gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
+    logos!("google", "gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
         "sentry", "supabase")
 }
 
@@ -128,6 +139,14 @@ impl AssetSource for AppAssets {
             "providers/antigravity.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/antigravity.svg")))),
             "editors/vscode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/vscode.svg")))),
             "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
+            GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
+            GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
+            GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
+            GLYPH_MEMORY_SAVE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-save.svg")))),
+            GLYPH_MEMORY_UPDATE => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-update.svg")))),
+            GLYPH_MEMORY_SEARCH => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-search.svg")))),
+            GLYPH_MEMORY_READ => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-read.svg")))),
+            GLYPH_MEMORY_FORGET => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-forget.svg")))),
             _ => {}
         }
         if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }
@@ -317,6 +336,10 @@ fn askpass_prompt(mut args: impl Iterator<Item = String>) -> Option<(String, boo
     Some((reason, args.next().as_deref() == Some("--retry")))
 }
 
+/// Fila dos links `hangar://` do app: os do sistema e os que a página do navegador embutido abre (retorno de login).
+pub(crate) struct AppLinks(pub(crate) async_channel::Sender<String>);
+impl Global for AppLinks {}
+
 /// O início do processo, para o `app.pronto`.
 static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -340,9 +363,11 @@ fn main() {
     row_layout::set(row_layout::load(appearance::get().tabs_full), None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
+    let browser_links = AppLinks(url_tx.clone());
     app.on_open_urls(move |urls| for url in urls.into_iter().filter(|u| u.starts_with("hangar://")) { let _ = url_tx.try_send(url); });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_global(browser_links);
         // Só para provar: HANGAR_NATIVE_REDUCE_MOTION=1 liga o movimento reduzido onde o sistema não informa.
         if std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_some() { cx.set_reduce_motion(true); }
         Theme::change(ThemeMode::Dark, None, cx);

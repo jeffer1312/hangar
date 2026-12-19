@@ -1,12 +1,14 @@
 # Instala o app nativo do Hangar (desktop-native) da release `native-latest` no Windows, conferido
 # pelo sha256 do manifesto antes de tocar em qualquer coisa. Maquina sem build na release sai 0 com
-# aviso: a maquina fica com o Electron que ja tinha, ou com o navegador. Tambem poe a libmpv do player de video ao
+# aviso: a maquina fica com o Electron que ja tinha, ou com o navegador. Release que ainda nao tem o build deste sistema
+# sai 3: o app instalado continua. Tambem poe a libmpv do player de video ao
 # lado do exe (scripts/install-libmpv.ps1). Arquivo so em ASCII: o PowerShell 5.1 le sem BOM como cp1252.
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 [-Forcar]
 #      -Licenses: so copia as licencas de terceiros desta versao para o app instalado.
 param([switch]$Forcar, [switch]$Licenses)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'install-download.ps1')
 
 $release = if ($env:HANGAR_NATIVE_UPDATE_URL) { $env:HANGAR_NATIVE_UPDATE_URL } else { 'https://github.com/jeffer1312/hangar/releases/download/native-latest' }
 $marcaDir = Join-Path $HOME '.hangar\native'
@@ -85,10 +87,8 @@ $ProgressPreference = 'SilentlyContinue'
 $tmp = Join-Path $env:TEMP ('hangar-native.' + [IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    try {
-        $bruto = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$release/native-latest.json").Content
-    } catch { Write-Host "app nativo: nao consegui ler a release em $release"; exit 1 }
-    if ($bruto -is [byte[]]) { $bruto = [Text.Encoding]::UTF8.GetString($bruto) }
+    try { $bruto = Get-DownloadText "$release/native-latest.json" 60 }
+    catch { Write-Host "app nativo: nao consegui ler a release em $release ($($_.Exception.Message))"; exit 1 }
     $versao = Versao-De $bruto
     $instalada = if (Test-Path $marca) { Versao-De ([IO.File]::ReadAllText($marca)) } else { '' }
     if (-not $Forcar -and (Test-Path $app) -and $versao -and $instalada -eq $versao) {
@@ -97,12 +97,17 @@ try {
         exit 0
     }
     if ($bruto -notmatch ('"' + [regex]::Escape($pacote) + '":\s*"([0-9a-f]{64})"')) {
+        # Manifesto legivel sem o build deste sistema (falhou no CI ou ainda nao saiu): sai 3, que o instalador le
+        # como "o app instalado continua". Manifesto ilegivel e falha.
+        if ($versao -and $bruto -match '"files":\s*\{') {
+            Write-Host "app nativo: a release $versao ainda nao tem $pacote; o app instalado continua como esta"; exit 3
+        }
         Write-Host "app nativo: $pacote nao esta no manifesto da release"; exit 1
     }
     $sha = $Matches[1]
     $zip = Join-Path $tmp $pacote
-    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/$pacote" -OutFile $zip | Out-Null }
-    catch { Write-Host "app nativo: download de $pacote falhou"; exit 1 }
+    try { Get-Download "$release/$pacote" $zip 900 }
+    catch { Write-Host "app nativo: download de $pacote falhou ($($_.Exception.Message))"; exit 1 }
     $lido = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
     if ($lido -ne $sha) { Write-Host "app nativo: sha256 de $pacote nao confere com a release; nada foi instalado"; exit 1 }
 

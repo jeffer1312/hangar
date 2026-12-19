@@ -1,0 +1,520 @@
+//! `/mcp/assistant/`: token da rodada, só leitura nas integrações, cartões conferidos e notas do dono.
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use hangar_api::assistant::{CardBody, RoundTrigger};
+use hangar_integrations::{
+    AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
+    format_arguments_preview,
+};
+use hangar_server::integrations::IntegrationsService;
+use hangar_server::routes::{AppState, router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::fake::{OWNER, client, config};
+
+/// O MCP de fora: uma ferramenta de leitura e uma de escrita com schema fechado; guarda o que foi chamado.
+#[derive(Clone, Default)]
+struct Upstream {
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl ServerHandler for Upstream {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let schema = |value: Value| Arc::new(value.as_object().unwrap().clone());
+        let strict = json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"],
+            "additionalProperties": false});
+        Ok(ListToolsResult::with_all_items(vec![
+            Tool::new("read_issues", "Lê issues", schema(json!({"type": "object"})))
+                .with_annotations(ToolAnnotations::new().read_only(true)),
+            Tool::new("create_issue", "Cria issue", schema(strict)).with_annotations(ToolAnnotations::new().read_only(false)),
+        ]))
+    }
+
+    async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        self.calls.lock().unwrap().push(request.name.to_string());
+        Ok(CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text("issue 1")])))
+    }
+}
+
+struct Scene {
+    _dir: TempDir,
+    addr: SocketAddr,
+    state: Arc<AppState>,
+    upstream: Upstream,
+    upstream_url: String,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Scene {
+    async fn new() -> Self {
+        let upstream = Upstream::default();
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
+        let handler = upstream.clone();
+        let service = StreamableHttpService::new(move || Ok(handler.clone()), LocalSessionManager::default().into(),
+            StreamableHttpServerConfig::default());
+        let upstream_task = tokio::spawn(async move {
+            axum::serve(upstream_listener, Router::new().nest_service("/mcp", service)).await.unwrap();
+        });
+
+        let dir = crate::physical_tempdir();
+        let root = dir.path().to_path_buf();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut cfg = config("127.0.0.1");
+        cfg.listen = addr;
+        let mut state = AppState::new(cfg);
+        state.hangar_dir = root.clone();
+        // A pasta de mídia do WhatsApp é a da cena, não a de quem roda o teste.
+        state.accounts = crate::dictation_timing::isolated_accounts(&root);
+        state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
+        state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        // O WhatsApp da cena, não o da pasta pessoal de quem roda o teste.
+        assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&root)).is_ok());
+        let state = Arc::new(state);
+        let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { _dir: dir, addr, state, upstream, upstream_url, tasks: vec![upstream_task, server_task] }
+    }
+
+    fn register(&self, id: &str, policy: PermissionPolicy, projects: &[&str]) -> IntegrationConfig {
+        self.state.integrations.registry.create(IntegrationConfig {
+            id: id.into(),
+            name: format!("Integração {id}"),
+            preset: None,
+            enabled: true,
+            transport: Transport::RemoteHttp { url: self.upstream_url.clone(), header_names: Vec::new() },
+            auth: AuthConfig::None,
+            policy,
+            pinned: false,
+            projects: projects.iter().map(|p| (*p).to_owned()).collect(),
+            allowed_tools: BTreeSet::new(),
+            account_label: None,
+            created_at: 1.0,
+            updated_at: 1.0,
+            share: Default::default(),
+            login_group: None,
+            login_members: Vec::new(),
+        }).unwrap()
+    }
+
+    /// O pacote WhatsApp da cena instalado: registro e programa no disco.
+    fn install_whatsapp(&self) {
+        let service = self._dir.path().join(".hangar/whatsapp-service");
+        let binary = service.join("bin/v1/hangar-whatsapp");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"ok").unwrap();
+        std::fs::write(service.join("install.json"), json!({"tag": "v1", "binary": binary}).to_string()).unwrap();
+    }
+
+    fn upstream_calls(&self) -> Vec<String> {
+        self.upstream.calls.lock().unwrap().clone()
+    }
+
+    async fn shutdown(self) {
+        for task in &self.tasks { task.abort(); }
+        self.state.integrations.shutdown().await;
+    }
+}
+
+/// Um cliente MCP da rodada, com o token dela no `Authorization`, como o `--mcp-config` manda.
+struct RoundClient {
+    addr: SocketAddr,
+    token: String,
+    session: Option<String>,
+    next: u64,
+}
+
+impl RoundClient {
+    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut req = client().post(format!("http://{}/mcp/assistant/", self.addr)).bearer_auth(&self.token)
+            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-06-18");
+        if let Some(session) = &self.session { req = req.header("mcp-session-id", session); }
+        req.body(body.to_string())
+    }
+
+    fn initialize() -> Value {
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "assistant-round", "version": "0"}}})
+    }
+
+    async fn open(addr: SocketAddr, token: &str) -> Self {
+        let mut round = Self { addr, token: token.to_owned(), session: None, next: 0 };
+        let init = round.post(&Self::initialize()).send().await.unwrap();
+        assert_eq!(init.status(), 200, "a rodada aberta conecta");
+        round.session = init.headers().get("mcp-session-id").map(|v| v.to_str().unwrap().to_owned());
+        let ready = round.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
+        assert_eq!(ready.status(), 202);
+        round
+    }
+
+    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
+    }
+
+    async fn tools(&mut self) -> Vec<String> {
+        let listed = self.request("tools/list", json!({})).await;
+        listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let tool = method;
+        self.next += 1;
+        let id = self.next;
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let text = self.post(&body).send().await.unwrap().text().await.unwrap();
+        let answer = text.lines().filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .chain(serde_json::from_str::<Value>(&text).ok())
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("sem resposta de {tool}: {text}"));
+        answer["result"].clone()
+    }
+}
+
+fn failure(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "esperava recusa: {result}");
+    result["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+}
+
+fn success(result: &Value) -> Value {
+    assert_ne!(result["isError"], true, "esperava sucesso: {result}");
+    result["structuredContent"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_refuses_missing_owner_and_closed_round_tokens() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    assert_eq!(token.len(), 64, "32 bytes aleatórios em hex");
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    success(&round.call("integrations_list", json!({})).await);
+
+    let status = |bearer: Option<&str>| {
+        let mut req = client().post(format!("http://{}/mcp/assistant/", scene.addr))
+            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
+            .body(RoundClient::initialize().to_string());
+        if let Some(bearer) = bearer { req = req.bearer_auth(bearer); }
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(status(None).await, 401, "sem token");
+    assert_eq!(status(Some(OWNER)).await, 401, "o bearer do dono não abre o MCP da rodada");
+
+    assert!(scene.state.assistant.end_round("r1").is_some());
+    assert_eq!(status(Some(token.as_str())).await, 401, "token de rodada encerrada");
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "integrations_list", "arguments": {}}});
+    assert_eq!(round.post(&call).send().await.unwrap().status(), 401, "a sessão MCP aberta também perde o acesso");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_reads_and_refuses_writes_and_project_restricted_integrations() {
+    let scene = Scene::new().await;
+    // Política que libera escrita: mesmo assim a rodada não escreve.
+    scene.register("gh", PermissionPolicy::AllowAll, &[]);
+    scene.register("proj", PermissionPolicy::AllowAll, &["/srv/projeto"]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+
+    let list = success(&round.call("integrations_list", json!({})).await);
+    let by_id = |id: &str| list["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap();
+    assert_eq!(by_id("gh")["available"], true);
+    assert_eq!(by_id("proj")["available"], false);
+    assert!(by_id("proj")["reason"].as_str().unwrap().contains("projeto"), "{list}");
+
+    let tools = success(&round.call("integration_tools", json!({"integration": "gh"})).await);
+    let access = |name: &str| tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["access"].clone();
+    assert_eq!(access("read_issues"), "read");
+    assert_eq!(access("create_issue"), "propose");
+
+    let write = round.call("integration_call", json!({"integration": "gh", "tool": "create_issue", "arguments": {"title": "x"}})).await;
+    assert!(failure(&write).starts_with("assistant_read_only:"), "{write}");
+    assert!(scene.upstream_calls().is_empty(), "a escrita não chegou ao servidor de fora");
+
+    let read = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert_ne!(read["isError"], true, "{read}");
+    assert_eq!(scene.upstream_calls(), ["read_issues"]);
+
+    let restricted = round.call("integration_tools", json!({"integration": "proj"})).await;
+    assert!(failure(&restricted).starts_with("assistant_project_restricted:"), "{restricted}");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_proposes_only_writes_allowed_by_policy_and_schema() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    scene.register("ro", PermissionPolicy::ReadOnly, &[]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let propose = |integration: &str, tool: &str, arguments: Value| {
+        json!({"integration": integration, "tool": tool, "arguments": arguments})
+    };
+
+    let read_only = round.call("assistant_propose_action", propose("ro", "create_issue", json!({"title": "t"}))).await;
+    assert!(failure(&read_only).starts_with("integration_read_only:"), "{read_only}");
+    for bad in [json!({}), json!({"title": 3}), json!({"title": "t", "extra": 1})] {
+        let refused = round.call("assistant_propose_action", propose("gh", "create_issue", bad.clone())).await;
+        assert!(failure(&refused).starts_with("assistant_invalid_arguments:"), "{bad}: {refused}");
+    }
+    let reading = round.call("assistant_propose_action", propose("gh", "read_issues", json!({}))).await;
+    assert!(failure(&reading).starts_with("assistant_not_proposable:"), "{reading}");
+
+    let arguments = json!({"title": "Corrigir login"});
+    let card_id = success(&round.call("assistant_propose_action", propose("gh", "create_issue", arguments.clone())).await)["card_id"]
+        .as_str().unwrap().to_owned();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let cards = store.open_cards().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, card_id);
+    let fingerprint: String = config_fingerprint(&gh).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(cards[0].body, CardBody::Action {
+        integration: "gh".into(),
+        tool: "create_issue".into(),
+        preview: format_arguments_preview(&arguments),
+        config_fingerprint: fingerprint,
+        arguments,
+    });
+    assert!(scene.upstream_calls().is_empty(), "propor não envia nada");
+    let writes = scene.state.assistant.end_round("r1").unwrap();
+    assert_eq!((writes.messages, writes.notify), (1, None));
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_remembers_only_when_the_owner_asked() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let refused = round.call("assistant_remember", json!({"note": "Prefiro avisos curtos"})).await;
+    assert!(failure(&refused).starts_with("assistant_remember_owner_only:"), "{refused}");
+    assert!(store.settings().unwrap().notes.is_empty());
+    let posted = success(&round.call("assistant_post", json!({"text": "PR aprovado", "notify": true})).await);
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert_eq!(writes.notify, Some((posted["message_id"].as_str().unwrap().to_owned(), "PR aprovado".to_owned())));
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    success(&round.call("assistant_remember", json!({"note": "Prefiro avisos curtos"})).await);
+    let notes = store.settings().unwrap().notes;
+    assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Prefiro avisos curtos"]);
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a nota conta: a rodada não vira \"Nada novo.\"");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_party_text() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let close = json!({"alvo": "fantasma"});
+    let cards = || store.messages(None, 20).unwrap().into_iter().filter_map(|m| m.card).collect::<Vec<_>>();
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let listed = round.tools().await;
+    for tool in ["sessions", "machines", "new_session", "send", "scheduled_tasks", "session_read"] {
+        assert!(listed.iter().any(|t| t == tool), "{tool}: {listed:?}");
+    }
+    for tool in ["browser", "vault_exec", "pair", "memory_save", "interrupt"] {
+        assert!(!listed.iter().any(|t| t == tool), "{tool} pede uma sessão que chama: {listed:?}");
+    }
+    success(&round.call("hangar_help", json!({})).await);
+    let proposed = success(&round.call("close_session", close.clone()).await);
+    assert!(proposed["card_id"].is_string(), "rodada agendada propõe: {proposed}");
+    scene.state.assistant.end_round("agenda");
+    let card = cards().pop().unwrap();
+    let CardBody::Action { integration, tool, arguments, .. } = &card.body else { panic!("{card:?}") };
+    assert_eq!((integration.as_str(), tool.as_str(), arguments), ("Hangar", "close_session", &close));
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let ran = round.call("close_session", close.clone()).await;
+    assert!(failure(&ran).contains("fantasma"), "o pedido do dono age direto, como o Assistente: {ran}");
+    assert_eq!(cards().len(), 1, "agir direto não grava cartão");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a ação conta: a rodada no limite não a repete noutra conta");
+
+    // Sessão num modo que pula a aprovação sai como cartão mesmo no pedido do dono.
+    let token = scene.state.assistant.begin_round("bypass", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    for arguments in [json!({"nome": "x", "permissao": "bypassPermissions"}), json!({"nome": "x", "provider": "pi"}),
+        json!({"nome": "x", "inherit": true})] {
+        let proposed = success(&round.call("new_session", arguments.clone()).await);
+        assert!(proposed["card_id"].is_string(), "{arguments}: {proposed}");
+    }
+    scene.state.assistant.end_round("bypass");
+
+    // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
+    for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
+        ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({})),
+        ("remote_list", json!({})), ("remote_status", json!({})), ("assistant_media", json!({"path": "/etc/passwd"})),
+        ("assistant_web_read", json!({"url": "http://127.0.0.1/"}))] {
+        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
+        let mut round = RoundClient::open(scene.addr, &token).await;
+        round.call(name, arguments).await;
+        let proposed = success(&round.call("close_session", close.clone()).await);
+        assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
+        scene.state.assistant.end_round(name);
+    }
+    assert_eq!(cards().len(), 13);
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_media_is_listed_and_refuses_what_is_not_whatsapp_media() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(round.tools().await.iter().any(|t| t == "assistant_media"));
+    // Sem o WhatsApp instalado, nem a mídia que ficou na pasta abre: desinstalar revoga a leitura.
+    let uninstalled = round.call("assistant_media", json!({"path": "a.ogg"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
+    let refused = round.call("assistant_media", json!({"path": "/etc/passwd"})).await;
+    assert!(failure(&refused).starts_with("assistant_media_kind:"), "{refused}");
+    let missing = round.call("assistant_media", json!({"path": "nao-existe.ogg"})).await;
+    let missing = failure(&missing);
+    assert!(missing.starts_with("assistant_media_missing: "), "{missing}");
+    // O anexo do Slack vai por integration e file_id; misturar com path, ou faltar um dos dois, é pedido errado.
+    for wrong in [json!({"path": "a.ogg", "integration": "slack-app", "file_id": "F1"}), json!({"integration": "slack-app"}), json!({})] {
+        let reply = round.call("assistant_media", wrong.clone()).await;
+        assert!(failure(&reply).starts_with("assistant_invalid_arguments:"), "{wrong}: {reply}");
+    }
+    let unknown = round.call("assistant_media", json!({"integration": "slack-nao-existe", "file_id": "F1"})).await;
+    assert!(!failure(&unknown).starts_with("assistant_invalid_arguments:"), "{unknown}");
+    // Fora da pasta ou da lista é pedido errado do modelo e não conta; o WhatsApp não instalado deixa a mídia sem ler.
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert_eq!(writes.read_failures.iter().map(|(source, _)| source.as_str()).collect::<Vec<_>>(), ["whatsapp"], "{:?}", writes.read_failures);
+    scene.shutdown().await;
+}
+
+/// A mídia pedida antes de existir (sem o WhatsApp) e aberta depois por outro caminho é o mesmo arquivo: a leitura
+/// apaga a falha, e a rodada guarda o arquivo que cada caminho resolveu.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_media_opened_later_by_another_path_clears_its_failure() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let uninstalled = round.call("assistant_media", json!({"path": "a.png"})).await;
+    assert!(failure(&uninstalled).starts_with("assistant_media_not_installed:"), "{uninstalled}");
+    scene.install_whatsapp();
+    let media = scene._dir.path().join(".hangar/whatsapp/media");
+    std::fs::create_dir_all(&media).unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::new(4, 4).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    std::fs::write(media.join("a.png"), png).unwrap();
+    let opened = round.call("assistant_media", json!({"path": "./a.png"})).await;
+    assert_eq!(opened["content"][0]["type"], "image", "{opened}");
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert!(writes.read_failures.is_empty(), "{:?}", writes.read_failures);
+    let real = media.join("a.png").canonicalize().unwrap().to_string_lossy().into_owned();
+    assert_eq!([writes.media_file(&json!({"path": "a.png"})), writes.media_file(&json!({"path": "./a.png"}))], [Some(real.clone()), Some(real)]);
+    scene.shutdown().await;
+}
+
+/// Aprovar o cartão de uma tool do Hangar roda a tool como o Assistente; a recusa dela termina o cartão em `failed`.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_approving_a_hangar_card_runs_the_tool() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let proposed = success(&round.call("close_session", json!({"alvo": "fantasma"})).await);
+    scene.state.assistant.end_round("agenda");
+    let card = proposed["card_id"].as_str().unwrap();
+    let resp = client().post(format!("http://{}/api/assistant/cards/{card}/approve", scene.addr)).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["state"], "failed", "{body}");
+    assert!(body["error"].as_str().unwrap_or_default().contains("fantasma"), "o motivo é o da tool: {body}");
+    scene.shutdown().await;
+}
+
+/// A integração que o dono tirou do Assistente não aparece na lista da rodada nem atende chamada.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_skips_integrations_the_owner_excluded() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    store.save_settings(hangar_api::assistant::Settings { excluded_integrations: vec!["gh".into()], ..store.settings().unwrap() }, now).unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let listed = success(&round.call("integrations_list", json!({})).await);
+    assert!(listed["integrations"].as_array().unwrap().iter().all(|i| i["id"] != "gh"), "{listed}");
+    let refused = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert!(failure(&refused).starts_with("assistant_integration_excluded:"), "{refused}");
+    assert!(scene.upstream_calls().is_empty());
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_tracks_pendings_and_posts_them() {
+    let scene = Scene::new().await;
+    scene.register("slack", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let tools = round.tools().await;
+    assert!(tools.iter().any(|t| t == "assistant_pending_track") && tools.iter().any(|t| t == "assistant_pending_resolve"), "{tools:?}");
+    let pending = json!({"key": "slack:C1:1.2", "kind": "waiting", "source": "slack", "who": "Bruno", "title": "Revisar o PR",
+        "why": "DM há 5 h", "at": "2026-12-16T09:00:00Z"});
+
+    let mut unknown_source = pending.clone();
+    unknown_source["source"] = json!("e-mail");
+    assert!(failure(&round.call("assistant_pending_track", unknown_source).await).starts_with("assistant_invalid:"), "origem fora das integrações");
+    let pendings = scene.state.assistant.pendings_changed();
+    let first = success(&round.call("assistant_pending_track", pending.clone()).await);
+    assert!(pendings.has_changed().unwrap(), "pendência nova avisa as telas");
+    assert_eq!((&first["state"], &first["change"]), (&json!("open"), &json!("new")), "{first}");
+    let mut pendings = scene.state.assistant.pendings_changed();
+    pendings.mark_unchanged();
+    let again = success(&round.call("assistant_pending_track", pending.clone()).await);
+    assert_eq!((&again["pending_id"], &again["change"]), (&first["pending_id"], &json!("unchanged")));
+    assert!(!pendings.has_changed().unwrap(), "registro sem mudança não avisa");
+    let mut wrong = pending.clone();
+    wrong["kind"] = json!("someday");
+    assert!(failure(&round.call("assistant_pending_track", wrong).await).starts_with("assistant_invalid_arguments:"));
+
+    let unknown = round.call("assistant_post", json!({"text": "Oi", "pendings": ["nao-existe"]})).await;
+    assert!(failure(&unknown).starts_with("assistant_pending_not_found:"), "{unknown}");
+    let posted = success(&round.call("assistant_post", json!({"text": "Bom dia", "summary": true, "pendings": [first["pending_id"]],
+        "filtered": [{"title": "Alerta do Grafana", "reason": "bot"}]})).await);
+    let resolved = success(&round.call("assistant_pending_resolve", json!({"key": "slack:C1:1.2", "reason": "Você respondeu"})).await);
+    assert_eq!(resolved["state"], "resolved");
+
+    assert!(scene.state.assistant.end_round("r1").is_some());
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let message = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(message.id, posted["message_id"].as_str().unwrap());
+    assert!(message.summary && message.pendings == [first["pending_id"].as_str().unwrap()] && message.filtered.len() == 1, "{message:?}");
+
+    // Tipo que o dono desligou é recusado.
+    let settings = store.settings().unwrap();
+    store.save_settings(hangar_api::assistant::Settings { watch_hangar: false, ..settings }, chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z").unwrap().into()).unwrap();
+    let token = scene.state.assistant.begin_round("r2", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let mut hangar = pending.clone();
+    hangar["kind"] = json!("hangar");
+    hangar["key"] = json!("hangar:barra");
+    assert!(failure(&round.call("assistant_pending_track", hangar).await).starts_with("assistant_pending_unwatched:"));
+    scene.shutdown().await;
+}

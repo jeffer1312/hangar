@@ -10,7 +10,7 @@ use hangar_memory::settings::{self, SemanticGrant};
 use hangar_memory::{Error, access, privacy};
 use serde_json::{Value, json};
 
-use super::{AppState, Scope, embedding, identity, scope};
+use super::{AppState, Scope, embedding, identity, scope, usage};
 
 const WINDOW: Duration = Duration::from_secs(45);
 const MAX_ACTIVE: usize = 256;
@@ -188,16 +188,24 @@ pub(super) async fn start(
     }
     tokio::spawn(async move {
         let found = search(&st, current, &attempt, prompt.unwrap()).await;
+        // Vazia só depois de uma busca que rodou; tentativa cancelada ou vencida não conta.
+        let empty = found.as_ref().ok().filter(|r| r.hits.is_empty()).map(|r| r.scope.clone());
         let Ok(mut phase) = attempt.phase.lock() else {
             return;
         };
+        let mut searched_empty = None;
         if matches!(*phase, Phase::Pending) {
+            searched_empty = empty.filter(|_| attempt.live());
             *phase = match found {
                 Ok(result) if attempt.live() && !result.hits.is_empty() => {
                     Phase::Ready(Box::new(result))
                 }
                 _ => Phase::NoMatch,
             };
+        }
+        drop(phase);
+        if let Some(scope) = searched_empty {
+            usage::spawn(&st, usage::recall_empty(&scope));
         }
         #[cfg(test)]
         st.recall.completed.notify_one();
@@ -282,11 +290,11 @@ async fn search(
             if !work.pending() {
                 return Err(Error::Disabled);
             }
-            let hits = recall::select_layers(store, &state.hangar_dir.join("memory"), &prompt, None)?;
-            let mut snapshot = settings::read(&state.hangar_dir)?;
+            let hits =
+                recall::select_layers(store, &state.hangar_dir.join("memory"), &prompt, None)?;
+            let snapshot = settings::read(&state.hangar_dir)?;
             let grant = snapshot
-                .semantic_projects
-                .remove(&source.project)
+                .semantic_grant(&source.project)
                 .filter(|g| g.first_prompt && snapshot.semantic_revision == work.semantic_revision);
             Ok((hits, resumed, prompt, grant))
         })
@@ -313,7 +321,12 @@ async fn search(
                 if now != resumed {
                     return Err(Error::Disabled);
                 }
-                recall::select_layers(store, &state.hangar_dir.join("memory"), &prompt, Some(&vector))
+                recall::select_layers(
+                    store,
+                    &state.hangar_dir.join("memory"),
+                    &prompt,
+                    Some(&vector),
+                )
             })
         })
         .await
@@ -369,16 +382,17 @@ pub(super) async fn take(
         attempt.close();
         return Ok(empty());
     }
-    tokio::task::spawn_blocking(move || {
+    let recorder = st.clone();
+    let (response, delivered) = tokio::task::spawn_blocking(move || {
         checked(&st, &current, |store, resumed| {
             if resumed != ready.resumed
                 || ready.remote.is_some()
                     && settings::read(&st.hangar_dir)?
-                        .semantic_projects
-                        .get(&current.project)
+                        .semantic_grant(&current.project)
+                        .as_ref()
                         != ready.remote.as_ref()
             {
-                return Ok(empty());
+                return Ok((empty(), None));
             }
             let shown = st
                 .recall
@@ -388,18 +402,30 @@ pub(super) async fn take(
                 .get(&opening_key(&current))
                 .cloned()
                 .unwrap_or_default();
-            let context = recall::render_layers(store, &st.hangar_dir.join("memory"), &ready.hits, &current.provider, &shown)?;
+            let (context, read) = recall::render_layers_read(
+                store,
+                &st.hangar_dir.join("memory"),
+                &ready.hits,
+                &current.provider,
+                &shown,
+            )?;
             let mut phase = attempt.phase.lock().map_err(|_| Error::Unavailable)?;
             if !matches!(*phase, Phase::Collecting) || !attempt.live() || context.is_empty() {
-                return Ok(empty());
+                return Ok((empty(), None));
             }
             privacy::disclose(&st.hangar_dir, current.identity())?;
             *phase = Phase::Closed;
-            Ok(json!({"context":context,"pending":false}))
+            let hits: Vec<String> = ready.hits.iter().map(|hit| hit.id.clone()).collect();
+            let event = usage::recall_delivered(&current, &hits, read);
+            Ok((json!({"context":context,"pending":false}), Some(event)))
         })
     })
     .await
-    .map_err(|_| Error::Unavailable)?
+    .map_err(|_| Error::Unavailable)??;
+    if let Some(event) = delivered {
+        usage::spawn(&recorder, event);
+    }
+    Ok(response)
 }
 
 // Toda saída sem entrega, inclusive o abandono do HTTP, encerra a coleta.

@@ -117,17 +117,18 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             run_id: "private-check",
             now: chrono::DateTime::UNIX_EPOCH,
             accounts: &[],
+            fallback: &[],
             account_dirs: &[],
             scrub: &str::to_string,
             paths: &paths,
             generation,
         };
-        let counts = review(&ctx, &mut saved, &project, generation, 0, &Review)
+        let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
             .await
             .unwrap();
         assert_eq!(counts.unwrap().new, 1);
         assert!(
-            review(&ctx, &mut saved, &project, generation, 0, &Review)
+            review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
                 .await
                 .unwrap()
                 .is_none()
@@ -243,6 +244,7 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
         run_id: "private-race",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
@@ -250,7 +252,7 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     };
     let model = EditingModel(store);
     assert_eq!(
-        review(&ctx, &mut saved, &project, generation, 0, &model)
+        review(&ctx, &mut saved, &project, &[], generation, 0, &model)
             .await
             .unwrap_err(),
         "dream_memory_changed"
@@ -285,6 +287,7 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
         run_id: "private-sync",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
@@ -305,7 +308,7 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
             ..draft.clone()
         })
         .unwrap();
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &Review)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review)
         .await
         .unwrap()
         .unwrap();
@@ -534,12 +537,13 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
         run_id: "consolidate-1",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
         generation,
     };
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &ConsolidateModel)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &ConsolidateModel)
         .await
         .unwrap()
         .unwrap();
@@ -635,12 +639,13 @@ async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_not
         run_id: "promote-1",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
         generation,
     };
-    let counts = review(&ctx, &mut saved, &project, generation, 0, &PromoteModel)
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &PromoteModel)
         .await
         .unwrap()
         .unwrap();
@@ -896,6 +901,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         run_id: "changed-1",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
@@ -906,7 +912,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         ..first
     };
     assert_eq!(
-        review(&first, &mut saved, &project, generation, 0, &Review)
+        review(&first, &mut saved, &project, &[], generation, 0, &Review)
             .await
             .unwrap()
             .unwrap()
@@ -923,7 +929,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         .unwrap();
     // A segunda rodada lê a nota nova e não muda nada: o Desfazer continua na primeira.
     assert_eq!(
-        review(&second, &mut saved, &project, generation, 0, &Empty)
+        review(&second, &mut saved, &project, &[], generation, 0, &Empty)
             .await
             .unwrap()
             .unwrap(),
@@ -1145,12 +1151,13 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
         run_id: "elevate-1",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
         generation,
     };
-    review(&ctx, &mut saved, &project, generation, 0, &ElevateModel).await.unwrap().unwrap();
+    review(&ctx, &mut saved, &project, &[], generation, 0, &ElevateModel).await.unwrap().unwrap();
     saved.save(&paths.state()).unwrap();
 
     let moved = personal.get("decisions/sem-emojis").unwrap();
@@ -1226,8 +1233,10 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());
-    undo(&app.hangar_dir, generation, &record, &saved).unwrap();
+    let removed = undo(&app.hangar_dir, generation, &record, &saved).unwrap();
     assert!(matches!(personal.get("decisions/sem-emojis"), Err(Error::NotFound)));
+    // O lugar e a nota apagada voltam para quem desfaz apagar o uso dela.
+    assert_eq!(removed, [(Layer::Personal.id().unwrap(), vec![note.id.clone()])]);
 }
 
 #[test]
@@ -1300,13 +1309,14 @@ async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
         run_id: "edited-1",
         now: chrono::DateTime::UNIX_EPOCH,
         accounts: &[],
+        fallback: &[],
         account_dirs: &[],
         scrub: &str::to_string,
         paths: &paths,
         generation,
     };
     let model = EditsTheRule(memory_root.clone());
-    assert!(review(&ctx, &mut saved, &project, generation, 0, &model).await.is_err());
+    assert!(review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.is_err());
     assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
 }
 
@@ -1360,4 +1370,185 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
     .unwrap();
     assert_eq!(store.get("geral/cache-local").unwrap().title, "Usar cache local");
     assert!(matches!(store.get("decisions/cache-local"), Err(Error::NotFound)));
+}
+
+
+/// Projeto da memória privada com uma nota, pelo caminho que a sessão usa (o registro lembra a pasta).
+fn private_project(app: &crate::routes::AppState, name: &str) -> (String, std::path::PathBuf) {
+    let memory_root = app.hangar_dir.join("memory");
+    let repo = app.hangar_dir.parent().unwrap().join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
+    let store = hangar_memory::project::open_store(&memory_root, &key, Some(&repo)).unwrap();
+    store
+        .save(Draft {
+            title: "nota".into(),
+            body: "corpo".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    (format!("{PREFIX}{key}"), repo)
+}
+
+#[tokio::test]
+async fn dream_private_bulk_route_changes_many_projects_in_one_write() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (a, _) = private_project(&app, "app");
+    let (b, _) = private_project(&app, "loja");
+    let ids = json!([a, b, a]);
+
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": ids, "enabled": true})).await;
+    assert_eq!((code, &body), (200, &json!({"ok": true, "changed": 2})));
+    // Só o modo: quem já sonha continua sonhando.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a], "mode": "account"})).await;
+    assert_eq!((code, body["changed"].clone()), (200, json!(1)));
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&a].enabled && saved.projects[&b].enabled);
+    assert_eq!(saved.projects[&a].mode, hangar_dream::state::Mode::Account);
+    assert_eq!(saved.projects[&b].mode, hangar_dream::state::Mode::Key);
+
+    let many: Vec<String> = (0..1001).map(|i| format!("{PREFIX}{:064x}", i)).collect();
+    for invalid in [json!({"ids": [], "enabled": true}), json!({"ids": [a]}), json!({"ids": many, "enabled": false}), json!({"enabled": true})] {
+        let (code, body) = call(&app, "PUT", "/api/dream/projects", invalid).await;
+        assert_eq!(code, 422, "{body}");
+        assert_eq!(body["detail"]["code"], "erro_corpo_invalido", "{body}");
+    }
+    // Um ID do acervo antigo recusa o lote inteiro, sem gravar nada.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [b, "git:x/y"], "enabled": false})).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_memory_changed", "{body}");
+    assert!(load_state(&app).unwrap().projects[&b].enabled);
+}
+
+#[tokio::test]
+async fn dream_private_project_routes_refuse_ids_outside_the_collection_and_keep_layers_following() {
+    use hangar_memory::layer::{self, Layer};
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (a, _) = private_project(&app, "app");
+    layer::open(&app.hangar_dir.join("memory"), Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "regra".into(),
+            body: "corpo".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    let personal = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
+    let knowledge = format!("{PREFIX}{}", Layer::Knowledge.id().unwrap());
+
+    // Formato certo, fora do acervo: nada é gravado.
+    let ghost = format!("{PREFIX}{}", "f".repeat(64));
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a, ghost], "enabled": true})).await;
+    assert_eq!((code, body["detail"]["code"].clone()), (422, json!("erro_corpo_invalido")), "{body}");
+    let (code, body) = call(&app, "PUT", &format!("/api/dream/project?id={ghost}"), json!({"enabled": true})).await;
+    assert_eq!((code, body["detail"]["code"].clone()), (422, json!("erro_corpo_invalido")), "{body}");
+    assert!(!load_state(&app).unwrap().projects.contains_key(&a));
+
+    // Só o modo não grava a camada desligada: ela continua seguindo os projetos.
+    let (code, body) = call(&app, "PUT", "/api/dream/projects", json!({"ids": [a, personal, knowledge], "mode": "account"})).await;
+    assert_eq!(code, 200, "{body}");
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&personal].enabled && saved.projects[&knowledge].enabled);
+    assert!(!saved.projects[&a].enabled);
+    assert_eq!(call(&app, "PUT", "/api/dream/projects", json!({"ids": [a], "enabled": true})).await.0, 200);
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    let row = status["projects"].as_array().unwrap().iter().find(|p| p["id"] == personal.as_str()).cloned().unwrap();
+    assert_eq!(row["enabled"], true, "{status}");
+
+    // Configuração ilegível: a tela segue pelo padrão, a gravação continua recusada.
+    std::fs::write(Paths::of(&app).config(), "{").unwrap();
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(status["private_memory"], true);
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"hour": "03:00"})).await;
+    assert_eq!(body["detail"]["code"], "dream_config_unreadable", "{code} {body}");
+}
+
+#[tokio::test]
+async fn dream_private_new_projects_choice_freezes_the_listed_ones_and_rules_the_rest() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (old, repo) = private_project(&app, "antigo");
+
+    let (code, config) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true, "new_projects_mode": "account"})).await;
+    assert_eq!(code, 200, "{config}");
+    assert_eq!((config["new_projects_enabled"].clone(), config["new_projects_mode"].clone()), (json!(true), json!("account")));
+    // O que já estava listado fica com a escolha de antes: desligado, pela chave.
+    let frozen = load_state(&app).unwrap().projects[&old].clone();
+    assert!(!frozen.enabled);
+    assert_eq!(frozen.mode, hangar_dream::state::Mode::Key);
+
+    let (new, _) = private_project(&app, "novo");
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200, "{status}");
+    let row = |id: &str| status["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap();
+    assert_eq!((row(&old)["enabled"].clone(), row(&old)["mode"].clone()), (json!(false), json!("key")));
+    assert_eq!((row(&new)["enabled"].clone(), row(&new)["mode"].clone()), (json!(true), json!("account")));
+    assert!(row(&old)["path"].as_str().is_some_and(|p| p.ends_with(repo.file_name().unwrap().to_str().unwrap())), "{status}");
+    assert!(!load_state(&app).unwrap().projects.contains_key(&new));
+
+    // Mudar só o modo do projeto que sonha pela escolha dos novos não o desliga.
+    let (code, _) = call(&app, "PUT", &format!("/api/dream/project?id={new}"), json!({"mode": "key"})).await;
+    assert_eq!(code, 200);
+    assert!(load_state(&app).unwrap().projects[&new].enabled);
+
+    // Gravar o mesmo valor não congela nada.
+    let (_, _) = private_project(&app, "terceiro");
+    let before = load_state(&app).unwrap().projects.len();
+    assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await.0, 200);
+    assert_eq!(load_state(&app).unwrap().projects.len(), before);
+}
+
+#[tokio::test]
+async fn dream_new_projects_choice_needs_private_memory_and_freezes_paused_projects() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    // Sem a memória privada a escolha não vale e não é gravada.
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["detail"]["code"], "dream_memory_changed", "{body}");
+    assert!(!Config::load(&Paths::of(&app).config()).unwrap().new_projects_enabled);
+    // O mesmo valor continua aceito.
+    assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": false})).await.0, 200);
+
+    settings::set(&app.hangar_dir, true).unwrap();
+    let (paused, _) = private_project(&app, "pausado");
+    settings::pause(&app.hangar_dir.join("memory"), project_id(&paused).unwrap(), true).unwrap();
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true})).await;
+    assert_eq!(code, 200, "{body}");
+    // Ao sair da pausa ele não sonha pela escolha nova.
+    assert!(!load_state(&app).unwrap().projects[&paused].enabled);
+}
+
+#[test]
+fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() {
+    use hangar_memory::layer::Layer;
+    let layer = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
+    let project = format!("{PREFIX}{}", "a".repeat(64));
+    let listed = vec![layer.clone(), project.clone()];
+    let state = State::default();
+    let off = Config::default();
+    let on = Config { new_projects_enabled: true, new_projects_mode: hangar_dream::state::Mode::Account, ..Config::default() };
+    assert!(!dreaming(&state, &off, &project, &listed));
+    assert!(!dreaming(&state, &off, &layer, &listed));
+    assert!(dreaming(&state, &on, &project, &listed));
+    assert!(dreaming(&state, &on, &layer, &listed));
+    // A camada sem escolha não herda o pagamento dos projetos novos.
+    assert_eq!(unsaved(&on, &layer).mode, hangar_dream::state::Mode::Key);
+    // Pausado congelado ligado fica fora da lista e não liga as camadas.
+    let paused = format!("{PREFIX}{}", "b".repeat(64));
+    let mut frozen = State::default();
+    frozen.projects.insert(paused, hangar_dream::state::ProjectState { enabled: true, ..Default::default() });
+    assert!(!dreaming(&frozen, &off, &layer, std::slice::from_ref(&layer)));
+    assert_eq!(unsaved(&on, &project).mode, hangar_dream::state::Mode::Account);
 }

@@ -34,6 +34,8 @@ vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => u
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
+// Os anexos puxam áudio, visor e imagem nativos que este ambiente de teste não tem.
+vi.mock('./CitedFiles', () => ({ CitedFiles: () => null, SentFiles: () => null }));
 vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ eventId, lettered }: { eventId?: string; lettered?: boolean }) =>
   (lettered ? createElement('i', { 'data-lettered': eventId }) : null), mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));

@@ -139,8 +139,13 @@ export function uploadUrl(name: string, filename: string, download = false, serv
 }
 
 export function uploadUrlNative(name: string, filename: string, server?: Server, width?: number): string {
+  return uploadUrlNativeAt(`/api/sessions/${encodeURIComponent(name)}`, filename, server, width);
+}
+
+/** Par nativo de um anexo do cofre: `owner` é a rota de quem o guarda (`/api/sessions/<nome>` ou `/api/assistant`). */
+export function uploadUrlNativeAt(owner: string, filename: string, server?: Server, width?: number): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  return `${base}/api/sessions/${encodeURIComponent(name)}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
+  return `${base}${owner}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
 }
 
 // Par nativo do transcriptImageUrl: o token vai no header (fileAuthHeader), nunca na URL.
@@ -246,6 +251,21 @@ const ID_DA_FILA = /\/queue\/(?!reorder(?:\/|$))[^/]+/g;
 
 export function rotaGenerica(path: string): string {
   return path.split('?')[0].replace(SEGMENTOS_OPACOS, '/$1/*').replace(ID_DA_FILA, '/queue/*');
+}
+
+/** Respostas HTTP não-2xx que são contrato normal de "ausente" ou "fora de escopo" (espelha o nativo
+ *  `is_expected_http`) e não devem entrar no diário nem nas falhas recentes como erro.
+ *  Recebe o caminho bruto (sem query string, antes de `rotaGenerica`). */
+export function isExpectedHttp(method: string, rawPath: string, status: number, code?: string): boolean {
+  const at = rawPath.lastIndexOf('/api/');
+  const path = at >= 0 ? rawPath.slice(at) : rawPath;
+  if (method === 'GET' && path === '/api/fs/branches' && status === 404) return true;
+  if (method === 'GET' && path === '/api/cotas/sugestao' && status === 404) return true;
+  if (method === 'GET' && path === '/api/orgs/invites' && status === 409
+    && (code === 'connect_not_linked' || code === 'connect_unlinked')) return true;
+  if (method === 'PUT' && path === '/api/sessions/prewarm' && status === 422
+    && code === 'erro_prewarm_nao_suportado') return true;
+  return false;
 }
 
 function ehCredencialAtiva(server?: Server | null): boolean {
@@ -388,9 +408,11 @@ async function apiFetchRes(path: string, init?: RequestInit, server?: Server, pr
   // 304 não é falha: é a resposta certa pra "o que eu tenho ainda vale". Sem esta exceção, toda
   // entrada em sessão sem novidade viraria uma linha de aviso no diário.
   if (acao || (!res.ok && res.status !== 304)) {
+    const rawPath = path.split('?')[0];
     const rota = `${metodo} ${rotaGenerica(path)}`;
     // Código estável explica a recusa sem copiar texto livre do servidor; o clone preserva a resposta da tela.
     let motivo = '';
+    let expected = false;
     if (!res.ok) {
       let code: string | undefined;
       try {
@@ -398,20 +420,23 @@ async function apiFetchRes(path: string, init?: RequestInit, server?: Server, pr
       } catch {
         code = undefined;
       }
+      expected = isExpectedHttp(metodo, rawPath, res.status, code);
       motivo = code && /^[a-z][a-z0-9_]{0,79}$/.test(code) ? code : '';
       // Convite fica de fora: o relatório é do dono e vai só ao servidor dele.
-      if (!convite) {
+      if (!convite && !expected) {
         recordFailure(destino, { ts: Date.now() / 1000, route: rota, status: res.status, code: code ?? null });
       }
     }
-    registrarDiag({
-      evento: acao ? 'acao' : 'leitura',
-      nivel: res.ok ? 'ok' : (res.status >= 500 ? 'erro' : 'aviso'),
-      codigo: String(res.status),
-      ms: Date.now() - t0,
-      req,
-      detalhe: [rota, motivo].filter(Boolean).join(' — '),
-    }, destino);
+    if (!expected) {
+      registrarDiag({
+        evento: acao ? 'acao' : 'leitura',
+        nivel: res.ok ? 'ok' : (res.status >= 500 ? 'erro' : 'aviso'),
+        codigo: String(res.status),
+        ms: Date.now() - t0,
+        req,
+        detalhe: [rota, motivo].filter(Boolean).join(' — '),
+      }, destino);
+    }
   }
   return res;
 }
@@ -828,7 +853,7 @@ export async function uploadFileForServer(
   // Ditado: mesmo motivo do `audioOnly` do `uploadFile`.
   opts?: { audioOnly?: boolean },
 ): Promise<{ path: string }> {
-  return postUpload(s, name, file, opts?.audioOnly ? '?audio_only=1' : '', file);
+  return postUpload<DiskUpload>(s, `/api/sessions/${encodeURIComponent(name)}/upload${opts?.audioOnly ? '?audio_only=1' : ''}`, file, file);
 }
 
 export type DiskUpload = { path: string; media?: 'pending'; media_id?: string };
@@ -842,7 +867,7 @@ export function uploadFromDiskForServer(
   file: { name: string; type: string; size?: number },
   send: typeof fetch,
 ): Promise<DiskUpload> {
-  return postUpload(s, name, file, '?media=later', undefined, send);
+  return postUpload<DiskUpload>(s, `/api/sessions/${encodeURIComponent(name)}/upload?media=later`, file, undefined, send);
 }
 
 // Sem teto, uma foto grande num link ruim (tablet em relay) deixava o composer preso em "enviando…"
@@ -851,15 +876,16 @@ export function uploadTimeoutMs(size: number | undefined): number {
   return Math.max(180_000, Math.ceil((size ?? 0) / 50_000) * 1000);
 }
 
-async function postUpload(
+/** Sobe o arquivo cru em `path` (o upload da sessão ou o do Assistente), com o nome no `X-Filename`. `send`: o envio
+ *  nativo que lê o arquivo do disco. */
+export async function postUpload<T>(
   s: Server,
-  name: string,
+  path: string,
   file: { name: string; type: string; size?: number },
-  query: string,
   body: RequestInit['body'],
   send?: typeof fetch,
-): Promise<DiskUpload> {
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/upload${query}`, {
+): Promise<T> {
+  const res = await apiFetchRes(path, {
     method: 'POST',
     headers: {
       'Content-Type': file.type || 'application/octet-stream',
@@ -869,7 +895,7 @@ async function postUpload(
     signal: AbortSignal.timeout(uploadTimeoutMs(file.size)),
   }, s, false, 'network', send);
   if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
-  return res.json() as Promise<DiskUpload>;
+  return res.json() as Promise<T>;
 }
 
 // Teto do tempo SEM resposta do servidor. `pending` renova: a fila de vídeos no servidor é finita, e
@@ -1054,9 +1080,11 @@ export async function sendInputReceiptForServer(s: Server, name: string, text: s
   return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
 }
 
-export function personMessageHeaders(server?: Server | null) {
+export function personMessageHeaders(server?: Server | null): Record<string, string> | undefined {
   if (server ? server.invite : apiEnv().isInvite?.()) return undefined;
-  return { 'X-Hangar-Message-Source': 'person' };
+  // O app que mandou (ios, android, pwa): o servidor conta à sessão de onde o dono escreveu.
+  const kind = apiEnv().deviceIdentity?.()?.kind;
+  return { 'X-Hangar-Message-Source': 'person', ...(kind && { 'X-Hangar-Client': kind }) };
 }
 
 async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
@@ -1909,13 +1937,17 @@ export interface FolderGit {
   sessions?: string[];          // sessões vivas no mesmo checkout
 }
 
-// Compara por forma normalizada (barra, sem separador final, sem caixa em caminho de unidade do
-// Windows), mas devolve a string ORIGINAL da raiz: o backend exige igualdade com a dele.
+// O caminho para comparar, sem a barra do fim. Caminho de Windows (letra da unidade ou \\servidor) passa a barras de
+// Unix e a minúsculas, que lá não distinguem; no Unix a \ é letra do nome e fica.
+export function folderPathKey(path: string): string {
+  const windows = /^[A-Za-z]:/.test(path) || path.startsWith('\\\\');
+  const key = (windows ? path.replace(/\\/g, '/') : path).replace(/\/+$/, '');
+  return windows ? key.toLowerCase() : key;
+}
+
+// Compara pela forma do folderPathKey, mas devolve a string ORIGINAL da raiz: o backend exige igualdade com a dele.
 export function pickFolderRoot(roots: { path: string }[], cwd: string): string | null {
-  const norm = (p: string) => {
-    const f = p.replace(/\\/g, '/').replace(/\/+$/, '');
-    return /^[A-Za-z]:/.test(f) ? f.toLowerCase() : f;
-  };
+  const norm = folderPathKey;
   const target = norm(cwd);
   let best: string | null = null;
   for (const r of roots) {
@@ -3073,11 +3105,14 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
   }
 }
 
-/** Novidades das atualizações que este aparelho ainda não viu; `through` é o que marcar visto.
- *  Servidor sem a rota (404/405): `null`. */
+/** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
+export const NEWS_APP_LEVEL = 4;
+
+/** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
+ *  visto. Servidor sem a rota (404/405): `null`. */
 export async function getArrivedNews(s: Server, device: string, fetcher?: typeof fetch): Promise<{ news: UpdateNews[]; through: number } | null> {
   try {
-    return await apiFetchForServer(s, `/api/update/arrived?device=${encodeURIComponent(device)}`, undefined, 20000, true, fetcher);
+    return await apiFetchForServer(s, `/api/update/arrived?device=${encodeURIComponent(device)}&app=${NEWS_APP_LEVEL}`, undefined, 20000, true, fetcher);
   } catch (e) {
     if (isMissingRoute(e)) return null;
     throw e;
@@ -3107,7 +3142,7 @@ export async function getManual(s: Server, fetcher?: typeof fetch): Promise<Manu
 /** Marca visto até `through`; o servidor nunca recua o cursor e devolve o que ficou. */
 export function markArrivedSeen(s: Server, device: string, through: number, fetcher?: typeof fetch): Promise<{ through: number }> {
   return apiFetchForServer(s, '/api/update/arrived/seen',
-    { method: 'POST', body: JSON.stringify({ device, through }) }, 15000, true, fetcher);
+    { method: 'POST', body: JSON.stringify({ device, through, app: NEWS_APP_LEVEL }) }, 15000, true, fetcher);
 }
 
 export interface UpdateAcceptResult { ok: true; started: boolean; pid?: number }
@@ -3342,7 +3377,7 @@ export function setPlanStep(name: string, stem: string, idx: number, done: boole
   });
 }
 
-// Encerra o plano: move o .md (e o .html irmão) pra docs/superpowers/plans/feitos/.
+// Encerra o plano: move o .md (e o .html irmão) pra feitos/ da pasta de planos.
 export function archivePlan(name: string, stem: string, server?: Server | null): Promise<{ moved: string[] }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-archive`, {
     method: 'POST', body: JSON.stringify({ stem }),

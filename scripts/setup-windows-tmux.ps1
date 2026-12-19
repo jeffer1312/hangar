@@ -74,23 +74,40 @@ function Write-Good { param([string]$Msg) Write-Host "ok  $Msg" -ForegroundColor
 # morreu na leitura de verificacao com "tmux.exe : psmux: no server running on session 'jeffer1312'".
 # O pior e ONDE isso caia: dentro do diagnostico que existe justamente pra detectar um tmux errado,
 # ou seja a checagem se autodestruia no unico cenario em que era necessaria.
-# 'Continue' em vez de try/catch por chamada: o try/catch pegaria a excecao mas ainda perderia a
-# saida ja emitida, e teria de ser repetido em todo lugar. Aqui stderr vira TEXTO normal, que e o
-# que a gente quer ler. $global:UltimoExit guarda o codigo pra quem precisa decidir por ele.
+# Por isso os dois canos sao lidos do processo como TEXTO normal, que e o que a gente quer ler, e
+# nunca passam pelo PowerShell. $global:UltimoExit guarda o codigo pra quem precisa decidir por ele.
+# Num processo com prazo (30 s, o mesmo do Tmux-ComPrazo do install.ps1): o psmux ja travou em comando
+# simples, e um tmux que nao volta segurava a etapa 5b do instalador sem nada na tela. No estouro a
+# arvore inteira e morta e o programa nao e chamado de novo nesta execucao.
+$script:nativoTravou = @{}
 function Invoke-Nativo {
-    param([Parameter(Mandatory)][scriptblock]$Bloco)
-    $antes = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $saida = & $Bloco 2>&1 | Out-String
-        $global:UltimoExit = $LASTEXITCODE
-        return $saida.Trim()
-    } catch {
-        $global:UltimoExit = -1
-        return "$_"
-    } finally {
-        $ErrorActionPreference = $antes
+    param([Parameter(Mandatory)][string]$Programa, [string[]]$Argumentos = @(), [int]$Prazo = 30)
+    $global:UltimoExit = -1
+    if ($script:nativoTravou[$Programa]) { return "$Programa nao respondeu antes; pulado" }
+    $exe = Get-Command $Programa -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $exe) { return "$Programa nao encontrado" }
+    $linha = (@($Argumentos) | ForEach-Object {
+        if ($_ -and $_ -notmatch '[\s"]') { $_ }
+        else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+    }) -join ' '
+    $info = New-Object Diagnostics.ProcessStartInfo $exe.Source, $linha
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    try { $p = [Diagnostics.Process]::Start($info) } catch { return "$Programa nao abriu: $($_.Exception.Message)" }
+    $lerSaida = $p.StandardOutput.ReadToEndAsync()
+    $lerErro = $p.StandardError.ReadToEndAsync()
+    if ($p.WaitForExit($Prazo * 1000)) {
+        $global:UltimoExit = $p.ExitCode
+    } else {
+        $script:nativoTravou[$Programa] = $true
+        $antes = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & taskkill /PID $p.Id /T /F 2>&1 | Out-Null } finally { $ErrorActionPreference = $antes }
+        Write-Warn "$Programa $($Argumentos -join ' ') nao respondeu em $($Prazo)s; parei o comando"
     }
+    $texto = @(foreach ($leitura in $lerSaida, $lerErro) { if ($leitura.Wait(2000)) { $leitura.Result } }) -join "`n"
+    return $texto.Trim()
 }
 
 # ---------------------------------------------------------------------------------------
@@ -110,7 +127,7 @@ function Test-Ambiente {
         Write-Bad 'tmux: nao encontrado no PATH'
     } else {
         # `tmux -V` do psmux imprime DUAS linhas ("tmux 3.3.7" + "psmux 3.3.7 (hash)").
-        $ver = Invoke-Nativo { tmux -V }
+        $ver = Invoke-Nativo tmux @('-V')
         if ($ver -match 'psmux') {
             Write-Good "tmux -> psmux  ($($tmuxCmd.Source))"
             Write-Host  "    $($ver -replace '\r?\n', ' | ')"
@@ -161,7 +178,7 @@ if (-not $SkipInstall) {
         # do psmux com sessoes VIVAS derruba o servidor e leva junto as sessoes do claude-pocket
         # (incl. a que esta rodando este script). Atualizacao e decisao do usuario, com as
         # sessoes fechadas.
-        $linha = (Invoke-Nativo { winget list --id marlocarlo.psmux }) -split "`r?`n" |
+        $linha = (Invoke-Nativo winget @('list', '--id', 'marlocarlo.psmux') 60) -split "`r?`n" |
                  Where-Object { $_ -match 'marlocarlo\.psmux' } | Select-Object -First 1
         if ($linha -and ($linha -match '\d+\.\d+\.\d+\s+\d+\.\d+\.\d+')) {
             Write-Warn "ha versao mais nova disponivel: $($linha.Trim())"
@@ -169,7 +186,7 @@ if (-not $SkipInstall) {
         }
     } elseif ($Apply) {
         Write-Step 'Instalando psmux (winget marlocarlo.psmux)'
-        winget install --id marlocarlo.psmux --accept-package-agreements --accept-source-agreements
+        Write-Host (Invoke-Nativo winget @('install', '--id', 'marlocarlo.psmux', '--accept-package-agreements', '--accept-source-agreements') 900)
     } else {
         Write-Step '[dry-run] instalaria psmux via winget (marlocarlo.psmux)'
     }
@@ -265,7 +282,7 @@ if ($escrever) {
 if ($escrever -and (Get-Command tmux -ErrorAction SilentlyContinue)) {
     # Sem servidor rodando o source-file sai != 0, e isso NAO e erro (o conf vale no proximo start).
     # Via Invoke-Nativo: o stderr do psmux ("no server running") viraria NativeCommandError.
-    Invoke-Nativo { tmux source-file $Conf } | Out-Null
+    Invoke-Nativo tmux @('source-file', $Conf) | Out-Null
     Write-Step 'Config recarregada nas sessoes vivas (se havia servidor de pe).'
 }
 
@@ -284,12 +301,15 @@ $falhou = @()
 # install.ps1 antes de qualquer sessao existir. Servidor ausente nao e falha: a config e lida na
 # criacao da proxima sessao - e aviso, nao erro.
 $sondaServidor = $null
-if (Get-Command tmux -ErrorAction SilentlyContinue) { $sondaServidor = Invoke-Nativo { tmux show -g mouse } }
-if ($sondaServidor -ne $null -and $global:UltimoExit -ne 0) {
+if (Get-Command tmux -ErrorAction SilentlyContinue) { $sondaServidor = Invoke-Nativo tmux @('show', '-g', 'mouse') }
+# O tmux que nao respondeu no prazo tambem sai != 0, mas nao prova servidor ausente: a conferencia parou.
+if ($script:nativoTravou['tmux']) {
+    Write-Bad 'o tmux nao respondeu - a config foi escrita, mas esta execucao nao conseguiu conferir o servidor.'
+} elseif ($sondaServidor -ne $null -and $global:UltimoExit -ne 0) {
     Write-Warn 'sem servidor psmux de pe - nada a ler agora; a config vale na PROXIMA sessao que abrir.'
 } elseif (Get-Command tmux -ErrorAction SilentlyContinue) {
     foreach ($k in $esperado.Keys) {
-        $lido = Invoke-Nativo { tmux show -g $k }
+        $lido = Invoke-Nativo tmux @('show', '-g', $k)
         $val  = ($lido -split '\s+')[-1]
         if ($val -eq $esperado[$k]) { Write-Good "$k = $val" }
         else { Write-Bad "$k = '$val' (esperado '$($esperado[$k])')"; $falhou += $k }
@@ -309,7 +329,7 @@ if ($problemasAntes.Count -gt 0) {
     Write-Bad "A config foi escrita, MAS o ambiente tem $($problemasAntes.Count) problema(s) que ela NAO conserta:"
     foreach ($p in $problemasAntes) { Write-Host "    - $p" }
     Write-Host '    Sem resolver isso, o scroll continua sem funcionar mesmo com a config certa.'
-} else {
+} elseif (-not $script:nativoTravou['tmux']) {
     Write-Step 'Pronto. Ambiente e config conferidos.'
 }
 Write-Host '    Teste final: abra o Claude Code numa sessao NOVA e role a roda do mouse.'
@@ -323,5 +343,5 @@ Write-Host '    Teste final: abra o Claude Code numa sessao NOVA e role a roda d
 # Contrato daqui pra frente, o que o install.ps1 ja espera: 0 = ambiente e config OK; 1 = a config
 # foi escrita mas ALGO nao esta bom (ambiente que a config nao conserta, ou opcao que nao pegou no
 # servidor). Nao ha ramo de "erro fatal" separado: falha dura ja aborta via throw.
-if ($problemasAntes.Count -gt 0 -or $falhou.Count -gt 0) { exit 1 }
+if ($problemasAntes.Count -gt 0 -or $falhou.Count -gt 0 -or $script:nativoTravou['tmux']) { exit 1 }
 exit 0

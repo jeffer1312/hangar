@@ -3,6 +3,7 @@ import { apiEnv, type EventSourceLike } from './apiEnv';
 import { baseOf } from './rota';
 import type { Server } from './servers';
 import { fmtWhen } from './format';
+import { isMissingRoute } from './pluginUi';
 import * as m from './paraglide/messages';
 
 export interface DreamConfig {
@@ -16,6 +17,9 @@ export interface DreamConfig {
   machine: string;
   /** Passada que escreve o arquivo global de preferências; nasce desligada. */
   user_memory: boolean;
+  /** Como entra um projeto da memória privada que ainda não tem escolha (os que aparecem depois). */
+  new_projects_enabled: boolean;
+  new_projects_mode: DreamMode;
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
@@ -23,7 +27,8 @@ export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
   /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */
-  id: string; name: string; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
+  /** `path`: pasta do projeto que o registro da memória lembra, absoluta; `null` quando não lembra. */
+  id: string; name: string; path?: string | null; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
   last_dream_at: string | null; last_cost_usd: number; last_run_id: string | null; last_error: string | null; needs_confirm: boolean;
 }
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
@@ -59,17 +64,54 @@ export interface DreamRunProject { project: string; at: string; cost_usd: number
 export interface DreamRun { run_id: string; projects: DreamRunProject[] }
 export interface DreamUndoResult { project: string; machine: string; root: string; ok: boolean; error: string | null }
 export interface DreamProjectPatch { enabled?: boolean; mode?: DreamMode; alias_of?: string }
+export type DreamProjectsPatch = Omit<DreamProjectPatch, 'alias_of'>;
+/** Uma rodada na página da memória; `at` em segundos Unix. */
+export interface DreamRunSummary { run_id: string; at: number; projects: number; cost_usd: number; notes: { new: number; changed: number; removed: number } }
+export interface DreamRuns { runs: DreamRunSummary[]; month: DreamMonth; month_cap_usd: number | null }
 
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 export const getDreamConfig = (server: Server) => apiFetchForServer<DreamConfig>(server, '/api/dream/config');
 export const putDreamConfig = (server: Server, patch: DreamConfigPatch) => apiFetchForServer<DreamConfig>(server, '/api/dream/config', json('PUT', patch));
 export const getDreamStatus = (server: Server) => apiFetchForServer<DreamStatus>(server, '/api/dream/status');
 export const startDream = (server: Server, project?: string) => apiFetchForServer<{ run_id: string }>(server, '/api/dream/run', json('POST', project ? { project } : {}));
+/** Rodadas desde `since` (segundos Unix), a mais nova primeiro; sem ele, todas as guardadas. */
+export const getDreamRuns = (server: Server, since?: number) =>
+  apiFetchForServer<DreamRuns>(server, `/api/dream/runs${since === undefined ? '' : `?since=${Math.floor(since)}`}`);
 export const getDreamRun = (server: Server, runId: string) => apiFetchForServer<DreamRun>(server, `/api/dream/runs/${encodeURIComponent(runId)}`);
 /** Com `project`, só aquele projeto volta: a rodada da noite cobre vários. */
 export const undoDreamRun = (server: Server, runId: string, project?: string) => apiFetchForServer<{ results: DreamUndoResult[] }>(server,
   `/api/dream/runs/${encodeURIComponent(runId)}/undo${project ? `?project=${encodeURIComponent(project)}` : ''}`, { method: 'POST' });
 export const putDreamProject = (server: Server, id: string, patch: DreamProjectPatch) => apiFetchForServer<{ ok: true }>(server, `/api/dream/project?id=${encodeURIComponent(id)}`, json('PUT', patch));
+// Teto de ids por pedido que o servidor aceita na rota em lote.
+const DREAM_PROJECTS_BATCH = 1000;
+// `applied` no erro = quantos o servidor já tinha gravado antes dele.
+const withApplied = (e: unknown, applied: number) => Object.assign(e instanceof Error ? e : new Error(String(e)), { applied });
+/** Mesma mudança em vários projetos, em lotes de até 1000; `changed` = quantos mudaram de fato. Servidor antigo, sem a
+ *  rota em lote: um pedido por projeto, em sequência, e `changed` conta os gravados. Falha no meio lança o erro
+ *  com `applied`, porque parte já pode estar gravada. */
+export async function putDreamProjects(server: Server, ids: string[], patch: DreamProjectsPatch): Promise<{ ok: true; changed: number }> {
+  let changed = 0;
+  for (let at = 0; at < ids.length; at += DREAM_PROJECTS_BATCH) {
+    try {
+      const reply = await apiFetchForServer<{ ok: true; changed: number }>(server, '/api/dream/projects',
+        json('PUT', { ids: ids.slice(at, at + DREAM_PROJECTS_BATCH), ...patch }));
+      changed += reply.changed;
+    } catch (e) {
+      // Só o primeiro lote revela servidor sem a rota; depois dele a rota existe.
+      if (at > 0 || !isMissingRoute(e)) throw withApplied(e, changed);
+      return putOneByOne(server, ids, patch);
+    }
+  }
+  return { ok: true, changed };
+}
+async function putOneByOne(server: Server, ids: string[], patch: DreamProjectsPatch): Promise<{ ok: true; changed: number }> {
+  let changed = 0;
+  for (const id of ids) {
+    try { await putDreamProject(server, id, patch); } catch (e) { throw withApplied(e, changed); }
+    changed += 1;
+  }
+  return { ok: true, changed };
+}
 export const dismissDreamSuggestion = (server: Server, index: number) => apiFetchForServer<{ ok: true }>(server, '/api/dream/suggestions/dismiss', json('POST', { index }));
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>
@@ -215,6 +257,7 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_rejected: () => m.dream_error_dream_rejected(),
   dream_no_credit: () => m.dream_error_dream_no_credit(),
   dream_account_limited: () => m.dream_error_dream_account_limited(),
+  dream_not_logged_in: () => m.dream_error_dream_not_logged_in(),
   dream_peer_failed: (detail) => m.dream_error_dream_peer_failed({ detail }),
   dream_stopped: () => m.dream_error_dream_stopped(),
   dream_timeout: () => m.dream_error_dream_timeout(),
@@ -275,10 +318,16 @@ export const dreamFactsText = (machines: string, newSessions: number | null, pro
     ? m.memory_beta_new_items({ n: newSessions }) : m.dream_new_sessions({ n: newSessions })].filter(Boolean).join(' · ');
 export const dreamLastText = (at: string | null, cost: number) =>
   at ? m.dream_last({ when: fmtWhen(Date.parse(at) / 1000), cost: dreamUsd(cost) }) : m.dream_never();
-/** Gasto do mês; com teto, a chave mostra `gasto/teto`. */
-export const dreamMonthText = (month: DreamMonth, cap: number | null) =>
-  m.dream_month_value({ key: cap === null ? dreamUsd(month.key_usd) : `${dreamUsd(month.key_usd)}/${dreamUsd(cap)}`, account: dreamUsd(month.account_usd) });
 
+/** "próximo sonho hoje às 03:00" ou, passado o horário, "amanhã". Hora inválida: vazio. */
+export function dreamNextText(hour: string, now = new Date()): string {
+  if (!validDreamHour(hour)) return '';
+  const [h, min] = hour.split(':').map(Number);
+  const today = h * 60 + min > now.getHours() * 60 + now.getMinutes();
+  // "à 01:00", "às 03:00": o português pede o singular para uma hora.
+  if (h === 1) return today ? m.memory_page_next_dream_today_one({ time: hour }) : m.memory_page_next_dream_tomorrow_one({ time: hour });
+  return today ? m.memory_page_next_dream_today({ time: hour }) : m.memory_page_next_dream_tomorrow({ time: hour });
+}
 export const validDreamHour = (hour: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(hour);
 /** `null` = campo vazio; `undefined` = inválido. Aceita vírgula decimal do teclado brasileiro. */
 export function parseDreamCap(text: string): number | null | undefined {

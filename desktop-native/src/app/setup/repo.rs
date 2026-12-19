@@ -35,7 +35,7 @@ pub(crate) struct Snapshot {
     pub before: BTreeMap<String, Entry>,
     /// Gravado depois que o agente sobe: a abertura seguinte a um app que caiu pára quem sobrou.
     pub agent_pid: Option<u32>,
-    /// Instante de início do processo do agente: pid reaproveitado nunca é parado (`run::alive/stop`).
+    /// Instante de início do processo do agente: pid reaproveitado nunca é parado (`run::stop`).
     #[serde(default)]
     pub agent_started: String,
     /// Ignorados pelo git que já existiam antes do agente (pasta termina em `/`): nunca são apagados.

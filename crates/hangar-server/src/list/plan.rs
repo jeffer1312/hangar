@@ -1,4 +1,4 @@
-//! Progresso do plano do superpowers que a sessão executa (porte da leitura de
+//! Progresso do plano que a sessão executa (porte da leitura de
 //! `backend/app/planprog.py`). A lista e as rotas de plano (`crate::plans`) usam o mesmo
 //! rastreador: o plano eleito no painel é o da linha.
 //!
@@ -81,30 +81,27 @@ pub struct PlanTracker {
 impl PlanTracker {
     /// `plan_progress`: o plano que o painel mostra para o cwd, o mesmo eleito da lista.
     pub fn active(&mut self, cwd: &Path, wall: f64, mono: f64) -> Option<Arc<Plan>> {
-        let root = plans_dir(cwd)?;
-        let pin = read_pin(&root);
+        let dirs = plans_dirs(cwd)?;
+        let pin = read_pin(&dirs);
         if pin.as_deref() == Some(PIN_NONE) {
             return None;
         }
-        self.progress(&root, pin.as_deref(), wall, mono)
+        self.progress(&dirs, pin.as_deref(), wall, mono)
     }
 
     /// `list_plans`: todos os planos da pasta para o seletor, inclusive os que a eleição descarta
     /// (não começados e completos), mais recente primeiro. `None` = repositório sem pasta de planos.
     pub fn catalog(&mut self, cwd: &Path) -> Option<serde_json::Value> {
-        let root = plans_dir(cwd)?;
-        let entries = match fs::read_dir(&root) {
-            Ok(entries) => entries,
+        let dirs = plans_dirs(cwd)?;
+        let files = match dirs.files() {
+            Ok(files) => files,
             Err(e) => {
-                plan_unreadable(&e);
+                dir_unreadable(&dirs.repo, &e);
                 return None;
             }
         };
         let mut items = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let Some(stem) = file.strip_suffix(".md") else { continue };
+        for (stem, path) in files {
             let got = match fs::metadata(&path) {
                 // A variante do pin conta também o plano não começado, e fica no cache.
                 Ok(meta) if meta.is_file() => meta.modified().and_then(|m| self.load(&path, m, false)),
@@ -121,18 +118,18 @@ impl PlanTracker {
                 }
             };
             items.push(serde_json::json!({
-                "stem": stem,
-                "name": DATE_PREFIX_RE.replace(stem, ""),
+                "stem": &stem,
+                "name": DATE_PREFIX_RE.replace(&stem, ""),
                 "done": got.as_ref().map_or(0, |p| p.done),
                 "total": got.as_ref().map_or(0, |p| p.total),
                 "complete": got.as_ref().is_some_and(|p| p.complete),
             }));
         }
         items.sort_by(|a, b| b["stem"].as_str().cmp(&a["stem"].as_str()));
-        Some(serde_json::json!({"plans": items, "pinned": read_pin(&root)}))
+        Some(serde_json::json!({"plans": items, "pinned": read_pin(&dirs)}))
     }
 
-    /// Pin trocado ou plano movido: a descoberta e o eleito dessa pasta são refeitos. O cache por
+    /// Pin trocado ou plano movido: a descoberta e o eleito desse repositório (`PlanDirs::repo`) são refeitos. O cache por
     /// arquivo se renova sozinho pelo mtime.
     pub fn forget_root(&mut self, root: &Path) {
         self.discovery.remove(root);
@@ -141,17 +138,17 @@ impl PlanTracker {
 
     /// `_decorate_plan`: preenche `plan_*` da linha, ou `plan_hidden` quando o repo escondeu.
     pub fn decorate(&mut self, row: &mut SessionRow, wall: f64, mono: f64) {
-        let Some(root) = row.cwd.as_deref().filter(|c| !c.is_empty()).and_then(|c| plans_dir(Path::new(c)))
+        let Some(dirs) = row.cwd.as_deref().filter(|c| !c.is_empty()).and_then(|c| plans_dirs(Path::new(c)))
         else {
             return;
         };
         // Sem plano tem dois motivos; só o pin "nenhum" mantém o painel (e o seletor que desfaz).
-        let pin = read_pin(&root);
+        let pin = read_pin(&dirs);
         if pin.as_deref() == Some(PIN_NONE) {
             row.plan_hidden = Some(true);
             return;
         }
-        let Some(p) = self.progress(&root, pin.as_deref(), wall, mono) else { return };
+        let Some(p) = self.progress(&dirs, pin.as_deref(), wall, mono) else { return };
         row.plan_name = Some(p.name.clone());
         row.plan_task = Some(p.task_idx);
         row.plan_task_total = Some(p.task_total);
@@ -161,29 +158,24 @@ impl PlanTracker {
         row.plan_tasks = Some(p.tasks.iter().take(MAX_TASK_SEGMENTS).map(|t| (t.done, t.total)).collect());
     }
 
-    fn progress(&mut self, root: &Path, pin: Option<&str>, wall: f64, mono: f64) -> Option<Arc<Plan>> {
+    fn progress(&mut self, dirs: &PlanDirs, pin: Option<&str>, wall: f64, mono: f64) -> Option<Arc<Plan>> {
         // Pin vence a eleição só enquanto tiver step pendente; completo, volta ao automático.
-        if let Some(stem) = pin {
-            let path = root.join(format!("{stem}.md"));
+        if let Some(path) = pin.and_then(|stem| dirs.find(stem)) {
             if let Ok(Some(p)) = mtime(&path).and_then(|m| self.load(&path, m, false)) {
                 if !p.complete {
                     return Some(p);
                 }
             }
         }
-        let path = match self.discovery.get(root) {
+        let path = match self.discovery.get(&dirs.repo) {
             Some((at, path)) if mono - at < DISCOVERY_TTL => path.clone(),
-            _ => match self.discover(root, wall) {
+            _ => match self.discover(dirs, wall) {
                 Ok(path) => {
-                    self.discovery.insert(root.to_path_buf(), (mono, path.clone()));
+                    self.discovery.insert(dirs.repo.clone(), (mono, path.clone()));
                     path
                 }
                 Err(e) => {
-                    if crate::warn_limit::allow(None, "list_plan_dir_unreadable") {
-                        tracing::warn!(code = "list_plan_dir_unreadable", kind = ?e.kind(), "pasta de planos ilegivel");
-                    }
-                    super::facts::note("rust.list_plan_unreadable", &row_key(root), format!("list_plan_dir_unreadable:{:?}", e.kind()),
-                        "pasta de planos ilegível; o plano some da linha");
+                    dir_unreadable(&dirs.repo, &e);
                     return None;
                 }
             },
@@ -212,13 +204,9 @@ impl PlanTracker {
     }
 
     /// Plano com step pendente de mtime mais novo; o eleito anterior fica enquanto andar.
-    fn discover(&mut self, root: &Path, wall: f64) -> io::Result<Option<PathBuf>> {
+    fn discover(&mut self, dirs: &PlanDirs, wall: f64) -> io::Result<Option<PathBuf>> {
         let mut cands: Vec<(SystemTime, PathBuf, bool)> = Vec::new();
-        for entry in fs::read_dir(root)? {
-            let path = entry?.path();
-            if !path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".md")) {
-                continue;
-            }
+        for (_, path) in dirs.files()? {
             // Segue link como o `is_file()` do Python; sumido ou link quebrado é "não é arquivo".
             let meta = match fs::metadata(&path) {
                 Ok(meta) => meta,
@@ -244,7 +232,7 @@ impl PlanTracker {
                 Err(e) => plan_unreadable(&e),
             }
         }
-        if let Some(prev) = self.sticky.get(root) {
+        if let Some(prev) = self.sticky.get(&dirs.repo) {
             if cands.iter().any(|(_, p, complete)| p == prev && !complete) {
                 return Ok(Some(prev.clone()));
             }
@@ -258,10 +246,19 @@ impl PlanTracker {
         }
         let chosen = chosen.map(|c| c.1.clone());
         if let Some(path) = &chosen {
-            self.sticky.insert(root.to_path_buf(), path.clone());
+            self.sticky.insert(dirs.repo.clone(), path.clone());
         }
         Ok(chosen)
     }
+}
+
+/// Pasta de planos que não lista: um aviso por minuto, no log e no diário.
+fn dir_unreadable(repo: &Path, e: &io::Error) {
+    if crate::warn_limit::allow(None, "list_plan_dir_unreadable") {
+        tracing::warn!(code = "list_plan_dir_unreadable", kind = ?e.kind(), "pasta de planos ilegivel");
+    }
+    super::facts::note("rust.list_plan_unreadable", &row_key(repo), format!("list_plan_dir_unreadable:{:?}", e.kind()),
+        "pasta de planos ilegível; os planos dela somem da linha");
 }
 
 /// Roda a cada tique: um aviso por minuto, no log e no diário.
@@ -272,9 +269,9 @@ fn plan_unreadable(e: &io::Error) {
     super::facts::note("rust.list_plan_unreadable", "", format!("list_plan_unreadable:{:?}", e.kind()), "plano ilegível; fica de fora da eleição");
 }
 
-/// A pasta de planos no diário: o repositório, sem o caminho inteiro.
-fn row_key(root: &Path) -> String {
-    root.ancestors().nth(3).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+/// O repositório no diário, sem o caminho inteiro.
+fn row_key(repo: &Path) -> String {
+    repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn mtime(path: &Path) -> io::Result<SystemTime> {
@@ -288,13 +285,79 @@ fn secs(t: SystemTime) -> f64 {
     }
 }
 
-/// `docs/superpowers/plans` subindo do cwd, parando no primeiro nível com `.git`.
-pub fn plans_dir(cwd: &Path) -> Option<PathBuf> {
+/// As pastas de planos de um repositório; `dirs` nunca vem vazio.
+#[derive(Clone, Debug)]
+pub struct PlanDirs {
+    /// O nível onde as pastas estão: chave do repositório no cache, que não muda quando nasce
+    /// `docs/planos` ao lado da pasta do Superpowers.
+    pub repo: PathBuf,
+    pub dirs: Vec<PathBuf>,
+}
+
+impl PlanDirs {
+    /// Onde moram o pin de worktree e o plano que ainda não existe.
+    pub fn first(&self) -> &Path {
+        &self.dirs[0]
+    }
+
+    /// O `.md` de `stem` na primeira pasta que o tem.
+    pub fn find(&self, stem: &str) -> Option<PathBuf> {
+        // Pasta que não se lista fica de fora, como em `files`: senão o clique marcaria uma cópia que o painel não mostra.
+        self.dirs.iter().filter(|d| fs::read_dir(d).is_ok()).map(|d| d.join(format!("{stem}.md"))).find(|p| p.is_file())
+    }
+
+    /// Os `.md` das pastas como (stem, caminho), sem nome repetido: vale o da primeira pasta, o
+    /// mesmo que `find` acha. Pasta ilegível fica de fora com aviso, sem esconder a outra; nenhuma
+    /// legível é erro.
+    fn files(&self) -> io::Result<Vec<(String, PathBuf)>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut failed = None;
+        let mut listed = false;
+        for dir in &self.dirs {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    failed = Some(e);
+                    continue;
+                }
+            };
+            listed = true;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let Some(stem) = file.strip_suffix(".md") else { continue };
+                // Só arquivo reserva o nome: pasta ou link quebrado deixaria o seletor sem o plano que `find` acha.
+                match fs::metadata(&path) {
+                    Ok(meta) if meta.is_file() && seen.insert(stem.to_owned()) => out.push((stem.to_owned(), path)),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => plan_unreadable(&e),
+                }
+            }
+        }
+        match failed {
+            // Nenhuma pasta listou: é erro, como era com uma pasta só.
+            Some(e) if !listed => Err(e),
+            Some(e) => {
+                dir_unreadable(&self.repo, &e);
+                Ok(out)
+            }
+            None => Ok(out),
+        }
+    }
+}
+
+/// As pastas de planos do primeiro nível que tem alguma, subindo do cwd e parando no primeiro
+/// nível com `.git`.
+pub fn plans_dirs(cwd: &Path) -> Option<PlanDirs> {
     let mut cur = cwd;
     for _ in 0..=MAX_PARENTS {
-        let cand = cur.join("docs").join("superpowers").join("plans");
-        if cand.is_dir() {
-            return Some(cand);
+        if cur.join("docs").is_dir() {
+            let dirs: Vec<PathBuf> = hangar_orq::plan::plan_dirs(cur).filter(|d| d.is_dir()).collect();
+            if !dirs.is_empty() {
+                return Some(PlanDirs { repo: cur.to_path_buf(), dirs });
+            }
         }
         if cur.join(".git").exists() {
             return None;
@@ -313,6 +376,10 @@ pub fn pin_path(root: &Path) -> PathBuf {
         if git.is_dir() {
             return git.join(PIN_FILE);
         }
+        // `.git` arquivo é a worktree: subir mais acharia o `.git/` de outro repositório.
+        if git.exists() {
+            break;
+        }
         cur = dir.parent();
     }
     root.join(format!(".{PIN_FILE}"))
@@ -324,23 +391,23 @@ pub fn safe_stem(v: &str) -> bool {
 }
 
 /// Stem fixado, ou None. Pin ilegível, inseguro ou de `.md` que sumiu é sem pin.
-pub fn read_pin(root: &Path) -> Option<String> {
-    let raw = match fs::read(pin_path(root)) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            // Calado, o plano fixado sumiria e a eleição automática trocaria o da linha.
-            super::facts::note("rust.list_plan_unreadable", &row_key(root), format!("list_plan_pin_unreadable:{:?}", e.kind()),
-                "pin do plano ilegível; vale a eleição automática");
-            return None;
+pub fn read_pin(dirs: &PlanDirs) -> Option<String> {
+    // Em worktree o pin mora na pasta de planos: o gravado antes de nascer `docs/planos` continua valendo.
+    for path in dirs.dirs.iter().map(|d| pin_path(d)) {
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                // Calado, o plano fixado sumiria e a eleição automática trocaria o da linha.
+                super::facts::note("rust.list_plan_unreadable", &row_key(&dirs.repo), format!("list_plan_pin_unreadable:{:?}", e.kind()),
+                    "pin do plano ilegível; vale a eleição automática");
+                return None;
+            }
+        };
+        let v = String::from_utf8_lossy(&raw).trim().to_owned();
+        if safe_stem(&v) && (v == PIN_NONE || dirs.find(&v).is_some()) {
+            return Some(v);
         }
-    };
-    let v = String::from_utf8_lossy(&raw).trim().to_owned();
-    if !safe_stem(&v) {
-        return None;
-    }
-    if v == PIN_NONE || root.join(format!("{v}.md")).is_file() {
-        return Some(v);
     }
     None
 }
@@ -540,7 +607,7 @@ mod tests {
         assert_eq!(t.active(&repo, t0, 100.0).unwrap().name, "a");
         write("2027-01-02-b.md", 1.0);
         assert_eq!(t.active(&repo, t0, 104.0).unwrap().name, "a", "sticky");
-        t.forget_root(&plans);
+        t.forget_root(&repo);
         assert_eq!(t.active(&repo, t0, 104.5).unwrap().name, "b", "sem sticky vence o mais novo");
     }
 
@@ -584,7 +651,7 @@ mod tests {
         assert_eq!(elected(1.0).as_deref(), Some("pendente"));
         for bad in ["../fora", "a/b", "a\\b", "..", ".", ""] {
             fs::write(&pin, format!("{bad}\n")).unwrap();
-            assert_eq!(read_pin(&plans), None, "{bad:?}");
+            assert_eq!(read_pin(&plans_dirs(&repo).unwrap()), None, "{bad:?}");
         }
     }
 
@@ -614,8 +681,50 @@ mod tests {
         let plans = repo.join("docs/superpowers/plans");
         fs::create_dir_all(&plans).unwrap();
         fs::create_dir_all(repo.join(".git").join(PIN_FILE)).unwrap(); // pasta no lugar do arquivo: EISDIR
-        assert_eq!(read_pin(&plans), None);
+        assert_eq!(read_pin(&plans_dirs(&repo).unwrap()), None);
         assert_eq!(super::super::facts::notes_for("plan-pin-repo"), ["list_plan_pin_unreadable:IsADirectory"]);
+    }
+
+    #[test]
+    fn both_plan_folders_are_read_and_the_hangar_one_wins_a_repeated_name() {
+        let (_dir, repo, legacy) = repo();
+        let plans = repo.join("docs/planos");
+        fs::create_dir_all(&plans).unwrap();
+        aged(&plans, "2026-07-01-novo.md", PENDING, 10.0);
+        aged(&legacy, "2026-07-02-antigo.md", PENDING, 1.0);
+        aged(&legacy, "2026-07-01-novo.md", "- [x] **Step 1: a**\n", 1.0);
+        let mut t = PlanTracker::default();
+        assert_eq!(t.active(&repo, now(), 1.0).unwrap().name, "antigo", "o pendente mais novo entre as duas pastas");
+        let got = t.catalog(&repo).unwrap();
+        let listed: Vec<(&str, bool)> = got["plans"].as_array().unwrap().iter()
+            .map(|p| (p["stem"].as_str().unwrap(), p["complete"].as_bool().unwrap())).collect();
+        assert_eq!(listed, [("2026-07-02-antigo", false), ("2026-07-01-novo", false)], "o nome repetido vem da pasta nova");
+        fs::write(repo.join(".git").join(PIN_FILE), "2026-07-02-antigo\n").unwrap();
+        assert_eq!(read_pin(&plans_dirs(&repo).unwrap()).as_deref(), Some("2026-07-02-antigo"));
+        assert_eq!(t.active(&repo, now(), 1.0).unwrap().path, legacy.join("2026-07-02-antigo.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_plan_folder_hides_only_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, repo, legacy) = repo();
+        let plans = repo.join("docs/planos");
+        fs::create_dir_all(&plans).unwrap();
+        aged(&legacy, "2026-07-01-antigo.md", PENDING, 1.0);
+        fs::set_permissions(&plans, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&plans).is_ok() {
+            return; // root lê tudo: o caso não existe aqui.
+        }
+        let mut t = PlanTracker::default();
+        let stems: Vec<String> = t.catalog(&repo).unwrap()["plans"].as_array().unwrap().iter()
+            .map(|p| p["stem"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(stems, ["2026-07-01-antigo"]);
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(PlanTracker::default().catalog(&repo), None, "nenhuma pasta legível é erro, não lista vazia");
+        for d in [&plans, &legacy] {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     #[test]

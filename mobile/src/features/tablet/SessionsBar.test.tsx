@@ -61,7 +61,8 @@ import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSu
 import { useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useRowOptions } from '../../stores/rowOptions';
-import { defaultRowLayout, findPiece, groupColor, moveItem, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
+import { publishOpenSubagents, useOpenSubagents } from '../../stores/openSubagents';
+import { defaultRowLayout, findPiece, groupColor, moveItem, ROW_OPTIONS, subagentsCountLabel, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const session: AggSession = { name: 'api', serverId: 'nb', serverLabel: 'Notebook', serverColor: '#999', state: 'idle', last_activity: 1 };
@@ -340,6 +341,27 @@ it.each(['compact', 'full'])('%s conserva os alvos das filhas dentro do slot e d
   expect(slotHeight - bottom - targetHeight / 2).toBe(parseFloat(slot.style.paddingTop) + parseFloat(tab.style.height));
   act(() => child.click());
   expect(onPick).toHaveBeenCalledExactlyOnceWith(state.rows[1]);
+});
+
+it('aba, filhas, folha e trilho dizem os subagentes ao leitor de tela, com a conta da conversa aberta', () => {
+  state.rows = [{ ...session, subagents_running: 1 }, { ...session, name: 'api-child', linked_by: 'api', subagents_running: 2 }];
+  publishOpenSubagents({ serverId: 'nb', name: 'api-child' }, { loaded: true, count: 3, since: null });
+  const labelOf = (scope: ParentNode, name: string) => scope.querySelector(`button[aria-label^="${name},"]`)?.getAttribute('aria-label') ?? '';
+  try {
+    render('bottom');
+    expect(labelOf(container, 'api')).toContain(subagentsCountLabel(1));
+    const child = container.querySelector('[data-testid="child-chip"]')!.getAttribute('aria-label');
+    expect(child).toContain(subagentsCountLabel(3));
+    expect(child).not.toContain(subagentsCountLabel(2));
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="agent-count"]')!.click());
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(labelOf(dialog, 'api')).toContain(subagentsCountLabel(1));
+    expect(labelOf(dialog, 'api-child')).toContain(subagentsCountLabel(3));
+    state.collapsed = true;
+    render('left');
+    expect(labelOf(container, 'api')).toContain(subagentsCountLabel(1));
+    expect(labelOf(container, 'api-child')).toContain(subagentsCountLabel(3));
+  } finally { useOpenSubagents.setState({ byKey: {} }); }
 });
 
 it('toque longo revela nome completo, máquina e estado; selecionar uma filha realça a aba do grupo', () => {

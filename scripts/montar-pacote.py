@@ -161,6 +161,34 @@ def _for_system(value: str, system: str):
     return not names or system in names
 
 
+def _hosted_media(url: str) -> bool:
+    """O `hosted_media` do crates/hangar-docs: arquivo no site do Hangar, sem caractere que confunda o host."""
+    path = url.removeprefix("https://hangar.dev.br/")
+    return path != url and path != "" and all(33 <= ord(c) <= 126 and c not in "@\\\"'<>" for c in path)
+
+
+def _clock(text: str) -> bool:
+    parts = text.split(":")
+    return 2 <= len(parts) <= 3 and all(p.isascii() and p.isdigit() and len(p) <= 2 and (i == 0 or len(p) == 2)
+                                        for i, p in enumerate(parts))
+
+
+def _video(f: dict):
+    """O `video` do crates/hangar-docs: os quatro campos juntos, arquivos no site do Hangar; senão nenhum."""
+    url, preview, poster, duration = (f.get(k) or "" for k in ("video", "previa", "capa", "duracao"))
+    if not (all(_hosted_media(u) for u in (url, preview, poster)) and _clock(duration)):
+        return None
+    return {"url": url, "preview": preview, "poster": poster, "duration": duration}
+
+
+def _app(f: dict):
+    """O `app` do crates/hangar-docs: nível de 1 a 99; ausente é 0, outro valor ignora o arquivo (None)."""
+    raw = f.get("app") or ""
+    if not raw:
+        return 0
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 2 and int(raw) >= 1 else None
+
+
 def notes(root: Path, os_name: str) -> dict:
     """Avisos e novidades da versão, no formato do `GET /api/update/notes`. As regras são as do
     crates/hangar-server/src/update_notes e, nas novidades, do `news_item` do crates/hangar-docs
@@ -182,13 +210,20 @@ def notes(root: Path, os_name: str) -> dict:
     for name, text in _note_files(root / "docs/novidades"):
         f, body = frontmatter(text)
         kind, platforms = kinds.get(f.get("tipo")), places.get(f.get("onde"))
-        if not (f.get("titulo") and kind and platforms and _for_system(f.get("sistema", ""), os_name.split("-")[0])):
+        app = _app(f)
+        if not (f.get("titulo") and kind and platforms and app is not None and _for_system(f.get("sistema", ""), os_name.split("-")[0])):
             continue
         item = {"id": _stem(name), "title": f["titulo"], "kind": kind, "text": body, "platforms": platforms,
                 "try_it": f.get("experimente") or None,
                 "animation": None if kind == "fix" else f.get("animacao") or None}
         if f.get("ancora"):
             item["anchor"] = f["ancora"]  # ausente sai sem a chave, como no news_item do hangar-docs
+        video = None if kind == "fix" else _video(f)
+        if video:
+            item["video"] = video
+            app = max(app, 1)
+        if app:
+            item["app"] = app
         news.append(item)
     order = list(kinds.values())
     news.sort(key=lambda n: (order.index(n["kind"]), n["id"]))

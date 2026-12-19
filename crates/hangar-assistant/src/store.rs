@@ -1,0 +1,1406 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use hangar_api::assistant::{
+    CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, DoneAction, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
+    MAX_INSTRUCTIONS, Message, MessageKind, Note, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
+    TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
+};
+
+mod pending;
+
+pub use pending::{Change, Track};
+
+/// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoundOutcome {
+    pub actions: Vec<RoundCall>,
+    pub cost_usd: Option<f64>,
+}
+
+/// Integrações que o dono pode tirar do Assistente.
+const EXCLUDED_MAX: usize = 64;
+/// Mensagens lidas para os números da semana: mais que isso em 7 dias, as mais velhas ficam de fora.
+const OVERVIEW_MESSAGES_MAX: i64 = 5000;
+use hangar_scheduled_tasks::{Schedule, next_run};
+
+use crate::{Error, stamp};
+
+/// Rodada mais velha que isso é apagada: o registro só ajuda a entender avisos recentes.
+const ROUND_DAYS: i64 = 30;
+const PAGE_MAX: usize = 200;
+const TEXT_MAX: usize = 32 * 1024;
+const NOTE_MAX: usize = 2000;
+const NOTES_MAX: usize = 100;
+/// Teto do id de um descarte (`Card::dismissal`).
+const DISMISSAL_MAX: usize = 64;
+const CALLS_MAX: usize = 200;
+const CALL_ARGUMENTS_MAX: usize = 2048;
+
+/// Bancos que este processo já recuperou: só a primeira abertura depois da subida recupera. A segunda (duas
+/// aberturas que correm, um teste que reabre) não marca como incerta a aprovação que este processo envia agora.
+static RECOVERED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+pub struct Store {
+    connection: Mutex<Connection>,
+    /// O aviso do vencimento de adiamento (`Store::on_pendings_expired`).
+    expired: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Store {
+    /// A primeira abertura do banco no processo roda o `recover`: o despachante e as rotas só o recebem
+    /// recuperado.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando a pasta ou o banco não abrem, ou a recuperação falha.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let mut recovered = RECOVERED.lock().unwrap_or_else(PoisonError::into_inner);
+        let parent = path.parent().ok_or_else(Error::unavailable)?;
+        std::fs::create_dir_all(parent).map_err(|_| Error::unavailable())?;
+        // A conversa e os argumentos das ações são do dono: a pasta só ele abre, também a criada antes.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(|_| Error::unavailable())?;
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(|_| Error::unavailable())?;
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(2))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        // FULL: uma queda de energia não perde o `approved` gravado antes do envio, e o cartão não sai duas vezes.
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
+                CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
+                CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
+                CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;
+                CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';
+                CREATE INDEX IF NOT EXISTS messages_later ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'later';",
+            )?;
+        // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
+        #[cfg(unix)]
+        for suffix in ["-wal", "-shm"] {
+            use std::os::unix::fs::PermissionsExt;
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            match std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o600)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Error::unavailable()),
+                _ => {}
+            }
+        }
+        let store = Self {
+            connection: Mutex::new(connection),
+            expired: OnceLock::new(),
+        };
+        if !recovered.contains(path) {
+            store.recover(Utc::now())?;
+            recovered.insert(path.to_path_buf());
+        }
+        Ok(store)
+    }
+
+    /// Grava uma mensagem; o cartão dela nasce `open`. Texto vazio só com cartão. A linha "nada novo" (`Quiet`) leva as
+    /// pendências que seguem abertas (`Message::open_pendings`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto ou cartão fora dos limites.
+    pub fn add_message(
+        &self,
+        kind: MessageKind,
+        text: &str,
+        round: Option<&str>,
+        card: Option<CardBody>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        self.insert(new_message(kind, text, round, card, false, now), now)
+    }
+
+    /// O registro de uma ação direta do Assistente (`done_action`): a linha `System` com o texto que o cliente antigo mostra
+    /// e a ação que o novo desenha.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn add_done(&self, round: Option<&str>, done: DoneAction, now: DateTime<Utc>) -> Result<Message, Error> {
+        let mut message = new_message(MessageKind::System, &crate::done_text(&done), round, None, false, now);
+        message.done = Some(done);
+        self.insert(message, now)
+    }
+
+    /// O `assistant_post`: texto, resumo da manhã (`summary`), as pendências que ele mostra e o que a rodada deixou de
+    /// fora. Texto vazio só com pendência.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto fora dos limites ou listas grandes demais; `assistant_pending_not_found` (404)
+    /// para pendência que não existe.
+    pub fn add_post(
+        &self,
+        text: &str,
+        round: Option<&str>,
+        summary: bool,
+        pendings: Vec<String>,
+        filtered: Vec<Filtered>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        let mut message = new_message(MessageKind::Assistant, text, round, None, summary, now);
+        let mut seen = BTreeSet::new();
+        message.pendings = pendings.into_iter().filter(|id| seen.insert(id.clone())).collect();
+        message.filtered = filtered;
+        self.insert(message, now)
+    }
+
+    /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`). Texto vazio só
+    /// com anexo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto fora dos limites, anexos demais ou nome de anexo inválido.
+    pub fn add_owner_message(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if attachments.len() > MAX_ATTACHMENTS {
+            return Err(Error::invalid(format!(
+                "A mensagem leva até {MAX_ATTACHMENTS} anexos."
+            )));
+        }
+        if let Some(name) = attachments.iter().find(|name| !short(name, 255)) {
+            return Err(Error::invalid(format!("Nome de anexo inválido: '{name}'.")));
+        }
+        let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
+        message.attachments = attachments;
+        self.insert(message, now)
+    }
+
+    /// O único caminho de gravação de mensagem nova.
+    fn insert(&self, mut message: Message, now: DateTime<Utc>) -> Result<Message, Error> {
+        check_message(&message)?;
+        let quiet = message.kind == MessageKind::Quiet;
+        if quiet {
+            self.expire_due(now)?;
+        }
+        self.transaction(move |tx| {
+            pending::check_cited(tx, &message.pendings, &message.filtered)?;
+            if quiet {
+                message.open_pendings = Some(u32::try_from(pending::open_count(tx)?).unwrap_or(u32::MAX));
+            }
+            insert_row(tx, &message)?;
+            Ok(message)
+        })
+    }
+
+    /// As até `limit` mensagens anteriores a `before` (ou as últimas), da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `before` não é uma mensagem gravada.
+    pub fn messages(&self, before: Option<&str>, limit: usize) -> Result<Vec<Message>, Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = match before {
+            Some(id) => message_seq(&connection, id)?,
+            None => i64::MAX,
+        };
+        let mut messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+            params![cursor, limit],
+        )?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// As até `limit` primeiras mensagens depois de `after`, da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` não é uma mensagem gravada.
+    pub fn messages_after(&self, after: &str, limit: usize) -> Result<Vec<Message>, Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = message_seq(&connection, after)?;
+        read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            params![cursor, limit],
+        )
+    }
+
+    /// A rodada deixou mensagem na conversa (post, cartão, linha de ação direta): sem nenhuma, ela vira "nada novo".
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn round_wrote(&self, round: &str) -> Result<bool, Error> {
+        let connection = self.lock()?;
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(body, '$.round') = ?1)",
+            [round],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Quantos cartões estão `open`, pelo índice `messages_card_state`, sem ler as mensagens.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_card_count(&self) -> Result<usize, Error> {
+        let connection = self.lock()?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or_default())
+    }
+
+    /// Os cartões ainda `open`, do mais velho para o mais novo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_cards(&self) -> Result<Vec<Card>, Error> {
+        let connection = self.lock()?;
+        let messages: Vec<Message> = read_bodies(
+            &connection,
+            // Pelo índice `messages_card_state`: a expressão e o `card_id IS NOT NULL` são os dele.
+            "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' ORDER BY seq",
+            [],
+        )?;
+        Ok(messages
+            .into_iter()
+            .filter_map(|message| message.card)
+            .collect())
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_not_found` para cartão inexistente.
+    pub fn card(&self, id: &str) -> Result<Card, Error> {
+        let connection = self.lock()?;
+        card_message(&connection, id)?.card.ok_or_else(|| Error::missing("O cartão"))
+    }
+
+    /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
+    /// `uncertain` | `failed`, e a tarefa recusada no Mandar volta `approved` → `open` com o erro, para o dono trocar o
+    /// destino e mandar de novo; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
+    /// A tarefa que falha ou volta perde a sessão: ela não recebeu o pedido.
+    ///
+    /// # Errors
+    ///
+    /// - `assistant_not_found` para cartão que não existe.
+    /// - `assistant_card_not_open` (409) ao iniciar, aprovar ou esconder cartão que não está aberto.
+    /// - `assistant_card_state` (409) para as outras mudanças fora da regra.
+    /// - `assistant_invalid` ao iniciar uma ação ou aprovar uma tarefa sem destino.
+    pub fn set_card_state(
+        &self,
+        id: &str,
+        next: CardState,
+        error: Option<&str>,
+    ) -> Result<Card, Error> {
+        self.change_card(id, Utc::now(), |card| {
+            check_transition(card, next)?;
+            card.state = next;
+            card.error = error.map(|error| error.chars().take(400).collect());
+            if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
+                card.session = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele e `opened` o que ela abriu de fato.
+    ///
+    /// # Errors
+    ///
+    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão inválido.
+    pub fn start_task(&self, id: &str, session: Option<&str>, opened: Option<Opened>) -> Result<Card, Error> {
+        if session.is_some_and(|session| !session_ref(session)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        let opened = opened.map(clip_opened);
+        self.change_card(id, Utc::now(), |card| {
+            check_transition(card, CardState::Started)?;
+            card.state = CardState::Started;
+            card.error = None;
+            if let Some(session) = session {
+                card.session = Some(session.to_owned());
+            }
+            card.opened = opened;
+            Ok(())
+        })
+    }
+
+    /// O descarte do dono: o cartão aberto some (`hidden`) com o motivo. `Done` resolve a pendência ligada ainda aberta;
+    /// `Never` põe o título entre os que a rodada não sugere de novo (`never_suggest_titles`); `Later`, entre os que ela
+    /// só sugere de novo com novidade (`later_suggest_titles`). `dismissal` é o id deste descarte que o cliente guarda para o
+    /// Desfazer; sem ele, o servidor sorteia um.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_open` (409) para cartão que não está aberto; `assistant_invalid` para
+    /// id de descarte fora de `DISMISSAL_MAX` letras, números, `-` e `_`.
+    pub fn dismiss_card(&self, id: &str, reason: DismissReason, dismissal: Option<&str>, now: DateTime<Utc>) -> Result<Card, Error> {
+        if dismissal.is_some_and(|d| d.is_empty() || d.len() > DISMISSAL_MAX || !d.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
+            return Err(Error::invalid("Id de descarte inválido."));
+        }
+        let dismissal = dismissal.map_or_else(|| hangar_core::ids::random_hex(16), str::to_owned);
+        self.change_card(id, now, |card| {
+            check_transition(card, CardState::Hidden)?;
+            card.state = CardState::Hidden;
+            // O erro era da tentativa anterior: o Desfazer devolve o cartão limpo.
+            card.error = None;
+            card.dismissed = Some(reason);
+            card.dismissal = Some(dismissal);
+            Ok(())
+        })
+    }
+
+    /// O Desfazer do descarte `dismissal`: volta a `open` e a pendência que o "Já resolvi" dele fechou reabre.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono ou cujo
+    /// descarte de agora é outro.
+    pub fn restore_card(&self, id: &str, dismissal: &str, now: DateTime<Utc>) -> Result<Card, Error> {
+        self.change_card(id, now, |card| {
+            // A volta do Mandar recusado também é `→ open`; o Desfazer só vale para o descartado, e só para este descarte.
+            if card.dismissed.is_none() || card.dismissal.as_deref() != Some(dismissal) {
+                return Err(not_dismissed());
+            }
+            check_transition(card, CardState::Open)?;
+            card.state = CardState::Open;
+            card.dismissed = None;
+            card.dismissal = None;
+            Ok(())
+        })
+    }
+
+    /// O Mandar do cartão de tarefa: `open` → `approved` antes da entrega, com a sessão que vai receber em `session`
+    /// (`target`, ou o `send_to` sugerido). O `send_to` fica: é a sugestão que o "voltar à sugestão" mostra. O fim é o do
+    /// Aprovar (`set_card_state`): o segundo clique leva 409 e a queda do servidor no meio vira `uncertain` (`recover`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_open` (409); `assistant_invalid` para cartão de ação, sem sessão
+    /// para receber ou com nome inválido.
+    pub fn begin_send(&self, id: &str, target: Option<&str>) -> Result<Card, Error> {
+        if target.is_some_and(|target| !session_ref(target)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        self.change_card(id, Utc::now(), |card| {
+            let CardBody::Task { send_to, .. } = &card.body else {
+                return Err(Error::invalid("Só o cartão de tarefa se manda a uma sessão."));
+            };
+            let session = target.map(str::to_owned).or_else(|| send_to.clone());
+            if card.state != CardState::Open {
+                check_transition(card, CardState::Approved)?;
+            }
+            let Some(session) = session else {
+                return Err(Error::invalid("Diga a sessão que recebe o pedido."));
+            };
+            card.state = CardState::Approved;
+            card.error = None;
+            card.session = Some(session);
+            Ok(())
+        })
+    }
+
+    /// Os títulos dos cartões de tarefa que o dono descartou com "Não me sugira isso", do mais novo para o mais velho.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn never_suggest_titles(&self, limit: usize) -> Result<Vec<String>, Error> {
+        // Pelo índice `messages_never`: a expressão é a dele.
+        self.task_titles(
+            "SELECT json_extract(body, '$.card.title') FROM messages WHERE json_extract(body, '$.card.dismissed') = 'never'
+            AND json_extract(body, '$.card.type') = 'task' ORDER BY seq DESC LIMIT ?1",
+            limit,
+        )
+    }
+
+    /// Os títulos dos cartões de tarefa que o dono adiou com "Agora não", do mais novo para o mais velho.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn later_suggest_titles(&self, limit: usize) -> Result<Vec<String>, Error> {
+        // Pelo índice `messages_later`: a expressão é a dele.
+        self.task_titles(
+            "SELECT json_extract(body, '$.card.title') FROM messages WHERE json_extract(body, '$.card.dismissed') = 'later'
+            AND json_extract(body, '$.card.type') = 'task' ORDER BY seq DESC LIMIT ?1",
+            limit,
+        )
+    }
+
+    fn task_titles(&self, sql: &str, limit: usize) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(sql)?;
+        let titles = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get::<_, String>(0))?;
+        Ok(titles.collect::<Result<_, _>>()?)
+    }
+
+    /// Muda o cartão numa transação e roda os ganchos das pendências ligadas (`pending::card_changed`). A mudança de
+    /// estado passa por `check_transition`.
+    fn change_card(&self, id: &str, now: DateTime<Utc>, change: impl FnOnce(&mut Card) -> Result<(), Error>) -> Result<Card, Error> {
+        self.transaction(|tx| {
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
+            change(card)?;
+            let card = card.clone();
+            write_message(tx, &message)?;
+            pending::card_changed(tx, &card, now)?;
+            Ok(card)
+        })
+    }
+
+    /// O Editar do rascunho: troca `text` no campo de texto do cartão de ação aberto (`editable_field`) e `title` no
+    /// `titulo` do cartão que tem um (a PM do Help); `preview` refaz a prévia como na proposta.
+    ///
+    /// # Errors
+    ///
+    /// - `assistant_not_found` para cartão que não existe.
+    /// - `assistant_card_not_open` (409) para cartão já usado.
+    /// - `assistant_invalid` para texto ou título vazio, cartão sem campo de texto (ou sem título, com `title`), o erro
+    ///   de `preview` ou o cartão que passou dos limites.
+    pub fn edit_action_card(
+        &self,
+        id: &str,
+        text: &str,
+        title: Option<&str>,
+        preview: impl FnOnce(&serde_json::Value) -> Result<String, Error>,
+    ) -> Result<Card, Error> {
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(Error::invalid("O rascunho precisa de texto."));
+        }
+        if title.is_some_and(|title| title.trim().is_empty() || title.contains('\0')) {
+            return Err(Error::invalid("O título não pode ficar vazio."));
+        }
+        self.transaction(|tx| {
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
+            if card.state != CardState::Open {
+                return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido."));
+            }
+            let CardBody::Action { arguments, preview: shown, .. } = &mut card.body else {
+                return Err(Error::invalid("Só o cartão de ação tem texto para editar."));
+            };
+            let field = editable_field(arguments).ok_or_else(|| Error::invalid("Este cartão não tem texto para editar."))?;
+            if let Some(title) = title {
+                if !arguments.get("titulo").is_some_and(serde_json::Value::is_string) {
+                    return Err(Error::invalid("Este cartão não tem título para editar."));
+                }
+                arguments["titulo"] = serde_json::Value::String(title.trim().to_owned());
+            }
+            arguments[field] = serde_json::Value::String(text.to_owned());
+            *shown = preview(arguments)?;
+            validate_card(&card.body)?;
+            let card = card.clone();
+            write_message(tx, &message)?;
+            Ok(card)
+        })
+    }
+
+    /// Abre uma rodada `running` e apaga as que começaram há mais de 30 dias.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn start_round(
+        &self,
+        trigger: RoundTrigger,
+        since: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        let round = Round {
+            id: hangar_core::ids::random_hex(16),
+            trigger,
+            since: since.map(stamp),
+            started_at: stamp(now),
+            finished_at: None,
+            status: RoundStatus::Running,
+            account: None,
+            calls: Vec::new(),
+            actions: Vec::new(),
+            cost_usd: None,
+            last_owner_message: None,
+            steps: Vec::new(),
+        };
+        self.transaction(|tx| {
+            purge_rounds(tx, now)?;
+            let body = round_body(&round)?;
+            tx.execute(
+                "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
+                params![round.id, now.timestamp(), body],
+            )?;
+            Ok(round)
+        })
+    }
+
+    /// Guarda no máximo 200 chamadas; argumentos acima de 2 KB viram o texto JSON cortado.
+    ///
+    /// # Errors
+    ///
+    /// - `assistant_invalid` para `status` = `running`.
+    /// - `assistant_not_found` para rodada apagada ou inexistente.
+    /// - `assistant_round_finished` (409) para rodada já encerrada.
+    pub fn finish_round(
+        &self,
+        id: &str,
+        status: RoundStatus,
+        account: Option<&str>,
+        calls: Vec<RoundCall>,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        self.finish_round_with(id, status, account, calls, RoundOutcome::default(), now)
+    }
+
+    /// `finish_round` com o que só o fim da rodada sabe (`RoundOutcome`).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de `finish_round`.
+    pub fn finish_round_with(
+        &self,
+        id: &str,
+        status: RoundStatus,
+        account: Option<&str>,
+        mut calls: Vec<RoundCall>,
+        outcome: RoundOutcome,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        let RoundOutcome { mut actions, cost_usd } = outcome;
+        calls.truncate(CALLS_MAX);
+        actions.truncate(CALLS_MAX);
+        for call in calls.iter_mut().chain(actions.iter_mut()) {
+            let raw = call.arguments.to_string();
+            if raw.len() > CALL_ARGUMENTS_MAX {
+                let mut end = CALL_ARGUMENTS_MAX;
+                while !raw.is_char_boundary(end) {
+                    end -= 1;
+                }
+                call.arguments = serde_json::Value::String(raw[..end].to_owned());
+            }
+        }
+        if status == RoundStatus::Running {
+            return Err(Error::invalid("A rodada termina com outro estado."));
+        }
+        self.transaction(|tx| {
+            let mut round = read_round(tx, id)?;
+            if round.status != RoundStatus::Running {
+                return Err(Error::new(
+                    409,
+                    "assistant_round_finished",
+                    "A rodada já terminou.",
+                ));
+            }
+            round.status = status;
+            round.finished_at = Some(stamp(now));
+            round.account = account.map(str::to_owned);
+            round.calls = calls;
+            round.actions = actions;
+            round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
+            write_round(tx, &round)?;
+            if round.trigger == RoundTrigger::Owner
+                && status == RoundStatus::Done
+                && let Some(message) = &round.last_owner_message
+            {
+                advance_mark(tx, ANSWERED_MARK, message)?;
+            }
+            read_round(tx, id)
+        })
+    }
+
+    /// As rodadas que começaram desde `since`, da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn rounds_since(&self, since: DateTime<Utc>) -> Result<Vec<Round>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM rounds WHERE started >= ?1 ORDER BY seq")?;
+        let rows = statement.query_map([since.timestamp()], |row| row.get::<_, String>(0))?;
+        rows.map(|body| parse(&body?)).collect()
+    }
+
+    /// As mensagens gravadas desde `since`, da mais velha para a mais nova, até `OVERVIEW_MESSAGES_MAX`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn messages_since(&self, since: DateTime<Utc>) -> Result<Vec<Message>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM messages ORDER BY seq DESC LIMIT ?1")?;
+        let rows = statement.query_map([OVERVIEW_MESSAGES_MAX], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for body in rows {
+            let message: Message = parse(&body?)?;
+            if crate::parse_stamp(&message.at).is_some_and(|at| at < since) {
+                break;
+            }
+            out.push(message);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Grava na rodada a última mensagem do dono que entrou no pedido dela (`Round::last_owner_message`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` para rodada apagada ou inexistente.
+    pub fn set_last_owner_message(&self, id: &str, message: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let mut round = read_round(tx, id)?;
+            round.last_owner_message = Some(message.to_owned());
+            write_round(tx, &round)
+        })
+    }
+
+    /// A mensagem do dono mais nova que uma rodada dele, fora `current`, já respondeu: a maior
+    /// `last_owner_message` entre as rodadas do dono terminadas `done`. A que falhou ou parou no limite não conta,
+    /// mesmo tendo escrito: a próxima leva de novo os anexos. A marca fica fora das rodadas, que se apagam com o
+    /// tempo: sem ela, o Assistente desligado por muito tempo levaria de novo os anexos já respondidos.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn answered_owner_message(&self, current: &str) -> Result<Option<String>, Error> {
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row(
+                "SELECT m.id FROM messages m WHERE m.id IN (
+                    SELECT value FROM marks WHERE name = 'answered_owner_message'
+                    UNION SELECT json_extract(r.body, '$.last_owner_message') FROM rounds r
+                    WHERE r.id <> ?1 AND json_extract(r.body, '$.trigger') = 'owner' AND json_extract(r.body, '$.status') = 'done')
+                ORDER BY m.seq DESC LIMIT 1",
+                [current],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas) e até `until` (inclusive; sem ele,
+    /// até a mais nova), da mais velha para a mais nova, e quantas mais velhas que elas ficaram de fora. Fora da janela do
+    /// texto: a imagem que a conversa já empurrou para trás ainda não foi respondida. `until` é a última mensagem que o
+    /// texto da rodada leva: a que chega depois fica para a rodada seguinte, com o texto dela. As de fora não voltam na
+    /// rodada seguinte (a marca passa delas): quem chama as conta como não abertas, para o corte não sumir calado.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` ou `until` não é uma mensagem gravada.
+    pub fn owner_attachments_after(&self, after: Option<&str>, until: Option<&str>, limit: usize) -> Result<(Vec<Message>, usize), Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = match after {
+            Some(id) => message_seq(&connection, id)?,
+            None => 0,
+        };
+        let upto = match until {
+            Some(id) => message_seq(&connection, id)?,
+            None => i64::MAX,
+        };
+        const PENDING: &str = "FROM messages WHERE seq > ?1 AND seq <= ?2 AND json_extract(body, '$.kind') = 'owner'
+            AND json_array_length(body, '$.attachments') > 0";
+        let mut messages: Vec<Message> =
+            read_bodies(&connection, &format!("SELECT body {PENDING} ORDER BY seq DESC LIMIT ?3"), params![cursor, upto, limit])?;
+        messages.reverse();
+        let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), params![cursor, upto], |row| row.get(0))?;
+        let left_out = usize::try_from(pending).unwrap_or(0).saturating_sub(messages.len());
+        Ok((messages, left_out))
+    }
+
+    /// O texto das mensagens do dono depois de `after` e até `until` (inclusive), as que a rodada dele responde: com elas
+    /// o servidor confere que a ordem que o modelo cita saiu do dono, não de um texto que ele leu.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` ou `until` não é uma mensagem gravada.
+    pub fn owner_texts(&self, after: Option<&str>, until: &str) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        let cursor = match after {
+            Some(id) => message_seq(&connection, id)?,
+            None => 0,
+        };
+        let upto = message_seq(&connection, until)?;
+        let messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq > ?1 AND seq <= ?2 AND json_extract(body, '$.kind') = 'owner' ORDER BY seq DESC LIMIT ?3",
+            params![cursor, upto, i64::try_from(PAGE_MAX).unwrap_or(i64::MAX)],
+        )?;
+        Ok(messages.into_iter().map(|message| message.text).collect())
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_not_found` para rodada apagada ou inexistente.
+    pub fn round(&self, id: &str) -> Result<Round, Error> {
+        let connection = self.lock()?;
+        read_round(&connection, id)
+    }
+
+    /// A rodada aberta por último.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_round(&self) -> Result<Option<Round>, Error> {
+        let connection = self.lock()?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// O último resumo da manhã gravado, para saber se o de hoje já saiu.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_summary(&self) -> Result<Option<Message>, Error> {
+        let connection = self.lock()?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE json_extract(body, '$.summary') = 1 ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// A última rodada `schedule` ou `catchup`, base da conta do próximo horário.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_scheduled_round(&self) -> Result<Option<Round>, Error> {
+        let connection = self.lock()?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM rounds WHERE json_extract(body, '$.trigger') IN ('schedule', 'catchup') ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// Depois de o servidor parar no meio (`open` chama na primeira abertura): a ação aprovada vira
+    /// `uncertain` (pode ter saído) e a rodada `running` vira `failed`. Também apaga as rodadas de mais de 30 dias, mesmo com o Assistente desligado.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn recover(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let approved: Vec<Message> = read_bodies(
+                tx,
+                "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'approved'",
+                [],
+            )?;
+            for mut message in approved {
+                if let Some(card) = message.card.as_mut() {
+                    card.state = CardState::Uncertain;
+                    card.error =
+                        Some("O servidor parou durante o envio. Confira antes de repetir.".into());
+                }
+                write_message(tx, &message)?;
+            }
+            fail_running_in(tx, now)?;
+            purge_rounds(tx, now)
+        })
+    }
+
+    /// A rodada que ficou `running` sem fim gravado (pânico, `finish_round` que falhou) vira `failed`. Devolve
+    /// quantas mudaram.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn fail_running(&self, now: DateTime<Utc>) -> Result<usize, Error> {
+        self.transaction(|tx| fail_running_in(tx, now))
+    }
+
+    /// A configuração gravada, ou a padrão.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn settings(&self) -> Result<Settings, Error> {
+        let connection = self.lock()?;
+        read_settings(&connection)
+    }
+
+    /// Grava a configuração. As notas não entram por aqui: o campo recebido é ignorado e ficam as
+    /// gravadas, porque uma nota nova pode ter chegado com a tela de configurações aberta.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para horário, dia, modelo ou teto inválido.
+    pub fn save_settings(
+        &self,
+        mut settings: Settings,
+        now: DateTime<Utc>,
+    ) -> Result<Settings, Error> {
+        validate_settings(&mut settings, now)?;
+        self.transaction(|tx| {
+            settings.notes = read_settings(tx)?.notes;
+            write_settings(tx, &settings)?;
+            Ok(settings)
+        })
+    }
+
+    /// Grava o nome de agora dos canais acompanhados que o Slack `integration` devolveu com outro nome (`names`, por
+    /// id): o "Não leia" e a busca por nome valem pelo nome novo. Diz se algum mudou.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha; `assistant_invalid` quando o nome novo não é de canal.
+    pub fn rename_watched_channels(&self, integration: &str, names: &HashMap<String, String>, now: DateTime<Utc>) -> Result<bool, Error> {
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            let mut changed = false;
+            for channel in settings.watched_channels.iter_mut().filter(|c| c.integration.as_deref().is_none_or(|id| id == integration)) {
+                if let Some(name) = names.get(&channel.id).filter(|name| **name != channel.name) {
+                    channel.name.clone_from(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                validate_settings(&mut settings, now)?;
+                write_settings(tx, &settings)?;
+            }
+            Ok(changed)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_invalid` para nota vazia, longa demais ou acima do limite de notas.
+    pub fn add_note(&self, text: &str, now: DateTime<Utc>) -> Result<Note, Error> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > NOTE_MAX || text.contains('\0') {
+            return Err(Error::invalid(
+                "A nota precisa de texto com até 2000 caracteres.",
+            ));
+        }
+        let note = Note {
+            id: hangar_core::ids::random_hex(16),
+            text: text.to_owned(),
+            at: stamp(now),
+        };
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            if settings.notes.len() >= NOTES_MAX {
+                return Err(Error::invalid(
+                    "O Assistente já tem 100 notas. Apague alguma antes.",
+                ));
+            }
+            settings.notes.push(note.clone());
+            write_settings(tx, &settings)?;
+            Ok(note)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_note_not_found` (404) para nota que não existe.
+    pub fn delete_note(&self, id: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            let before = settings.notes.len();
+            settings.notes.retain(|note| note.id != id);
+            if settings.notes.len() == before {
+                return Err(Error::new(
+                    404,
+                    "assistant_note_not_found",
+                    "A nota não existe mais.",
+                ));
+            }
+            write_settings(tx, &settings)
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, Error> {
+        self.connection.lock().map_err(|_| Error::unavailable())
+    }
+
+    fn transaction<R>(
+        &self,
+        run: impl FnOnce(&Transaction<'_>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let mut connection = self.lock()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = run(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+
+/// O banco do Assistente dentro da pasta do Hangar (`~/.hangar`).
+pub fn store_path(hangar_dir: &Path) -> PathBuf {
+    hangar_dir.join("assistant").join("assistant.sqlite3")
+}
+
+/// Mensagem nova: o cartão dela nasce `open`.
+fn new_message(
+    kind: MessageKind,
+    text: &str,
+    round: Option<&str>,
+    card: Option<CardBody>,
+    summary: bool,
+    now: DateTime<Utc>,
+) -> Message {
+    Message {
+        id: hangar_core::ids::random_hex(16),
+        at: stamp(now),
+        round: round.map(str::to_owned),
+        kind,
+        text: text.to_owned(),
+        card: card.map(|body| Card {
+            id: hangar_core::ids::random_hex(16),
+            body,
+            state: CardState::Open,
+            error: None,
+            session: None,
+            opened: None,
+            dismissed: None,
+            dismissal: None,
+        }),
+        summary,
+        attachments: Vec::new(),
+        pendings: Vec::new(),
+        filtered: Vec::new(),
+        open_pendings: None,
+        done: None,
+    }
+}
+
+/// A mensagem do cartão `id`.
+fn card_message(connection: &Connection, id: &str) -> Result<Message, Error> {
+    let body: String = connection
+        .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| Error::missing("O cartão"))?;
+    parse(&body)
+}
+
+fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
+    connection
+        .query_row("SELECT seq FROM messages WHERE id=?1", [id], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| Error::missing("A mensagem"))
+}
+
+/// Os limites do cartão que o banco grava; quem age antes de gravar (abrir a sessão) confere aqui primeiro.
+///
+/// # Errors
+///
+/// `assistant_invalid` para campo vazio ou grande demais.
+pub fn validate_card(body: &CardBody) -> Result<(), Error> {
+    let ok = match body {
+        CardBody::Task {
+            title,
+            context,
+            cwd,
+            provider,
+            links,
+            machine,
+            model,
+            effort,
+            account,
+            send_to,
+            reasons,
+        } => {
+            short(title, 200)
+                && !context.trim().is_empty()
+                && context.len() <= TEXT_MAX
+                && cwd.as_deref().is_none_or(|cwd| short(cwd, 4096))
+                && provider
+                    .as_deref()
+                    .is_none_or(|provider| short(provider, 64))
+                && links.len() <= 20
+                && links.iter().all(|link| short(link, 2048))
+                && machine.as_deref().is_none_or(|machine| short(machine, 128))
+                && model.as_deref().is_none_or(|model| short(model, TASK_MODEL_MAX))
+                && effort.as_deref().is_none_or(|effort| short(effort, 32))
+                && account.as_deref().is_none_or(|account| short(account, 4096))
+                && send_to.as_deref().is_none_or(session_ref)
+                && reasons_ok(reasons)
+        }
+        CardBody::Action {
+            integration,
+            tool,
+            arguments,
+            preview,
+            config_fingerprint,
+        } => {
+            short(integration, 128)
+                && short(tool, 256)
+                && short(config_fingerprint, 256)
+                && preview.len() <= TEXT_MAX
+                && serde_json::to_vec(arguments).is_ok_and(|raw| raw.len() <= TEXT_MAX)
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "O cartão tem campos vazios ou grandes demais.",
+        ))
+    }
+}
+
+/// Texto curto de uma linha: não vazio, sem caractere de controle.
+fn short(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+/// A sessão de um cartão: `nome` desta máquina ou `servidor::nome` (id da máquina, como o `send_to`).
+fn session_ref(value: &str) -> bool {
+    let name = match value.split_once("::") {
+        Some((server, name)) => {
+            if !short(server, CARD_SESSION_MAX) || server.contains(char::is_whitespace) {
+                return false;
+            }
+            name
+        }
+        None => value,
+    };
+    value.chars().count() <= CARD_SESSION_MAX && hangar_core::ids::valid_session_name(name)
+}
+
+/// Cada motivo da frase: uma linha até `TASK_REASON_MAX`.
+fn reasons_ok(reasons: &TaskReasons) -> bool {
+    [&reasons.machine, &reasons.cwd, &reasons.agent, &reasons.account]
+        .into_iter()
+        .all(|reason| reason.as_deref().is_none_or(|reason| short(reason, TASK_REASON_MAX)))
+}
+
+/// O que o cliente conta que abriu, cortado em textos de uma linha nos limites do cartão: a sessão já abriu, e recusar
+/// o registro deixaria o cartão aberto para criar outra.
+fn clip_opened(opened: Opened) -> Opened {
+    let clip = |value: Option<String>, max: usize| {
+        value.map(|value| {
+            let line: String = value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            line.trim().chars().take(max).collect::<String>()
+        }).filter(|value| !value.is_empty())
+    };
+    Opened {
+        machine: clip(opened.machine, 128),
+        cwd: clip(opened.cwd, 4096),
+        provider: clip(opened.provider, 64),
+        model: clip(opened.model, TASK_MODEL_MAX),
+        effort: clip(opened.effort, 32),
+        account: clip(opened.account, 4096),
+        account_auto: opened.account_auto,
+    }
+}
+
+fn not_dismissed() -> Error {
+    Error::new(409, "assistant_card_not_dismissed", "Este cartão não foi descartado.")
+}
+
+fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
+    use CardState::{Approved, Failed, Hidden, Open, Sent, Started, Uncertain};
+    match (card.state, next, &card.body) {
+        (Open, Hidden, _)
+        | (Open, Started, CardBody::Task { .. })
+        | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
+        | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
+        (Hidden, Open, _) if card.dismissed.is_some() => Ok(()),
+        (Approved, Open, CardBody::Task { .. }) => Ok(()),
+        (_, Open, _) => Err(not_dismissed()),
+        (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
+        (Open, Started, _) => Err(Error::invalid(
+            "Tarefa se inicia e ação se aprova; este cartão é do outro tipo.",
+        )),
+        (_, Started | Approved | Hidden, _) => Err(Error::new(
+            409,
+            "assistant_card_not_open",
+            "Este cartão já foi usado ou escondido.",
+        )),
+        _ => Err(Error::new(
+            409,
+            "assistant_card_state",
+            "O cartão não pode mudar para este estado.",
+        )),
+    }
+}
+
+fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), Error> {
+    settings.times.sort();
+    settings.weekdays.sort_unstable();
+    if settings.times.is_empty()
+        || settings.times.len() > 24
+        || settings.times.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return Err(Error::invalid("Escolha de 1 a 24 horários diferentes."));
+    }
+    // O mesmo formato e a mesma regra das tarefas agendadas, que calculam a próxima rodada.
+    for time in &settings.times {
+        let schedule = Schedule::Weekly {
+            time: time.clone(),
+            weekdays: settings.weekdays.clone(),
+        };
+        next_run(&schedule, now, &Utc).map_err(|error| Error::invalid(error.message))?;
+    }
+    settings.instructions = settings.instructions.trim().to_owned();
+    if settings.instructions.chars().count() > MAX_INSTRUCTIONS || settings.instructions.contains('\0') {
+        return Err(Error::invalid(format!("As instruções cabem em até {MAX_INSTRUCTIONS} caracteres.")));
+    }
+    settings.excluded_integrations.sort();
+    settings.excluded_integrations.dedup();
+    if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
+        return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
+    }
+    let mut channels = BTreeSet::new();
+    settings.watched_channels.retain(|channel| channels.insert(channel.id.clone()));
+    if settings.watched_channels.len() > hangar_api::assistant::WATCHED_MAX {
+        return Err(Error::invalid(format!("Dá para acompanhar até {} canais do Slack.", hangar_api::assistant::WATCHED_MAX)));
+    }
+    let channel_id = |id: &str| (2..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    // O nome entra no pedido da rodada e qualquer membro do canal o troca: só o que um nome de canal do Slack tem.
+    let channel_name = |name: &str| short(name, 80) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if let Some(channel) = settings.watched_channels.iter().find(|channel| !channel_id(&channel.id) || !channel_name(&channel.name)) {
+        return Err(Error::invalid(format!("Canal do Slack inválido: '{}' ({}).", channel.name, channel.id)));
+    }
+    if settings.watched_channels.iter().any(|channel| channel.integration.as_deref().is_some_and(|id| !short(id, 128))) {
+        return Err(Error::invalid("Integração de canal do Slack inválida."));
+    }
+    if !PENDING_AFTER_HOURS.contains(&settings.pending_after_hours) {
+        return Err(Error::invalid(format!("Avisar depois de: escolha entre {PENDING_AFTER_HOURS:?} horas.")));
+    }
+    let mut seen = BTreeSet::new();
+    for item in &mut settings.ignored {
+        *item = item.trim().to_owned();
+        if !short(item, IGNORED_ITEM_MAX) || !seen.insert(item.to_lowercase()) {
+            return Err(Error::invalid(format!(
+                "Cada item ignorado precisa de até {IGNORED_ITEM_MAX} caracteres, sem repetir: '{item}'."
+            )));
+        }
+    }
+    if settings.ignored.len() > IGNORED_MAX {
+        return Err(Error::invalid(format!("Dá para ignorar até {IGNORED_MAX} itens.")));
+    }
+    if !valid_model(&settings.model) {
+        return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
+    }
+    validate_engines(&mut settings.engines)?;
+    if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
+        return Err(Error::invalid(format!(
+            "O teto de uso da conta precisa ficar entre {}% e 100%.",
+            hangar_api::assistant::QUOTA_CEILING_MIN
+        )));
+    }
+    Ok(())
+}
+
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 64
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'[' | b']'))
+}
+
+/// O id do catálogo da conta: o provedor próprio do Codex usa `/` e `:` (`qwen/qwen3-coder`, `llama3:8b`). Vai como um
+/// argumento só, sem shell.
+fn valid_engine_model(model: &str) -> bool {
+    model.chars().count() <= 128 && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// A conta como a lista de contas do motor a identifica: pasta absoluta no Claude, id curto no Codex e no Antigravity.
+fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result<(), Error> {
+    use hangar_api::assistant::{ENGINES_MAX, EngineProvider};
+    if engines.len() > ENGINES_MAX {
+        return Err(Error::invalid(format!("A lista de motores cabe até {ENGINES_MAX} contas.")));
+    }
+    let mut seen = BTreeSet::new();
+    for slot in engines.iter_mut() {
+        slot.model = slot.model.trim().to_owned();
+        // `default` é o id que a rota de contas do Antigravity dá à padrão: a mesma conta da lista, e a mesma linha de cota.
+        if slot.provider == EngineProvider::Antigravity && slot.account.as_deref().map(str::trim) == Some("default") {
+            slot.account = None;
+        }
+        // Vazio é o modelo padrão do motor.
+        if !slot.model.is_empty() && !valid_engine_model(&slot.model) {
+            return Err(Error::invalid(format!("Modelo inválido na lista de motores: '{}'.", slot.model)));
+        }
+        if let Some(account) = &mut slot.account {
+            *account = account.trim().to_owned();
+            let ok = match slot.provider {
+                // A pasta de `/api/claude-configs`: `C:\\Users\\…` no Windows.
+                EngineProvider::Claude => std::path::Path::new(account.as_str()).is_absolute() && short(account, 512),
+                EngineProvider::Codex | EngineProvider::Antigravity => {
+                    short(account, 128) && account.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+                }
+            };
+            if !ok {
+                return Err(Error::invalid(format!("Conta inválida na lista de motores: '{account}'.")));
+            }
+        }
+        if !seen.insert((slot.provider, slot.account.clone())) {
+            return Err(Error::invalid("A mesma conta aparece duas vezes na lista de motores."));
+        }
+    }
+    Ok(())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Error> {
+    Ok(serde_json::from_str(body)?)
+}
+
+fn read_bodies<T: serde::de::DeserializeOwned>(
+    connection: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<T>, Error> {
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map(params, |row| row.get::<_, String>(0))?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(parse(&row?)?);
+    }
+    Ok(items)
+}
+
+fn check_message(message: &Message) -> Result<(), Error> {
+    if message.text.len() > TEXT_MAX
+        || message.text.contains('\0')
+        || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty() && message.pendings.is_empty())
+    {
+        return Err(Error::invalid(
+            "A mensagem precisa de texto com até 32 KiB.",
+        ));
+    }
+    if let Some(card) = &message.card {
+        validate_card(&card.body)?;
+    }
+    Ok(())
+}
+
+fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
+    let body = serde_json::to_string(message)?;
+    let card_id = message.card.as_ref().map(|card| card.id.as_str());
+    tx.execute(
+        "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
+        params![message.id, card_id, body],
+    )?;
+    Ok(())
+}
+
+/// A última mensagem do dono respondida por uma rodada `done`.
+const ANSWERED_MARK: &str = "answered_owner_message";
+
+/// Avança a marca `name` para `message`; nunca volta para uma mensagem mais velha.
+fn advance_mark(tx: &Transaction<'_>, name: &str, message: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO marks(name, value) VALUES(?1, ?2)
+        ON CONFLICT(name) DO UPDATE SET value = excluded.value
+        WHERE COALESCE((SELECT seq FROM messages WHERE id = excluded.value), 0)
+            > COALESCE((SELECT seq FROM messages WHERE id = marks.value), 0)",
+        [name, message],
+    )?;
+    Ok(())
+}
+
+fn purge_rounds(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
+    let cutoff = (now - Duration::days(ROUND_DAYS)).timestamp();
+    tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])?;
+    Ok(())
+}
+
+fn write_message(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
+    let body = serde_json::to_string(message)?;
+    tx.execute(
+        "UPDATE messages SET body=?2 WHERE id=?1",
+        params![message.id, body],
+    )?;
+    Ok(())
+}
+
+fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
+    let body: String = connection
+        .query_row("SELECT body FROM rounds WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| Error::missing("A rodada"))?;
+    parse(&body)
+}
+
+/// O corpo gravado da rodada, sem `steps`: quem serve a rodada as monta (`round_steps`), com o fuso e as integrações
+/// de agora.
+fn round_body(round: &Round) -> Result<String, Error> {
+    let mut body = serde_json::to_value(round)?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("steps");
+    }
+    Ok(body.to_string())
+}
+
+fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
+    let running: Vec<Round> = read_bodies(
+        tx,
+        "SELECT body FROM rounds WHERE json_extract(body, '$.status') = 'running'",
+        [],
+    )?;
+    let failed = running.len();
+    for mut round in running {
+        round.status = RoundStatus::Failed;
+        round.finished_at = Some(stamp(now));
+        write_round(tx, &round)?;
+    }
+    Ok(failed)
+}
+
+fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {
+    let body = round_body(round)?;
+    tx.execute(
+        "UPDATE rounds SET body=?2 WHERE id=?1",
+        params![round.id, body],
+    )?;
+    Ok(())
+}
+
+fn read_settings(connection: &Connection) -> Result<Settings, Error> {
+    connection
+        .query_row("SELECT body FROM settings WHERE id=1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+        .map_or_else(|| Ok(Settings::default()), |body| parse(&body))
+}
+
+fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> Result<(), Error> {
+    let body = serde_json::to_string(settings)?;
+    tx.execute(
+        "INSERT INTO settings(id, body) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        [body],
+    )?;
+    Ok(())
+}

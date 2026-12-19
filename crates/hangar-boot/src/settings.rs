@@ -50,8 +50,13 @@ pub const INTERNAL: [&str; 6] = ["HANGAR_SERVER_LISTEN", "HANGAR_SERVER_GUEST_LI
     "HANGAR_SHARES_FILE", "HANGAR_INTERNAL_SECRET", "HANGAR_RUNTIME_INSTANCE"];
 
 /// Só os testes, que sobem o servidor com porta, segredo e log próprios: com `1`, a chave interna
-/// já presente no ambiente fica.
+/// já presente no ambiente fica, e as portas fixas do Connect vão para uma porta livre.
 pub const KEEP_INHERITED: &str = "HANGAR_TEST_KEEP_INTERNAL_ENV";
+
+/// A chave `KEEP_INHERITED` ligada neste processo.
+pub fn keeps_inherited() -> bool {
+    std::env::var_os(KEEP_INHERITED).is_some_and(|value| value == "1")
+}
 
 /// O que a subida põe no ambiente antes do runtime, e o aviso que o Python imprimia.
 #[derive(Debug)]

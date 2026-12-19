@@ -2670,6 +2670,7 @@ impl Hangar {
         let mut vault_chips = self.render_vault_chips(true, cx);
         vault_chips.extend(self.render_integration_chips(true, cx));
         vault_chips.extend(self.render_whatsapp_chips(true, cx));
+        vault_chips.extend(self.render_login_expiring_rail(cx));
         div().w_full().min_h_0().flex().flex_col().items_center().when(!fit_content, |el| el.h_full())
             // O ponto do chip "N no Hangar" fica no canto da marca.
             .child(div().relative().h(px(44.)).w_full().flex_shrink_0().flex().items_center().justify_center()
@@ -2765,7 +2766,9 @@ impl Hangar {
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { tip.push_str(&format!(" · {text}")); }
         // O trilho não tem largura para a fase da mudança de máquina: ela vai na dica.
         if let Some(phase) = self.move_phase(&session) { tip.push_str(&format!(" · {}", phase.text)); }
-        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session), 24.);
+        let (subagents, _) = self.subagents_of(&target, &session);
+        if subagents > 0 { tip.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
+        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session).subagents(subagents > 0), 24.);
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()

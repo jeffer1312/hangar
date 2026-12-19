@@ -19,16 +19,19 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
   cases/<id>/hidden/<caminho>       testes escondidos: só entram na cópia da nota
   cases/<id>/helpers/<caminho>      auxiliares (fakes, conftest): cópia do agente e cópia da nota
   cases/<id>/solution.patch         opcional: solução de referência, para validar o caso
+  generator.toml                    só do gerador de casos (docs/bench/gerador.md); a bancada não o lê
+  drafts/<id>/                      rascunhos do gerador, no formato de um caso mais o draft.toml; o run não os lê
 
 ~/.hangar/bench/
   competitors.toml                  competidores do usuário
   runs/<run_id>/run.json            rodada: suíte (caminho + commit), casos, categoria, competidores, ambiente, repeat,
                                     versões, estimativa e a cota de 7 dias das contas (começo e fim)
   runs/<run_id>/events.jsonl        um evento por fase, em append
-  runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json
+  runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json; harness/ (o
+                                    CODEX_HOME da execução isolada, com o transcript dela)
 
 <raiz das cópias>/                  /var/tmp/hangar-bench-<uid>/ (0700) no Unix; ~/.hangar/bench/work/ no Windows
-  <run_id>/<exec_id>/{agent,grade}/ cópias; apagadas depois da nota (salvo --keep-copies), e a pasta da rodada
+  <run_id>/<exec_id>/{agent,grade}/ cópias (e scratch/, o /tmp da execução isolada); apagadas depois da nota (salvo --keep-copies), e a pasta da rodada
                                     sai quando fica vazia
 ```
 
@@ -82,7 +85,17 @@ passing = ["tests.test_x::test_b"]                # passam nos dois
   valor lido; ausente = sem categoria. `run` e `estimate` com `--category <back|front>` ficam só com os casos dela;
   com `--cases`, vale a interseção, e nenhum caso sobrando é erro. O `--resume` não aceita `--category`: a lista de
   casos vem do `run.json` (que grava também `category`, o filtro pedido). O `record.json` e o placar levam a categoria do caso.
-- Id do teste = `classname::name` do JUnit (pytest: `tests.api.test_x.TestY::test_z[p]`).
+- Id do teste = `classname::name` do JUnit (pytest: `tests.api.test_x.TestY::test_z[p]`). O arquivo de `{junit}`
+  também pode ser o TRX do `dotnet test` (raiz `TestRun`): o id é o `className` do teste, `::` e o nome sem o
+  `className.` na frente (`App.Tests.Soma::Dobra(x: 1)`); só `Passed` passa, e resultado com `InnerResults` conta
+  pelas linhas de dentro. Receita: `dotnet test <projeto> --logger "trx;LogFileName=r.trx" --results-directory out; cp out/r.trx {junit}`.
+- **Curinga:** entrada de `[tests]` que termina em `[*]`, `(*)` ou `*` junta as variantes de um teste
+  parametrizado. Casa com todo id que começa pelo que vem antes do `*` e termina pelo que vem depois
+  (`tests.x::test_rota[*]` casa `tests.x::test_rota[GET-/a]`). Passa quando o JUnit traz ao menos uma variante e
+  todas as que trouxe passaram; sem variante, conta como id ausente. Serve para o id que depende do código do agente:
+  a lista de rotas do app vira parâmetro, e a rota que o agente acrescenta muda os ids. Id que um curinga do mesmo
+  caso já casa é recusado (contaria duas vezes). Em `failed` aparece o curinga; a variante que falhou está no
+  `junit.xml` da execução.
 - O `prompt.md` é recusado se tiver algum trecho de `forbidden_in_prompt`.
 
 ## competitors.toml
@@ -95,6 +108,7 @@ harness = "claude"                 # claude | codex | antigravity (este só com 
 model = "claude-opus-5-5"
 effort = "high"                    # opcional
 account = "~/.claude-outra"        # opcional: config_dir (claude), codex_account (codex), conta do agy
+service_tier = "default"           # opcional: default (padrão), priority ou ultrafast
 
 [[competitor]]
 id = "cc-motor"
@@ -113,6 +127,10 @@ model = "<modelo do Codex>"
 effort = "high"
 ```
 
+A velocidade (`service_tier`) vai sempre explícita na abertura, em todo ambiente: sem ela, o Codex herda a do
+`config.toml` de quem roda (um `ultrafast` ali deixaria a competição desigual e gastaria mais cota). O Claude e o
+Antigravity sem Fast ignoram o `default`.
+
 O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids só diferem nisso (`opus-4.5` e
 `opus-4-5`) abririam a mesma sessão, e o arquivo é recusado com o erro citando os dois.
 
@@ -130,9 +148,10 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
  "tokens":{"input":32,"cache_read":1867472,"cache_write":122506,"output":11380},
  "cost":{"usd":1.58,"source":"table","missing_models":[],"null_reason":null},
  "turns":17,"files_changed":[{"path":"app/x.py","status":"M"}],
- "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…"},
+ "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…","service_tier":"default"},
  "tokens_scope":"all|main","grade_note":null,
- "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"leak_scan":"ok","instructions_check":"ok",
+ "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"suspect":true,"isolation":"bwrap",
+ "leak_scan":"ok","instructions_check":"ok",
  "session":"bench-…","account":"claude:/home/u/.claude-x",
  "transcript":"<caminho>",
  "base_sha":"…","reply_file":"reply.md"}
@@ -151,6 +170,10 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   `"claude_instructions:<caminho>"` e deixa o `env` em `clean_partial`. O placar mostra a marca junto do
   competidor.
 - `category`: a do `case.toml`; nula quando o caso não tem.
+- `effective.service_tier`: a velocidade que o transcript mostra (o Claude grava `standard`/`fast`, lidos como
+  `default`/`priority`); nula quando ele não diz. Diferente da pedida, a execução fica `invalid` com o motivo
+  "velocidade não aplicada". O placar mostra a pedida junto do competidor e a do transcript na linha "velocidade no
+  transcript" (`effective_tiers` no `--json`; `?` quando o transcript não diz).
 - `account`: a conta que a sessão usou, pelo id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); nula
   quando a abertura não diz (Claude na conta padrão, Antigravity).
 - `turns` = respostas do modelo na conversa principal (Claude: par `(requestId, message.id)` distinto, sem
@@ -158,9 +181,18 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   (`tokens_scope: "all"`); Codex e Antigravity contam só a conversa principal (`"main"`).
 - `grade_note: "setup_failed_after_agent_diff"`: o `setup` passou na cópia do agente e falhou na da nota (culpa do
   diff): a execução tem nota, com todos os testes novos e já passando contados como falha.
-- `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` fora da própria cópia
-  (`"bench_dir"`), um `--repo` (`"repo"`) ou o `solution_commit` (`"solution_commit"`), com a ferramenta e o
-  trecho; uma por ferramenta e tipo. Não anula a execução.
+- `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` ou a raiz das cópias
+  fora das pastas da própria execução (`"bench_dir"`; a cópia, o `scratch` e o `harness` dela são permitidos), um
+  `--repo` (`"repo"`), o `solution_commit` (`"solution_commit"`), o histórico de conversa de um harness fora da
+  conversa desta execução (`"history"`: `~/.claude*/projects` e afins, `~/.codex*/sessions` e afins, as conversas
+  do Antigravity), `/proc/<pid>/` de outro processo (`"process"`) ou outra sessão lida pelo MCP do Hangar
+  (`"hangar"`: `session_read`, `fleet_search`, `remote_read`, `remote_list`; o envelope só esconde o disco, e no
+  ambiente `user` o MCP continua ligado), com a ferramenta e o trecho; uma por
+  ferramenta e tipo. Não anula a execução, mas a marca: `suspect: true`, e o placar lista a execução em "suspeita"
+  com os tipos. A tentativa conta mesmo quando o envelope a barrou.
+- `isolation`: o envelope de leitura em que o agente rodou, como o servidor disse na abertura (`bwrap`,
+  `sandbox-exec`), ou `none`. Registro de antes do campo conta como `none`. O placar lista as execuções `none` em
+  "sem isolamento": a nota delas não prova que o agente ficou na própria cópia.
 - `leak_scan`: se a varredura de `leak_suspects` rodou: `"ok"`, `"skipped: <motivo>"` (ex.: `"skipped: sem
   transcript"`) ou `"failed: <erro>"` (transcript ilegível); nulo quando a sessão não abriu. `instructions_check`:
   o mesmo para a conferência de `claude_instructions`, só no Claude em `clean`; nulo quando não se aplica. Sem
@@ -177,6 +209,42 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   sessão que não começou a trabalhar antes do prazo (nunca `working` nem resposta) fica `agent_error`, sem nota, com
   o motivo "a sessão não começou a trabalhar antes do prazo". Prazo que passa com a lista de sessões falhando desde a
   última leitura boa também fica `agent_error`, sem nota, com o último erro da lista: o fim da sessão não foi visto.
+
+## Isolamento das execuções
+
+Cada execução sobe dentro de um envelope de leitura: o agente (e tudo que ele roda) enxerga a própria cópia e o que
+precisa para rodar (ferramentas, dependências, cache de pacotes, login do harness), e não enxerga:
+
+- as outras execuções e as cópias da nota (a raiz das cópias inteira);
+- a pasta da suíte, com os testes escondidos;
+- `~/.hangar/bench` (registros desta e das rodadas anteriores, `competitors.toml`);
+- todo clone dado em `--repo` e as worktrees de cada um (`git worktree list`);
+- o histórico de conversa de todos os harnesses e contas: no Claude, `projects`, `file-history`, `todos`,
+  `shell-snapshots`, `session-env`, `plans`, `debug` e `history.jsonl` de `~/.claude` e `~/.claude-*`; no Codex,
+  `sessions`, `archived_sessions`, `history.jsonl`, os bancos `*.sqlite`, `shell_snapshots` e os logs de `~/.codex` e
+  `~/.codex-*`; no Antigravity, `conversations`, `brain`, `implicit` e `annotations`.
+
+O `run` confere a máquina antes de começar. Sem envelope, avisa (com o motivo e como resolver), roda assim mesmo e
+grava `isolation: "none"` em cada `record.json` e `isolation`/`isolation_reason` no `run.json`. Nada é instalado.
+A abertura leva `bench_isolation` (`copy`, `scratch`, `history`, `hide`), e o servidor recusa subir sem o envelope
+pedido (409 `bench_isolation_unavailable`).
+
+| Sistema | Envelope | O que o agente vê |
+|---|---|---|
+| Linux | `bwrap` | O disco como está, com pasta vazia por cima do que some. `/tmp`, `/var/tmp` e `/dev/shm` são da execução (`<cópias>/<run>/<exec>/scratch`, apagado com a cópia). PID próprio e `/proc` novo: o `ps` só mostra os processos da execução. |
+| macOS | `sandbox-exec` | Leitura e escrita negadas no que some, liberadas na cópia e nas pastas da execução. `TMPDIR` é o da execução, mas `/tmp` e a lista de processos continuam os da máquina, e do Claude só o `projects` e o `history.jsonl` somem (o resto ele lê de volta do que grava). Não provado numa rodada real. |
+| Windows | nenhum | Tudo. O `run` avisa e grava `isolation: "none"`. |
+
+A conversa da execução continua no caminho que o servidor lê. No Claude, a pasta dela em `projects` volta por cima
+do histórico escondido. No Codex, a sessão ganha um `CODEX_HOME` próprio
+(`~/.hangar/bench/runs/<run>/exec/<exec>/harness/codex-home`) com atalho para cada item da conta que não é histórico.
+O `auth.json` e o `auth.lock` também são atalhos: o Codex grava o token novo ao lado do alvo e renomeia lá, e a
+renovação chega à conta. O Antigravity da execução vê o histórico do Antigravity, porque o arquivo da conversa dele só
+ganha nome depois que ela começa: quem o ler aparece como suspeita (`history`).
+
+Requisito no Linux: `bwrap` (pacote `bubblewrap`) e user namespaces sem privilégio. No Ubuntu 24.04 ou mais novo, o
+AppArmor bloqueia esses namespaces por padrão: é preciso o perfil do `bwrap` ou
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
 ## Cota de 7 dias das contas (`run.json`)
 
@@ -233,15 +301,21 @@ termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--res
 ## Conferir um caso
 
 ```
-hangar-server bench case check <suíte>/cases/<id>
+hangar-server bench case check <suíte>/cases/<id> [--validate [--write] --repo <nome>=<clone>]
 ```
 
 Confere o formato (suíte duas pastas acima do caso) e imprime id, commit curto, categoria, escondidos, auxiliares,
 testes novos e já passando. Saída 0 com o caso válido; 2 com o primeiro erro, por exemplo
 `case.toml: commit precisa ser o SHA completo (40 hex), veio "abc^"`.
 
-## Pendências da entrega 2
+Com `--validate`, roda a nota na partida e com o `solution.patch` e descobre as listas. Teste parametrizado
+(`nome[…]` do pytest, `Metodo(…)` do xUnit, ou a família de um curinga que o caso já tem) só fica com um id por
+variante quando prova ser igual nos dois commits: as mesmas variantes na partida e na solução e nenhuma em
+`passing`. A família ausente na partida, com variantes que mudam ou que já passava vira um curinga. Consequência: a
+família de rotas da partida que ganha uma rota nova cai inteira em `passing` (a rota nova deixa de dar nota e
+passa a contar só como regressão). Limite: o `it.each` do Vitest não marca a variante no nome; o gerador junta essas
+famílias pela regex `family` do `generator.toml` e grava o curinga, que o `--validate` respeita depois.
 
-- A validação do caso (`case check --validate`) deve conferir que os ids dos testes não dependem do código do
-  agente. Exemplo: ids posicionais do pytest (`test_rota[3]`) para uma lista montada a partir das rotas do app mudam
-  quando o agente acrescenta uma rota, e o teste certo passa a contar como falha ou ausente.
+Id da solução que não aparece na partida (erro de coleta: o arquivo de teste importa o que a tarefa cria e nem
+carrega) faz o `--validate` rodar de novo a cópia da partida com os testes como eram antes da tarefa, se algum arquivo
+de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O teste que passava nela já existia e vai para `passing`, não para `new`.

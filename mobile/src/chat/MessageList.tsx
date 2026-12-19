@@ -15,13 +15,14 @@ import { fixTracker, isFixRunningNote, isNoticeLine, type FixState } from '../fe
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
-import { AgentesRodando, PensamentoVivo, WorkingLine } from './LiveWork';
+import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
 import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
-import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { SentFiles } from './CitedFiles';
+import { isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -29,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type VisualPair } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { VisualTurnCard } from '../features/visual/VisualCard';
 import { dismissVisualPairs } from '../features/visual/store';
 import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
@@ -79,7 +80,7 @@ interface Props {
   preview: string;
   previewMd?: boolean; // prévia do agente = markdown (default true = comportamento antigo)
   previewFull?: boolean;
-  session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
+  session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers' | 'cwd'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
   onLoadOlder: () => void;
@@ -105,6 +106,8 @@ interface Props {
   agentesRodando?: AgentRun[];
   agentSubagents?: AgentSubagents;
   onAbrirAgentes?: () => void;
+  // Subagentes rodando pela conversa e pela lista: a sessão parada ainda tem trabalho em segundo plano.
+  subagents?: SubagentsRunning | null;
   // Mensagens que esperam a vez no painel "Na fila": a bolha delas sai da conversa até a entrega.
   queuePanel?: QueuePanel;
   // Páginas do SSE `page` ainda sem a chamada no transcript (script que não terminou): cartão no fim da conversa.
@@ -149,6 +152,7 @@ export function MessageList({
   agentesRodando = SEM_AGENTES,
   agentSubagents,
   onAbrirAgentes,
+  subagents = null,
   queuePanel,
   livePages = SEM_PAGINAS,
   visualPairs = SEM_PARES,
@@ -345,7 +349,12 @@ export function MessageList({
         return <VisualTurnCard pairs={item.pairs} serverId={serverId ?? ''} sessionName={sessionName ?? ''} onOpen={openVisual}
           onDismiss={dismissVisual} tour={item.id === lastVisualId} />;
       case 'fold':
-        return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
+        return (
+          <>
+            <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
+            {sessionName && item.parts.some(isSendUserFile) ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
+          </>
+        );
       case 'tasks':
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
@@ -598,6 +607,7 @@ export function MessageList({
           {ferramentaEv ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
           {working && !pensamento && !ferramenta ? <WorkingLine label={stateEvent?.label} since={desde} /> : null}
+          {subagents ? <SubagentsBar count={subagents.count} since={subagents.since} working={working} onPress={onAbrirAgentes} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}
           {agentesRodando.length || agentSubagents?.error ? <AgentesRodando agentes={agentesRodando} inicio={inicioDoAgente} onAbrir={onAbrirAgentes} serverId={serverId} sessionName={sessionName} events={events} eventsRevision={eventsRevision} subagentSnapshot={agentSubagents} /> : null}
@@ -628,7 +638,7 @@ export function MessageList({
       ) : null}
       </View>
     ) : null}
-    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} />
+    <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} cwd={session?.cwd} />
     {visualOpen && sessionName && serverId ? (
       <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
         onIndex={stepVisual} onClose={closeVisual} />

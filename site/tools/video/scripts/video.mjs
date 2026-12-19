@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { asset, directory, ffmpeg, probe, root } from './media.mjs';
 import { formats, fps, prepare } from './story.mjs';
 import { musicLevel, soundtrack, takeVoiceKey } from './audio.mjs';
-import { styleSpec, synthesize, voiceSpec } from './omnivoice.mjs';
+import { narrator } from './narrator.mjs';
 
 const [mode, ...args] = process.argv.slice(2);
 const { values } = parseArgs({
@@ -13,19 +13,20 @@ const { values } = parseArgs({
     story: { type: 'string', default: 'examples/desktop.json' },
     catalog: { type: 'string', default: 'catalog.json' },
     voice: { type: 'boolean' }, narration: { type: 'string' }, music: { type: 'string' },
+    lia: { type: 'boolean' }, 'no-voice': { type: 'boolean' }, 'cache-only': { type: 'boolean' },
     omnivoice: { type: 'string' }, style: { type: 'string' },
     'music-below': { type: 'string', default: '12' },
   },
 });
-const key = takeVoiceKey(mode, values.voice, process.env);
 if (!['preview', 'render'].includes(mode)) throw new Error('Use preview ou render');
 for (const option of ['omnivoice', 'style', 'narration', 'music']) {
   if (values[option] !== undefined && !values[option].trim()) throw new Error(`--${option} precisa de um valor`);
 }
-if (values.omnivoice !== undefined && mode !== 'render') throw new Error('preview não gera voz');
-if (values.style !== undefined && values.omnivoice === undefined) throw new Error('--style só vale com --omnivoice');
-const style = values.style ?? 'calmo';
-if (values.omnivoice) styleSpec(voiceSpec(values.omnivoice), style);
+const clipVoice = narrator(mode, values);
+const key = takeVoiceKey(mode, values.voice, process.env);
+if (mode === 'render' && !clipVoice && !key && !values.narration && !values['no-voice']) {
+  console.log('Sem perfil pessoal de voz. Exportando sem narração.');
+}
 if (!/^\s*\d+(\.\d+)?\s*$/.test(values['music-below'])) throw new Error('--music-below vai de 0 a 40 dB abaixo da voz');
 const musicBelow = Number(values['music-below']);
 musicLevel(musicBelow);
@@ -69,10 +70,7 @@ try {
   const mix = await soundtrack(scenes, {
     key, voice: process.env.VIDEO_VOICE_ID, model: process.env.VIDEO_VOICE_MODEL,
     music: values.music, narration: values.narration, musicBelow,
-    omnivoice: values.omnivoice && {
-      style,
-      synthesize: requests => synthesize(requests, { voice: values.omnivoice }),
-    },
+    clipVoice,
   }, output, frames / fps);
   for (const { id, composition, inputProps } of jobs) {
     const file = join(output, id + '.mp4');
@@ -88,7 +86,7 @@ try {
     ffmpeg(['-i', silent, ...audio, '-c', 'copy', '-movflags', '+faststart', file]);
     console.log(file);
   }
-  if (values.omnivoice) console.log('Crédito obrigatório na publicação:', voiceSpec(values.omnivoice).credit);
+  if (clipVoice?.credit) console.log('Crédito obrigatório na publicação:', clipVoice.credit);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

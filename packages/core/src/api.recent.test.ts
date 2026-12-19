@@ -48,6 +48,11 @@ describe('pickFolderRoot', () => {
     expect(pickFolderRoot(r('C:\\proj'), 'c:\\proj\\x')).toBe('C:\\proj');
     expect(pickFolderRoot(r('C:\\proj'), 'C:\\project')).toBeNull();
     expect(pickFolderRoot(r('C:\\proj\\'), 'C:/proj/x')).toBe('C:\\proj\\');
+    expect(pickFolderRoot(r('\\\\NAS\\dados'), '\\\\nas\\Dados\\x')).toBe('\\\\NAS\\dados');
+  });
+  it('no Unix a \\ é parte do nome, não separador', () => {
+    expect(pickFolderRoot(r('/srv/a'), '/srv/a\\b')).toBeNull();
+    expect(pickFolderRoot(r('/srv/a\\b'), '/srv/a\\b/c')).toBe('/srv/a\\b');
   });
   it('a raiz mais longa vence', () => {
     expect(pickFolderRoot(r('/home', '/home/a'), '/home/a/x')).toBe('/home/a');

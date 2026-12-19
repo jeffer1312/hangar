@@ -121,7 +121,7 @@ Python desse caminho em vez de portar os quatro serviços soltos.
 
 > Recorte atualizado em 11/10/2026: C2, os fatos e serviços de estado da C3 e o modo de permissão
 > da C4 foram feitos pelo desenho
-> [`2026-10-10-conversation-permissions-rust-design.md`](../../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md);
+> [`2026-10-10-conversation-permissions-rust-design.md`](../../specs/2026-10-10-conversation-permissions-rust-design.md);
 > o restante da C3/C4 segue como escrito abaixo. Fronteira em
 > [plataforma.md](../../decisoes/plataforma.md#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-python).
 

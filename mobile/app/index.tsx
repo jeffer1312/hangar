@@ -19,6 +19,7 @@ import { CreateSessionSheet } from '../src/features/create/CreateSessionSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
 import { HealthIcon } from '../src/features/status/HealthIcon';
+import { AssistantButton } from '../src/features/assistant/AssistantButton';
 import { CompanyInvitesButton } from '../src/features/company/CompanyInvitesBanner';
 import { useTourAnchor } from '../src/features/tour/TourAnchor';
 import { reportTourAction } from '../src/features/tour/anchors';
@@ -97,6 +98,7 @@ export default function Index() {
           </EdgeButton>
           <View style={styles.spacer} />
           <HealthIcon tour />
+          <AssistantButton />
           <CompanyInvitesButton style={styles.icon} />
           {activeId ? <LiveVoiceChatButton serverId={activeId} /> : null}
           <MoreMenu onServers={() => setServersOpen(true)} />

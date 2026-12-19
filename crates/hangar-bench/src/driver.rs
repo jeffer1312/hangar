@@ -32,6 +32,8 @@ pub(crate) struct Opened {
     /// A conta que a sessão usou, pelo id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); nula
     /// quando a abertura não diz (Claude na conta padrão).
     pub account: Option<String>,
+    /// O envelope de leitura em que a sessão sobe (`bwrap`, `sandbox-exec`); nulo = sem envelope.
+    pub isolation: Option<String>,
 }
 
 /// Os campos da linha de `GET /api/sessions` que a espera lê.
@@ -93,6 +95,8 @@ pub(crate) struct OpenSpec<'a> {
     pub competitor: &'a Competitor,
     pub env: BenchEnv,
     pub prompt: &'a str,
+    /// O envelope de leitura pedido; `None` quando a máquina não isola.
+    pub isolation: Option<&'a hangar_bench_isolation::Request>,
 }
 
 /// O corpo do `POST /api/sessions` pelo contrato da bancada: permissão total do harness, sem terminal,
@@ -113,6 +117,8 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
         "headless": true,
         "bench_env": spec.env.name(),
         "initial_prompt": spec.prompt,
+        // Sempre explícita: sem ela o Codex herda a do `config.toml` de quem roda, também no ambiente limpo.
+        "service_tier": competitor.service_tier.name(),
     });
     if let Some(effort) = &competitor.effort {
         body["effort"] = json!(effort);
@@ -131,6 +137,9 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
     if spec.env == BenchEnv::Clean {
         body["code_mode"] = json!(false);
         body["jev"] = json!(false);
+    }
+    if let Some(isolation) = spec.isolation {
+        body["bench_isolation"] = json!(isolation);
     }
     body
 }
@@ -155,6 +164,7 @@ pub(crate) fn parse_opened(body: &Value) -> Result<Opened, String> {
         env_left_on: list("env_left_on"),
         env_removed: list("env_removed"),
         account: opened_account(body),
+        isolation: body["isolation"].as_str().filter(|name| !name.is_empty()).map(str::to_owned),
     })
 }
 
@@ -335,24 +345,38 @@ mod tests {
             account: None,
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 
     #[test]
     fn clean_claude_body_follows_the_contract() {
         let competitor = competitor(Harness::Claude);
-        let body = open_body(&OpenSpec { name: "bench-x", cwd: "/w", competitor: &competitor, env: BenchEnv::Clean, prompt: "faça" });
+        let body = open_body(&OpenSpec { name: "bench-x", cwd: "/w", competitor: &competitor, env: BenchEnv::Clean, prompt: "faça", isolation: None });
         assert_eq!(body, json!({
             "name": "bench-x", "cwd": "/w", "provider": "claude", "model": "m", "permission_mode": "bypassPermissions",
             "headless": true, "bench_env": "clean", "initial_prompt": "faça", "effort": "high", "code_mode": false, "jev": false,
+            "service_tier": "default",
         }));
+    }
+
+    #[test]
+    fn codex_always_gets_the_service_tier_in_every_environment() {
+        let mut competitor = competitor(Harness::Codex);
+        for env in [BenchEnv::Clean, BenchEnv::User, BenchEnv::UserNoMemory] {
+            let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env, prompt: "p", isolation: None });
+            assert_eq!(body["service_tier"], "default", "{env:?}");
+        }
+        competitor.service_tier = hangar_session_open_policy::ServiceTier::Ultrafast;
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::User, prompt: "p", isolation: None });
+        assert_eq!(body["service_tier"], "ultrafast");
     }
 
     #[test]
     fn codex_gets_full_access_and_its_account_forced() {
         let mut competitor = competitor(Harness::Codex);
         competitor.account = Some("outra".into());
-        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::User, prompt: "p" });
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::User, prompt: "p", isolation: None });
         assert_eq!(body["permission_mode"], "Full Access");
         assert_eq!((body["codex_account"].as_str(), body["force_account"].as_bool()), (Some("outra"), Some(true)));
         assert!(body.get("config_dir").is_none());
@@ -362,7 +386,7 @@ mod tests {
 
     #[test]
     fn without_account_there_is_no_force() {
-        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor(Harness::Antigravity), env: BenchEnv::User, prompt: "p" });
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor(Harness::Antigravity), env: BenchEnv::User, prompt: "p", isolation: None });
         assert!(body.get("force_account").is_none() && body.get("config_dir").is_none());
         assert_eq!(body["permission_mode"], "bypassPermissions");
     }
@@ -372,7 +396,7 @@ mod tests {
         let mut competitor = competitor(Harness::Claude);
         competitor.engine = Some("motor".into());
         competitor.engine_account = Some("conta".into());
-        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::Clean, prompt: "p" });
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::Clean, prompt: "p", isolation: None });
         assert_eq!((body["engine"].as_str(), body["engine_account"].as_str()), (Some("motor"), Some("conta")));
     }
 
@@ -395,7 +419,7 @@ mod tests {
             assert_eq!(env_unsupported(BenchEnv::UserNoMemory, &competitor(harness)), None);
         }
         assert_eq!(env_unsupported(BenchEnv::User, &competitor(Harness::Antigravity)), None);
-        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor(Harness::Claude), env: BenchEnv::UserNoMemory, prompt: "p" });
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor(Harness::Claude), env: BenchEnv::UserNoMemory, prompt: "p", isolation: None });
         assert_eq!(body["bench_env"], "user_no_memory");
         assert!(body.get("code_mode").is_none() && body.get("jev").is_none(), "Code Mode e Jev ficam com os padrões do usuário");
     }
@@ -403,10 +427,11 @@ mod tests {
     #[test]
     fn opened_reads_the_name_and_the_env_gaps() {
         let opened = parse_opened(&json!({"name": "b", "jsonl": null, "bench_env": "clean",
-            "env_left_on": ["codex_global_instructions"], "env_removed": ["codex_project_hooks"]})).unwrap();
+            "env_left_on": ["codex_global_instructions"], "env_removed": ["codex_project_hooks"], "isolation": "bwrap"})).unwrap();
         assert_eq!(opened, Opened {
             name: "b".into(), jsonl: None,
             env_left_on: vec!["codex_global_instructions".into()], env_removed: vec!["codex_project_hooks".into()], account: None,
+            isolation: Some("bwrap".into()),
         });
         assert!(parse_opened(&json!({"ok": true})).is_err());
     }

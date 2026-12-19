@@ -9,6 +9,11 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/claude/sources" { return *method == Method::GET; }
     if path == "/api/memory/claude/import" { return *method == Method::POST; }
     if path == "/api/memory/layer" { return *method == Method::POST; }
+    if path == "/api/memory/places" { return *method == Method::GET; }
+    if path == "/api/memory/place" { return *method == Method::POST; }
+    if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
+    if path == "/api/memory/team" { return *method == Method::POST; }
+    if path == "/api/memory/forget" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))
@@ -24,12 +29,13 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
+        || crate::assistant::http::matches(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
@@ -321,6 +327,7 @@ mod tests {
                 assert!(rust_route(&method, path), "MCP já pertence ao Rust: {method} {path}");
             }
         }
+        assert!(rust_route(&Method::POST, "/mcp/assistant/") && rust_route(&Method::POST, "/mcp/assistant"), "MCP da rodada do Assistente");
         assert!(!rust_route(&Method::POST, "/mcp/unknown"));
         for (method, path) in [
             (Method::GET, "/"), (Method::HEAD, "/assets/app.js"),
@@ -339,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn assistant_routes_belong_to_rust() {
+        for (method, path) in [
+            (Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"), (Method::POST, "/api/assistant/messages"),
+            (Method::POST, "/api/assistant/cards/c1/hide"), (Method::POST, "/api/assistant/cards/c1/approve"),
+            (Method::POST, "/api/assistant/cards/c1/start"), (Method::GET, "/api/assistant/rounds/r1"),
+            (Method::PUT, "/api/assistant/settings"), (Method::PUT, "/api/assistant/beta"), (Method::DELETE, "/api/assistant/notes/n1"), (Method::POST, "/api/assistant/run"),
+        ] {
+            assert!(rust_route(&method, path), "rota do Assistente fora do Rust: {method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/assistants"));
+    }
+
+    #[test]
     fn integrations_routes_belong_to_rust() {
         for (method, path) in [
             (Method::GET, "/api/integrations/catalog"),
@@ -353,11 +373,27 @@ mod tests {
             (Method::GET, "/api/integrations/github/tools"),
             (Method::POST, "/api/integrations/approvals/req-1"),
             (Method::DELETE, "/api/integrations/approvals/req-1"),
+            (Method::POST, "/api/integrations/github/calls"),
+            (Method::GET, "/api/integrations/calls/req-1/wait"),
+            (Method::GET, "/api/integrations/shared"),
+            (Method::GET, "/api/integrations/remote"),
+            (Method::PUT, "/api/integrations/remote/hidden"),
+            (Method::POST, "/api/integrations/github/copy"),
+            (Method::PUT, "/api/integrations/import"),
+            (Method::POST, "/api/integrations/remote/copy-here"),
+            (Method::PUT, "/api/integrations/github/token-sync"),
+            (Method::GET, "/api/integrations/github/token-latest"),
         ] {
             assert!(rust_route(&method, path), "rota de integrações fora do Rust: {method} {path}");
         }
         assert!(!rust_route(&Method::GET, "/api/integrations/oauth/other"));
         assert!(!rust_route(&Method::GET, "/api/integrations/approvals/req-1"));
         assert!(!rust_route(&Method::POST, "/api/integrations/catalog"));
+        assert!(!rust_route(&Method::GET, "/api/integrations/github/calls"));
+        // Integração antiga com id de rota nova segue alcançável.
+        assert!(rust_route(&Method::PATCH, "/api/integrations/shared"));
+        assert!(rust_route(&Method::DELETE, "/api/integrations/remote"));
+        assert!(rust_route(&Method::PATCH, "/api/integrations/import"));
+        assert!(rust_route(&Method::POST, "/api/integrations/remote/calls"));
     }
 }

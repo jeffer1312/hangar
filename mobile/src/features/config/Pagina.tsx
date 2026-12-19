@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode, RefObject } from 'react';
-import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps } from 'react-native';
+import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps, type ScrollViewProps } from 'react-native';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Edge } from 'react-native-safe-area-context';
@@ -22,6 +22,8 @@ export function Pagina<T>({
   stickyHeaderIndices,
   refreshControl,
   list,
+  onScroll,
+  footer,
 }: {
   children: ReactNode;
   scrollRef?: RefObject<ScrollView | null>;
@@ -29,6 +31,10 @@ export function Pagina<T>({
   refreshControl?: ReactElement<RefreshControlProps>;
   /** Lista longa: ela vira a rolagem da tela, virtualizada, e `children` fica no cabeçalho dela. */
   list?: Pick<FlatListProps<T>, 'data' | 'renderItem' | 'keyExtractor'>;
+  /** Para a tela que só anima o que está à vista. */
+  onScroll?: ScrollViewProps['onScroll'];
+  /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
+  footer?: ReactElement;
 }) {
   const cabecalho = useHeaderHeight();
   return (
@@ -36,6 +42,7 @@ export function Pagina<T>({
       {list ? <FlatList
         {...list}
         ListHeaderComponent={<View style={styles.listHeader}>{children}</View>}
+        ListFooterComponent={footer}
         refreshControl={refreshControl}
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
@@ -45,6 +52,8 @@ export function Pagina<T>({
         ref={scrollRef}
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
+        onScroll={onScroll}
+        scrollEventThrottle={onScroll ? 100 : undefined}
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.conteudo}

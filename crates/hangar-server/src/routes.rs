@@ -75,6 +75,8 @@ pub struct AppState {
     pub webhook: Option<SocketAddr>,
     /// A prévia de porta aberta e quem entrou nela.
     pub connect_previews: Arc<crate::connect::preview::Previews>,
+    /// A porta local da página de rascunho, aberta na primeira vez que o app de outra máquina a pede.
+    pub draft_port: tokio::sync::OnceCell<SocketAddr>,
     /// A conferência de fora da primeira prévia; o teste troca o DNS e a internet.
     pub connect_preview_reach: Arc<crate::share::owner_routes::Reach>,
     /// Pontes de webhook pelo Connect (`~/.hangar/webhooks.json` + buffer do inspetor em memória).
@@ -198,6 +200,8 @@ pub struct AppState {
     pub fleet: Arc<crate::fleet::Fleet>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
+    /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
+    pub assistant: Arc<crate::assistant::Assistant>,
 }
 
 impl AppState {
@@ -337,7 +341,7 @@ impl AppState {
         let search = crate::search::Index::server(accounts.clone());
         let nav_home = accounts.env.home.clone();
         let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
-        AppState { scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        AppState { assistant: Arc::default(), scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
@@ -559,6 +563,8 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _whatsapp_outbox = crate::AbortOnDrop(crate::whatsapp_outbox::spawn(state.clone()));
     // O aviso no celular é decidido aqui, com ou sem lista aberta.
     let _push_watch: Vec<crate::AbortOnDrop> = crate::push::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
+    let _assistant = crate::AbortOnDrop(crate::assistant::spawn(state.clone()));
+    let _assistant_enable = crate::AbortOnDrop(crate::assistant::enable::spawn(state.clone()));
     // Assina as transições depois do vigia de avisos, que as publica.
     let _loop_watch: Vec<crate::AbortOnDrop> = crate::loops::watch::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     // Antes da troca de conta no limite: ela usa o mesmo registro de continuações.
@@ -951,8 +957,13 @@ pub fn router(state: Arc<AppState>) -> Router {
 fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let api = public_routes(state.clone(), pair);
     let _ = state.mission_notify.state.set(Arc::downgrade(&state));
+    crate::integrations::sync::install(&state);
     // O MCP chama as tools pelas mesmas rotas que o `hangar-send` chama: o roteador público inteiro.
-    api.clone().merge(crate::mcp::router(state.clone(), api))
+    // Um cliente HTTP só para as tools do Hangar que o Assistente chama, na rodada e no Aprovar.
+    let assistant_tools = Arc::new(crate::mcp::tools::Tools::new(state.clone(), api.clone()));
+    let assistant = crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone());
+    let assistant_routes = crate::assistant::http::router(state.clone(), api.clone(), assistant_tools);
+    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(assistant_routes)
         // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))
@@ -990,12 +1001,14 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
 }
 
-/// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo e transcrição em JSON,
-/// o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por até 2 s: fechar com
-/// dados ainda chegando vira RST, e o cliente perde a resposta.
+/// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
+/// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
+/// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
 fn declared_too_large(req: Request) -> Response {
+    let path = req.uri().path();
     let file = *req.method() == Method::POST
-        && crate::uploads::http::tail(req.uri().path()).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"));
+        && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
+            || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
     let mut response = if file {
         crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
     } else {

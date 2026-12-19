@@ -344,6 +344,8 @@ pub(super) async fn stop_tree(lives:Vec<(i64,f64)>) -> Result<(),RuntimeError> {
     // No Windows o `claude` não trata o pedido de saída: esperar o prazo inteiro só atrasa.
     let wait=if cfg!(windows) {Duration::from_millis(1500)} else {EXIT_WAIT};
     if wait_gone(lives.clone(),wait).await.is_ok() {return Ok(());}
+    // Matar à força no meio da renovação do token apaga o login da conta.
+    crate::accounts::refresh_guard::settle().await;
     let left=tokio::task::spawn_blocking(move||{
         let procs=SystemProcs::default();
         let left:Vec<(i64,f64)>=lives.into_iter().filter(|(pid,birth)|!super::lifecycle::process_absent(&procs,*pid,*birth).unwrap_or(false)).collect();
@@ -571,7 +573,7 @@ fn spec_of(procs:&dyn ProcessView,pid:i64,key:&str,name:&str,cwd:String,created:
         subagent_model:if engine {None} else {env("CLAUDE_CODE_SUBAGENT_MODEL")},customizations:None,
         jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|crate::config_sync::runtime::env_value_on(&Value::from(v))),
         read_only:env("HANGAR_ORQ_READ_ONLY").as_deref()==Some("1"),
-        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None };
+        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None,bench_isolation:None };
     Ok((spec,settings))
 }
 
@@ -803,8 +805,8 @@ impl RuntimeRegistry {
                 let path = super::codex_sidecar::path(&super::codex_sidecar::dir(&env.home), name);
                 if let Ok(Ok(Some(meta))) = tokio::task::spawn_blocking(move || super::codex_sidecar::read(&path)).await {
                     let meta_val = Value::Object(meta);
-                    let spec = transfer::codex_spec_from_meta(name, &open.key, &meta_val);
-                    return Some(Ok(spec));
+                    return Some(transfer::codex_spec_from_meta(name, &open.key, &meta_val)
+                        .map_err(|error| refused("session_spec_read", &format!("o registro da sessão não foi lido: {error}"))));
                 }
             }
             if provider == "kimi"
@@ -1175,6 +1177,11 @@ impl RuntimeRegistry {
             Some(SwitchMark::provider(&self.codex_environment().home, &current, &next, guest).map_err(|error|
                 ReopenFailure::refused(refused("reopen_switch_mark", &format!("a troca não pôde ser registrada ({error})"))))?)
         } else { None };
+        // Para o sem terminal, fora da fotografia antes de o pane fechar, como no sono: o tique no meio a daria por caída.
+        if next.surface==Surface::Headless && current.spec.surface==Surface::Terminal {
+            let (home,owned)=(self.codex_environment().home,name.to_owned());
+            let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;
+        }
         match self.stop_claude(name,&current,next.surface).await {
             Ok(())=>{},
             Err(Stop::Before(error))=>{
@@ -1541,6 +1548,7 @@ impl RuntimeRegistry {
                 let (program,prefix)=target.binding.mux_argv.split_first().ok_or_else(||Stop::Before(refused("lifecycle_mux","sem o multiplexador")))?;
                 self.close_claude_entry(&key,current.generation).await.map_err(before)?;
                 let session=crate::session_open::terminal::target(target.binding.windows,name);
+                crate::accounts::refresh_guard::settle().await;
                 let mut command=crate::terminal_input::child_command(program);
                 command.args(prefix).args(["kill-session","-t",&session]).stdin(std::process::Stdio::null()).kill_on_drop(true);
                 let killed=tokio::time::timeout(Duration::from_secs(5),command.output()).await.ok().and_then(Result::ok).is_some_and(|o|o.status.success());
@@ -1551,6 +1559,7 @@ impl RuntimeRegistry {
                 let lives=tree(*pane_pid).map_err(before)?;
                 let watcher=self.watcher_ref().ok_or_else(||Stop::Before(refused("runtime_binding","sem a vigia do terminal")))?;
                 let session=crate::session_open::terminal::target(cfg!(windows),name);
+                crate::accounts::refresh_guard::settle().await;
                 if watcher.mux_text(&["kill-session","-t",&session]).await.is_none() {
                     return Err(Stop::Before(refused("reopen_kill_mux","o terminal não fechou; a sessão não reabriu")));
                 }
@@ -1762,6 +1771,7 @@ impl RuntimeRegistry {
         }
         let watcher=self.watcher_ref().ok_or_else(||refused(NEW_ALIVE,"sem a vigia do terminal para fechar a tentativa"))?;
         let session=crate::session_open::terminal::target(cfg!(windows),name);
+        crate::accounts::refresh_guard::settle().await;
         let mux = watcher.spawn_mux();
         let program = watcher.mux_program();
         let pane = mux.run(vec![program.clone(), "display-message".into(), "-p".into(), "-t".into(), session.clone(), "#{pane_pid}".into()]).await;
@@ -1937,7 +1947,7 @@ mod tests {
             provider:crate::session_open::AgentProvider::Claude,surface:Surface::Terminal,account:Account::Default,
             account_source:crate::session_open::AccountSource::Explicit,model:None,effort:None,service_tier:None,permission_mode:None,
             subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,created_at:0.0,conversation:None,
-            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None };
+            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None,bench_isolation:None };
         let adopted = format!("terminal_{}", "e6".repeat(32));
         assert!(SwitchMark::write(home.path(),&spec(&adopted)).unwrap().is_none());
         let key = "0123456789abcdef0123456789abcdef";

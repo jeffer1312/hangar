@@ -1,8 +1,12 @@
 //! Serviço de integrações MCP externas no servidor (catálogo, segredos, OAuth, cliente e aprovações).
 
 pub mod agent_files;
+pub mod agent_index;
+pub mod calls;
 pub mod http;
 pub mod keyring;
+pub(crate) mod remote;
+pub mod sync;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hangar_integrations::{
-    ApprovalConfig, ApprovalStore, ClientConfig, IntegrationRegistry, McpClientManager,
+    ApprovalConfig, ApprovalStore, BuiltinApi, ClientConfig, IntegrationRegistry, McpClientManager,
     OAuthManager, SecretKeyStore, SecretStore, ToolsCache,
 };
 
@@ -38,6 +42,10 @@ pub struct IntegrationsService {
     /// Confirmações de uso único emitidas para chamadas de escrita pela voz, indexadas por
     /// `(voice_token, target_session, integration_id, tool_name, args_hash)`.
     voice_confirmations: Mutex<HashMap<VoiceConfirmationKey, Instant>>,
+    /// Chamadas que outras máquinas do dono repassaram para cá.
+    pub calls: calls::RemoteCalls,
+    /// Cópias desta máquina em outras e o envio dos tokens renovados.
+    pub sync: sync::SyncState,
 }
 
 impl IntegrationsService {
@@ -57,6 +65,19 @@ impl IntegrationsService {
         )
     }
 
+    /// Cria o serviço falando com outros provedores do app do Hangar (`BuiltinApi::with_slack_base`,
+    /// `BuiltinApi::with_google_base`), para testes com dublê.
+    pub fn with_builtin_api(hangar_dir: &Path, key_store: Arc<dyn SecretKeyStore>, api: BuiltinApi) -> Self {
+        Self::build(
+            hangar_dir,
+            key_store,
+            ClientConfig::default(),
+            hangar_integrations::DEFAULT_STATE_TTL,
+            ApprovalConfig::default(),
+            api,
+        )
+    }
+
     /// Cria o serviço com parâmetros configuráveis de cliente, OAuth e aprovações.
     pub fn with_options(
         hangar_dir: &Path,
@@ -65,11 +86,31 @@ impl IntegrationsService {
         oauth_state_ttl: Duration,
         approval_config: ApprovalConfig,
     ) -> Self {
+        Self::build(
+            hangar_dir,
+            key_store,
+            client_config,
+            oauth_state_ttl,
+            approval_config,
+            BuiltinApi::default(),
+        )
+    }
+
+    fn build(
+        hangar_dir: &Path,
+        key_store: Arc<dyn SecretKeyStore>,
+        client_config: ClientConfig,
+        oauth_state_ttl: Duration,
+        approval_config: ApprovalConfig,
+        builtin: BuiltinApi,
+    ) -> Self {
         let registry = Arc::new(IntegrationRegistry::new(hangar_dir));
         let secrets = Arc::new(SecretStore::new(hangar_dir, key_store));
         let tools_cache = Arc::new(ToolsCache::new());
         let oauth = Arc::new(
-            OAuthManager::new(registry.clone(), secrets.clone()).with_state_ttl(oauth_state_ttl),
+            OAuthManager::new(registry.clone(), secrets.clone())
+                .with_state_ttl(oauth_state_ttl)
+                .with_builtin_api(builtin.clone()),
         );
         let clients = Arc::new(
             McpClientManager::new(
@@ -78,6 +119,7 @@ impl IntegrationsService {
                 tools_cache.clone(),
                 client_config,
             )
+            .with_builtin_api(builtin)
             .with_refresher(oauth.clone()),
         );
         let approvals = Arc::new(ApprovalStore::with_config(approval_config));
@@ -93,6 +135,8 @@ impl IntegrationsService {
             last_cancel_warnings: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             voice_confirmations: Mutex::new(HashMap::new()),
+            calls: calls::RemoteCalls::default(),
+            sync: sync::SyncState::default(),
         }
     }
 

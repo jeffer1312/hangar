@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useMemo, useState } from 'react';
+import { lazy, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet as RNStyleSheet, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
@@ -32,6 +32,8 @@ interface Props {
   revealTs?: number | null;
   /** Chave desta mídia na conversa (`<id do evento>#<posição>`): com ela o visor passa por toda a conversa. */
   galleryKey?: string;
+  /** A imagem não carregou de nenhum endereço: quem desenha pode perguntar ao servidor por quê. */
+  onFailed?: () => void;
 }
 
 // Mensagem mais velha que isto (segundos) é histórico: a imagem dela aparece sem a revelação.
@@ -74,7 +76,7 @@ function VideoThumb({ uri, headers, name, style }: { uri: string; headers?: Reco
   );
 }
 
-export function ImageThumb({ items, index, style, revealTs, galleryKey }: Props) {
+export function ImageThumb({ items, index, style, revealTs, galleryKey, onFailed }: Props) {
   const { theme } = useUnistyles();
   const openConversation = useContext(GalleryContext);
   // Sem a galeria da conversa (eco ainda sem evento, lista sem sessão): só as mídias desta mensagem.
@@ -103,6 +105,9 @@ export function ImageThumb({ items, index, style, revealTs, galleryKey }: Props)
     if (galleryKey && openConversation?.(galleryKey)) return;
     setOpen(String(index));
   };
+
+  const allFailed = shown === undefined;
+  useEffect(() => { if (allFailed) onFailed?.(); }, [allFailed, onFailed]);
 
   // Falha não some calada nem vira quadrado vazio: fica o nome, como no web.
   if (shown === undefined) {

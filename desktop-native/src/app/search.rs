@@ -146,7 +146,7 @@ fn window_around(len: usize, focus: Option<usize>, before: usize, after: usize) 
 }
 
 /// `/home/<usuário>/x` como `~/x`, como a lista de sessões mostra.
-fn home_short(path: &str) -> String {
+pub(in crate::app) fn home_short(path: &str) -> String {
     for root in ["/home/", "/Users/"] {
         if let Some(rest) = path.strip_prefix(root) {
             return match rest.split_once('/') { Some((_, tail)) => format!("~/{tail}"), None => "~".into() };
@@ -1250,8 +1250,9 @@ impl Hangar {
                     (Some(label), Some(cwd)) => Some(format!("{label} · {cwd}")),
                     (label, cwd) => label.or(cwd),
                 };
+                let (subagents, _) = self.subagents_of(&target, &s);
                 self.search_row(format!("search-session-{}", target.id()), on, entry, cx)
-                    .child(chrome::session_avatar(&sidebar::session_look(&s), 22., None))
+                    .child(chrome::session_avatar(&sidebar::session_look(&s).subagents(subagents > 0), 22., None))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                         .child(div().flex().items_center().gap(px(6.)).min_w_0()
                             .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(highlighted(s.name.clone(), &words)))
@@ -1261,6 +1262,7 @@ impl Hangar {
                             .when(s.asleep, |el| el.child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                                 .text_size(px(10.5)).text_color(theme::muted()).child(tr_shared("session_asleep_badge", &[]))))
                             .children(s.scheduled.as_ref().map(|mark| super::row_pieces::scheduled_badge(format!("search-scheduled-{}", target.id()), mark)))
+                            .children((subagents > 0).then(|| chrome::subagents_tag(subagents, false)))
                             .children(self.work_review_chip(&target.server, &target.name)))
                         // A fase da mudança de máquina no lugar da máquina e da pasta.
                         .children(self.move_phase(&s).map(|p| self.move_phase_line(&target, p, 11.5, cx))

@@ -79,7 +79,7 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 
 
 #[derive(Clone, Debug, Deserialize)]
-struct Probe { disponivel: bool, #[serde(default)] default: bool }
+pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -192,7 +192,7 @@ fn commits_left_out<'a>(c: &'a Checkout, base: &str) -> Option<(&'a str, u64)> {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct ConfigDir { path: String, label: String, #[serde(default)] active: bool }
+pub(super) struct ConfigDir { pub(super) path: String, pub(super) label: String, #[serde(default)] active: bool }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Issue { code: String, #[serde(default)] params: HashMap<String, String> }
@@ -204,7 +204,7 @@ struct Auth { #[serde(default)] status: String, email: Option<String>, #[serde(d
 struct Inherit { #[serde(default)] status: String, #[serde(default)] issues: Vec<Issue> }
 
 #[derive(Clone, Debug, Deserialize)]
-struct CodexAccount { id: String, name: String, credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
+pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
 
 impl CodexAccount {
     fn auth_text(&self) -> String {
@@ -357,6 +357,23 @@ pub(super) struct Opened { pub(super) session: SessionInfo, notes: Vec<String>, 
 /// A sessão que o diálogo continua (modo bastão): o servidor monta o resumo dela e o manda à sessão nova.
 /// `server`: chave da máquina da sessão continuada; o diálogo fica travado nela (o resumo é arquivo de lá).
 pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate::app) cwd: Option<String>, pub(in crate::app) server: String }
+
+/// O Iniciar de um cartão do Assistente: a máquina dona e o cartão (marcado como iniciado só depois que a sessão nasce) e o
+/// pedido, que vai inteiro como primeira mensagem. `agy_effort`: o esforço do Antigravity que o cartão validou e que o
+/// diálogo não oferece (o seletor dele não tem nível), levado até a criação.
+/// `sent`: o corpo do último POST, para o cartão registrar o que a pessoa escolheu aqui, não a frase do cartão.
+#[derive(Clone)]
+pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String,
+    pub(in crate::app) agy_effort: Option<String>, pub(in crate::app) sent: Option<Value> }
+
+/// A frase do cartão que o diálogo do Iniciar já abre posta: agente, conta, modelo, esforço e a pasta, quando há.
+pub(in crate::app) struct TaskChoices {
+    pub(in crate::app) provider: Option<&'static str>,
+    pub(in crate::app) account: Option<String>,
+    pub(in crate::app) model: Option<String>,
+    pub(in crate::app) effort: Option<String>,
+    pub(in crate::app) cwd: Option<String>,
+}
 
 /// Nome de quem continua: `pm18368-t24` → `pm18368-t24b`, e a próxima letra livre. Letra, não `-2`: o `-2` é o desempate de
 /// duas sessões na mesma pasta.
@@ -669,6 +686,8 @@ pub(in crate::app) struct NewSession {
     baton_by_model: bool,
     baton_open: bool,
     baton_preview: Remote<Option<Entity<TextViewState>>>,
+    /// Aberto pelo Iniciar de um cartão do Assistente.
+    assistant: Option<AssistantTask>,
     /// O nome que a tela pôs no campo: mantido, a criação leva o nome da reserva.
     suggested_name: String,
     prewarm: prewarm::Reserve,
@@ -772,7 +791,7 @@ impl NewSession {
             spreads: Default::default(),
             archive: Remote::default(), want_resume: false, conversation: String::new(), before: None, preview: Remote::default(),
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
-            baton_preview: Remote::default(), suggested_name: String::new(), prewarm, tags: HashMap::new(),
+            baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
             rule_offer: None, rule_seq: 0, born_on: None, wish: None,
             _subscriptions: subscriptions,
@@ -1594,7 +1613,8 @@ impl NewSession {
             },
         };
         // A reserva deste mesmo pedido vai no POST (pronta ou ainda subindo no servidor); sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
-        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none());
+        // A reserva nasce sem o pedido do Assistente: ele vai no POST, e a sessão não adota reserva.
+        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none() && self.assistant.is_none());
         let reserve = prewarm_want.as_ref().and_then(|want| self.prewarm.adoptable(want));
         let inflight_client = if reserve.is_none() {
             prewarm_want.as_ref().and_then(|want| self.prewarm.inflight_client(want))
@@ -1612,6 +1632,10 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
+        if let Some(task) = &self.assistant {
+            body["initial_prompt"] = json!(task.prompt);
+            if provider == "antigravity" && let Some(effort) = &task.agy_effort { body["effort"] = json!(effort); }
+        }
         let baton = self.baton.as_ref().map(|b| b.name.clone());
         let jev = self.jev_choice().filter(|_| baton.is_none());
         if baton.is_some() {
@@ -1645,6 +1669,7 @@ impl NewSession {
             if let Some(obj) = body.as_object_mut() { obj.remove("name"); }
         }
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
+        if let Some(task) = self.assistant.as_mut() { task.sent = Some(body.clone()); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
@@ -2205,6 +2230,18 @@ impl NewSession {
             .when(signed_out, |el| el.child(alert("create-agy-signed-out", self.agy_needs_login())))
     }
 
+    /// O pedido do cartão do Assistente, inteiro e marcado como vindo dele, com conteúdo de terceiros.
+    fn render_assistant_request(&self) -> Option<Div> {
+        let task = self.assistant.as_ref()?;
+        Some(div().flex().flex_col().gap(px(6.))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)
+                .child(chrome::small_icon(IconName::Sparkles, 13., theme::accent())).child(tr("assistant_request_title")))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
+                .child(chrome::small_icon(IconName::TriangleAlert, 13., theme::warning())).child(div().whitespace_normal().child(tr("assistant_request_third_party"))))
+            .child(div().id("create-assistant-request").max_h(px(220.)).overflow_y_scroll().p(px(10.)).rounded(px(8.)).border_1()
+                .border_color(theme::border()).bg(theme::inset()).text_sm().whitespace_normal().child(task.prompt.clone())))
+    }
+
     fn render_form(&self, path: &str, cx: &mut Context<Self>) -> Div {
         let checking = self.sessions.loading;
         let ready = self.provider_ready();
@@ -2292,6 +2329,7 @@ impl NewSession {
             ("create_group_agent", agent.into_iter().flatten().collect())].into_iter().filter_map(|(title, fields)| group(title, fields));
         let fields = div().flex().flex_col().gap(px(20.)).pb(px(8.))
             .child(head)
+            .children(self.render_assistant_request())
             .when(!checking, |el| el.children(groups.map(|g| g.pt(px(20.)).border_t_1().border_color(theme::border()))));
         let can = self.can_create(cx);
         let seconds = self.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -3773,12 +3811,32 @@ impl Hangar {
 
     /// Com `baton`, o mesmo diálogo cria a sessão que continua aquela (o "Continuar em outra conta" do menu da sessão).
     pub(super) fn open_new_session(&mut self, baton: Option<Baton>, window: &mut Window, cx: &mut Context<Self>) {
-        let api = match &baton {
-            Some(baton) => self.machine_api(&baton.server),
+        self.open_new_session_on(baton.as_ref().map(|b| b.server.clone()), baton, window, cx);
+    }
+
+    /// Iniciar de um cartão do Assistente: o diálogo na máquina `place` (a da frase), com a frase e o pedido já postos. O
+    /// cartão é marcado em `task.server`, a dona.
+    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, place: String, choices: TaskChoices, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.new_session.as_ref().map(|d| d.entity_id());
+        self.open_new_session_on(Some(place), None, window, cx);
+        let Some(dialog) = self.new_session.clone().filter(|d| Some(d.entity_id()) != before) else { return };
+        dialog.update(cx, |d, cx| {
+            d.assistant = Some(task);
+            // A máquina veio da frase: a sugestão do balanceamento não a troca.
+            d.machine_touched = true;
+            d.apply_task_choices(choices, window, cx);
+            cx.notify();
+        });
+    }
+
+    /// `server`: a máquina do diálogo; sem ela, a ativa.
+    fn open_new_session_on(&mut self, server: Option<String>, baton: Option<Baton>, window: &mut Window, cx: &mut Context<Self>) {
+        let api = match &server {
+            Some(server) => self.machine_api(server),
             None => self.api.clone(),
         };
         let Some(api) = api else {
-            if let Some(baton) = &baton { window.push_notification(Notification::error(self.machine_error(&baton.server)), cx); }
+            if let Some(server) = &server { window.push_notification(Notification::error(self.machine_error(server)), cx); }
             return;
         };
         let link = self.new_session_link(api, self.server_choices());
@@ -3847,6 +3905,7 @@ impl Hangar {
         // que chega primeiro não fechá-la.
         let server = entity.read(cx).born_on.clone().unwrap_or_else(|| entity.read(cx).link.api.identity());
         let target = super::servers::norm(&server);
+        if let Some(task) = entity.read(cx).assistant.clone() { self.assistant_dialog_started(task, &target, &session, cx); }
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());
         }

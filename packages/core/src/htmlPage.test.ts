@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameHeight, htmlPageFromResult, isHtmlRenderTool, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
+  frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
   pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
 } from './htmlPage';
@@ -94,6 +94,11 @@ describe('htmlPage', () => {
     const onlyText = JSON.stringify({ content: [{ type: 'text', text: text.slice(0, 7) }, { type: 'text', text: text.slice(7) }] });
     expect(htmlPageFromResult('hangar.html_render', onlyText)?.id).toBe('a1');
     expect(htmlPageFromResult('mcp__hangar__html_render', JSON.stringify({ content: [{ type: 'text', text: 'erro' }], isError: true }))).toBeNull();
+    // Estruturado sem a página não esconde a do texto; página já no topo não é desembrulhada.
+    const emptyStructured = JSON.stringify({ content: [{ type: 'text', text }], structuredContent: {} });
+    expect(htmlPageFromResult('mcp__hangar__html_render', emptyStructured)?.id).toBe('a1');
+    const topLevel = JSON.stringify({ hangar_page: { ...ref, id: 'top' }, content: [{ type: 'text', text }] });
+    expect(htmlPageFromResult('mcp__hangar__html_render', topLevel)?.id).toBe('top');
   });
 
   it('reserva a altura da largura medida mais próxima', () => {
@@ -117,6 +122,23 @@ describe('htmlPage', () => {
     expect(pageFetchState(404, 'Not Found')).toBe('error');
     expect(pageFetchState(500)).toBe('error');
     expect(pageFetchState('network')).toBe('error');
+  });
+});
+
+describe('localSiteTarget', () => {
+  it('leva porta, caminho, busca e âncora do site local; https e endereço de fora ficam de fora', () => {
+    expect(localSiteTarget('http://127.0.0.1:5173/app/x?a=1#/board')).toEqual({ port: 5173, path: '/app/x?a=1#/board' });
+    expect(localSiteTarget('http://localhost:3000')).toEqual({ port: 3000, path: '/' });
+    expect(localSiteTarget('http://localhost/')).toEqual({ port: 80, path: '/' });
+    expect(localSiteTarget('https://localhost:8443/')).toBeNull();
+    expect(localSiteTarget('http://192.168.0.5:3000/')).toBeNull();
+  });
+
+  it('só oferece o que o túnel alcança e não perde a busca com barra invertida', () => {
+    expect(localSiteTarget('http://127.0.0.3:3000/')).toBeNull();
+    expect(localSiteTarget('http://app.localhost:5173/app')).toBeNull();
+    expect(localSiteTarget('http://u:p@localhost:3000/')).toBeNull();
+    expect(localSiteTarget('http://localhost:3000/app?q=foo\\bar')).toEqual({ port: 3000, path: '/app?q=foo%5Cbar' });
   });
 });
 

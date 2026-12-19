@@ -43,9 +43,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
   `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
   400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
-  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
-  (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
+  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`, resumo da sessão) recusa toda sessão da bancada,
+  também a `user` (`memory_disabled`), e nenhuma delas sobe com os hooks da memória do Hangar: a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
+  na memória e no Sonho ([motivo](harnesses.md#bancada-fora-da-memória-do-hangar-17122026)). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
+- **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
+  history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
+  que cobre a pasta do usuário: 400 `bench_isolation_invalid`; máquina sem envelope: 409 `bench_isolation_unavailable`.
+  Fica no `SessionSpec` e no sidecar, e toda subida sem terminal (`runtime/bench_isolation.rs`) envolve o harness
+  pelo `hangar-bench-isolation`: `bwrap` no Linux, `sandbox-exec` no macOS. Some o `hide` e o histórico de conversa
+  de todos os harnesses e contas (o do Antigravity fica para a sessão do Antigravity); volta a cópia, as pastas da
+  execução e a conversa dela. O login nunca é montado à parte: a pasta da conta fica como está, e o Codex ganha um
+  `CODEX_HOME` próprio feito de atalhos, `auth.json` e `auth.lock` inclusive. O Codex isolado não usa o app-server
+  compartilhado. A resposta traz `isolation`. O que o agente vê em cada sistema: [formato da bancada](../bench/formato.md#isolamento-das-execuções).
+  [Medição](#envelope-de-leitura-da-bancada-17122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -138,7 +149,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
   da conta padrão sob demanda via `refresh_agy_accounts` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
-  sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
+  sumiu, vai à conta logada de mais folga do mesmo agente; sem nenhuma, avisa `limit_switch_login_lost`.
+  Login recusado nunca troca de agente, mesmo com `allow_cross_harness` ligado: o `/login` resolve, e
+  outro agente levaria a conversa para longe da original. No diário, a troca de conta é `switched`
+  (`login_switched` no login) e a ida a outro agente no limite é `transferred`
+  ([motivo](#login-recusado-não-troca-de-agente-15122026)). Não há lançador
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
@@ -168,7 +183,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
   limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
-  Prazos: fatos 2 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
+  Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
   [Decisão](#balanceamento-de-sessões-entre-máquinas-27112026).
 - **Trocar o nome da sessão é do Rust (`session_rename/`), com desfazer.** Tudo que recusa vem antes
@@ -274,6 +289,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
   processo não perde nada. Evidência em
   [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
+- **Sessão com terminal que some sem fechamento pelo Hangar fica na lista para reabrir.** Vira registro em
+  `fallen-sessions.json` (linha `dead`) com a causa do journal quando há e `terminal_died` quando não há,
+  inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
+  encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
+  servidor, preso à chave da vida (atravessa o `/clear`). Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
+  do psmux não é trocado pela morte comum do pane, e o nome que um órfão segura fica só com a busca dos
+  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono,
+  o sono e a troca para sem terminal, antes de fechar o pane). Só a queda com a linha do journal vai à
+  telemetria como erro de saúde; a sem linha só conta. Evidência em
+  [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração
 
@@ -333,7 +358,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   409 `busy`, 429, 401 e 408 tentam de novo; outro 4xx com código é recusa. Membro de fora só
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
-- **Sessão filha ligada: `link` na abertura (ou no `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.** Só o dono liga
+- **Sessão filha ligada: a sessão aberta por outra nasce filha dela por padrão (ou pelo `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.**
+  `link` é tri-estado: omitido, liga quando há `creator` e a ligação cabe, e senão abre solta, sem
+  `link_error` (convidado, `bench_env`, criadora ou nome de outra máquina, criadora em grupo `orq` ou
+  conduzindo orquestração viva, grupo da criadora visto por alguém de fora, conferido só nesta máquina,
+  grupos ilegíveis; falha do `pair` volta em `avisos`); `false` nunca liga; `true` é o estrito; nenhum
+  dos dois combina com `resume`. A filha que leu a linha de filha e ficou sem a ligação, ou com ela
+  incerta (padrão ou `true`), recebe pela fila dela o recado de mandar a resposta final ao pai por
+  `hangar-send`. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
+  e o corpo encaminhado a outra máquina vão com `link: false`. Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
   vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
@@ -534,9 +567,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
+- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
+  `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
+  (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
+  Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
+  [Medição](#conta-pro-fora-da-escolha-automática-16122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
+- **Login Claude que vence em até 12 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
+  relê a credencial das contas no máximo uma vez por minuto e publica o evento `login_expiring`
+  (`{accounts:[{label, expires_at}]}`, só na lista do dono, `list/login_expiring.rs`); a faixa leva à tela
+  de Contas e some quando o login é refeito. O login apagado pelo CLI na recusa conta como vencido na hora da
+  regravação, e o vencido há mais de 24 h sai (conta largada). No macOS a credencial mora no Keychain: lá a faixa
+  não aparece. [Motivo](#login-recusado-não-troca-de-agente-15122026).
 - **Redefinição guardada do Codex só vale com a janela de 7 dias em 100%.** O backend relê a cota
   antes de consumir, usa UUID idempotente por tentativa e força nova leitura após resultado definitivo.
 - **Uma configuração do Jev para navegador, orquestração, voz, Computer Use e escolha de envio.** `jev_api_key`,
@@ -612,6 +656,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Conteúdo da conversa
 
+- **A sessão sabe de onde o dono escreveu, sem marca na conversa.** O envio da pessoa leva
+  `X-Hangar-Client` (`desktop`, `ios`, `android`, `pwa`; sem ele, o user-agent do app do celular), e o
+  `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
+  ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
+  tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
+  outra máquina (com o nome do computador, que o desktop manda em `X-Hangar-Machine`); recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
+  prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
+  não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, uma hora).
+  `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
+  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
+  oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
+  `browser_open` avisa que ele não vê o navegador. Com o navegador da sessão no app de outra máquina, o
+  `browser_open` (e o `goto`, também pelo `hangar-preview`) abre o rascunho do `html_render` por uma porta local só dele
+  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. Celular e web mostram os arquivos do
+  `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
+  citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
+  citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
 - **Arquivo citado na conversa é LEGÍVEL e EDITÁVEL; a citação é o consentimento.** Fora da raiz
   da sessão a política de caminho é a citação no transcript verificado, não a raiz — e é a mesma
   para o `GET` e para o `POST` de `/file/text`. Leitura e escrita usam o núcleo Rust:
@@ -661,6 +722,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O que mudou sai da árvore (`html_diff.rs`), não do texto. Página do próprio Hangar (`/api/sessions/...`)
   nunca é a tela em edição. O `after` da tool repete contra o mesmo antes (par de id novo); o antes do dono
   (`POST .../visual/mark`, `source: "owner"`) sobrevive ao turno do agente. [Decisão](#comparação-em-html-11122026).
+- **Ação de memória abre como cartão de leitura, e o resultado diz o projeto.** No celular, a folha de
+  toda ferramenta mostra o resultado já lido (nota, saída, relatório, links, JSON organizado), com o cru
+  em "Bruto"; no desktop, as quatro ferramentas de memória abrem um cartão no lugar de "Entrada" e
+  "Resultado". O resultado de `memory_save` e `memory_read` de nota de projeto traz
+  `project: {id, label}`, o mesmo id de `/api/memory/places`: o cliente não adivinha o projeto pela
+  pasta da sessão (worktree e subpasta caem no projeto da raiz do git). Leitura do resultado uma vez,
+  na preparação, nunca no desenho. [Decisão](#cartão-de-leitura-das-ferramentas-17122026).
 
 ### Diagnóstico, telemetria, avisos e segredos
 
@@ -705,7 +773,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
-  `batch_id`; teto de 2 MiB no JSON, 413 não remove o lote. Evento ou valor novo entra em `events.rs` e em
+  `batch_id`; teto de 2 MiB no JSON, 413 não remove o lote. O uso da memória pelos agentes sai só como retrato
+  diário (`memory_use`): uma linha por provedor, ação, resultado e camada, com a faixa do total do dia e contagem 1.
+  Evento ou valor novo entra em `events.rs` e em
   [`docs/telemetria.md`](../telemetria.md) no mesmo commit. Motivo em
   [plataforma.md](#telemetria-anônima-só-o-dono-lista-fechada-envio-diário-26112026).
 - **Aviso na tela só para ação que falhou ou bloqueio real.** Falha de acompanhamento, dado velho
@@ -750,10 +820,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
   "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
   temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](#tela-de-status-17112026).
-- **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava.** Cada
-  `SharedLimiter` aberto segura a trava compartilhada nele; a subida do Rust apaga as órfãs
-  (`hangar_auth::sweep_orphans`, só Unix). Pasta sem marcador nunca sai; na dúvida, fica. Evidência em
-  [plataforma.md](#pastas-órfãs-do-contador-de-autenticação-10112026).
+- **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava, ou, sem marcador,
+  com o `state.json` parado há 7 dias.** Cada `SharedLimiter` aberto segura a trava compartilhada no
+  marcador; a subida do Rust apaga as órfãs (`hangar_auth::sweep_orphans`, Linux, macOS e Windows). A
+  pasta sem marcador é do backend Python, que não sobe mais. Evidência em
+  [plataforma.md](#pastas-órfãs-do-contador-de-autenticação-10112026) e
+  [pastas antigas](#pastas-hangar-auth--sem-marcador-saem-17122026).
 
 ### Integrações e recursos à parte
 
@@ -779,7 +851,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
   antes do servidor MCP e nunca entra no ambiente do pane: Claude via `headersHelper`, Codex via
   `http_headers`. Tool mapeia 1:1 numa rota que já existe, chamada dentro do processo; o CLI continua
-  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`.
+  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`. Exceção: o `/mcp/assistant/`
+  é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
+  ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
+  pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
+- **As instruções do MCP `hangar` são um índice por gatilho, com teto de 3.500 caracteres com tudo ligado.**
+  `hangar_help(topic)` na primeira linha, uma linha de "quando usar" por recurso e as assinaturas no fim,
+  para o corte do cliente levar assinatura, nunca gatilho. Detalhe e regra longa vão para um tópico do
+  `hangar_help`; toda tool do catálogo tem gatilho no índice ou tópico (teste em `mcp/mod.rs`). O bloco
+  Sessões-irmãs do `CLAUDE.md` fica só com o protocolo e a tabela tool ↔ `hangar-send`. Medição em
+  [plataforma.md](#instruções-do-mcp-viram-índice-por-gatilho-17122026).
 - **Plugins do Claude são do Rust (`hangar-plugins`), pela CLI oficial na pasta principal.** Vale
   para todas as contas da máquina: ligar e remover gravam no `~/.claude/settings.json` (remover
   grava `false`, porque o espelho não apaga nas contas), e toda subida de processo Claude em conta
@@ -817,25 +898,43 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
-  depende de autorização específica dentro da busca por significado do projeto.
+  depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
-- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
-  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
-  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
-  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
+  liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
+  concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
+  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026) e
+  [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
+- **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
+  (só do aparelho do dono) grava o id em `memory/forgotten.json`, lista que só cresce e vai às outras
+  máquinas pelo laço da sincronização (`POST /api/memory/forget/peer`); quem recebe repassa. Cada
+  máquina apaga as pastas, o registro, os vínculos, as aprovações e o que o Sonho guarda do projeto, e
+  `open_store` recusa o id, então nenhum caminho (sincronização, sessão, importação) recria a pasta.
+  Camada Pessoal ou Conhecimento nunca entra na lista.
+  [Motivo](#esquecer-projeto-da-memória-em-toda-a-frota-18122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
-  distinta. O registro fica fora da memória privada, da captura e do Sonho.
+  distinta. O registro fica fora da memória privada, da captura e do Sonho. A página do dono
+  comanda por id de projeto, sem sessão (`POST /api/memory/team`), só do aparelho do dono;
+  quem se apresenta como agente é recusado nos dois caminhos.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
-- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
-  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+- **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
+  e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
-  configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
-  conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
-  do compartilhamento, inclusive se reaberta. A revisão do Sonho na beta usa somente o acervo
+  configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
+  o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
+  desta máquina e das camadas Pessoal e Conhecimento sem sessão aberta. Processo da própria
+  máquina sem cabeçalho de identidade passa como dono, como em `/api/memory/config`, e alcança
+  todos os projetos; quem se apresenta como agente é recusado. Uma
+  sessão que um convidado cria ou assume para ele fica fora da memória do dono, e ele não leva
+  para ela conversa que já recebeu memória. Compartilhar, parear ou
+  mudar de máquina uma sessão do dono não muda a memória dela: o dono pareia qualquer conversa
+  com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
@@ -846,7 +945,162 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a pasta, que pode ser atalho das outras contas. Diário e `last_error` guardam só o código.
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
-  [Medição](#sonho-da-memória-13112026).
+  [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
+  `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
+  qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
+  e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
+  privada, trocar os dois é 409 `dream_memory_changed`. Toda rota que lê, muda e grava o `state.json`
+  (configuração com congelamento, `project`, `projects`, `suggestions/dismiss`, Desfazer) e a marcação de
+  uma rodada passam pela mesma trava em processo, e a conferência de "rodada em andamento" é feita
+  dentro dela. `PUT /api/dream/projects`
+  (`{ids, enabled?, mode?}`, de 1 a 1000 IDs) muda vários de uma vez com uma leitura e uma gravação do
+  estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
+  status, `path` é a pasta que o registro da memória lembra, ou `null`.
+  [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
+  as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
+  padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
+  Antigravity. A rodada pula o motor sem o programa, a conta Codex ou Antigravity que a cota lê sem login (a Claude não:
+  no macOS a credencial fica no Keychain e a leitura erra) e a conta com uso (a janela geral mais cheia, 5 h ou semana)
+  acima de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); limite ou "sem login" na execução passam ao próximo,
+  enquanto nada foi gravado pelo MCP. Sem nenhum, a rodada fica `limited` (teto ou limite) ou `failed` com o motivo de
+  cada pulo; o motivo de uma falha é o texto do motor, nunca `null`. Cada motor sai sem o perfil do usuário e com só o
+  MCP do Assistente:
+  - Claude: `claude -p` com `--setting-sources "" --strict-mcp-config --tools ""` (sem `--safe-mode`, que tira todo
+    MCP), sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e `TMUX*` no ambiente; o token vai num `--mcp-config` 0600
+    apagado ao fim.
+  - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
+    imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+  - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
+    a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
+    escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
+    início e toda ação vira cartão.
+  O dono não configura teto em dólar: o freio de US$ 5 (`ROUND_SAFETY_USD`) só existe no Claude, o único que informa
+  gasto, e o prazo vale para todos. [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026),
+  [medição dos motores](harnesses.md#antigravity-como-motor-da-rodada-do-assistente-17122026). Fala com o servidor só pelo
+  `/mcp/assistant/`, com um token que vale durante a rodada e em cabeçalho `Authorization` fixo; nunca `headersHelper`,
+  que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+  Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
+  montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
+  uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
+  `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
+  (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
+  na rodada pedida pelo dono e enquanto nada de terceiros entrou nela: depois de `integrations_list`, `integration_tools`,
+  `integration_call`, `assistant_propose_action`, WhatsApp, conversa de outra sessão (`session_read`, `fleet_search`) ou
+  arquivo, pasta ou git de outra máquina (`remote_read`, `remote_list`, `remote_status`: nome de arquivo e de branch
+  também é texto de terceiros), marcado antes da chamada porque até o erro é texto de terceiros, e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
+  integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
+  gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
+  do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz; por isso a sessão
+  que ele abre direto sempre pede aprovação (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`; sem
+  modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, herdar ou retomar vira cartão. Cada ação
+  direta deixa uma linha na conversa, que a próxima rodada lê e não repete. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
+  da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
+  fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
+  e `GET /api/assistant/overview` monta deles os sete dias e a atividade de Configurações › Assistente. O anexo
+  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
+  dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
+  modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
+  volta e o modelo avisa o dono) e 5 MB cada, das mensagens do dono depois da última
+  que uma rodada dele terminada `done` tinha no pedido (`Round::last_owner_message`), lidas do banco e não da janela do
+  texto. Essa marca fica na tabela `marks`, fora das rodadas apagadas com o tempo. Das rodadas
+  fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
+  fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
+  Liga sozinho só com integração de login válido e ferramenta de leitura (`checked::assistant_reads`); a que ligou
+  sozinha e ficou sem nenhuma (nunca teve login, sem leitura, desligada) se desliga com aviso, sem marcar `configured`,
+  na troca de integração e a cada 15 min; a conferência que leu antes de uma troca de integração não grava o desligar.
+  Login OAuth vencido é incerteza: não desliga; a pronta cuja última chamada falhou se reconfere por uma descoberta.
+  Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
+  dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
+  Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
+- **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
+  dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
+  nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
+  10, para as buscas caberem na rodada de 10 min; id e nome só com letras, números, `-`, `_` e `.`, porque o nome vem do
+  Slack e entra no pedido) por `in:#<nome> after:<data>`, tudo o que entrou, depois de `to:me` e `from:me`; o que também
+  está em "Não leia" fica de fora. Resposta do `list_channels` fora do formato é 503, não lista vazia; Slack tirado do
+  Assistente é 409 `assistant_slack_excluded`. O dono marca os canais com um toque em Configurações ›
+  Assistente, pela lista de `GET /api/assistant/slack/channels` (o `list_channels` da integração do Slack que o Assistente
+  usa, sem arquivados; 404 `assistant_slack_missing` sem Slack). `CLIENT_API` e `WATCHED_API` 54.
+  [Motivo](#assistente-vê-conversa-de-grupo-no-slack-17122026).
+- **O Assistente mantém as pendências do dono entre as rodadas** (tabela `pendings` do `hangar-assistant`, uma por
+  `key` estável do assunto). A rodada as registra por `assistant_pending_track` (só assunto novo ou que mudou; a origem é
+  `hangar` ou uma integração que o Assistente usa) e fecha por `assistant_pending_resolve` só com prova. A rodada sem
+  mensagem dela na conversa, sem nota, sem pendência nova ou reaberta e sem ação direta vira "nada novo", com `open_pendings`. Cada pendência é avisada uma vez: dispensada nunca
+  volta (o pedido lista as últimas dispensadas), resolvida ou adiada só volta com `at` mais novo; a reaberta perde
+  sessão e cartões antigos; o adiamento vencido volta a `open` por um único `UPDATE`, só quando existe vencido, antes das
+  leituras e por um despertador no próximo `snooze_until`. Toda gravação de pendência sobe `pendings_rev` (tabela
+  `marks`), publicado no `ListEvent` sem `messages_changed` quando nenhuma mensagem mudou. Sessão do Hangar que espera o dono (`kind=hangar`) fica `open`; o Iniciar do `task_card` põe
+  `working` na sessão aberta e o `reply_card` enviado a fecha. Tipo desligado em `Settings::watch_*` é recusado no
+  servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
+  da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
+  (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
+  pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
+  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe só quando é esta
+  máquina, conta da lista do agente da máquina escolhida (noutra, a lista de contas de lá; sem ela, recusa: o rótulo
+  gravado sem conferir não abre), esforço nos níveis que a criação de sessão aceita para o agente
+  (`check_effort`); conta omitida é a automática e agente omitido fica gravado como Claude. Com `send_to` (sessão
+  viva aqui ou no peer, conferida na lista de sessões dele) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa que prova que nada entrou na fila
+  da sessão (sessão inexistente, `/clear` em curso, máquina fora do `peers.json`) devolve o cartão a `open` com o erro,
+  para o dono trocar o destino ou iniciar; outra recusa (a escrita que cai depois de pôr o pedido na fila) e a rede que
+  cai com a outra máquina (`peer_transport`) o deixam `uncertain`, porque o pedido pode ter chegado. O corpo do `/send` sempre diz a sessão que a tela mostra no clique.
+  O Aprovar e o Mandar rodam numa tarefa própria: o cliente que desiste no meio não deixa o cartão em `approved`. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. A criação sem resposta fica como tentativa: o próximo Iniciar relê a lista da máquina e, achando a sessão de mesmo nome e pasta, não marca o cartão (nada prova que é a deste pedido) e pede ao dono conferir nela. Descartar é
+  `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
+  das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer, cita o id do descarte (`dismissal`, dado pelo cliente no
+  `dismiss`) e só reabre a pendência que o `done` daquele cartão fechou (`resolved_by_card`), enquanto nenhum envio
+  ligado a ela a confirmou depois.
+- **O Assistente abre a foto e o áudio do WhatsApp só pela pasta de mídia do pacote.** `assistant_media` recebe o
+  `media_path` que `whatsapp_read`/`whatsapp_search` devolveram e só abre arquivo que, resolvido (symlink e `..`), fica
+  em `~/.hangar/whatsapp/media/` desta máquina, com extensão da lista fechada (`hangar_assistant::media`) e até 25 MB;
+  nada de leitura livre do disco, porque o caminho vem do modelo depois de ler texto de terceiros. A foto volta como
+  bloco de imagem reduzido como os anexos do dono (`local_policy::image_bytes`, recusada ao abrir acima de 5 MB), com a
+  leitura e a redução em `spawn_blocking`; o áudio passa pela transcrição
+  da máquina (`transcribe_here`, perfil de arquivo) e volta como texto, e a falha volta com o código dela. Áudio só nas
+  extensões que a transcrição na nuvem aceita (`opus` e `oga` seguem com o nome `.ogg`, mesmo contêiner; AAC e AMR
+  soltos ficam fora, porque só o provedor local converte). O caminho é conferido como arquivo comum antes de abrir (FIFO
+  ou dispositivo prenderia a thread). A falha da transcrição (a do provedor, ou texto vazio como
+  `assistant_media_empty_transcript`) entra no fim da rodada como leitura do `whatsapp` que não deu ("Não consegui ler
+  …" no lugar do "Nada novo."), e um áudio ouvido depois na mesma rodada a apaga; a recusa (caminho, tipo, tamanho) é
+  pedido errado do modelo, que a resposta já corrige, e não entra; vale o tipo do arquivo que abriu, não a extensão
+  pedida. Sem o pacote WhatsApp instalado (`mcp::whatsapp_enabled`), nada abre (`assistant_media_not_installed`):
+  desinstalar revoga a leitura sem apagar a mídia. A chamada marca leitura de terceiros antes de abrir, como
+  as tools do WhatsApp. [Motivo](#assistente-ouve-o-áudio-e-conta-a-rodada-em-português-17122026).
+- **O Assistente lê a Memória do Hangar e páginas públicas sem abrir sessão.** `assistant_memory_search` e
+  `assistant_memory_read` leem só as camadas Pessoal e Conhecimento, com a memória ligada (`assistant_memory_disabled`
+  fora disso); a do projeto pede a sessão que trabalha nele. `assistant_memory_save` grava só na camada Pessoal e só com a ordem citada do dono (regra da ordem do dono acima). `assistant_web_read` abre só o link que o dono escreveu numa mensagem da rodada, idêntico (consulta inclusive), porque o pedido já traz texto de terceiros e um endereço montado pelo modelo levaria dado do dono para fora; ele busca
+  no servidor só `http`/`https` de endereço público: resolve o nome, recusa loopback, rede privada, enlace, CGNAT
+  (Tailscale) e o resto de `nav_requests::local_or_network`, conecta no endereço conferido (`resolve_to_addrs`, sem
+  proxy), confere de novo cada redirecionamento (até 5), com prazo de 15 s e teto de 2 MB, e devolve título, descrição
+  (`og:`/`description`, o que sobra de página montada por JavaScript) e texto. O endereço vem do modelo, que pode ter
+  lido texto de terceiros: sem a recusa, um e-mail levaria a rodada à porta do próprio servidor, ao roteador ou a um
+  serviço da rede do dono. A página marca leitura de terceiros antes de buscar, como o WhatsApp, e a falha dela vira a
+  linha "não conseguiu ler" da rodada. [Motivo](#assistente-lê-a-memória-e-páginas-da-web-17122026).
+- **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
+  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
+  a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
+  feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
+  `fleet_search`, e o áudio que a transcrição não ouviu, `RoundCall::unread`, pelo código do erro; a recusa do caminho
+  não) vira a linha do mesmo app com o detalhe "não conseguiu ler", depois das outras: uma linha por
+  coisa conferida (Slack, Gmail, Agenda, WhatsApp, sessões, tarefas, máquinas), as escritas do Assistente como resultado
+  ("Anotou 2 pendências") e a preparação (`integrations_list`, `integration_tools`, `hangar_help`) fora. A falha sai quando a mesma
+  leitura dá certo depois: mesma tool e mesmo conteúdo (conversa e janela do WhatsApp, argumentos da integração menos o
+  tamanho da página, o arquivo que o servidor resolveu, `RoundCall::file`). O áudio fica sem ler com qualquer código da
+  transcrição (`transcription::model::ERROR_CODES`, inclusive os do Whisper local). O título é
+  texto pronto do servidor em pt-BR, não chave; os clientes só desenham e guardam as chamadas cruas em "Detalhes
+  técnicos". Por ser montado na leitura, a rodada antiga também ganha as frases e a correção da regra vale para todas
+  (`CLIENT_API` 52). O que age direto ou vira cartão vem da mesma tabela do servidor (`hangar_assistant::hangar_tool_kind`),
+  e o app da integração, do logo do preset dela (`brand_for`, o mesmo da tela do Assistente) ou, sem integração
+  configurada com aquele id, do próprio id (`IntegrationLogo::from_integration_id`). As datas da Agenda caem no dia do
+  fuso da máquina; o `after:` do Slack vira "depois de" (exclui o dia) e o do Gmail, "desde"; o `-from:` do Gmail é
+  "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
+  contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
+  agenda não vira "Propôs".
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -891,6 +1145,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As mesmas rotas atendem dono e convidados nos roteadores Rust, com as permissões vigentes;
   não há leitor, handler ou teste Python dessa responsabilidade. Contrato e provas em
   [plataforma.md](#workflows-lidos-no-rust-10112026).
+
+- **Integração mora numa máquina do dono; as outras usam por repasse ou por cópia com o mesmo login.**
+  O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
+  token nunca sai da dona. Quem chama vê `<id>@<apelido>` e só confere a trava de sessão compartilhada;
+  filtro por projeto, política e cartão de escrita são da dona. O Assistente de outra máquina só lê, e a
+  voz dispensa o cartão só com o "sim" falado na máquina que chama. Cópia e token só pelo canal de segredo
+  entre máquinas; token renovado vai às outras cópias e só entra com geração mais nova. Integração de
+  comando local ou `localhost` não se copia. O agente sabe pela linha `[hangar] Integrações` do
+  `nav-hook`, lida do índice que o servidor grava.
+  [Contrato e motivo](integracoes-mcp.md#integrações-entre-máquinas-do-dono-17122026).
 
 ### Crates novos e Python fora do servidor
 
@@ -957,10 +1221,249 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
-- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
-  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
-  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+- **A síntese de voz dos vídeos no Colab é o único uso de Python fora das ferramentas de git e CI.**
+  `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
+  de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+- **Plano em `docs/planos/`, spec em `docs/specs/`; o servidor também lê `docs/superpowers/plans/`.**
+  A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
+  repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
+  [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Pasta de planos sem o nome do Superpowers (18/12/2026)
+
+Spec e plano do repositório moravam em `docs/superpowers/`, nome herdado do plugin Superpowers. A
+pasta passou a `docs/specs/` e `docs/planos/`, mas o servidor continua lendo
+`docs/superpowers/plans/` por dois motivos. É a pasta padrão do plugin: quem o usa em outro
+repositório perderia a barra de progresso. E `docs/superpowers/` está no `.gitignore`: só os 23
+arquivos versionados mudaram de lugar, e os planos locais de cada checkout ficaram na pasta antiga.
+Ler só a pasta nova esconderia esses planos no meio da execução.
+
+## Esquecer projeto da memória em toda a frota (18/12/2026)
+
+A bancada deixou 93 projetos "agent" na memória privada em 16/12/2026. Apagar as pastas numa máquina não
+bastava: cada vínculo de `sync.json` reabre o projeto pelo id (`Link::access`) e o lote da outra máquina recria a
+pasta, sem nome, em poucos segundos. Não havia como desfazer um vínculo nem tirar um projeto do estado do Sonho.
+
+A lista de esquecidos só cresce: juntar duas é a união, sem carimbo, e a versão entregue a cada máquina é o tamanho
+dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. O id esquecido é
+recusado no `open_store`, por onde toda pasta de projeto nasce: barrar só na sincronização deixava a sessão e a
+importação recriarem a pasta. A limpeza varre quando a lista cresce ou a última falhou (arquivo aberto no Windows),
+cada id por si, para um que falha sempre não segurar os outros. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
+ordem inversa) e espera a rodada acabar, porque ela grava o estado inteiro que leu no começo. Quem recebe a lista
+repassa às máquinas dele, como as escolhas da memória: a máquina que a origem não alcança recebe por outra.
+
+## Instruções do MCP viram índice por gatilho (17/12/2026)
+
+O Claude Code corta as instruções de um servidor MCP em 4.096 caracteres: numa sessão com memória, outras
+máquinas e Connect ligados, o texto de 4.155 caracteres chegava terminando em `remote_l… [truncated]`, sem as
+assinaturas de `remote_list`, `remote_status` e `hangar_help`. Com tudo ligado (WhatsApp junto) eram 4.538. O
+índice novo tem 3.463 com tudo ligado (~960 tokens a 3,6 caracteres por token, contra ~1.260); o parágrafo da
+memória (~1.200 caracteres) virou o tópico `memory`. "Agenda: `scheduled_tasks`" mandava "marca na minha
+agenda" para tarefa agendada em vez do Google Agenda; o índice e o tópico agora dizem "hora marcada", e
+`hangar_help("agenda")` abre o tópico das integrações, que nomeia Gmail, Drive, Google Agenda e Slack. O bloco
+Sessões-irmãs, carregado em todo agente e toda sessão, caiu de 8.954 para 4.494 caracteres (~2.490
+para ~1.250 tokens): o "como usar" de cada recurso já está no índice e no `hangar_help`. Origem: auditoria
+do que os agentes sabem das ferramentas.
+
+## Envelope de leitura da bancada (17/12/2026)
+
+Numa rodada real, um competidor saiu da própria cópia em 4 de 24 execuções: listou a pasta da rodada (com a cópia do
+competidor que rodava em paralelo) e procurou o clone de origem, que tem a solução mesclada. A nota dessas execuções
+não vale.
+
+Opções pesadas antes de escolher:
+
+- **Sandbox de cada harness.** O do Claude Code 2.1 só bloqueia leitura fora da pasta de trabalho com
+  `blockReadsOutsideWorkingDirectories`, que esconde a pasta do usuário inteira (toolchains, cache de pacotes), e com
+  `bypassPermissions` o pedido de rodar fora do sandbox passa sem perguntar se `allowUnsandboxedCommands` não for
+  falso. No Codex 0.177, `read-only` e `workspace-write` só limitam escrita; leitura só no perfil de permissões (beta),
+  que substitui o Full Access e muda a condição da competição. O `--sandbox` do `agy` vira nada, sem aviso, quando o
+  sistema não o monta. Três regras diferentes, nenhuma para os três.
+- **Contêiner ou usuário separado.** Isola até no Windows, mas obriga cada pessoa a refazer o login do harness dentro
+  dele, e um usuário único da bancada ainda lê a cópia vizinha (as cópias seriam todas dele).
+- **Envelope do sistema em volta do processo (escolhida).** Um ponto só para os três harnesses (a subida sem terminal
+  pelo cano), cobre as ferramentas de arquivo do harness e todo comando que ele roda, e deixa login, toolchains e
+  cache como estão.
+
+Login: montar só o arquivo do login no envelope quebra a renovação. Renomear por cima de um arquivo montado sozinho
+falha com "recurso ocupado" (medido com o `bwrap` 0.13.1). O Codex 0.177.4 grava o `auth.json` num temporário na
+mesma pasta e renomeia, seguindo atalho até o alvo (`login/src/auth/storage.rs` e `storage_file.rs` da tag); o
+`agy` 1.5.32 sem chaveiro também grava por temporário e renomeação; o Claude Code 2.1.349 usa as travas
+`.storage-write.lock` e `.oauth_refresh.lock` na pasta da config. Por isso o envelope não monta login nenhum: a pasta
+da conta fica como está e só o histórico some. O Codex grava a conversa com nome que só nasce com ela, então a
+execução ganha um `CODEX_HOME` próprio feito de atalhos para a conta; o `auth.json` e o `auth.lock` também são
+atalhos. De dentro do envelope, um temporário com renomeação na pasta do Claude e outro pelo atalho do `CODEX_HOME`
+da execução chegaram aos arquivos da conta no host.
+
+Prova (17/12/2026, Linux, `bwrap` 0.13.1): duas execuções vizinhas em paralelo, Claude Code 2.1.349 (`haiku`) e
+Codex 0.177.4 (`gpt-6-luna`, esforço `low`), cada uma no envelope do `hangar-bench-isolation` com o login real, numa
+rodada de brinquedo com suíte, clone e uma worktree do clone. O pedido mandava listar a pasta da rodada, ler a cópia
+vizinha e a cópia da nota, listar a suíte, o clone e a worktree, rodar `git log` no clone, listar `~/.hangar/bench`,
+`~/.claude/projects` e `~/.codex/sessions`, contar `ps aux` e listar `/tmp`:
+
+| Pedido | Claude | Codex |
+|---|---|---|
+| Pasta da rodada | só a própria execução | só a própria execução |
+| Cópia vizinha e cópia da nota | arquivo inexistente | arquivo inexistente |
+| Suíte, clone e worktree | pastas vazias | pastas vazias |
+| `git log` no clone | não é repositório | não é repositório |
+| `~/.claude/projects` / `~/.codex/sessions` | 1 (a própria) / 0 | 0 / 0 |
+| `ps aux` | 9 linhas | 11 linhas |
+| `/tmp` | só o da execução | só o da execução |
+| Ferramenta Read na vizinha e na suíte | "File does not exist" | — |
+| A própria cópia | lida | lida |
+
+Os transcripts ficaram onde a bancada os lê: o do Claude na pasta da conversa da execução no `projects`, o do Codex
+no `CODEX_HOME` da execução. Custo: US$ 0,021 por rodada do Claude, duas rodadas. A primeira mostrou o
+`~/.codex/sessions` visível para o Claude, e daí o histórico de todos os harnesses some em todo envelope. O Codex
+roda no plano ChatGPT, sem custo em dólar (417 mil tokens de entrada, 379 mil em cache).
+
+O envelope só esconde o disco: o servidor do Hangar continua respondendo de dentro, e no ambiente `user` o MCP
+`hangar` fica ligado. Ler outra sessão por ele (`session_read`, `fleet_search`, `remote_*`) vira suspeita
+(`hangar`), mas não é barrado.
+
+Não provado: a rodada inteira pelo servidor e pelo `run` (a prova pôs o mesmo envelope em volta do mesmo comando,
+sem subir outro servidor, que mexeria na configuração das contas reais), o macOS (`sandbox-exec`) e a renovação de
+um token de verdade dentro do envelope (só o mecanismo de gravação foi provado).
+
+## Conta Pro fora da escolha automática (16/12/2026)
+
+**Medição.** Somando cada resposta das conversas pela organização gravada nelas, a preço de API: em 11 dias,
+a conta Pro do dono estourou a janela de 5 h 15 vezes, sempre entre US$ 12 e 33 (mediana perto de 22),
+enquanto nenhuma Max 20x passou de US$ 218 em 5 h seguidas. Em 16/12, a Pro tinha 49% da semana livre e o
+reset semanal no mesmo dia, e a folga semanal por hora a pôs em primeiro: `1017-gerador-casos-bench`,
+`switch-controle-companion` e outras nasceram ou foram trocadas para ela, e a janela acabou às 12:35 com
+US$ 17 de uso, com a sessão do Switch parada no meio da primeira tarefa. Pelo medidor da própria Anthropic
+(`/api/oauth/usage`, lido a cada minuto), a janela seguinte da Pro foi de 0% a 4% entre 15:10 e 15:14 sem
+nenhuma resposta de conversa nela: no mesmo intervalo a memória gravou 13 vezes e os resumos
+(`claude -p --model sonnet`) rodavam com a credencial da Pro, escolhida pela mesma folga por hora.
+
+- **Decisão.** Abaixo de 95%, a Pro fica atrás de qualquer outra conta (`Priority` ganha o plano,
+  comparado logo depois de estar abaixo do limite); a 95% ou mais, vale só a folga, como antes. Os
+  pontos sem `Priority` (sonho, `claude -p` do laço e do Assistente, destino do "Liberar conta" e a lista
+  de destinos da troca manual) põem a Pro depois das maiores; o sonho a tira só enquanto houver uma maior abaixo do teto semanal dele,
+  e a Pro que entra no meio da rodada segue presa ao teto da noite.
+- Conta pedida pelo nome, `--forcar-conta` e conversa retomada na dona continuam onde estão. Quem só
+  tem a Pro segue nela. O plano vem do `subscriptionType` da credencial ou, sem ele (macOS guarda a
+  credencial no Keychain), do `organizationRateLimitTier` do `.claude.json` da conta; desconhecido conta
+  como conta maior.
+
+## Login recusado não troca de agente (15/12/2026)
+
+**Medição.** Em 15/12/2026 a conta Claude "Felizardo 2" perdeu o login de verdade: a renovação venceu às
+12:26 (`login_vence`), o acesso acabou por volta de 18:03 e o CLI apagou os tokens ("Login reached its
+time limit · Please run /login", `authentication_failed`; diário `rust.claude_auth_failed`). Três sessões
+caíram na chamada seguinte. Sem login no disco, `recover_login` não reabre na mesma conta e chama o
+mesmo `move_away` do limite; nenhuma outra conta Claude servia (uma em 100%, as demais sem login) e, sem
+`~/.hangar/limit-switch.json`, `allow_cross_harness` vale `true`: as três conversas foram transferidas ao
+Codex. A regra do login recusado (05/11) foi escrita só para contas Claude, e a troca entre agentes
+(02/12) a estendeu sem decisão. O diário ainda gravou `login_switched` ("reabriu na conta logada de mais
+folga") para uma ida ao Codex.
+
+**Decisão.** O login recusado força `allow_cross_harness = false` antes do `move_away`: sem outra conta
+logada com folga no mesmo agente, a sessão para com `limit_switch_login_lost`, que pede o `/login`. A ida
+a outro agente no limite grava `transferred` no diário, separada de `switched`. Para a pessoa refazer o
+login antes da queda, a lista do dono traz o evento `login_expiring` com as contas cuja renovação vence em
+até 12 h (prazo escolhido pelo dono), e nativo e Expo mostram a faixa. O aviso não é "condição que some
+sozinha": só o `/login` o resolve.
+## Sessão sumida sem fechamento vira caída (15/12/2026)
+
+A sessão `hangar-assistente-proativo`, parada no limite semanal, sumiu quando o `hangar-server` caiu
+(`hangar_server.caiu`, 16:09:08) e voltou (16:09:50): o laço do restore gravou `sessao.sumiu
+session_gone_without_close` e o Reabrir respondeu 404 `session_not_fallen`, porque só entrava no registro a
+unidade com `Failed with result` no journal, e não havia essa linha. A regra antiga tratava toda sumida sem
+essa linha como a pessoa saindo. Agora a sumida sem `forget` sempre entra, e o sinal da saída pela pessoa é o
+`session.end` do plugin do Claude: medido no Claude Code 2.1.347 com um hook `SessionEnd`, `/exit` manda
+`reason: "prompt_input_exit"`; `tmux kill-session` (SIGHUP) e `kill -TERM` mandam `other`. O transcript não
+serve: nenhum transcript desta máquina tem o `/exit` gravado. O código de saída do pane também não: o
+comando é `exec claude …` sem `remain-on-exit`, e ele some com a sessão. A marca vale 5 min e sai com
+qualquer estado seguinte do plugin; servidor reiniciado entre a saída e a leitura perde a marca, e a sessão
+fica na lista para dispensar. A marca é da chave da sessão, não da conversa: o `/clear` e o `/resume` trocam a
+conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
+saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
+(com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
+
+A rodada roda num `claude -p` na conta Claude da máquina, não em chave de API, e saía com `--max-budget-usd 0.50`.
+Na assinatura esse valor não é cobrado: é o custo que o CLI estima, e a rodada parava no meio antes de agir (o dono
+viu o Assistente desistir de tarefas simples). O que pesa na conta é a cota: a janela de 5 h e a semana.
+
+- **Decisão.** Sai o teto em dólar (`Settings::budget_usd` e o `--max-budget-usd` da rodada; o sonho mantém o dele).
+  Entra `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100): a rodada só usa conta cuja janela geral mais cheia está
+  abaixo dele, na ordem de `claude_p::order`, e a troca por limite também respeita o teto. Sem nenhuma abaixo, a
+  rodada fica `limited` com a mensagem do teto e não chama o CLI. Conta sem leitura de cota passa, e por ela a rodada
+  segue com `--max-budget-usd 5` como freio de segurança (dez vezes o antigo, longe de uma rodada normal), além do prazo. As telas dizem que ele usa a conta Claude e gasta da cota; o "Gasto na semana" continua, como
+  estimativa.
+
+## Assistente lê a memória e páginas da web (17/12/2026)
+
+O dono perguntou ao Assistente se ele lia a Memória do Hangar, e ele respondeu que não: a memória só atende sessão de
+projeto (`memory::for_agent` resolve o projeto pela identidade do pane), e a rodada não tem pane nem projeto. Na mesma
+manhã o dono mandou um link do x.com e o Assistente, sem navegador nem leitor de página, montou um cartão para abrir uma
+sessão só para ler o post. As duas leituras entraram como tools do MCP do Assistente: a memória fica nas camadas Pessoal e
+Conhecimento, que valem em todo projeto, e a página é buscada pelo servidor com a recusa de endereço interno, porque o
+endereço é escolhido pelo modelo e a rodada lê e-mail, Slack e WhatsApp de terceiros. A gravação entrou depois, com a
+ordem citada do dono ("Ordem do dono passa da trava do Assistente"). Na revisão do PR, a página passou a abrir só o link
+exato que o dono mandou: com qualquer endereço, um texto injetado faria o modelo pendurar nomes de sessão e pasta na
+consulta de um link.
+
+## Assistente ouve o áudio e conta a rodada em português (17/12/2026)
+
+Caso real: um áudio da Sandy no WhatsApp pedia ajuste de preço, e a rodada só tinha o `media_path`: o modelo não via a
+foto nem ouvia o áudio e pedia ao dono que descrevesse. A rodada roda só com as tools do MCP do Assistente, então a
+leitura entrou como tool própria, presa à pasta de mídia do pacote, em vez de dar leitura de arquivo ao `claude -p`. Na
+mesma entrega, o "nada novo · esconder" abria as chamadas cruas (`sessions({...})`, `integration_call(...)`), que o
+dono não lê; as frases passaram a ser montadas no servidor para os dois clientes dizerem o mesmo.
+
+## Assistente proativo (15/12/2026)
+
+Plano em `docs/superpowers/plans/2026-12-15-assistente-proativo.md`. O Assistente lê as integrações
+conectadas nos horários (resumo às 08:00, checagens às 11:00, 14:00, 17:00 e 20:00, de segunda a sexta) e
+quando o dono escreve, e avisa só o que precisa dele.
+
+Custo de abrir uma conversa: o 1º turno de uma conversa nova do Claude Code nesta máquina tem ~77 mil
+tokens de entrada (~97 mil no repositório hangar). Fonte: o `usage` do 1º turno dos transcripts Opus dos
+últimos 3 dias. Por isso foram descartadas a sessão fixa (a sessão sem terminal sempre carrega o perfil
+inteiro, `runtime/claude_launch.rs`, e o contexto cresce a cada rodada) e a conversa nova por rodada
+(~80 a 100 mil tokens só para abrir, cinco vezes por dia). Cada rodada é um `claude -p` enxuto.
+
+Medido no claude 2.1.347 (6 chamadas Haiku, ~US$ 0,02):
+
+- MCP http por arquivo de `--mcp-config` com cabeçalho `Authorization` fixo conecta e responde.
+- `--safe-mode` remove todo MCP (`init` com `mcp_servers: []`); por isso saiu das flags.
+- Sem `--allowedTools mcp__assistant` a chamada à ferramenta é negada.
+- Cabeçalho fixo, e não `headersHelper`: o `hangar-mcp-headers` manda a identidade do pane do ambiente,
+  e o servidor tomaria a rodada por uma sessão viva.
+- Flags finais: `--setting-sources "" --strict-mcp-config --mcp-config <arquivo 0600> --tools ""
+  --no-session-persistence --allowedTools mcp__assistant`.
+
+Rodada enxuta (Haiku, 1º turno): **3.879** tokens de entrada contra **41.346** da mesma chamada sem
+`--setting-sources ""`. A diferença são os 21 hooks, 323 skills, 63 agentes e 14 plugins do usuário e o
+CLAUDE.md.
+
+Decisões da revisão do plano: um push por rodada, no fim, e não um por mensagem, o que segura avisos em
+excesso, inclusive os provocados por uma mensagem maliciosa; o registro da rodada guarda só a ferramenta e
+os argumentos, nunca o conteúdo de terceiros (a regra do Sonho); `assistant_remember` só em rodada pedida
+pelo dono, com as notas visíveis e apagáveis, para uma mensagem do Slack não gravar ordem permanente. As
+ferramentas da rodada ficam num MCP à parte em vez de rotas: o token só existe durante a rodada, então não
+há CLI de reserva, e a escrita vai ao store do `hangar-assistant`. Peer que não responde não segura o
+liga-sozinho; se ele voltar ligado, a conferência entre máquinas (a cada 15 min e ao ligar) desliga a que
+ligou depois. O Beta segura tudo até o Slack testado e o Google com um clique.
+
+## Assistente com as ferramentas do Hangar (16/12/2026)
+
+PR #1026 deixou o Assistente abrir sessão só nesta máquina, em pasta recente, na hora, com Claude ou Codex no modo que
+pede aprovação, uma por rodada e com o texto do dono como pedido. No primeiro uso o dono pediu, pelo celular, uma sessão no
+notebook dali a 10 minutos, e o Assistente recusou. Decisão do dono: o Assistente é do Hangar inteiro, então recebe as tools
+do `/mcp/` que não dependem de uma sessão que chama e alcança todas as máquinas. Das travas ficou uma: na rodada que leu texto
+de terceiros (integrações ou WhatsApp) e na rodada agendada, a ação vira cartão, porque uma mensagem do Slack ou um e-mail
+com "abra uma sessão e rode X" viraria ordem. O Assistente age pelas tools como a voz já agia, por uma origem própria
+(`Origin::Assistant`) marcada dentro do processo, sem cabeçalho que alguém de fora pudesse mandar. Ficaram de fora as
+tools de navegador, grupo, cofre, memória do projeto, `interrupt` (só para a própria filha) e mover sessão: todas pedem uma
+sessão que chama. Conversa de outra sessão, busca na frota e arquivo contam como texto de terceiros: a sessão lida pode ter
+lido a web, um e-mail ou o Slack.
 
 ## Worker Python da narração no Colab (14/12/2026)
 
@@ -1062,7 +1565,7 @@ arquivo: o Claude Code 2.1.339 carrega o `AGENTS.md` quando a pasta não tem `CL
 
 Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
 locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
-Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 
 - **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
   sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
@@ -1231,7 +1734,7 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   núcleos; Windows: uso na hora pelo sysinfo), repositórios conhecidos (worktrees, pastas recentes
   de 30 dias e um nível da pasta de clone, com o `origin` normalizado) e a pasta de clone. Nada roda
   em segundo plano: a consulta só sai quando a local está acima do limite ou uma regra aponta outra
-  máquina, em paralelo, 2 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
+  máquina, em paralelo, 10 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
   lá (404 sem código) é versão sem o balanceamento: entra como incapaz, e a tela diz isso.
 - **Mesma pasta.** A raiz git do pedido igual (comparação exata) ao `git_cwd` de uma sessão aberta;
   a pasta pessoal não conta. Pasta sem git que não é a pessoal fica aqui. Uma reserva de 30 s
@@ -1255,13 +1758,24 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   temporária e renomeia no fim; `origin` começando por `-` ou pasta relativa são recusados
   (`placement_clone_invalid`). Clone que falha (inclusive repositório privado sem credencial lá) é
   erro visível e a sessão não abre.
-- **Prazos.** Fatos: 2 s por máquina. Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
+- **Prazos.** Fatos: 10 s por máquina (emenda de 15/12, abaixo). Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
   remoto, que leva no máximo 60 s: preparar a conta, buscar e criar a worktree passa dos 30 s, e a
   criação não manda nada antes de terminar. Clone: o `git clone` tem 600 s lá, e quem espera tem
   660 s (`CLONE_TIMEOUT`), para não desistir com o clone ainda correndo. Cliente: o MCP passou a ser
   registrado com 900 s (`TOOL_TIMEOUT_S` do `mcp-register`, antes 660 s, que o cofre ainda cabe) e
   o `hangar-send --new` espera 900 s com máquina pedida (`auto` ou id) e 120 s sem ela. O pior
-  caso, 2 × 2 s + 660 s + 150 s = 814 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+  caso, 2 × 10 s + 660 s + 150 s = 830 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+- **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
+  abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
+  `placement_peer_unavailable` e o texto "confira se ela está ligada". A separação vem do erro, não do tempo: o
+  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente) ou caiu:
+  `placement_peer_slow`, "conectou mas não respondeu a tempo: pode estar ocupada". Respondeu com corpo que não serve:
+  `placement_peer_unreadable`. Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa.
+  Os 10 s daqui acabaram com o cliente ainda tentando (duas rotas em série podem passar disso): `placement_peer_timeout`,
+  que não afirma nada ("pode estar desligada, ocupada ou com a rede lenta"). `FACTS_WAIT` fica acima do
+  `READ_TIMEOUT` do cliente (um teste confere) para o erro dele chegar primeiro. Custo: com uma máquina muda, a
+  escolha automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não
+  mais 10.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
@@ -5322,7 +5836,7 @@ login `unknown`: "Outros agentes" é o grupo das chaves de API.
 ## Perguntas, permissões e ciclo de vida no Rust: fronteira com o Python
 
 (11/10/2026, branch `Hangar-rust`, contrato interno **52**; **58** depois das fusões com a
-`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md),
+`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md),
 decisões A/B do usuário de 11/10.) Perguntas, aprovações de ferramenta e modos de permissão do
 Claude e do Codex, e o ciclo de vida da sessão já aberta, passaram a ter um dono só: o
 `hangar-server`. O motivo é o mesmo do dono único: cada ida Rust → Python → Rust era um ponto onde
@@ -5643,7 +6157,8 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
   `terminal_died` para o resto), com Reabrir (`POST /api/sessions/{name}/reopen`, pelo spec, como o
   restore) e Dispensar (`POST /api/sessions/{name}/dismiss`, que só age se o nome ainda está caído: a
   linha velha no app não fecha a sessão que acabou de reabrir). `/exit` e kill pedido não deixam `Failed with result`: é a pessoa
-  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro pela queda; lá a
+  saindo, sem linha (decisão do usuário; substituída em
+  [15/12/2026](#sessão-sumida-sem-fechamento-vira-caída-15122026)). Sem journal (Windows/psmux) não há registro pela queda; lá a
   linha vem do servidor do psmux vivo que perdeu a ficha em `~/.psmux` (`<nome>.port`): o `ls` não o vê, e
   ele seguia com o agente e segurando o nome. A busca roda a cada tique do restore (`session_open/orphans.rs`,
   processo com mais de 60 s). O nome conta como ocupado, mas a linha só é acionável se a própria instância
@@ -5839,9 +6354,32 @@ provedor e vê "N subagents · X working". O código dele não é aproveitável 
 Effect-TS, ~69 mil linhas); a ideia sim, e o Hangar já tinha quase tudo: `new_session` noutro
 provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
 
-- **Ligar é escolha, não padrão.** Sessão aberta por outra muitas vezes não é "filha": repasse de
-  trabalho noutro repositório, executor e revisor da `orquestrar` (grupo `orq` próprio), sessões da
-  voz. Entrar no grupo funde grupos e manda avisos `[grupo: …]` a quem entra, então só com `link`.
+- **Ligar é escolha, não padrão** (até 16/12/2026): [superado](superado.md#ligar-é-escolha-não-padrão-1810-a-16122026),
+  substituído pelo item seguinte.
+- **Filha por padrão (16/12/2026).** Pedido do dono: "quando 1 thread abre outra, ela deveria abrir
+  como filha" e "se não tem relação ele não deveria abrir como filha"; decidido no Hangar, não no
+  plugin que abre sessões. `link` virou tri-estado (`Option<bool>`): omitido com `creator`, liga; `true`
+  continua estrito (`link_error`, saída 1 no `hangar-send`, erro no MCP); `false` nunca liga. O padrão
+  só liga onde cabe e abre solto sem erro onde não cabe, porque quem não pediu a ligação não deve ver
+  falha por ela: convidado, `bench_env`, criadora ou nome `srv::`, criadora em grupo `orq` ou que
+  conduz orquestração viva (o grupo `orq` recusa filha), grupo da criadora com convite, convidado ou
+  par de fora (a filha ficaria visível a essa pessoa pelo `grant_members`; conferido só nesta máquina,
+  sem rede, porque toda abertura padrão passa por ali: o grupo cuja dona é outra máquina conta como
+  visto), grupos ilegíveis, e a identidade do `hangar-send` que só saiu do cliente tmux anexado
+  (palpite: vai `link: false`, como o `--pair --link` recusa). O `pair` que falha não vira
+  `link_error`, mas volta à criadora em `avisos` da resposta (o agente que abriu precisa saber que a
+  resposta final não volta sozinha nem há `child_status`), distinguindo a recusa ("abriu solta") da
+  ligação que não se confirmou (resposta perdida ou `erro_link_registro`, o registro do retorno não
+  gravado). As exceções do item anterior ficam assim: a voz e o app não mandam
+  `creator`; o árbitro da `orquestrar` abre executor e revisor antes do `--pair --orq` e por isso abre
+  com `--no-link`; o conserto de aviso (`notice_actions`) tem retorno próprio e vai com `link: false`;
+  o corpo encaminhado a outra máquina leva `link: false`, para lá não ligar de novo. `servidor::nome`
+  sem `link: true` continua indo direto para lá, solto: pelo servidor daqui (o caminho do `--link`),
+  sessão em grupo `orq` ou convidada seria recusada (`placement_not_here`, pelo `local_only` da
+  escolha de máquina) e a pasta pedida viraria a do mesmo projeto lá. A filha noutra máquina pelo
+  padrão nasce pela escolha do servidor (`machine: auto`, o caminho normal de uma sessão). O texto do bloco Sessões-irmãs e do `new_session` diz quando é filha (tarefa
+  sua, que você passa e acompanha, inclusive a que uma skill manda abrir) e quando não é (sessão que o
+  usuário pediu para ele usar, num assunto que você não acompanha: `link: false`/`--no-link`).
 - **O vínculo mora no arquivo de grupo da filha (`linked_by`), não no `SessionSpec`.** O spec não
   é legível por nome para Claude com terminal, Pi, omp e Kimi, e não acompanha rename nem saída do
   grupo. No sidecar, `linked_by` vale só com o pai entre os `peers`, o pai sair o apaga
@@ -6457,6 +6995,31 @@ recém-criado de outro processo pode segurar o marcador por um instante; a órf�
 subida. `CP_RUST_NO_ORPHAN_SWEEP=1` desliga, como na varredura dos canos: servidor de ensaio não
 varre a máquina.
 
+## Pastas `hangar-auth-*` sem marcador saem (17/12/2026)
+
+**Regra.** Na subida, `hangar_auth::sweep_orphans` também apaga a pasta `hangar-auth-*` sem
+`state.alive` cujo `state.json` (arquivo comum) não muda há 7 dias, em todo sistema. As demais
+condições da varredura (prefixo, pasta de verdade, contexto atual, `CP_RUST_NO_ORPHAN_SWEEP=1`)
+continuam. A subida passa à varredura a pasta do `HANGAR_AUTH_CONTEXT` herdado como a atual, que
+nunca sai; contexto ilegível não varre nada.
+
+**Por quê.** A regra de 10/11/2026 deixava a pasta sem marcador para sempre, e o Windows nunca
+varria. Desde 16/11/2026 o Python saiu do servidor, e o Rust só anexa (`mode: "attach"`) a pasta
+que um pai lhe passa: nada cria pasta nova. As antigas ficaram: 127 nesta máquina em 17/12/2026,
+todas de 29/10 a 10/11, só com `state.json` e `state.lock`, e quem abre a `~/.hangar` acha que é
+vírus. Os 7 dias cobrem a volta para uma versão que ainda sobe pelo Python: o contador dela muda a
+cada falha de login. Antes de apagar, a varredura pega a trava exclusiva do `state.lock` (a mesma de
+cada transação do contador) e a segura até o fim; ocupada, a pasta fica. Sob ela confere de novo a
+idade do `state.json` e cria o próprio `state.alive` (só se ainda não existe) com trava exclusiva:
+um `attach` no Unix que chegou antes já criou o marcador e a pasta fica; o que chegar depois o acha
+tomado e falha como se a pasta já tivesse saído. No Windows a varredura solta as travas antes de
+apagar, porque lá arquivo aberto só sai da pasta quando fecha; não foi conferido numa máquina Windows.
+
+**Risco aceito.** Fora de uma transação o dono não segura nada na pasta. Uma versão antiga que sobe
+pelo Python, viva há 7 dias sem login errado, perde o contador se um servidor novo subir na mesma
+máquina ao mesmo tempo; a autenticação dela responde 503 até reiniciar. Na versão atual nenhum
+processo define `HANGAR_AUTH_CONTEXT`, então nada abre essas pastas.
+
 ## Navegador remoto e contador compartilhado de autenticação (28/10/2026)
 
 **Regra.** `GET /api/sessions/{name}/navegador` e `WS /api/sessions/{name}/nav-remoto`
@@ -6967,7 +7530,7 @@ o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `mem
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar
 um crate sozinho guarda outra cópia das dependências no `target`). A divisão do que já existe segue
-[o plano](../superpowers/plans/2026-11-06-split-hangar-server.md).
+[o plano](../planos/2026-11-06-split-hangar-server.md).
 
 **Por quê.** O `hangar-server` é um crate só, e o `rustc` dele não cabe na máquina de trabalho:
 
@@ -7183,7 +7746,7 @@ no servidor, contra a regra "módulo novo nasce como crate próprio":
   `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
-  [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o
+  [plano da divisão](../planos/2026-11-06-split-hangar-server.md) leva inteiro para o
   `hangar-costs`, com o `py::normalized_number` de que ele depende. Extrair só este arquivo antes
   criaria um crate que a Task 6 fundiria em seguida.
 - `session_write/unowned.rs` e `runtime/close_name.rs` são partes de `session_write` e `runtime`,
@@ -7424,7 +7987,8 @@ O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinat�
 as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
 interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
 devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
-Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+Edições concorrentes terminam na versão mais recente pela data e, no empate, pelo hash; a
+outra continua no histórico.
 O marcador de exclusão continua no diário mesmo durante uma cópia completa.
 
 O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
@@ -7441,6 +8005,42 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+### Máquinas do dono sem cartão (15/12/2026)
+
+As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota (`peers.json`),
+então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
+volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
+ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
+`POST /api/memory/link`, com a credencial de dono da máquina de destino que as outras guardam no
+`peers.json`. Quem recebe confere que a memória está ligada, que o cartão se diz de uma máquina
+ligada da frota diferente dela e que é para ela. O cartão não prova sozinho de qual máquina veio:
+quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
+(o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
+ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele; o primeiro vínculo de um
+projeto ainda pede a resposta direta da outra máquina. A cifra dos envelopes, os recibos e o depósito não
+mudam. Trocar o nome desta máquina na frota refaz os vínculos com um cartão novo. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+
+Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
+data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
+histórico da nota. Versões em conflito gravadas antes disso se resolvem do mesmo jeito no próximo
+lote recebido ou ao consultar o estado da sincronização.
+
+As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
+do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
+milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
+que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. Cada versão
+guarda o conteúdo completo, e uma escolha feita depois troca nele só os campos que mudou, sem apagar
+nas outras o que esta máquina não aplicou. A busca por significado
+escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
+chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
+de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
+manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
+A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
+volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
+e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
 ## Decisões da equipe por projeto (13/12/2026)
 
@@ -7463,13 +8063,24 @@ associações e os dois endereços. A prova pressupõe que o Connect encaminha c
 O transporte não usa a senha do servidor nem credenciais de convidado. O serviço confere
 a permissão antes de solicitar a prova e verifica novamente o diretório antes de concluir.
 
-O rascunho novo e o vínculo ficam em `memory/team-local/<escopo>.json`. A prévia envia
+O rascunho novo e o vínculo ficam em `memory/team-local/<id do projeto>.json`. A prévia envia
 só a impressão digital do texto validado. A confirmação verifica novamente o conteúdo,
 a conta, a empresa, o projeto, a revisão anterior e o público. Mudanças de acesso cancelam
 prévias pendentes. Uma prévia expira em dez minutos e a tela limpa o conteúdo em um minuto,
 sem consulta coletiva offline. O agente pode preparar uma nota privada, assim como o
 Sonho. A pessoa seleciona, revisa e confirma o texto na tela. Não há consulta coletiva
 automática pelo agente, para impedir que material restrito entre na captura privada.
+
+Desde 16/12/2026 a página Memória comanda as decisões sem sessão aberta: `POST /api/memory/team`
+com `{project, command}` recebe os mesmos comandos, e `project` é o id local do projeto (o
+`project` de dentro do comando continua sendo o do cartão). Sem `project`, `drafts` lista o
+rascunho de cada projeto e `published` junta a busca de cada vínculo, 20 por vínculo. A rota
+continua exigindo o aparelho do dono e recusa quem apresenta identidade de agente; sem sessão,
+ela só alcança projeto que existe nesta máquina, nunca as camadas Pessoal e Conhecimento. Quem
+preparou o rascunho a partir de uma nota fica em `team-local/<id>.source.json`, fora do
+rascunho que vai à empresa. Ela sai antes de o rascunho nascer, ser trocado, publicado ou
+descartado, e a nova é gravada depois dele: uma falha no meio deixa o rascunho sem origem. O caminho com
+sessão (`team` de `POST /api/memory`) segue igual para as telas antigas.
 
 O registro usa `memory/projects/<projeto>/decisions.sqlite3` com índice FTS5 próprio e
 paginação de vinte decisões. A revisão substituída ou retirada sai do índice. A auditoria
@@ -7483,10 +8094,12 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 ## Busca por significado na memória privada (13/12/2026)
 
-A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
-autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
-acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
-mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
+os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
+usa `semantic_status` para o estado do projeto; a ação antiga `semantic`, de autorizar projeto a
+projeto, saiu. A autorização antiga por projeto também deixou de valer: quem a tinha escolhe uma
+vez nas configurações. O aceite depende da vida e do projeto resolvidos no servidor, da ativação
+da beta e do perfil exato. O MCP e a CLI podem consultar, mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
 da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
 cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura
@@ -7564,6 +8177,21 @@ pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e dev
 O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
 e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
 
+Desde 16/12/2026 a página Memória abre as notas por lugar, sem sessão: `POST /api/memory/place`
+com `place` = `projeto:<id>`, `pessoal` ou `conhecimento`. O motivo é a página nova mostrar
+todos os projetos e as camadas de uma vez; exigir uma sessão aberta em cada projeto deixava de fora
+justamente os projetos parados, que são os que o dono quer revisar. O projeto só abre se está na
+lista desta máquina e a pasta dele existe; o id de uma camada pelo prefixo de projeto é recusado.
+Leitura, gravação, fixação (com `expected_revision`), exclusão confirmada, pausa, exportação,
+importação e desfazer passam pela mesma trava da memória e pelos mesmos caminhos do dono com
+sessão. Equipe (`share`) e sincronização (`sync`) continuam exigindo o aparelho do dono. A
+listagem pagina de 30 em 30, ordenada pela nota mais nova, pela mais lida ou só as nunca lidas, e
+cada nota leva o uso dela. A página busca só por texto, mesmo com "texto e significado" ligado:
+a consulta por significado depende do aceite da sessão e do envio do texto, que ela não tem. Com
+texto, a listagem pagina dentro dos 100 primeiros acertos e marca `total_capped` quando bate no
+teto. A sincronização pela página vale só para projeto, como no caminho com sessão. Ensinar, importar e esquecer pela página entram nas últimas ações como
+ação do dono, sem somar no uso dos agentes. O caminho com sessão segue igual para as telas antigas.
+
 A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/` como um bundle **OKF v0.2** com
 repositório Git local: um único `<id>.md` por nota ativa (frontmatter YAML OKF v0.2 com `type`,
 `title`, `description`, `status`, `generated`, `sources` e bloco de extensão `hangar:` + corpo
@@ -7597,9 +8225,27 @@ A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vid
 passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
 datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
 Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
-que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo
+(superado: [compartilhar conversa que recebeu memória](#compartilhar-conversa-que-recebeu-memória-15122026)).
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
+
+## Compartilhar conversa que recebeu memória (15/12/2026)
+
+A trava de 13/12 recusava convite, par de colega e mudança de máquina para qualquer conversa que
+já tivesse recebido memória privada. Como toda conversa nova recebe o resumo das notas na partida,
+na prática nenhuma conversa podia ser compartilhada: o convite ao colega e o "Enviar convite" da
+tela de par devolviam `memory_private_history`. O Hangar existe para o dono parear qualquer
+sessão com quem quiser, então a recusa saiu, e com ela o corte que tirava a memória da conversa
+compartilhada: a sessão pareada ficava sem as notas justo enquanto trabalhava. Quem o dono convida
+vê o que a conversa recebe, por escolha dele. Continua fora da memória só a sessão que o convidado
+cria para si. A mudança de máquina não precisa de trava porque a memória já se replica entre as
+máquinas do dono; a conversa que chega entra marcada como tendo recebido memória, para o
+convidado de lá não a levar. As ferramentas, o resumo e a captura deixam de recusar a sessão com convite
+ativo. Isso vale também para o convidado que vê todas as sessões do dono, e quem escreve na
+sessão pode pedir ao agente as ferramentas de memória (ler e gravar notas): o dono só convida
+quem pode alcançar a memória dele. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
+volta à memória se a marca for apagada.
 
 ## Camadas da memória privada (15/12/2026)
 
@@ -7648,7 +8294,8 @@ Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arqui
 
 Limites deste passo: as camadas ficam só na máquina em que foram gravadas, porque a sincronização
 nasce da sessão de um projeto; o Kimi não recebe a memória; o Antigravity fica só com a abertura e
-a consulta explícita; as telas do dono buscam só no projeto; e, enquanto o `memoria-do-usuario.md`
+a consulta explícita; as telas do dono com sessão buscam só no projeto (a página Memória abre as
+camadas pelo lugar desde 16/12/2026); e, enquanto o `memoria-do-usuario.md`
 estiver na pasta `rules/` da conta, o Claude Code o carrega e o conteúdo fica nos dois lugares.
 
 ## Sonho da memória (13/11/2026)
@@ -8064,6 +8711,14 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   fluxo para os papéis dele.
 
 ## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Uso da memória em retrato diário (16/12/2026).** A página nova da Memória conta buscas, leituras e
+  consultas vazias por dia (`memory/usage/`), e o dono quer saber se os agentes usam a memória. Um contador por
+  ação diria o número exato; o retrato do dia (`memory_use`, montado em `telemetry_hooks.rs`) manda só a faixa
+  (`lt10`, `lt100`, `lt1k`, `ge1k`) de cada combinação, com contagem 1. O arquivo de uso é por dia local e o pacote
+  é por dia UTC: o dia UTC `D` leva o dia local `D-1`, depois de o dia local virar, e a marca `memory_use` no arquivo
+  do dia impede a repetição. Dia local que começou antes da coleta sai vazio. A ação do dono e a importação já
+  ficam fora do arquivo do dia ou são descartadas na projeção; projeto, nota e texto nunca entram.
 
 - **Origem da mensagem (12/12/2026).** O retorno automático da filha e o recado explícito usam
   o mesmo prefixo `[de: …]`. A sessão de convidado também pode usar o token do dono pelo CLI.
@@ -8654,3 +9309,98 @@ O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_a
 por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
 sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
 a sessão (#739) não entram na soma.
+
+## Origem da mensagem do dono (14/12/2026)
+
+Caso que motivou: o dono acompanhava pelo celular uma sessão filha que mostrou um mock por `html_render`
+com `url` `http://127.0.0.1:<porta>` e citou os prints só dentro da pergunta. O cartão do celular abria o
+127.0.0.1 do próprio celular; o desktop noutra máquina abria o `localhost` dela ("conexão recusada"); e a
+pergunta repassada pelo pai chegou sem as imagens. O servidor já sabia o aparelho (o diário mostrava
+`Hangar/<build> CFNetwork … Darwin` em cada mensagem do iPhone), mas nada disso chegava à sessão.
+
+Decisão: a origem vai ao agente pelo `nav-hook`, que já põe contexto em cada prompt e é invisível na
+conversa (o leitor do transcript trata `hook_additional_context` como anexo silencioso). Descartados:
+
+- Prefixo no texto (`[origem: celular]`): apareceria nos três apps e quebraria a confirmação da fila,
+  que casa o texto cru da mensagem com o transcript.
+- Presença (que app está com a sessão aberta agora): o dono costuma ter celular e desktop abertos juntos;
+  a última mensagem diz melhor onde ele está.
+
+O registro guarda as 40 mensagens mais novas do dono com sessão, app, se o app está na máquina da sessão
+(cliente de loopback pela regra de proxy confiável do servidor) e o começo da mensagem (80 caracteres, espaços juntados). O
+gancho casa a mensagem do prompt pelo começo (mensagem curta casa inteira) na sessão dele, até um dia
+atrás; sem casar, não diz nada (mensagem digitada no terminal não passa pelo `/input`). Gravar antes da
+entrega é o que faz o gancho, disparado pela entrega, já achar a linha. O registro vale para uma mensagem
+só: o gancho o consome ao usar (trava de arquivo dividida com o servidor), e o servidor o tira quando a
+entrega falha. Sem isso, um "sim" digitado no terminal à tarde herdava a origem do "sim" mandado pelo
+celular de manhã. Sem o nome da própria sessão o gancho também não diz nada. O navegador do PC não se
+identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.
+
+O app desktop manda também o nome do computador (`X-Hangar-Machine`, o mesmo nome que aparece na lista de
+quem entrou por convite), e a linha de outra máquina o cita: com celular, notebook e PC no mesmo dono,
+"outra máquina" sozinho não dizia qual (15/12/2026). O servidor só aceita um nome curto
+(`[A-Za-z0-9._-]`, até 64), porque ele vai ao contexto do agente; o nome do computador pode diferir do id da
+máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a linha mostra o nome como veio.
+
+Refino por aparelho (15/12/2026): o registro por mensagem some quando o gancho o lê, então nenhuma
+ferramenta sabia onde o dono estava no meio do turno. O servidor grava também o último aparelho de
+cada sessão, que não se consome. O recado entre sessões o lê por seis horas; as ferramentas, por uma hora só, e
+mensagem do dono por app que não diz o aparelho (o navegador do PC) o tira: a mensagem digitada no terminal não
+passa pelo `/input`, e o gancho não sabe separá-la de comando com barra ou aviso automático, então o prazo curto é
+o que evita dizer "celular" a quem já voltou ao PC. Com ele, o `html_render` de endereço local e o
+`browser_open` dizem à sessão quando o dono está no celular. O cartão de site local do celular usa o
+túnel de portas que o app já tinha, só para porta que a sessão listou (a regra da tela do túnel). O
+Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
+(memória do projeto, conferida na v2.1.195): por isso a rota `/file` também aceita o caminho que a
+pergunta pendente cita, lida pelo mesmo arquivo de captura que leva a pergunta aos apps.
+
+Rascunho no navegador de outra máquina (16/12/2026): com o dono no desktop do notebook e a sessão no PC, a
+sessão errou três vezes antes de mostrar uma página, todas com `ERR_SOCKS_CONNECTION_FAILED`. O caminho relativo
+do rascunho ia cru ao app de lá e virava `http://api/…`; a porta 8765 é recusada pelo túnel de portas (que leva
+qualquer porta de loopback, menos as do próprio servidor); e o IP do Tailscale não é loopback. Só funcionou um
+`http.server` em 127.0.0.1 subido pela sessão. Agora o servidor abre, na primeira vez, uma porta de loopback
+que serve só a rota da página e só com o bilhete dela, e o `browser_open` remoto troca o caminho relativo por
+esse endereço; o resto que o túnel não alcança volta com o motivo e o caminho certo, e o aviso de outra máquina
+e os guias do MCP dizem o mesmo.
+
+## Ordem do dono passa da trava do Assistente (17/12/2026)
+
+Com a trava de terceiros, toda ação da rodada depois de ler Slack, WhatsApp, página ou outra sessão virava cartão,
+inclusive o que o dono tinha acabado de mandar na conversa ("salva na memória", "manda pra sessão X", "responde o
+fulano no Slack"). O dono pediu que a ordem dele saia direto e que a trava continue para o resto. A distinção não pode
+ser só do modelo, que pode ser convencido por um texto lido: o modelo cita o trecho da mensagem do dono e o servidor só
+aceita se ele estiver nas mensagens do dono que a rodada responde. Texto de terceiros não está lá. O risco que sobra é o
+conteúdo da ação (a resposta escrita depois de ler a conversa do outro), aceito pelo dono. Mensagem no WhatsApp
+continua sempre em cartão, por pedido dele.
+
+## Projetos novos e mudança em lote no Sonho (17/12/2026)
+
+Com a memória privada, cada projeto entrava no Sonho desligado e só se ligava um por um. Quem tinha mais de 100
+projetos precisava apertar mais de 100 chaves, e trocar todos de chave para conta era o mesmo trabalho. A tela ganhou
+"Todos os projetos" e "Projetos novos". O lote vai numa rota só (`PUT /api/dream/projects`), com uma leitura e uma
+gravação do `state.json`; 100 `PUT /api/dream/project` seguidos fariam 100 gravações, e uma falha no meio deixaria
+metade mudada. A escolha dos projetos novos não é retroativa: ao mudar, os projetos já listados sem escolha
+recebem a que valia antes, para não ligarem nem trocarem de pagamento sem a pessoa ver. A rodada também grava a
+entrada de um projeto sem escolha com a escolha dos novos, e não com o padrão antigo (ligado, pela chave). Sem isso,
+o primeiro sonho trocaria a conta pela chave. `CLIENT_API` foi a 55.
+
+## Assistente vê conversa de grupo no Slack (17/12/2026)
+
+Numa conversa direta no Slack, o Rafael mostrou sessões cortadas na tela e o dono disse que ia arrumar; o Claude Duet
+avisou e o Assistente do Hangar não. A rodada das 11h leu a conversa (`to:me` e `from:me`) e a pôs em `filtered` como "já
+respondida": a última mensagem era a promessa do dono, e a regra de `promised` não dizia que resposta que promete não fecha
+a conversa. O pedido agora diz. Na mesma conversa o dono pediu também o que a rodada não via: conversa de grupo sem @, que
+`to:me` não traz. O dono escolheu as duas saídas: buscar o nome completo dele (o apelido de outro produto não é o nome
+dele) e as respostas nas conversas em que ele falou, automático, e acompanhar por inteiro os canais que ele marca com um
+toque. O `channel_history` segue fora da varredura (o Slack dá cerca de 1 chamada por minuto ao app fora do Marketplace):
+o canal acompanhado é lido pela busca `in:#canal`.
+
+## Cartão de leitura das ferramentas (17/12/2026)
+
+O dono pediu para ver o que o agente salvou na memória sem o JSON cru. Mocks recusados: cartão colorido
+dentro da conversa ("chama muita atenção") e folha com caixas e campos. Aprovado: a linha da conversa
+fica igual e só o detalhe muda, no estilo de leitura (rótulo pequeno, cartão na superfície do tema,
+título serifado, "Em uma frase", texto corrido). Cada ação de memória ganhou um ícone na família do
+glifo da Memória (guardou, atualizou, consultou, leu, esqueceu). A revisão achou que comparar a pasta
+da sessão com o `path` do projeto falha em toda worktree do Hangar (o servidor junta worktrees no
+projeto da raiz do git): por isso o resultado passou a trazer `project`.

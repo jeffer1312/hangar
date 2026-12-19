@@ -80,6 +80,7 @@ named_enum!(Event {
     LinkReturn => "link_return",
     MachineMove => "machine_move",
     ConnectLink => "connect_link",
+    MemoryUse => "memory_use",
 });
 
 named_enum!(
@@ -173,6 +174,33 @@ dim_enum!(Provider {
 dim_enum!(Surface { Terminal => "terminal", Headless => "headless" });
 
 dim_enum!(
+    /// Ação de agente na memória do `memory_use`; a importação do dono não sai.
+    MemoryAction { Search => "search", Read => "read", Save => "save", Forget => "forget", Recall => "recall", Brief => "brief" }
+);
+
+dim_enum!(MemoryResult { Hit => "hit", Empty => "empty" });
+
+dim_enum!(MemoryLayer { Project => "projeto", Personal => "pessoal", Knowledge => "conhecimento" });
+
+dim_enum!(
+    /// Faixa do total do dia de uma combinação do `memory_use`: o número exato nunca sai.
+    MemoryBand { Lt10 => "lt10", Lt100 => "lt100", Lt1k => "lt1k", Ge1k => "ge1k" }
+);
+
+impl MemoryBand {
+    /// `None` para zero: combinação sem uso não vira linha.
+    pub fn of(total: u64) -> Option<MemoryBand> {
+        Some(match total {
+            0 => return None,
+            1..10 => MemoryBand::Lt10,
+            10..100 => MemoryBand::Lt100,
+            100..1_000 => MemoryBand::Lt1k,
+            _ => MemoryBand::Ge1k,
+        })
+    }
+}
+
+dim_enum!(
     /// Quem mandou o evento; `Server` só no retrato de preferências do próprio servidor.
     ClientKind { Ios => "ios", Android => "android", Pwa => "pwa", Native => "native", Server => "server", Other => "other" }
 );
@@ -224,9 +252,9 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
-    "archive", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
-    "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
-    "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
+    "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
+    "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
+    "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
@@ -234,7 +262,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
-    "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "tours", "update-confirm", "whats-new",
+    "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
 ];
 
 /// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).
@@ -1045,8 +1073,8 @@ pub const MCP_CAUSES: &[&str] = &[
     "erro_pagina_imagem_grande", "erro_pagina_grande", "erro_pagina_nao_gravada", "erro_paginas_indisponivel",
     "voice_has_no_child", "child_remote_unsupported", "groups_unavailable", "group_file_unreadable", "erro_nao_ligada",
     "erro_permissao_do_dono", "erro_sem_resposta", "erro_resposta_nao_entregue", "erro_envio_falhou",
-    "erro_interacao_desatualizada", "erro_sessao_inexistente", "runtime_unhealthy", "erro_corpo_invalido", "locate_timeout",
-    "erro_aguarde_clear", "erro_sem_turno", "erro_par_endereco_ambiguo", "erro_par_encerrado", "session_transfer_busy",
+    "erro_interacao_desatualizada", "erro_sessao_inexistente", "erro_sessao_recado_nao_enfileirado", "runtime_unhealthy",
+    "erro_corpo_invalido", "locate_timeout", "erro_aguarde_clear", "erro_sem_turno", "erro_par_endereco_ambiguo", "erro_par_encerrado", "session_transfer_busy",
     "server_id_missing", "peer_unknown", "peer_refused", "peer_transport", "peer_old_version", "peer_identity_mismatch",
     "headless_provider_unsupported", "invalid_target_name", "target_conflict", "remote_inherit_refused", "remote_account_unknown",
     "placement_forward_refused", "placement_machine_unknown", "placement_uncertain", "erro_nome_em_uso", "erro_cwd_inexistente",
@@ -1066,6 +1094,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
     "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
+    "pending_corrupt", "save_failed", "state_missing",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
     "ack_mismatch", "record_invalid", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
@@ -1420,6 +1449,11 @@ mod tests {
         assert_eq!(token_band(Some(999)).as_str(), "lt1k");
         assert_eq!(token_band(Some(1_000)).as_str(), "lt10k");
         assert_eq!(token_band(Some(10_000_000)).as_str(), "ge10m");
+        assert_eq!(MemoryBand::of(0), None, "combinação sem uso não sai");
+        assert_eq!(MemoryBand::of(9).map(MemoryBand::as_str), Some("lt10"));
+        assert_eq!(MemoryBand::of(12).map(MemoryBand::as_str), Some("lt100"));
+        assert_eq!(MemoryBand::of(999).map(MemoryBand::as_str), Some("lt1k"));
+        assert_eq!(MemoryBand::of(1_000).map(MemoryBand::as_str), Some("ge1k"));
         assert_eq!(turn_length(std::time::Duration::from_secs(29)).as_str(), "lt30s");
         assert_eq!(turn_length(std::time::Duration::from_secs(300)).as_str(), "lt10m");
         assert_eq!(turn_length(std::time::Duration::from_secs(7200)).as_str(), "ge1h");
@@ -1451,6 +1485,10 @@ mod tests {
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, TURN_LENGTHS, TOKEN_KINDS, TOKEN_BANDS, FLAGS].concat());
         names.extend(TurnOutcome::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryAction::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryResult::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryLayer::ALL.iter().map(|v| v.as_str()));
+        names.extend(MemoryBand::ALL.iter().map(|v| v.as_str()));
         for (setting, values) in SETTINGS {
             names.push(setting);
             names.extend(values.iter().copied());

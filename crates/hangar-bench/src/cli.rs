@@ -18,7 +18,8 @@ use crate::report;
 use crate::runner::{self, Plan, Summary, Timing};
 use crate::suite::{Case, Category, Competitor, FORMAT, Suite, load_case, load_case_unvalidated};
 
-const USAGE: &str = "hangar-server bench case check <caso> [--validate [--write] --repo <nome>=<clone>]\n\
+const USAGE: &str = "hangar-server bench gen …  (gerador de casos: hangar-server bench gen --help)\n\
+hangar-server bench case check <caso> [--validate [--write] --repo <nome>=<clone>]\n\
 hangar-server bench grade <caso> --diff <patch> --repo <nome>=<clone> [--json]\n\
 hangar-server bench run --suite <dir> --competitors a,b --repo <nome>=<clone> [--cases x,y] [--category back|front]\n\
     [--env clean|user|user_no_memory] [--parallel N] [--repeat N] [--max-usd N] [--allow-unestimated] [--keep-copies] [--competitors-file <arquivo>]\n\
@@ -45,6 +46,9 @@ hangar-server bench report <run_id> [--json]\n\
 /// `server`: endereço e senha do servidor desta máquina, resolvidos só pelo `run`; conferir um caso, dar
 /// nota e estimar não precisam do servidor no ar.
 pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), String>) -> ExitCode {
+    if args.first().map(String::as_str) == Some("gen") {
+        return crate::generate::cli(&args[1..], server);
+    }
     if args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
@@ -85,7 +89,7 @@ pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), St
             if parsed.diff.is_some() || parsed.json {
                 return usage_error("--diff e --json não valem no case check");
             }
-            case_validate(Path::new(dir), &parsed.repos, parsed.write)
+            case_validate(Path::new(dir), &parsed.repos, parsed.write, &[])
         }
         ["grade", dir] => {
             if parsed.validate || parsed.write {
@@ -134,15 +138,11 @@ impl Args {
             let mut value = |flag: &str| rest.next().cloned().ok_or_else(|| format!("{flag} precisa de um valor"));
             match arg.as_str() {
                 "--repo" => {
-                    let text = value("--repo")?;
-                    let Some((name, clone)) = text.split_once('=').filter(|(name, clone)| !name.is_empty() && !clone.is_empty())
-                    else {
-                        return Err(format!("--repo {text:?}: use <nome>=<clone>"));
-                    };
-                    if parsed.repos.iter().any(|(seen, _)| seen == name) {
+                    let (name, clone) = parse_repo(&value("--repo")?)?;
+                    if parsed.repos.iter().any(|(seen, _)| *seen == name) {
                         return Err(format!("--repo {name} repetido"));
                     }
-                    parsed.repos.push((name.to_owned(), PathBuf::from(clone)));
+                    parsed.repos.push((name, clone));
                 }
                 "--diff" => parsed.diff = Some(PathBuf::from(value("--diff")?)),
                 "--suite" => parsed.suite = Some(PathBuf::from(value("--suite")?)),
@@ -192,8 +192,16 @@ impl Args {
     }
 }
 
+/// `<nome>=<clone>` do `--repo`.
+pub(crate) fn parse_repo(text: &str) -> Result<(String, PathBuf), String> {
+    text.split_once('=')
+        .filter(|(name, clone)| !name.is_empty() && !clone.is_empty())
+        .map(|(name, clone)| (name.to_owned(), PathBuf::from(clone)))
+        .ok_or_else(|| format!("--repo {text:?}: use <nome>=<clone>"))
+}
+
 /// `a,b` → `["a", "b"]`, sem itens vazios.
-fn list(text: &str) -> Vec<String> {
+pub(crate) fn list(text: &str) -> Vec<String> {
     text.split(',').map(str::trim).filter(|item| !item.is_empty()).map(str::to_owned).collect()
 }
 
@@ -271,7 +279,8 @@ fn grade_diff(dir: &Path, diff_file: &Path, repos: &[(String, PathBuf)], json: b
     }
 }
 
-fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool) -> ExitCode {
+/// `unstable`: ids que o gerador já tirou por mudarem entre duas rodadas da solução; ficam fora da comparação.
+pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool, unstable: &[String]) -> ExitCode {
     let (_suite, case) = match load_case_unvalidated(dir) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -283,17 +292,27 @@ fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool) -> ExitCo
         let case = &case;
         async move {
             let clone = clone_for(case, repos)?;
-            grade::validate(&clone, case, &work).await
+            let (start, solution) = grade::validate(&clone, case, &work).await?;
+            let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, &work).await;
+            Ok((start, scored_start, solution, warnings))
         }
     });
-    let (start, solution) = match outcome {
+    let (start, scored_start, solution, warnings) = match outcome {
         Ok(results) => results,
         Err(failure) => {
             eprintln!("hangar-server bench: {}: {}", failure.status, failure.message);
             return ExitCode::from(failure.exit);
         }
     };
-    let lists = grade::derive_lists(&start, &solution);
+    let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
+    let rule = grade::FamilyRule { known, name_pattern: None };
+    for warning in &warnings {
+        println!("aviso: {warning}");
+    }
+    let mut lists = grade::group_families(&scored_start, &solution, &rule);
+    for list in [&mut lists.new, &mut lists.passing] {
+        list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
+    }
     print!("{}", validation_text(&start, &solution, &lists));
     if lists.new.is_empty() {
         eprintln!("hangar-server bench: nenhum teste falha na partida e passa com a solução; o caso não tem nota");
@@ -330,44 +349,64 @@ struct Failure {
     exit: u8,
 }
 
-/// Roda `job` numa pasta temporária própria. Deu certo, a pasta some; falhou, fica para olhar o log.
-/// Ctrl+C larga o `job`: os processos dele caem pelo guarda da árvore, e a saída é 130.
-fn with_work_dir<T, F, Fut>(job: F) -> Result<T, Failure>
+/// Fim de um passo numa pasta de trabalho própria; `kept` é a pasta deixada para olhar o log.
+pub(crate) enum WorkEnd<T, E> {
+    Done(T),
+    Failed { error: E, kept: Option<PathBuf> },
+    Interrupted { kept: Option<PathBuf> },
+}
+
+/// Roda `job` numa pasta temporária própria sob a raiz das cópias. Deu certo, a pasta some; falhou, fica para
+/// olhar o log. Ctrl+C larga o `job`: os processos dele caem pelo guarda da árvore.
+pub(crate) fn in_work_dir<T, E, F, Fut>(runtime: &tokio::runtime::Runtime, prefix: &str, job: F) -> Result<WorkEnd<T, E>, String>
 where
     F: FnOnce(PathBuf) -> Fut,
-    Fut: Future<Output = Result<T, ExecError>>,
+    Fut: Future<Output = Result<T, E>>,
 {
     let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |elapsed| elapsed.as_nanos());
     // Em disco, não no `$TMPDIR`: cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser tmpfs.
-    let root = bench_root()
-        .and_then(|bench| record::work_root(&bench))
-        .map_err(|message| Failure { status: "grade_error", message: format!("raiz das cópias: {message}"), exit: 1 })?;
-    let work = root.join(format!("cli-{}-{nanos}", std::process::id()));
-    let runtime = runtime().map_err(|message| Failure { status: "grade_error", message, exit: 1 })?;
+    let root = bench_root().and_then(|bench| record::work_root(&bench)).map_err(|message| format!("raiz das cópias: {message}"))?;
+    let work = root.join(format!("{prefix}-{}-{nanos}", std::process::id()));
     let result = runtime.block_on(async {
         tokio::select! {
             result = job(work.clone()) => Some(result),
             () = runner::interrupted() => None,
         }
     });
-    let kept = || if work.exists() { format!("\narquivos mantidos em {}", work.display()) } else { String::new() };
-    match result {
+    let kept = || work.exists().then(|| work.clone());
+    Ok(match result {
         Some(Ok(value)) => {
-            let _ = std::fs::remove_dir_all(&work);
-            Ok(value)
+            let _ = hangar_core::fs::remove_tree(&work);
+            WorkEnd::Done(value)
         }
-        Some(Err(error)) => Err(Failure { status: error.status(), message: format!("{error}{}", kept()), exit: 1 }),
-        None => Err(Failure { status: "cancelled", message: format!("interrompido pelo Ctrl+C{}", kept()), exit: 130 }),
+        Some(Err(error)) => WorkEnd::Failed { error, kept: kept() },
+        None => WorkEnd::Interrupted { kept: kept() },
+    })
+}
+
+/// `in_work_dir` com a falha pronta para imprimir: 1 na falha da nota, 130 no Ctrl+C.
+fn with_work_dir<T, F, Fut>(job: F) -> Result<T, Failure>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: Future<Output = Result<T, ExecError>>,
+{
+    let setup_failure = |message: String| Failure { status: "grade_error", message, exit: 1 };
+    let runtime = runtime().map_err(setup_failure)?;
+    let kept_text = |kept: Option<PathBuf>| kept.map_or_else(String::new, |dir| format!("\narquivos mantidos em {}", dir.display()));
+    match in_work_dir(&runtime, "cli", job).map_err(setup_failure)? {
+        WorkEnd::Done(value) => Ok(value),
+        WorkEnd::Failed { error, kept } => Err(Failure { status: error.status(), message: format!("{error}{}", kept_text(kept)), exit: 1 }),
+        WorkEnd::Interrupted { kept } => Err(Failure { status: "cancelled", message: format!("interrompido pelo Ctrl+C{}", kept_text(kept)), exit: 130 }),
     }
 }
 
 /// `~/.hangar/bench`.
-fn bench_root() -> Result<PathBuf, String> {
+pub(crate) fn bench_root() -> Result<PathBuf, String> {
     std::env::home_dir().map(|home| home.join(".hangar").join("bench")).ok_or_else(|| "pasta do usuário desconhecida".to_owned())
 }
 
 /// Caminho absoluto, sem o prefixo `\\?\\` do Windows (sai em mensagem e é comparado com o transcript).
-fn canonical(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(path).map(hangar_core::fs::without_verbatim).map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -399,7 +438,7 @@ fn by_category(cases: Vec<Case>, category: Option<Category>) -> Result<Vec<Case>
 }
 
 /// Os competidores pedidos, na ordem pedida.
-fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, String> {
+pub(crate) fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, String> {
     if wanted.is_empty() {
         return Err("falta --competitors a,b".to_owned());
     }
@@ -431,12 +470,12 @@ fn load_selection(parsed: &Args, root: &Path, env: Option<BenchEnv>) -> Result<(
     Ok((suite, cases, competitors))
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| format!("runtime do tokio: {error}"))
 }
 
 /// O servidor desta máquina, com endereço e senha de quem chama.
-fn connect(server: impl FnOnce() -> Result<(String, String), String>) -> Result<Arc<HttpDriver>, String> {
+pub(crate) fn connect(server: impl FnOnce() -> Result<(String, String), String>) -> Result<Arc<HttpDriver>, String> {
     server().and_then(|(base, token)| HttpDriver::new(&base, token)).map(Arc::new).map_err(|message| format!("servidor do Hangar: {message}"))
 }
 
@@ -544,6 +583,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         }
         let versions = runner::cli_versions(&runner::harnesses(&competitors)).await;
         let parallel = parsed.parallel.unwrap_or(1);
+        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
         let run_file = RunFile {
             format: FORMAT,
             run_id: run_id.clone(),
@@ -560,12 +600,28 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             work_root: work_root.to_string_lossy().into_owned(),
             versions: versions.clone(),
             estimate: estimate::to_json(&estimate, parsed.max_usd),
+            isolation: isolation.name.clone(),
+            isolation_reason: isolation.reason.clone(),
         };
         if let Err(error) = run_file.write(&paths.run_file()) {
             return fail(&format!("{}: {error}", paths.run_file().display()));
         }
         eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", cases.len() * competitors.len() * repeat as usize);
-        let plan = Arc::new(Plan { paths, suite, cases, competitors, env, repos, parallel, repeat, keep_copies: parsed.keep_copies, versions, timing: Timing::REAL, pricing });
+        let plan = Arc::new(Plan {
+            paths,
+            suite,
+            cases,
+            competitors,
+            env,
+            repos,
+            parallel,
+            repeat,
+            keep_copies: parsed.keep_copies,
+            versions,
+            timing: Timing::REAL,
+            pricing,
+            isolation,
+        });
         finish_run(&plan, runner::run(driver, plan.clone(), &BTreeSet::new(), runner::interrupted()).await)
     })
 }
@@ -619,6 +675,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         if commit != saved.suite_commit {
             eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
         }
+        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
         let plan = Arc::new(Plan {
             paths,
             suite,
@@ -632,6 +689,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
             versions: saved.versions,
             timing: Timing::REAL,
             pricing: Arc::new(Pricing::load(&default_dir())),
+            isolation,
         });
         let leftovers = runner::close_leftovers(driver.as_ref(), &plan, &events).await;
         for name in &leftovers.closed_late {
@@ -734,7 +792,7 @@ fn list_differences(case: &Case, lists: &Lists) -> String {
     out
 }
 
-fn write_lists(file: &Path, lists: &Lists) -> Result<(), ExecError> {
+pub(crate) fn write_lists(file: &Path, lists: &Lists) -> Result<(), ExecError> {
     let text = std::fs::read_to_string(file).map_err(|source| ExecError::Io { path: file.to_owned(), source })?;
     let rewritten = rewrite_tests(&text, &lists.new, &lists.passing).map_err(|detail| ExecError::TestsTable { file: file.to_owned(), detail })?;
     hangar_core::fs::atomic_write(file, rewritten.as_bytes()).map_err(|source| ExecError::Io { path: file.to_owned(), source })

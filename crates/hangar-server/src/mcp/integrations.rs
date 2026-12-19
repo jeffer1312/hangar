@@ -12,17 +12,18 @@ use axum::Router;
 use axum::http::HeaderMap;
 use hangar_integrations::{
     ApprovalError, ApprovalResolution, ClientError, DiscoveredTool, IntegrationConfig,
-    IntegrationStatus, MAX_REASON_CHARS, OpenApprovalRequest, RegistryError, SecretKeyError,
+    IntegrationStatus, MAX_REASON_CHARS, McpCallOutput, OpenApprovalRequest, RegistryError, SecretKeyError,
     SecretStoreError, ToolAccess, ToolsCache, classify_tool_access, compute_status,
     config_fingerprint, format_arguments_preview, format_origin, guard::wrap_external_result,
     truncate_preview_chars,
 };
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::identity::{self, Local, Origin};
 use super::shared_guard;
+use crate::integrations::remote::{self, Owner};
 use crate::routes::AppState;
 
 const MAX_MCP_TOOL_NAME_BYTES: usize = 64;
@@ -159,6 +160,11 @@ pub(super) fn path_matches_project(raw_session_path: &str, project_entry: &str) 
     if hangar_projects::slug(session_trimmed) == project_trimmed {
         return true;
     }
+    // Só o nome da pasta (o projeto da cópia vinda de outra máquina, `sync::import`): casa a pasta da sessão, nunca
+    // um ancestral dela, que abriria a integração a todo repositório dentro de uma pasta de mesmo nome.
+    if !project_trimmed.contains(['/', '\\']) && last_folder(session_trimmed).is_some_and(|folder| folder_is(folder, project_trimmed)) {
+        return true;
+    }
     let norm_session = normalize_path(Path::new(session_trimmed));
     if norm_session
         .ancestors()
@@ -179,6 +185,34 @@ pub(super) fn paths_match_projects(session_paths: &[String], projects: &[String]
     session_paths
         .iter()
         .any(|path| projects.iter().any(|project| path_matches_project(path, project)))
+}
+
+/// A última pasta de um caminho de qualquer sistema (`/` ou `\`), com `..` resolvido.
+fn last_folder(path: &str) -> Option<&str> {
+    let mut stack = Vec::new();
+    for part in path.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".") {
+        if part == ".." {
+            stack.pop();
+        } else {
+            stack.push(part);
+        }
+    }
+    stack.pop()
+}
+
+/// A pasta da sessão tem o nome `name`, como está ou como o slug a escreve.
+fn folder_is(folder: &str, name: &str) -> bool {
+    folder == name || hangar_projects::slug_label(folder) == name
+}
+
+/// Caminhos de uma máquina contra projetos de outra: a casa muda (`/home/a/hangar` e `C:\code\hangar`), então o
+/// projeto gravado como caminho casa também pela última pasta dos dois lados, e o slug pela pasta sem o hash.
+pub(crate) fn peer_paths_match_projects(paths: &[String], projects: &[String]) -> bool {
+    paths_match_projects(paths, projects)
+        || projects
+            .iter()
+            .filter_map(|project| hangar_projects::slug_folder(project.trim()).or_else(|| last_folder(project.trim())))
+            .any(|name| paths.iter().any(|path| last_folder(path.trim()).is_some_and(|folder| folder_is(folder, name))))
 }
 
 async fn resolve_session_paths(st: &AppState, session_name: &str) -> Result<Vec<String>, String> {
@@ -204,39 +238,269 @@ async fn ensure_project_allowed(
     st: &AppState,
     config: &IntegrationConfig,
     target_session: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), SendError> {
     if config.projects.is_empty() {
         return Ok(());
     }
     let Some(session_name) = target_session.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_project_denied: a integração '{}' é restrita por projeto e exige uma sessão elegível",
             config.id
-        ));
+        )));
     };
     let paths = resolve_session_paths(st, session_name).await?;
     if paths_match_projects(&paths, &config.projects) {
         Ok(())
     } else {
-        Err(format!(
+        Err(SendError::Stale(format!(
             "integration_project_denied: a sessão '{session_name}' não pertence aos projetos permitidos pela integração '{}'",
             config.id
-        ))
+        )))
     }
 }
 
-fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String> {
+pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, SendError> {
     match st.integrations.registry.get(id) {
         Ok(Some(cfg)) => Ok(cfg),
-        Ok(None) => Err(format!(
+        Ok(None) => Err(SendError::Stale(format!(
             "integration_not_found: integração '{id}' não encontrada"
-        )),
-        Err(err) => Err(map_registry_error(err)),
+        ))),
+        Err(err @ (RegistryError::Io(_) | RegistryError::Corrupted(_))) => {
+            Err(SendError::Unavailable(map_registry_error(err)))
+        }
+        Err(err @ RegistryError::NotFound(_)) => Err(SendError::Stale(map_registry_error(err))),
+        Err(err) => Err(SendError::Other(map_registry_error(err))),
     }
+}
+
+/// Por que uma chamada não foi admitida ou enviada. O Aprovar do cartão do Assistente responde diferente a cada
+/// uma; para os outros chamadores vale só o texto (`String::from`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendError {
+    /// A integração não aceita mais a chamada como foi admitida: removida, desligada, destino ou autenticação
+    /// trocados, restrita a projeto ou em Somente leitura. Nada saiu.
+    Stale(String),
+    /// O registro de integrações não se leu. Nada saiu.
+    Unavailable(String),
+    /// O resto (autenticação, compartilhamento, rede, recusa do servidor externo).
+    Other(String),
+}
+
+impl SendError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Stale(reason) | Self::Unavailable(reason) | Self::Other(reason) => reason,
+        }
+    }
+}
+
+impl From<String> for SendError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl From<SendError> for String {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Stale(reason) | SendError::Unavailable(reason) | SendError::Other(reason) => reason,
+        }
+    }
+}
+
+/// Sessão de outra máquina do dono numa chamada repassada (C1): a dona confere repasse e projeto com estes dados.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct PeerCaller {
+    pub server_id: String,
+    pub session: String,
+    #[serde(default)]
+    pub project_paths: Vec<String>,
+    #[serde(default)]
+    pub origin: PeerOrigin,
+    /// A voz de lá já ouviu o sim falado do dono para esta chamada: a escrita dispensa o cartão daqui.
+    #[serde(default)]
+    pub voice_confirmed: bool,
+}
+
+/// Quem pediu na outra máquina. O Assistente segue só lendo; a voz de lá escreve com o sim falado de lá ou pelo
+/// cartão daqui.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PeerOrigin {
+    #[default]
+    Session,
+    Assistant,
+    Voice,
+}
+
+/// De onde vem a chamada, para as conferências de compartilhamento e projeto.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// Sessão desta máquina; `None` para a voz sem sessão e o Assistente.
+    Local(Option<&'a str>),
+    /// A trava de sessão compartilhada já rodou na máquina que chama.
+    Peer(&'a PeerCaller),
+}
+
+impl<'a> Scope<'a> {
+    fn local_session(self) -> Option<&'a str> {
+        match self {
+            Self::Local(session) => session,
+            Self::Peer(_) => None,
+        }
+    }
+}
+
+/// Quem pediu a chamada.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller<'a> {
+    /// Sessão, voz ou Assistente desta máquina.
+    Local {
+        server_id: &'a str,
+        headers: &'a HeaderMap,
+        name: &'a str,
+        origin: Origin,
+        session: Option<&'a str>,
+    },
+    /// `awaiting` avisa quando o cartão abre (`true`) e quando ele é respondido (`false`).
+    Peer {
+        caller: &'a PeerCaller,
+        awaiting: &'a (dyn Fn(bool) + Send + Sync),
+    },
+}
+
+impl<'a> Caller<'a> {
+    fn scope(self) -> Scope<'a> {
+        match self {
+            Self::Local { session, .. } => Scope::Local(session),
+            Self::Peer { caller, .. } => Scope::Peer(caller),
+        }
+    }
+
+    fn origin(self) -> Option<Origin> {
+        match self {
+            Self::Local { origin, .. } => Some(origin),
+            Self::Peer { caller, .. } => (caller.origin == PeerOrigin::Assistant).then_some(Origin::Assistant),
+        }
+    }
+}
+
+/// Repasse e projeto de uma chamada de outra máquina, conferidos só aqui, na dona.
+pub(crate) fn ensure_peer_allowed(config: &IntegrationConfig, caller: &PeerCaller) -> Result<(), SendError> {
+    if !config.share.includes(&caller.server_id) {
+        return Err(SendError::Stale(format!(
+            "integration_not_shared: a integração '{}' não está disponível para a máquina '{}'",
+            config.id, caller.server_id
+        )));
+    }
+    if !config.projects.is_empty() && !peer_paths_match_projects(&caller.project_paths, &config.projects) {
+        return Err(SendError::Stale(format!(
+            "integration_project_denied: a sessão '{}' de '{}' não pertence aos projetos permitidos pela integração '{}'",
+            caller.session, caller.server_id, config.id
+        )));
+    }
+    Ok(())
+}
+
+async fn ensure_scope_allowed(st: &AppState, config: &IntegrationConfig, scope: Scope<'_>) -> Result<(), SendError> {
+    match scope {
+        Scope::Local(session) => ensure_project_allowed(st, config, session).await,
+        Scope::Peer(caller) => ensure_peer_allowed(config, caller),
+    }
+}
+
+/// A recusa da escrita direta pelo Assistente: a escrita dele vira cartão.
+pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
+    format!(
+        "assistant_read_only: a ferramenta '{tool}' da integração '{integration}' pode alterar dados; proponha com assistant_propose_action"
+    )
+}
+
+/// O estado de uma integração para as listas: o de `compute_status`, e `Error` para a pronta cuja última chamada falhou.
+pub(crate) async fn integration_status(st: &AppState, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
+    let secrets = st.integrations.secrets.get(&config.id).await.map_err(map_secret_store_error)?;
+    let status = compute_status(config, secrets.as_ref());
+    Ok(if status == IntegrationStatus::Ready && st.integrations.last_errors_snapshot().contains_key(&config.id) {
+        IntegrationStatus::Error
+    } else {
+        status
+    })
+}
+
+/// A ferramenta só lê, pela política única (`classify_tool_access`): chama sem aprovação.
+pub(crate) fn is_read_tool(config: &IntegrationConfig, tool: &DiscoveredTool) -> bool {
+    classify_tool_access(config.policy, &config.allowed_tools, tool.read_only_hint, &tool.name) == ToolAccess::Read
+}
+
+/// Há ferramenta só de leitura entre as já descobertas; `None` = ferramentas ainda não descobertas (nada é descoberto aqui).
+pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option<bool> {
+    st.integrations.tools_cache.get(&config.id).map(|tools| tools.iter().any(|tool| is_read_tool(config, tool)))
+}
+
+/// Se a rodada do Assistente lê esta integração: o estado do login e `reads`. `reads` é `Ok(true)` só para a
+/// ligada, fora de projeto, pronta (`Ready`) e com ferramenta só de leitura; `Err` quando não deu para saber
+/// (cofre ilegível, última chamada falhou, ferramentas ilegíveis) e quando o login que já valeu venceu (`AuthExpired`). As ferramentas vêm do cache e, sem ele, da descoberta,
+/// que o preenche: é o que a rodada faz (`discover_tools_checked`), então o ✓ da tela e o liga-sozinho dizem o mesmo
+/// que ela. Só a pronta sem cache fala com o servidor da integração.
+/// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
+pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
+    let status = integration_status(st, config).await;
+    if let Err(reason) = &status {
+        tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
+    }
+    if !config.enabled || !config.projects.is_empty() {
+        return (status, Ok(false));
+    }
+    let reads = match &status {
+        // As ferramentas ficam descobertas depois que o login cai: sem login válido, a rodada não lê nada.
+        Ok(IntegrationStatus::Ready) => match has_read_tool(st, config) {
+            Some(readable) => Ok(readable),
+            None if !discover => Ok(false),
+            None => match st.integrations.clients.list_tools(&config.id).await {
+                Ok(tools) => Ok(tools.iter().any(|tool| is_read_tool(config, tool))),
+                Err(error) => {
+                    tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                    Err(format!("ferramentas de {} ilegíveis", config.id))
+                }
+            },
+        },
+        // A pronta cuja última chamada falhou pode voltar sozinha: com `discover`, uma descoberta confere. Sem ela, o erro
+        // guardado (que não expira) prenderia o liga-sozinho até alguém testar a integração de novo. A descoberta que
+        // passa não apaga o erro: ele pode ser de uma ferramenta que segue quebrada, e o estado mostrado ficaria indo e voltando.
+        Ok(IntegrationStatus::Error) if discover => match st.integrations.clients.list_tools(&config.id).await {
+            Ok(tools) => {
+                still_failing(&config.id, false);
+                Ok(tools.iter().any(|tool| is_read_tool(config, tool)))
+            }
+            Err(error) => {
+                if still_failing(&config.id, true) {
+                    tracing::warn!(code = "assistant_integration_still_failing", integration = %config.id, ?error, "a integração segue falhando");
+                } else {
+                    tracing::debug!(integration = %config.id, ?error, "a integração segue falhando");
+                }
+                Err(format!("a última chamada de {} falhou", config.id))
+            }
+        },
+        Ok(IntegrationStatus::Error) => Err(format!("a última chamada de {} falhou", config.id)),
+        // Já conectada e o login venceu (token que expira de madrugada): o desliga-sozinho não a toma por nunca
+        // conectada, e a rodada diz que o login venceu. Sem login nenhum (`AuthRequired`) segue `Ok(false)`.
+        Ok(IntegrationStatus::AuthExpired) => Err(format!("o login de {} venceu", config.id)),
+        Ok(_) => Ok(false),
+        Err(reason) => Err(reason.clone()),
+    };
+    (status, reads)
+}
+
+/// Marca se a descoberta da integração com erro guardado segue falhando; `true` = a falha é nova. A conferência do
+/// liga-sozinho repete a cada poucos minutos: o aviso sai uma vez por sequência de falhas, não a cada volta.
+fn still_failing(id: &str, failing: bool) -> bool {
+    static FAILING: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    let mut set = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+    if failing { set.insert(id.to_owned()) } else { set.remove(id) }
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
-async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
+pub(crate) async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
     let secrets = st
         .integrations
         .secrets
@@ -274,8 +538,10 @@ pub(super) async fn integrations_list(
 
     let configs = st.integrations.registry.list().map_err(map_registry_error)?;
     let enabled: Vec<IntegrationConfig> = configs.into_iter().filter(|c| c.enabled).collect();
+    let remote_items = remote::agent_entries(st).await;
+    let project_bound = enabled.iter().any(|c| !c.projects.is_empty()) || remote_items.iter().any(|item| item["project_bound"] == true);
     let session_paths = match target_session {
-        Some(session_name) if enabled.iter().any(|c| !c.projects.is_empty()) => {
+        Some(session_name) if project_bound => {
             resolve_session_paths(st, session_name).await.unwrap_or_default()
         }
         _ => Vec::new(),
@@ -318,6 +584,15 @@ pub(super) async fn integrations_list(
         }
         out.push(item);
     }
+    // A de outra máquina presa a projeto segue a regra das daqui, com os projetos que a dona mandou.
+    for mut item in remote_items {
+        let projects = item.as_object_mut().and_then(|item| item.remove("projects"));
+        let projects: Vec<String> = projects.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        if item["project_bound"] == true && (target_session.is_none() || !peer_paths_match_projects(&session_paths, &projects)) {
+            continue;
+        }
+        out.push(item);
+    }
     // Revalida o compartilhamento antes de retornar metadados caso um convite tenha aberto durante as leituras.
     if let Some(session_name) = target_session {
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
@@ -325,7 +600,7 @@ pub(super) async fn integrations_list(
     Ok(json!({ "integrations": out }))
 }
 
-async fn discover_tools_checked(
+pub(crate) async fn discover_tools_checked(
     st: &AppState,
     api: &Router,
     integration_id: &str,
@@ -356,6 +631,22 @@ pub(super) async fn integration_tools(
     let target_session = resolve_target_session(origin, &caller_name, args.session.as_deref());
     if let Some(session_name) = target_session {
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+    }
+
+    if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let machine = &remote::peer_key(st, machine).await;
+        remote::ensure_usable_here(st, id, machine).await?;
+        let me = st.current_server_id();
+        if me.trim().is_empty() {
+            return Err(remote::no_server_id());
+        }
+        let paths = remote_paths(st, target_session).await?;
+        let owner = Owner { peers: &st.peers, key: machine };
+        let tools = owner.tools(id, &me, &paths).await.map_err(|e| e.message(machine))?;
+        if let Some(session_name) = target_session {
+            shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+        }
+        return Ok(json!({ "tools": tools }));
     }
 
     let config = load_integration(st, &args.integration)?;
@@ -403,6 +694,13 @@ pub(super) async fn integration_call(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
+    if let Some((id, machine)) = remote::split_remote(&args.integration) {
+        let machine = &remote::peer_key(st, machine).await;
+        remote::ensure_usable_here(st, id, machine).await?;
+        let call = RemoteCall { headers, caller_name: &caller_name, origin, target_session, id, machine };
+        return Box::pin(remote_call(st, api, call, &args.tool, args_value, args.reason, args.confirmed, external_started)).await;
+    }
+
     let config = load_integration(st, &args.integration)?;
     ensure_project_allowed(st, &config, target_session).await?;
     if !config.enabled {
@@ -429,6 +727,129 @@ pub(super) async fn integration_call(
         external_started,
     )
     .await
+}
+
+/// Caminhos da sessão que vão à dona, que confere o filtro por projeto; voz sem sessão manda nenhum.
+async fn remote_paths(st: &AppState, target_session: Option<&str>) -> Result<Vec<String>, String> {
+    match target_session {
+        Some(session_name) => resolve_session_paths(st, session_name).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Quem pede uma chamada a uma integração de outra máquina (`id@machine`).
+struct RemoteCall<'a> {
+    headers: &'a HeaderMap,
+    caller_name: &'a str,
+    origin: Origin,
+    target_session: Option<&'a str>,
+    id: &'a str,
+    machine: &'a str,
+}
+
+/// Chamada repassada à dona (C1). Aqui ficam só a trava de sessão compartilhada e o sim falado da voz; repasse,
+/// projeto, política e cartão são da dona. O C1 não cancela na dona: quem desiste depois do envio não sabe o efeito.
+#[allow(clippy::too_many_arguments)]
+async fn remote_call(
+    st: &AppState,
+    api: &Router,
+    call: RemoteCall<'_>,
+    tool: &str,
+    args_value: Value,
+    reason: Option<String>,
+    confirmed: Option<bool>,
+    external_started: Arc<AtomicBool>,
+) -> Result<CallToolResult, String> {
+    let RemoteCall { headers, caller_name, origin, target_session, id, machine } = call;
+    let owner = Owner { peers: &st.peers, key: machine };
+    let me = st.current_server_id();
+    if me.trim().is_empty() {
+        return Err(remote::no_server_id());
+    }
+    let paths = remote_paths(st, target_session).await?;
+    let mut voice_confirmed = false;
+    if origin == Origin::Voice {
+        let integration = format!("{id}@{machine}");
+        let tools = owner.tools(id, &me, &paths).await.map_err(|e| e.message(machine))?;
+        let found = tools.iter().find(|t| t.name == tool).ok_or_else(|| {
+            format!("integration_tool_not_found: ferramenta '{tool}' não encontrada na integração '{integration}'")
+        })?;
+        if found.effective_access == ToolAccess::AskWrite {
+            let voice = VoiceWrite { headers, target_session, integration: &integration, tool };
+            if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
+                return Ok(challenge);
+            }
+            voice_confirmed = true;
+        }
+    }
+    let peer_origin = match origin {
+        Origin::Assistant => PeerOrigin::Assistant,
+        Origin::Voice => PeerOrigin::Voice,
+        Origin::Key | Origin::Pane | Origin::Name => PeerOrigin::Session,
+    };
+    let body = json!({
+        "call_id": hangar_core::ids::random_hex(16),
+        "tool": tool,
+        "arguments": args_value,
+        "reason": reason,
+        "caller": {
+            "server_id": me,
+            "session": target_session.unwrap_or(caller_name),
+            "project_paths": paths,
+            "origin": peer_origin,
+            "voice_confirmed": voice_confirmed,
+        },
+    });
+    // A partir do POST a dona pode executar: cancelar daqui em diante tem efeito remoto desconhecido.
+    external_started.store(true, Ordering::SeqCst);
+    let request_id = owner.open(id, &body).await.map_err(|e| e.message(machine))?;
+    let mut reply = remote::finish(&owner, &request_id).await.map_err(|e| e.message(machine))?;
+    // Se convite/par abriu enquanto a dona rodava a chamada, nunca devolve a resposta.
+    if let Some(session_name) = target_session {
+        shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
+    }
+    if reply["status"] == "ok" {
+        return serde_json::from_value(reply["result"].take()).map_err(|_| {
+            format!("integration_owner_offline: a máquina '{machine}' respondeu fora do contrato das integrações")
+        });
+    }
+    let code = reply["code"].as_str().unwrap_or("integration_error");
+    Err(reply["message"].as_str().map_or_else(|| format!("{code}: a máquina '{machine}' recusou a chamada"), str::to_owned))
+}
+
+/// Uma escrita pedida pela voz.
+#[derive(Clone, Copy)]
+struct VoiceWrite<'a> {
+    headers: &'a HeaderMap,
+    target_session: Option<&'a str>,
+    integration: &'a str,
+    tool: &'a str,
+}
+
+/// A escrita pela voz só segue com o sim falado do dono: sem ele, arma a confirmação e devolve o pedido dela.
+/// `None` = confirmada agora.
+fn voice_challenge(st: &AppState, voice: VoiceWrite<'_>, args_value: &Value, confirmed: Option<bool>) -> Option<CallToolResult> {
+    let VoiceWrite { headers, target_session, integration, tool } = voice;
+    let voice_token = headers.get("x-hangar-voice").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let args_hash = canonical_args_hash(args_value);
+    if confirmed == Some(true)
+        && st.integrations.consume_voice_confirmation(voice_token, target_session, integration, tool, &args_hash)
+    {
+        return None;
+    }
+    // Chamada `confirmed: true` sem desafio prévio nunca arma nova confirmação reutilizável.
+    if confirmed != Some(true) {
+        st.integrations.record_voice_confirmation(voice_token, target_session, integration, tool, args_hash);
+    }
+    Some(dict_result(json!({
+        "status": "voice_confirmation_required",
+        "integration": integration,
+        "tool": tool,
+        "arguments_preview": format_arguments_preview(args_value),
+        "message": format!(
+            "A ferramenta '{tool}' da integração '{integration}' pode alterar dados externos. Resuma em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e só depois chame integration_call novamente com confirmed: true."
+        ),
+    })))
 }
 
 pub(super) async fn call_pinned_tool(
@@ -586,7 +1007,7 @@ impl Drop for CancelWarningGuard<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_checked_call(
+pub(crate) async fn execute_checked_call(
     st: &AppState,
     api: &Router,
     server_id: &str,
@@ -594,6 +1015,27 @@ async fn execute_checked_call(
     caller_name: &str,
     origin: Origin,
     target_session: Option<&str>,
+    config: IntegrationConfig,
+    tool_name: &str,
+    args_value: Value,
+    reason: Option<String>,
+    confirmed: Option<bool>,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<CallToolResult, String> {
+    let caller = Caller::Local { server_id, headers, name: caller_name, origin, session: target_session };
+    // No heap: o núcleo dentro do future de quem chama estourava a pilha da thread do tokio no build de debug.
+    Box::pin(checked_call(st, api, caller, config, tool_name, args_value, reason, confirmed, from_pinned_alias, external_started))
+        .await
+}
+
+/// Núcleo da chamada de uma ferramenta: admissão, cartão quando é escrita e envio. Serve à sessão desta máquina
+/// e à chamada repassada por outra máquina do dono.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn checked_call(
+    st: &AppState,
+    api: &Router,
+    caller: Caller<'_>,
     mut config: IntegrationConfig,
     tool_name: &str,
     args_value: Value,
@@ -602,6 +1044,7 @@ async fn execute_checked_call(
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
+    let scope = caller.scope();
     // Sincroniza leitura inicial com mutações administrativas (ex.: `AllowAlways` provisório antes de commit).
     config = {
         let _admin_guard = st.integrations.lock_integration(&config.id).await;
@@ -624,7 +1067,7 @@ async fn execute_checked_call(
         Some(found) => found,
         None => {
             check_local_auth_state(st, &config).await?;
-            let tools = discover_tools_checked(st, api, &config.id, target_session).await?;
+            let tools = discover_tools_checked(st, api, &config.id, scope.local_session()).await?;
             tools.into_iter().find(|t| t.name == tool_name).ok_or_else(|| {
                 format!(
                     "integration_tool_not_found: ferramenta '{tool_name}' não encontrada na integração '{}'",
@@ -640,6 +1083,11 @@ async fn execute_checked_call(
         discovered.read_only_hint,
         &discovered.name,
     );
+    // O Assistente só lê; a escrita dele vira cartão para o dono aprovar. O `/mcp/assistant/` já recusa antes; esta
+    // segunda conferência fica para quem chegar aqui por outro caminho.
+    if caller.origin() == Some(Origin::Assistant) && access != ToolAccess::Read {
+        return Err(assistant_read_only(&discovered.name, &config.id));
+    }
 
     let mut waited_for_approval = false;
     match access {
@@ -651,52 +1099,29 @@ async fn execute_checked_call(
         }
         ToolAccess::Read | ToolAccess::AllowedAlways => {}
         ToolAccess::AskWrite => {
-            if origin == Origin::Voice {
-                let voice_token = headers
-                    .get("x-hangar-voice")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
-                let args_hash = canonical_args_hash(&args_value);
-                if confirmed != Some(true)
-                    || !st.integrations.consume_voice_confirmation(
-                        voice_token,
-                        target_session,
-                        &config.id,
-                        &discovered.name,
-                        &args_hash,
-                    )
-                {
-                    // Chamada `confirmed: true` sem desafio prévio nunca arma nova confirmação reutilizável.
-                    if confirmed != Some(true) {
-                        st.integrations.record_voice_confirmation(
-                            voice_token,
-                            target_session,
-                            &config.id,
-                            &discovered.name,
-                            args_hash,
-                        );
-                    }
-                    let preview = format_arguments_preview(&args_value);
-                    return Ok(dict_result(json!({
-                        "status": "voice_confirmation_required",
-                        "integration": config.id,
-                        "tool": discovered.name,
-                        "arguments_preview": preview,
-                        "message": format!(
-                            "A ferramenta '{}' da integração '{}' pode alterar dados externos. Resuma em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e só depois chame integration_call novamente com confirmed: true.",
-                            discovered.name, config.id
-                        ),
-                    })));
+            if let Caller::Local { origin: Origin::Voice, headers, session: target_session, .. } = caller {
+                let voice = VoiceWrite { headers, target_session, integration: &config.id, tool: &discovered.name };
+                if let Some(challenge) = voice_challenge(st, voice, &args_value, confirmed) {
+                    return Ok(challenge);
                 }
+                waited_for_approval = true;
+            } else if let Caller::Peer { caller: PeerCaller { origin: PeerOrigin::Voice, voice_confirmed: true, .. }, .. } = caller {
+                // O sim falado da outra máquina vale como o da voz daqui: uma confirmação só.
                 waited_for_approval = true;
             } else {
                 check_local_auth_state(st, &config).await?;
-                let origin_label = truncate_preview_chars(
-                    &format_origin(&server_id_or_local(st, server_id), caller_name)
-                        .replace('\0', ""),
-                    256,
-                );
-                let session_key = resolve_approval_session_key(st, headers, caller_name).await;
+                let (origin_label, session_key) = match caller {
+                    Caller::Local { server_id, headers, name, .. } => (
+                        format_origin(&server_id_or_local(st, server_id), name),
+                        resolve_approval_session_key(st, headers, name).await,
+                    ),
+                    Caller::Peer { caller, .. } => (
+                        format_origin(&caller.server_id, &caller.session),
+                        format!("peer:{}", format_origin(&caller.server_id, &caller.session)),
+                    ),
+                };
+                let origin_label = truncate_preview_chars(&origin_label.replace('\0', ""), 256);
+                let session_key = truncate_preview_chars(&session_key.replace('\0', ""), 256);
                 let effective_reason = reason
                     .as_deref()
                     .map(str::trim)
@@ -726,7 +1151,14 @@ async fn execute_checked_call(
                     )
                     .map_err(map_approval_error)?;
 
-                match waiter.wait().await {
+                let awaiting = match caller {
+                    Caller::Peer { awaiting, .. } => Some(awaiting),
+                    Caller::Local { .. } => None,
+                };
+                awaiting.inspect(|notify| notify(true));
+                let resolution = waiter.wait().await;
+                awaiting.inspect(|notify| notify(false));
+                match resolution {
                     ApprovalResolution::AllowOnce | ApprovalResolution::AllowAlways => {}
                     ApprovalResolution::Denied => {
                         return Err(format!(
@@ -752,6 +1184,66 @@ async fn execute_checked_call(
         }
     }
 
+    let integration_id = config.id.clone();
+    let output = admit_and_send_scoped(
+        st,
+        api,
+        scope,
+        config,
+        &discovered,
+        args_value,
+        expected_config_fp,
+        waited_for_approval,
+        from_pinned_alias,
+        external_started,
+    )
+    .await?;
+    let wrapped = wrap_external_result(&integration_id, &output.text);
+    if output.is_error {
+        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
+    } else {
+        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
+    }
+}
+
+/// Admissão e envio de uma chamada cuja aprovação já foi decidida (`approved`): revalida o que pode ter
+/// mudado desde a leitura (compartilhamento, `enabled`, fixação, destino, projeto e política) e repete a
+/// conferência presa à trava da integração, logo antes do envio. Chamam a `integration_call`, depois do
+/// pedido de aprovação, e o Aprovar do cartão do Assistente, em que o clique do dono é a aprovação.
+/// `external_started` vira `true` quando o pedido sai para o servidor externo: erro depois disso tem efeito
+/// remoto desconhecido.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_and_send(
+    st: &AppState,
+    api: &Router,
+    target_session: Option<&str>,
+    config: IntegrationConfig,
+    tool: &DiscoveredTool,
+    args_value: Value,
+    expected_config_fp: [u8; 32],
+    approved: bool,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<McpCallOutput, SendError> {
+    let scope = Scope::Local(target_session);
+    Box::pin(admit_and_send_scoped(st, api, scope, config, tool, args_value, expected_config_fp, approved, from_pinned_alias, external_started))
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_and_send_scoped(
+    st: &AppState,
+    api: &Router,
+    scope: Scope<'_>,
+    mut config: IntegrationConfig,
+    tool: &DiscoveredTool,
+    args_value: Value,
+    expected_config_fp: [u8; 32],
+    approved: bool,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<McpCallOutput, SendError> {
+    let target_session = scope.local_session();
     check_local_auth_state(st, &config).await?;
 
     // Revalidação obrigatória na admissão de todo envio (com ou sem cartão): impede TOCTOU de
@@ -761,42 +1253,42 @@ async fn execute_checked_call(
     }
     config = load_integration(st, &config.id)?;
     if !config.enabled {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_disabled: integração '{}' está desabilitada",
             config.id
-        ));
+        )));
     }
     if from_pinned_alias && !config.pinned {
-        return Err(format!(
+        return Err(SendError::Other(format!(
             "integration_unpinned: integração '{}' foi desafixada; use integration_call",
             config.id
-        ));
+        )));
     }
     if config_fingerprint(&config) != expected_config_fp {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
             config.id
-        ));
+        )));
     }
-    ensure_project_allowed(st, &config, target_session).await?;
+    ensure_scope_allowed(st, &config, scope).await?;
     let admitted_access = classify_tool_access(
         config.policy,
         &config.allowed_tools,
-        discovered.read_only_hint,
-        &discovered.name,
+        tool.read_only_hint,
+        &tool.name,
     );
     match admitted_access {
         ToolAccess::Blocked => {
-            return Err(format!(
+            return Err(SendError::Stale(format!(
                 "integration_read_only: a integração '{}' está em modo somente leitura e bloqueia a ferramenta '{}'",
-                config.id, discovered.name
-            ));
+                config.id, tool.name
+            )));
         }
-        ToolAccess::AskWrite if !waited_for_approval => {
-            return Err(format!(
+        ToolAccess::AskWrite if !approved => {
+            return Err(SendError::Other(format!(
                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
-                discovered.name, config.id
-            ));
+                tool.name, config.id
+            )));
         }
         ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {}
     }
@@ -804,20 +1296,20 @@ async fn execute_checked_call(
     let mut cancel_guard = CancelWarningGuard {
         st,
         integration_id: config.id.clone(),
-        tool: discovered.name.clone(),
+        tool: tool.name.clone(),
         started: external_started.clone(),
         armed: true,
     };
-    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<String>));
+    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<SendError>));
     let guard_rejection_cb = Arc::clone(&guard_rejection);
     let guard_id = config.id.clone();
-    let guard_tool = discovered.clone();
+    let guard_tool = tool.clone();
     let call_result = st
         .integrations
         .clients
         .call_tool_guarded(
             &config.id,
-            &discovered.name,
+            &tool.name,
             args_value,
             Some(expected_config_fp),
             Some(external_started),
@@ -826,12 +1318,12 @@ async fn execute_checked_call(
                 let guard_id = guard_id.clone();
                 let guard_tool = guard_tool.clone();
                 async move {
-                    let check: Result<tokio::sync::OwnedMutexGuard<()>, String> = async {
+                    let check: Result<tokio::sync::OwnedMutexGuard<()>, SendError> = async {
                         // Sincroniza a admissão com mutações administrativas (`PATCH`/`DELETE`/`AllowAlways`)
                         // mantendo a trava até a requisição entrar na fila do transporte.
                         let admin_guard = st.integrations.lock_integration(&guard_id).await;
                         let fresh_pre = load_integration(st, &guard_id)?;
-                        ensure_project_allowed(st, &fresh_pre, target_session).await?;
+                        ensure_scope_allowed(st, &fresh_pre, scope).await?;
                         // Revalida compartilhamento após `ensure_project_allowed` e relê a política de forma
                         // síncrona após o último await antes do envio externo.
                         if let Some(session_name) = target_session {
@@ -845,22 +1337,22 @@ async fn execute_checked_call(
                         }
                         let fresh = load_integration(st, &guard_id)?;
                         if !fresh.enabled {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_disabled: integração '{}' está desabilitada",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if from_pinned_alias && !fresh.pinned {
-                            return Err(format!(
+                            return Err(SendError::Other(format!(
                                 "integration_unpinned: integração '{}' foi desafixada; use integration_call",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if config_fingerprint(&fresh) != expected_config_fp {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
                                 fresh.id
-                            ));
+                            )));
                         }
                         match classify_tool_access(
                             fresh.policy,
@@ -868,14 +1360,14 @@ async fn execute_checked_call(
                             guard_tool.read_only_hint,
                             &guard_tool.name,
                         ) {
-                            ToolAccess::Blocked => Err(format!(
+                            ToolAccess::Blocked => Err(SendError::Stale(format!(
                                 "integration_read_only: a ferramenta '{}' da integração '{}' exige escrita e a política atual é somente leitura",
                                 guard_tool.name, fresh.id
-                            )),
-                            ToolAccess::AskWrite if !waited_for_approval => Err(format!(
+                            ))),
+                            ToolAccess::AskWrite if !approved => Err(SendError::Other(format!(
                                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
                                 guard_tool.name, fresh.id
-                            )),
+                            ))),
                             ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {
                                 Ok(admin_guard)
                             }
@@ -884,9 +1376,10 @@ async fn execute_checked_call(
                     .await;
                     match check {
                         Ok(admin_guard) => Ok(admin_guard),
-                        Err(msg) => {
+                        Err(error) => {
+                            let msg = error.message().to_owned();
                             *guard_rejection.lock().unwrap_or_else(PoisonError::into_inner) =
-                                Some(msg.clone());
+                                Some(error);
                             Err(ClientError::Protocol(msg))
                         }
                     }
@@ -910,7 +1403,7 @@ async fn execute_checked_call(
                 shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS)
                     .await?;
             }
-            return Err(map_client_error(st, &config.id, err));
+            return Err(SendError::Other(map_client_error(st, &config.id, err)));
         }
     };
     st.integrations.clear_error(&config.id);
@@ -920,12 +1413,7 @@ async fn execute_checked_call(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
-    let wrapped = wrap_external_result(&config.id, &output.text);
-    if output.is_error {
-        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
-    } else {
-        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
-    }
+    Ok(output)
 }
 
 pub(super) async fn list_pinned_tools(
@@ -1226,7 +1714,7 @@ async fn resolve_approval_session_key(
     truncate_preview_chars(&format!("session:{}", caller_name.replace('\0', "")), 256)
 }
 
-fn map_registry_error(err: RegistryError) -> String {
+pub(crate) fn map_registry_error(err: RegistryError) -> String {
     match err {
         RegistryError::Validation(v) => format!("integration_invalid: {v}"),
         RegistryError::AlreadyExists(id) => {
@@ -1244,7 +1732,7 @@ fn map_registry_error(err: RegistryError) -> String {
     }
 }
 
-fn map_secret_store_error(err: SecretStoreError) -> String {
+pub(crate) fn map_secret_store_error(err: SecretStoreError) -> String {
     match err {
         SecretStoreError::InvalidId => {
             "integration_invalid: identificador de integração inválido".into()
@@ -1369,6 +1857,23 @@ mod tests {
         assert!(!path_matches_project(&format!("{root}2"), &slug));
         assert!(!path_matches_project(&format!("{root}2{sep}sub"), &slug));
         assert!(!path_matches_project(root, &hangar_projects::slug(top)));
+    }
+
+    #[test]
+    fn folder_name_project_matches_only_the_session_folder() {
+        assert!(path_matches_project("/work/acme/api", "api"));
+        assert!(path_matches_project(r"C:\work\api\", "api"));
+        assert!(!path_matches_project("/work/api/src", "api"), "ancestral não casa");
+        assert!(!path_matches_project("/work/outra/api/sub", "api"));
+        let paths = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(peer_paths_match_projects(&paths(&[r"C:\code\api"]), &paths(&["/home/a/api"])));
+        assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["/home/a/api"])));
+        assert!(!peer_paths_match_projects(&paths(&["/work/api/src"]), &paths(&["api"])));
+        // Slug de outra casa: casa a pasta de mesmo nome, nunca o ancestral.
+        let slug = hangar_projects::slug("/home/a/my api");
+        assert!(peer_paths_match_projects(&paths(&[r"C:\code\my api"]), std::slice::from_ref(&slug)));
+        assert!(!peer_paths_match_projects(&paths(&["/work/my api/src"]), std::slice::from_ref(&slug)));
+        assert!(path_matches_project("/work/my api", "my-api"), "o nome que a cópia grava do slug");
     }
 
     #[test]

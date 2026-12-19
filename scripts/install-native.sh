@@ -2,6 +2,7 @@
 # Instala o app nativo do Hangar (desktop-native) da release `native-latest`, no pacote do sistema e
 # do processador desta máquina, conferido pelo sha256 do manifesto antes de tocar em qualquer coisa.
 # Máquina sem build na release sai 0 com aviso: fica a interface no navegador (ou o Electron de quem já o tinha).
+# Release que ainda não tem o build deste sistema sai 3: o app instalado continua.
 # No Linux também garante o Chromium do navegador do painel (scripts/install-chromium.sh), e nos dois a libmpv do
 # player de vídeo (scripts/install-libmpv.sh).
 # Uso: scripts/install-native.sh [--forcar]   (sem --forcar, pula quando a versão instalada já é a da release)
@@ -66,7 +67,8 @@ case "$PACOTE" in *linux*) ./scripts/install-chromium.sh || true ;; esac
 ./scripts/install-libmpv.sh || true
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-baixa() { curl -fsSL --retry 2 --connect-timeout 15 -o "$2" "$1"; }
+# Transferência parada por um minuto desiste: sem isto um download preso segurava a instalação inteira.
+baixa() { curl -fsSL --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 60 -o "$2" "$1"; }
 
 baixa "$RELEASE/native-latest.json" "$TMP/manifesto.json" \
   || { echo "app nativo: não consegui ler a release em $RELEASE" >&2; exit 1; }
@@ -76,7 +78,14 @@ if [ "$FORCAR" = 0 ] && [ -e "$APP" ] && [ -n "$VERSAO" ] && [ "$(versao_de "$MA
   exit 0
 fi
 SHA=$(grep -o "\"$PACOTE\": *\"[0-9a-f]\{64\}\"" "$TMP/manifesto.json" | grep -o '[0-9a-f]\{64\}' || true)
-[ -n "$SHA" ] || { echo "app nativo: $PACOTE não está no manifesto da release" >&2; exit 1; }
+if [ -z "$SHA" ]; then
+  # Manifesto legível sem o build deste sistema (falhou no CI ou ainda não saiu): sai 3, que o instalador lê como
+  # "o app instalado continua". Manifesto ilegível é falha.
+  if [ -n "$VERSAO" ] && grep -q '"files": *{' "$TMP/manifesto.json"; then
+    echo "app nativo: a release $VERSAO ainda não tem $PACOTE; o app instalado continua como está" >&2; exit 3
+  fi
+  echo "app nativo: $PACOTE não está no manifesto da release" >&2; exit 1
+fi
 baixa "$RELEASE/$PACOTE" "$TMP/$PACOTE" || { echo "app nativo: download de $PACOTE falhou" >&2; exit 1; }
 LIDO=$({ sha256sum "$TMP/$PACOTE" 2>/dev/null || shasum -a 256 "$TMP/$PACOTE"; } | cut -d' ' -f1)
 [ "$LIDO" = "$SHA" ] || { echo "app nativo: sha256 de $PACOTE não confere com a release; nada foi instalado" >&2; exit 1; }

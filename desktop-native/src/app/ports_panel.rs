@@ -236,7 +236,7 @@ impl Hangar {
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    fn open_port_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_port_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         // A aba Navegador de sessão remota mostra a tela do app de lá; o localhost encaminhado só existe aqui.
         if self.session_is_remote() && let Some(key) = self.side_key() {
             self.close_detached_if_remote(&key, cx);

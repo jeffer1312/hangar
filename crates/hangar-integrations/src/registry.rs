@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use hangar_core::fs::{chmod, lock_file, read_replaced, replace};
 
 use crate::model::{
-    AuthConfig, IntegrationConfig, PermissionPolicy, Transport, ValidationError, valid_tool_name,
+    AuthConfig, IntegrationConfig, IntegrationShare, PermissionPolicy, Transport, ValidationError,
+    valid_tool_name,
 };
 
 const FORMAT_VERSION: u32 = 1;
@@ -41,6 +42,7 @@ pub struct IntegrationUpdate {
     pub pinned: Option<bool>,
     pub projects: Option<Vec<String>>,
     pub allowed_tools: Option<BTreeSet<String>>,
+    pub share: Option<IntegrationShare>,
     pub updated_at: Option<f64>,
 }
 
@@ -112,7 +114,7 @@ impl IntegrationRegistry {
     /// [`RegistryError::AlreadyExists`] se o `id` já existir, ou erros de corrupção/E/S.
     pub fn create(&self, mut config: IntegrationConfig) -> Result<IntegrationConfig, RegistryError> {
         config.normalize();
-        config.validate()?;
+        config.validate_for_write(None)?;
         self.mutate(|file| {
             if file.integrations.iter().any(|entry| entry.id == config.id) {
                 return Err(RegistryError::AlreadyExists(config.id.clone()));
@@ -166,6 +168,9 @@ impl IntegrationRegistry {
             if let Some(projects) = change.projects {
                 next.projects = projects;
             }
+            if let Some(share) = change.share {
+                next.share = share;
+            }
             if let Some(allowed_tools) = change.allowed_tools {
                 next.allowed_tools = allowed_tools;
             } else if destination_changed {
@@ -174,7 +179,7 @@ impl IntegrationRegistry {
             }
             next.normalize();
             next.updated_at = change.updated_at.unwrap_or_else(now_secs);
-            next.validate()?;
+            next.validate_for_write(Some(&*entry))?;
             let changed = *entry != next;
             *entry = next.clone();
             Ok((next, changed))
@@ -250,6 +255,105 @@ impl IntegrationRegistry {
                 entry.updated_at = now_secs();
             }
             Ok((entry.clone(), inserted))
+        })
+    }
+
+    /// Grava o rótulo da conta conectada (sem segredo), sem mexer no resto da configuração.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::Validation`] para rótulo inválido, [`RegistryError::NotFound`] se a
+    /// integração não existir, ou erros de corrupção/E/S.
+    pub fn set_account_label(
+        &self,
+        id: &str,
+        label: Option<String>,
+    ) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            if entry.account_label == label {
+                return Ok((entry.clone(), false));
+            }
+            let mut next = entry.clone();
+            next.account_label = label;
+            next.updated_at = now_secs();
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
+    /// Põe a integração no grupo de login `candidate` se ela ainda não tem um; devolve a integração com o grupo dela.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, ou erros de corrupção/E/S.
+    pub fn ensure_login_group(&self, id: &str, candidate: String) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            if entry.login_group.is_some() {
+                return Ok((entry.clone(), false));
+            }
+            let mut next = entry.clone();
+            next.login_group = Some(candidate);
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
+    /// Acrescenta `members` (`server_id`) às máquinas com cópia deste login; vazio é ignorado.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, [`RegistryError::Validation`] se a lista
+    /// passar do limite, ou erros de corrupção/E/S.
+    pub fn add_login_members(&self, id: &str, members: &[String]) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            let mut next = entry.clone();
+            for member in members.iter().filter(|m| !m.trim().is_empty()) {
+                if !next.login_members.contains(member) {
+                    next.login_members.push(member.clone());
+                }
+            }
+            next.login_members.sort();
+            if next.login_members == entry.login_members {
+                return Ok((entry.clone(), false));
+            }
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
+    /// Tira `members` das máquinas com cópia deste login.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::NotFound`] se a integração não existir, ou erros de corrupção/E/S.
+    pub fn remove_login_members(&self, id: &str, members: &[String]) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            let before = entry.login_members.len();
+            entry.login_members.retain(|member| !members.contains(member));
+            Ok((entry.clone(), entry.login_members.len() != before))
         })
     }
 
@@ -411,6 +515,7 @@ fn transport_destination_changed(old: &Transport, new: &Transport) -> bool {
                 ..
             },
         ) => old_cmd != new_cmd || old_cwd != new_cwd,
+        (Transport::Builtin { service: old }, Transport::Builtin { service: new }) => old != new,
         _ => true,
     }
 }

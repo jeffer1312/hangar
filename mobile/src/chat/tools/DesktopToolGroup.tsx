@@ -3,8 +3,8 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { nomeFerramenta, summarizeToolInput, toolPhase, type ChatEvent } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
-import { callTarget } from './fold';
-import { desktopFamily, desktopSummary } from './desktopLook';
+import { callTarget, memoriesLabel } from './fold';
+import { desktopFamily, desktopSummary, savedMemories } from './desktopLook';
 import { ExitCodeLine } from './ExitCodeLine';
 import { headLines } from './TerminalTool';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -82,11 +82,15 @@ export function DesktopRunView({ calls, resultOf, onExpand, onOpen, writing = fa
 }) {
   const { theme } = useUnistyles();
   const title = useMemo(() => desktopSummary(calls, resultOf, writing), [calls, resultOf, writing]);
+  const memories = useMemo(() => memoriesLabel(savedMemories(calls, resultOf)), [calls, resultOf]);
   return <View style={styles.run}>
     <Pressable onPress={onToggle}
       style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-      accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded: open }}>
-      <Text style={[styles.title, { color: theme.tokens.text.muted }]} numberOfLines={2}>{title}</Text>
+      accessibilityRole="button" accessibilityLabel={[title, memories].filter(Boolean).join(', ')} accessibilityState={{ expanded: open }}>
+      <Text style={[styles.title, { color: theme.tokens.text.muted }]} numberOfLines={2}>
+        {title}
+        {memories ? <Text style={{ color: theme.tokens.accent.base }}>{` · ${memories}`}</Text> : null}
+      </Text>
       <Icon name={open ? 'ChevronUp' : 'ChevronDown'} size={14} color={theme.tokens.text.muted} />
     </Pressable>
     {open ? <View style={[styles.card, { borderColor: theme.tokens.border.subtle }]}>

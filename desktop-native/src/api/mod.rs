@@ -19,6 +19,20 @@ use url::Url;
 use dto::{ChatEvent, CommandInfo, Delivery, MediaGap, PairResult, SessionInfo, UploadFile, Uploaded};
 
 const MESSAGE_SOURCE: &str = "X-Hangar-Message-Source";
+/// Só nas mensagens da pessoa: o servidor diz de qual app e de qual computador ela escreveu.
+const CLIENT: &str = "X-Hangar-Client";
+const MACHINE: &str = "X-Hangar-Machine";
+
+/// A origem do pedido; a da pessoa leva junto o app e o computador, para o servidor dizer à sessão de onde ela escreveu.
+fn with_source(req: reqwest::RequestBuilder, source: &str) -> reqwest::RequestBuilder {
+    let req = req.header(MESSAGE_SOURCE, source);
+    if source != "person" { return req; }
+    // Lido uma vez; nome que não cabe num cabeçalho faria o envio inteiro falhar, e aí a mensagem vai sem ele.
+    static NAME: std::sync::LazyLock<Option<header::HeaderValue>> =
+        std::sync::LazyLock::new(|| crate::app::computer_name().and_then(|name| header::HeaderValue::from_str(&name).ok()));
+    let req = req.header(CLIENT, "desktop");
+    match &*NAME { Some(name) => req.header(MACHINE, name.clone()), None => req }
+}
 
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o
 /// clique (`open_trace_start`). Sem a variável, nada é formatado nem escrito.
@@ -52,8 +66,9 @@ const HEADERS_SECONDS: u64 = UPLOAD_SECONDS;
 pub const REOPEN_SECONDS: u64 = 720;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-/// `Memory` é o anexo ainda no compositor (nome, bytes): não passa pela rede.
-pub enum Source { Upload(String), Cited(String), Workspace(String), Transcript(String, usize), Remote(String), Memory(String, Shared) }
+/// `Memory` é o anexo ainda no compositor (nome, bytes): não passa pela rede. `Assistant` é o anexo do dono no cofre do
+/// Assistente, fora de qualquer sessão (`/api/assistant/uploads`).
+pub enum Source { Upload(String), Cited(String), Workspace(String), Transcript(String, usize), Remote(String), Memory(String, Shared), Assistant(String) }
 
 /// Bytes de um anexo na chave do cache do visor: iguais pelo endereço, não pelo conteúdo. Comparar e fazer hash de uma
 /// imagem inteira a cada abertura custava milissegundos, e o `Debug` imprimia os bytes no rastro.
@@ -585,7 +600,7 @@ impl Api {
     // Texto vai direto ao turno em voo (Codex, sem terminal); a resposta não traz `delivered`.
     pub async fn steer_text(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let mut req = self.client.post(self.endpoint(Some(name), Some("steer")));
-        if !text.trim().is_empty() { req = req.header(MESSAGE_SOURCE, "person"); }
+        if !text.trim().is_empty() { req = with_source(req, "person"); }
         let r = req.json(&json!({"text": text})).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
@@ -620,7 +635,7 @@ impl Api {
     }
 
     async fn post_input(&self, name: &str, body: &Value, source: &'static str) -> Result<Response, Failure> {
-        self.client.post(self.endpoint(Some(name), Some("input"))).header(MESSAGE_SOURCE, source)
+        with_source(self.client.post(self.endpoint(Some(name), Some("input"))), source)
             .json(body).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
     }
@@ -670,15 +685,7 @@ impl Api {
         struct Reply { #[serde(flatten)] uploaded: Uploaded, #[serde(default)] media_id: Option<String> }
         let mut url = self.endpoint(Some(name), Some("upload"));
         if crate::audio::is_video(filename) { url.query_pairs_mut().append_pair("media", "later"); }
-        let total = bytes.len() as u64;
-        let r = self.client.post(url)
-            .header(header::CONTENT_TYPE, mime)
-            .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
-            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
-            .header(header::CONTENT_LENGTH, total)
-            .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
-            .send_by(self).await.map_err(|_| Failure::transport(true))?;
-        let reply: Reply = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
+        let reply: Reply = self.post_upload(url, filename, mime, bytes, report).await?;
         let mut uploaded = reply.uploaded;
         if let Some(id) = reply.media_id.filter(|id| !id.is_empty()) {
             match self.upload_media(name, &id).await {
@@ -725,6 +732,31 @@ impl Api {
                 }
             }
         }
+    }
+
+    /// Anexo do compositor do Assistente no cofre dele: o servidor devolve só o nome guardado (`{"file"}`), que vai em
+    /// `path` e depois na lista de anexos da mensagem. Queda depois de mandar é incerteza, como no anexo da sessão.
+    pub async fn assistant_upload(&self, filename: &str, bytes: Vec<u8>, report: impl FnMut(u64, u64) + Send + 'static) -> Result<Uploaded, Failure> {
+        #[derive(serde::Deserialize)]
+        struct Reply { file: String }
+        let url = self.server_target(&Method::POST, &["assistant", "uploads"], &[]).await;
+        let reply: Reply = self.post_upload(url, filename, crate::composer::mime_for(filename), bytes, report).await?;
+        Ok(Uploaded { path: reply.file, ..Uploaded::default() })
+    }
+
+    /// O corpo cru de um anexo para `url`, com o progresso, e a resposta lida em `T`. Queda depois de mandar é incerteza:
+    /// o arquivo pode ter sido salvo.
+    async fn post_upload<T: serde::de::DeserializeOwned>(&self, url: Url, filename: &str, mime: &str, bytes: Vec<u8>,
+        report: impl FnMut(u64, u64) + Send + 'static) -> Result<T, Failure> {
+        let total = bytes.len() as u64;
+        let r = self.client.post(url)
+            .header(header::CONTENT_TYPE, mime)
+            .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
+            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
+            .header(header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
+            .send_by(self).await.map_err(|_| Failure::transport(true))?;
+        self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     /// Áudio do ditado nos anexos (`?audio_only=1`): o backend não trata como vídeo (quadros e transcrição de fala).
@@ -900,6 +932,10 @@ impl Api {
                 if let Some(w) = &width { url.query_pairs_mut().append_pair("w", w); }
             }
             Source::Transcript(id, index) => { url.path_segments_mut().expect("validated HTTP base").extend(["transcript-image", id, &index.to_string()]); }
+            Source::Assistant(file) => {
+                url = self.server_url(&["assistant", "uploads", file], &[]);
+                if let Some(w) = &width { url.query_pairs_mut().append_pair("w", w); }
+            }
             Source::Remote(address) => {
                 url = Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https")).ok_or_else(|| Failure::local("invalid_url"))?;
                 remote = true;
@@ -932,6 +968,7 @@ impl Api {
                 url.query_pairs_mut().append_pair("path", path);
                 if matches!(source, Source::Workspace(_)) { url.query_pairs_mut().append_pair("root", "1"); }
             }
+            Source::Assistant(file) => url = self.server_url(&["assistant", "uploads", file], &[]),
             Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) => return None,
         }
         let token = self.socket_token(&url, &self.token)?;
@@ -1020,7 +1057,7 @@ impl Api {
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         let label = method.clone();
         let mut req = self.client.request(method, url);
-        if label == Method::POST && path == ["answer"] { req = req.header(MESSAGE_SOURCE, "person"); }
+        if label == Method::POST && path == ["answer"] { req = with_source(req, "person"); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1259,8 +1296,9 @@ impl Api {
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, target);
-        if let Some(source) = source { req = req.header(MESSAGE_SOURCE, source); }
+        // A resposta é lida como JSON; o fim do OAuth responde a página do navegador a quem não pede JSON.
+        let mut req = self.client.request(method, target).header(header::ACCEPT, "application/json");
+        if let Some(source) = source { req = with_source(req, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1589,6 +1627,23 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
     Err(failed_response(response, post, method, identity, reporter).await.1)
 }
 
+/// Respostas HTTP não-2xx que são o contrato normal de "ausente" ou "fora de escopo" (não são falhas
+/// reais de comunicação e não devem poluir as falhas recentes nem a telemetria):
+/// - `GET /api/fs/branches` 404: pasta escolhida não é um repositório Git;
+/// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
+/// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
+/// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
+fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
+    let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
+    matches!(
+        (method, path, status, code),
+        ("GET", "/api/fs/branches", 404, _)
+            | ("GET", "/api/cotas/sugestao", 404, _)
+            | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
+            | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
+    )
+}
+
 /// A falha de uma resposta sem sucesso, com o corpo lido para quem precisa decidir por ele.
 async fn failed_response(response: Response, post: bool, method: &str, identity: Option<&str>, reporter: Option<&Api>) -> (Option<Value>, Failure) {
     let status = response.status().as_u16();
@@ -1600,11 +1655,13 @@ async fn failed_response(response: Response, post: bool, method: &str, identity:
     if status == 401 && let Some(identity) = identity { route::refused_at(identity, &url); }
     let body = response.json::<Value>().await.ok();
     let code = envelope_code(body.as_ref());
-    recent::record(method, &url, status, code.as_deref());
-    if let Some(api) = reporter {
-        // `server_starting` vem como texto em `detail`, sem envelope.
-        let starting = body.as_ref().and_then(|b| b.get("detail")).and_then(Value::as_str) == Some("server_starting");
-        diary::http_failure(api, method, &url, status, code.as_deref().or(starting.then_some("server_starting")));
+    if !is_expected_http(method, url.path(), status, code.as_deref()) {
+        recent::record(method, &url, status, code.as_deref());
+        if let Some(api) = reporter {
+            // `server_starting` vem como texto em `detail`, sem envelope.
+            let starting = body.as_ref().and_then(|b| b.get("detail")).and_then(Value::as_str) == Some("server_starting");
+            diary::http_failure(api, method, &url, status, code.as_deref().or(starting.then_some("server_starting")));
+        }
     }
     let detail = failure_detail(body.clone(), status);
     (body, Failure { status: Some(status), detail: detail.chars().take(500).collect(), retry_after, uncertain: post && status >= 500, code })
@@ -1679,6 +1736,9 @@ mod tests {
         assert_eq!(url, "http://stream-test.invalid:8765/api/sessions/s/file?path=%2Ftmp%2Fv.mov");
         assert!(!url.contains("fixture-owner"));
         assert!(api.media_url("s", &Source::Transcript("x".into(), 0)).is_none());
+        // O anexo do Assistente é da máquina, não de uma sessão: a rota dele ignora o nome passado.
+        let (url, _) = api.media_url("assistant", &Source::Assistant("1-ab.mp4".into())).unwrap();
+        assert_eq!(url, "http://stream-test.invalid:8765/api/assistant/uploads/1-ab.mp4");
     }
 
     #[test]
@@ -2081,6 +2141,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_callback_request_asks_for_json() {
+        let (address, server) = post_server(input_reply("200 OK", r#"{"ok":true}"#)).await;
+        let api = Api::new(&address, "fixture-owner").unwrap();
+        let reply = api.server_send_query(Method::GET, &["integrations", "oauth", "callback"], &[("state", "s")], None, 5).await.unwrap();
+        assert_eq!(reply, json!({"ok": true}));
+        let (head, _) = server.await.unwrap();
+        assert!(head.starts_with("GET /api/integrations/oauth/callback?state=s "), "{head}");
+        assert!(head.to_ascii_lowercase().contains("accept: application/json\r\n"), "{head}");
+    }
+
+    #[tokio::test]
     async fn review_regression_reader_asset_keeps_root_and_citation_scopes_separate_from_external_auth() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2276,6 +2347,7 @@ mod tests {
         let (head, bytes) = server.await.unwrap();
         assert!(head.starts_with("POST /api/sessions/a/input "));
         assert!(head.to_ascii_lowercase().contains("x-hangar-message-source: hangar\r\n"));
+        assert!(!head.to_ascii_lowercase().contains("x-hangar-client"), "automático não leva o cliente");
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"text":"oi","steer":false}));
     }
 
@@ -2292,6 +2364,12 @@ mod tests {
                 .filter(|(key, _)| key.eq_ignore_ascii_case("X-Hangar-Message-Source"))
                 .map(|(_, value)| value.trim()).collect();
             assert_eq!(sources, source.as_slice(), "{path}");
+            let client = head.to_ascii_lowercase().contains("x-hangar-client: desktop\r\n");
+            assert_eq!(client, source == Some("person"), "{path}: X-Hangar-Client só na mensagem da pessoa");
+            // Computador sem nome legível manda a mensagem sem o cabeçalho.
+            let named = crate::app::computer_name().is_some_and(|name| header::HeaderValue::from_str(&name).is_ok());
+            let machine = head.to_ascii_lowercase().contains("x-hangar-machine: ");
+            assert_eq!(machine, named && source == Some("person"), "{path}: X-Hangar-Machine só na mensagem da pessoa");
             assert_eq!(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }, body);
         }
 
@@ -2417,5 +2495,27 @@ mod tests {
             assert!(failure.uncertain, "{code}: {failure:?}");
             assert_eq!(failure.code.as_deref(), Some(code));
         }
+    }
+
+    #[test]
+    fn expected_http_suppresses_only_intentional_not_applicable_replies() {
+        assert!(super::is_expected_http("GET", "/api/fs/branches", 404, Some("erro_criacao_sessao")));
+        assert!(super::is_expected_http("GET", "/hangar/api/fs/branches", 404, Some("erro_criacao_sessao")));
+        assert!(super::is_expected_http("GET", "/api/hangar/api/fs/branches", 404, None));
+        assert!(super::is_expected_http("GET", "/api/fs/branches", 404, None));
+        assert!(super::is_expected_http("GET", "/api/cotas/sugestao", 404, None));
+        assert!(super::is_expected_http("GET", "/hangar/api/orgs/invites", 409, Some("connect_not_linked")));
+        assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_not_linked")));
+        assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_unlinked")));
+        assert!(super::is_expected_http("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado")));
+
+        // Erros reais nas mesmas rotas continuam sendo registrados.
+        assert!(!super::is_expected_http("GET", "/api/fs/branches", 500, None));
+        assert!(!super::is_expected_http("GET", "/api/fs/branches", 409, Some("erro_criacao_sessao")));
+        assert!(!super::is_expected_http("GET", "/api/cotas/sugestao", 503, None));
+        assert!(!super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_account_machine_unknown")));
+        assert!(!super::is_expected_http("GET", "/api/orgs/invites", 502, None));
+        assert!(!super::is_expected_http("PUT", "/api/sessions/prewarm", 503, Some("erro_prewarm_nao_subiu")));
+        assert!(!super::is_expected_http("PUT", "/api/sessions/prewarm", 400, Some("erro_cwd_inexistente")));
     }
 }

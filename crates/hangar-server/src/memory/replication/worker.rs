@@ -1,5 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hangar_core::ids::sha256_hex;
 use hangar_memory::{
@@ -9,15 +10,54 @@ use hangar_memory::{
     settings,
 };
 
+use hangar_memory::seal::Card;
+
 use super::{
-    AppState, Attempt, DEPOSIT, EXCHANGE, Link, Pending,
+    AppState, Attempt, DEPOSIT, EXCHANGE, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
     locked,
     protocol::{self, ticket},
 };
 
+/// Intervalo mínimo para repetir o aviso de um mesmo peer ou depósito que continua fora do ar.
+const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Default)]
+struct UnavailableGate {
+    reported: HashMap<(String, &'static str), Duration>,
+}
+
+impl UnavailableGate {
+    /// Avisa na primeira queda e só repete após `UNAVAILABLE_REPEAT`, evitando um `warn` por minuto
+    /// enquanto uma máquina da frota permanece desligada.
+    fn should_report(&mut self, peer: &str, code: &'static str, now: Duration) -> bool {
+        let key = (peer.to_owned(), code);
+        if self
+            .reported
+            .get(&key)
+            .is_some_and(|last| now.saturating_sub(*last) < UNAVAILABLE_REPEAT)
+        {
+            return false;
+        }
+        self.reported.insert(key, now);
+        true
+    }
+
+    /// Limpa entradas de peers que voltaram a responder na rodada sem voltar a falhar no mesmo código.
+    fn clear_recovered(&mut self, ok_peers: &HashSet<String>, failed: &HashSet<(String, &'static str)>) {
+        self.reported
+            .retain(|(peer, code), _| !ok_peers.contains(peer) || failed.contains(&(peer.clone(), *code)));
+    }
+
+    fn clear(&mut self) {
+        self.reported.clear();
+    }
+}
+
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let born = Instant::now();
+        let mut unavailable = UnavailableGate::default();
         let mut wait = Duration::ZERO;
         loop {
             tokio::select! {
@@ -25,13 +65,30 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 _ = st.memory_sync.wake.notified()=>(),
             }
             wait = Duration::from_secs(45);
+            // Também com a memória desligada: desligar é uma escolha que as outras máquinas recebem.
+            if let Err(error) = crate::memory::shared::push(&st).await {
+                tracing::debug!(?error, "Configurações da memória ainda não entregues");
+            }
+            if let Err(error) = crate::memory::forget::push(&st).await {
+                tracing::debug!(?error, "Projetos esquecidos ainda não entregues");
+            }
             let Ok(state) = settings::read(&st.hangar_dir) else {
                 continue;
             };
             if !state.enabled {
+                unavailable.clear();
                 continue;
             }
             let generation = state.generation;
+            match crate::memory::forget::sweep(&st, generation).await {
+                // Lista ilegível ou disco com problema: a memória inteira fica indisponível, então aparece.
+                Err(error @ Error::Unavailable) => tracing::warn!(code = "memory_forget_unavailable", ?error, "Limpeza de projeto esquecido falhou"),
+                Err(error) => tracing::debug!(?error, "Limpeza de projeto esquecido adiada"),
+                Ok(()) => {}
+            }
+            if let Err(error) = link_fleet(&st, generation).await {
+                tracing::debug!(?error, "Vínculo automático da memória adiado");
+            }
             let Ok(links) = locked(&st, generation, move |root, book| {
                 if book.hosting {
                     depot::expire(root, book.generation)?
@@ -45,7 +102,14 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let machine = st.current_server_id();
             let peers = st.peers.enabled_ids();
             let mut key = None;
+            // Sem depósito, cada vínculo com uma máquina fora do ar esperaria o prazo inteiro.
+            let mut offline = HashSet::new();
+            let mut ok_peers = HashSet::new();
+            let mut failed_codes: HashSet<(String, &'static str)> = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
+                if link.relay.is_none() && offline.contains(link.local.peer()) {
+                    continue;
+                }
                 if key.is_none() {
                     key = Some(st.memory_sync.key(false).await)
                 }
@@ -53,6 +117,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
                             Ok(more) => {
+                                ok_peers.insert(link.local.peer().to_owned());
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
@@ -63,18 +128,34 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     }
                     _ => Some("key"),
                 };
+                if problem == Some("unreachable") {
+                    offline.insert(link.local.peer().to_owned());
+                }
                 let problem = match problem {
-                    Some(reason @ ("offline" | "relay" | "gap")) => {
-                        let code = if reason == "offline" {
+                    Some(reason @ ("offline" | "unreachable" | "relay" | "gap")) => {
+                        let code = if matches!(reason, "offline" | "unreachable") {
                             "memory_sync_unavailable"
                         } else {
                             "memory_depot_unavailable"
                         };
-                        crate::problem_gate::report_hidden(&st.diag, "", code, Some(reason), None);
+                        failed_codes.insert((link.local.peer().to_owned(), code));
+                        if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
+                            crate::problem_gate::report_hidden(
+                                &st.diag,
+                                "",
+                                code,
+                                Some(reason),
+                                None,
+                            );
+                        }
                         None
                     }
                     other => other,
                 };
+                // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
+                if link.problem.as_deref() == problem {
+                    continue;
+                }
                 let outcome = link
                     .access(&st, generation, move |_, live| {
                         live.problem = problem.map(str::to_owned);
@@ -88,8 +169,106 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     );
                 }
             }
+            unavailable.clear_recovered(&ok_peers, &failed_codes);
         }
     })
+}
+
+/// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
+/// tem aprovado. Máquina fora do ar fica para a próxima volta sem travar as outras.
+pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
+    let (machine, peers) = super::fleet(st);
+    if machine.is_empty() || peers.is_empty() {
+        return Ok(());
+    }
+    let (wanted, me) = (peers.clone(), machine.clone());
+    let missing = locked(st, generation, move |root, book| {
+        // Um vínculo feito com outro nome desta máquina não vale mais e se refaz.
+        let linked: HashSet<(&str, &str)> = book
+            .links
+            .iter()
+            .filter(|link| link.remote.is_some() && link.local.machine() == me)
+            .map(|link| (link.local.scope(), link.local.peer()))
+            .collect();
+        let mut missing = Vec::new();
+        let forgotten = hangar_memory::forget::read(root)?.ids;
+        for project in hangar_memory::project::list_projects(root)? {
+            if settings::paused(root, &project.id) || forgotten.contains(&project.id) {
+                continue;
+            }
+            for peer in &wanted {
+                if !linked.contains(&(project.id.as_str(), peer.as_str())) {
+                    missing.push((project.id.clone(), project.label.clone(), peer.clone()));
+                }
+            }
+        }
+        Ok(missing)
+    })
+    .await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let key = protocol::link_key(st, generation).await?;
+    let mut offline = HashSet::new();
+    for (scope, label, peer) in missing {
+        if offline.contains(&peer) {
+            continue;
+        }
+        let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
+        let (local, retired) = locked(st, generation, move |root, book| {
+            let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
+            if created {
+                book.save(root)?;
+            }
+            Ok((card, book.take_retired()))
+        })
+        .await?;
+        for old in retired {
+            purge(st.clone(), old);
+        }
+        let offer = protocol::Offer {
+            card: local.encode()?,
+            label: offer_label(&label),
+        };
+        let answer = match protocol::call::<protocol::Answer>(st, &peer, LINK, &offer).await {
+            Ok(answer) => answer,
+            Err(Error::Unavailable) => {
+                offline.insert(peer);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Ok(remote) = Card::decode(answer.card.trim()) else {
+            continue;
+        };
+        if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
+            continue;
+        }
+        let (approve_key, me) = (key.clone(), machine.clone());
+        let retired = locked(st, generation, move |root, book| {
+            book.approve(root, &approve_key, &me, remote)?;
+            book.save(root)?;
+            Ok(book.take_retired())
+        })
+        .await?;
+        for old in retired {
+            purge(st.clone(), old);
+        }
+    }
+    Ok(())
+}
+
+/// O rótulo como a outra máquina aceita: sem caracteres de controle e com até 256 bytes. O
+/// rótulo guardado aqui e o escopo não mudam.
+fn offer_label(label: &str) -> String {
+    let mut clean = String::new();
+    for c in label.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if clean.len() + c.len_utf8() > 256 {
+            break;
+        }
+        clean.push(c);
+    }
+    clean
 }
 
 async fn run(
@@ -104,6 +283,7 @@ async fn run(
         .map_err(|_| "storage")?;
     let id = ticket(&data).map_err(|_| "storage")?;
     let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
+    let unreachable = matches!(direct, Err(Error::Unavailable));
     if let Ok(ack) = direct {
         let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
@@ -134,7 +314,11 @@ async fn run(
         return Ok(more || gap || incoming);
     }
     if link.relay.is_none() {
-        return Err("offline");
+        return Err(if unreachable {
+            "unreachable"
+        } else {
+            "offline"
+        });
     }
     // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
     let received = pull(st, generation, link, key).await;

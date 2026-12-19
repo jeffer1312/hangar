@@ -27,6 +27,8 @@ pub struct Hit {
     pub id: String,
     pub revision: u64,
     digest: String,
+    /// Veio por link de um acerto, não pelo pedido.
+    linked: bool,
 }
 
 pub fn useful(text: &str) -> Option<Prompt> {
@@ -164,6 +166,7 @@ pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<
                 id,
                 revision: note.revision,
                 digest: digest(&note),
+                linked: false,
             });
         }
     }
@@ -200,12 +203,17 @@ pub fn render(
     Ok(render_notes(&notes, provider, opened))
 }
 
+fn already_opened(note: &Note, opened: &[(String, u64)]) -> bool {
+    opened.iter().any(|(id, v)| note.id == *id && *v == note.revision)
+}
+
+/// O Claude recebe o texto das notas novas; os outros provedores, só referências.
+fn renders_text(provider: &str, notes: &[Note], opened: &[(String, u64)]) -> bool {
+    provider == "claude" && notes.iter().any(|n| !already_opened(n, opened))
+}
+
 fn render_notes(notes: &[Note], provider: &str, opened: &[(String, u64)]) -> String {
-    let fresh: Vec<_> = notes
-        .iter()
-        .filter(|n| !opened.iter().any(|(id, v)| n.id == *id && *v == n.revision))
-        .cloned()
-        .collect();
+    let fresh: Vec<_> = notes.iter().filter(|n| !already_opened(n, opened)).cloned().collect();
     if provider == "claude" && !fresh.is_empty() {
         return crate::brief::render(&fresh);
     }
@@ -267,7 +275,7 @@ pub fn select_layers(
             if let Some(found) = resolve(project, &layers, &target)?
                 && found.validity == Validity::Current
             {
-                linked.push(Hit { id: target, revision: found.revision, digest: digest(&found) });
+                linked.push(Hit { id: target, revision: found.revision, digest: digest(&found), linked: true });
             }
         }
     }
@@ -286,6 +294,21 @@ pub fn render_layers(
     provider: &str,
     opened: &[(String, u64)],
 ) -> Result<String, Error> {
+    Ok(render_layers_read(project, memory_root, hits, provider, opened)?.0)
+}
+
+/// Como [render_layers], com os IDs das notas lidas: acertos do pedido que foram inteiros no
+/// texto. Nota já mostrada pela abertura, nota ligada e simples referência não são leitura.
+///
+/// # Errors
+/// Como [render].
+pub fn render_layers_read(
+    project: &Store,
+    memory_root: &std::path::Path,
+    hits: &[Hit],
+    provider: &str,
+    opened: &[(String, u64)],
+) -> Result<(String, Vec<String>), Error> {
     let layers = crate::layer::existing(memory_root)?;
     let mut notes = Vec::new();
     for hit in hits.iter().take(MAX_HITS + MAX_LINKED) {
@@ -297,10 +320,20 @@ pub fn render_layers(
             {
                 notes.push(note)
             }
-            _ => return Ok(String::new()),
+            _ => return Ok((String::new(), Vec::new())),
         }
     }
-    Ok(render_notes(&notes, provider, opened))
+    let text = render_notes(&notes, provider, opened);
+    let read = if !text.is_empty() && renders_text(provider, &notes, opened) {
+        hits.iter()
+            .zip(&notes)
+            .filter(|(hit, note)| !hit.linked && !already_opened(note, opened))
+            .map(|(hit, _)| hit.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((text, read))
 }
 
 /// A nota com o ID qualificado no lugar do local; camada ausente ou nota apagada é `None`.

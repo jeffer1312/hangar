@@ -22,6 +22,9 @@ pub(crate) struct News {
     /// A peça da tela onde a novidade mora (`tour::anchors`). Servidor anterior ao campo não o manda.
     #[serde(default)]
     anchor: Option<String>,
+    /// O vídeo do cartão, no lugar da animação. Servidor anterior ao campo não o manda.
+    #[serde(default)]
+    video: Option<crate::news::NewsVideo>,
 }
 
 /// "Mostrar no app": fecha o modal quando pode navegar e aponta a peça da novidade com o balão do tour.
@@ -354,16 +357,26 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
     let text = (!item.text.is_empty()).then(|| div().text_size(px(11.8)).line_height(px(16.5)).text_color(theme::muted())
         .child(TextView::markdown(SharedString::from(format!("update-news-{}", item.id)), item.text.clone()).selectable(true).scrollable(false)));
     let base = div().rounded(px(10.)).border_1().border_color(palette::edge()).bg(palette::fill(0.035));
+    // O vídeo toma o lugar da animação.
+    let shown = item.video.as_ref().filter(|video| video.hosted());
+    let video = shown.map(|video| {
+        let runtime = crate::app::tutorials::runtime(cx);
+        crate::news::video_slot(&item.id, &item.title, video, runtime.as_ref(), window, cx)
+    });
+    let animation = animation.filter(|_| video.is_none());
     let Some(stage) = stage else {
         return base.flex().items_center().gap(px(12.)).p(px(10.))
-            .when_some(animation, |el, draw| el.child(div().flex_shrink_0().w(px(160.))
-                .child(stage_slot(&item.id, px(160.), draw, started, window, cx))))
+            .when_some(video.or_else(|| animation.map(|draw| stage_slot(&item.id, px(160.), draw, started, window, cx).into_any_element())),
+                |el, media| el.child(div().flex_shrink_0().w(px(160.)).child(media)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(heading).children(text));
     };
+    // Sem "Experimente" no arquivo, o cartão com vídeo diz onde clicar.
+    let try_it = item.try_it.clone().or_else(|| shown.map(|_| tr_shared("update_news_video_try_click", &[])));
     base.flex().flex_col().gap(px(10.)).p(px(12.))
+        .children(video)
         .when_some(animation, |el, draw| el.child(stage_slot(&item.id, stage, draw, started, window, cx)))
         .child(div().flex().flex_col().gap(px(3.)).child(heading).children(text))
-        .when_some(item.try_it.clone(), |el, text| el.child(div().text_size(px(11.5)).text_color(badge_text).whitespace_normal()
+        .when_some(try_it, |el, text| el.child(div().text_size(px(11.5)).text_color(badge_text).whitespace_normal()
             .child(tr_shared("update_notes_try_it", &[("text", &text)]))))
         .children(point)
 }
@@ -437,6 +450,8 @@ fn open_whats_new(items: Vec<News>, show: Option<ShowInApp>, window: &mut Window
             // Largura do primeiro quadro da animação (modal menos borda e respiros dele e do cartão); depois vale a medida.
             let stage = width - px(64.);
             crate::app::popup::dialog(dialog).w(width).p(px(18.)).rounded(px(14.)).close_button(false).margin_top(top)
+                // Enter aperta o que está em foco (o vídeo, "Mostrar no app"); sem isto ele confirma o aviso, que fecha.
+                .on_ok(crate::app::enter_to_focused)
                 .child(div().id("whats-new-body").max_h(max).overflow_y_scroll().track_scroll(&scroll)
                     .child(canvas(|_, _, _| {}, move |_, _, window, _| watch_presence(&presence, window)).absolute().size_0())
                     .child(sections(tr_shared("update_whats_new_title", &[]), &items.borrow(), Some(stage), &fixes_open, show.as_ref(),
@@ -481,6 +496,9 @@ fn idle_left(quiet: Duration) -> Option<Duration> { WHATS_NEW_IDLE.checked_sub(q
 
 fn for_desktop(news: &News) -> bool { matches!(news.platforms.as_str(), "desktop" | "all") }
 
+/// Sobe junto com o `NEWS_APP_LEVEL` do `packages/core`.
+pub(crate) const NEWS_APP_LEVEL: u64 = 4;
+
 /// A resposta de `GET /api/update/arrived`, já só com as novidades do desktop. `Seen`: nada a abrir, só marcar visto.
 #[derive(Debug, PartialEq)]
 pub(super) enum Arrived { Show { news: Vec<News>, through: u64 }, Seen(u64), Already, Absent, Failed(String) }
@@ -500,6 +518,10 @@ pub(super) fn arrived(read: Result<Value, Failure>, last: Option<u64>) -> Arrive
         Err(error) if matches!(error.status, Some(404 | 405)) => Arrived::Absent,
         Err(error) => Arrived::Failed(error.detail),
     }
+}
+
+pub(crate) async fn read_arrived(api: &Api, device: &str) -> Result<Value, Failure> {
+    api.server_read(&["update", "arrived"], &[("device", device), ("app", &NEWS_APP_LEVEL.to_string())], 20).await
 }
 
 /// O `device` que o servidor aceita: casar com `hangar_update_news::valid_device` e com a regex do mobile.
@@ -594,7 +616,7 @@ pub(crate) fn show_legacy_pending(window: &mut Window, cx: &mut App) {
 pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
     let news = |id: &str, title: &str, kind: &str, text: &str, try_it: Option<&str>, animation: Option<&str>| News { id: id.into(),
         title: title.into(), kind: kind.into(), text: text.into(), platforms: "desktop".into(), try_it: try_it.map(Into::into),
-        animation: animation.map(Into::into), anchor: None };
+        animation: animation.map(Into::into), anchor: None, video: None };
     let items = vec![
         news("historico", "Histórico do que você digitou", "new",
             "A seta para cima no compositor traz de volta o que você já mandou nesta conversa, do mais recente para o mais antigo.",
@@ -613,7 +635,13 @@ pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
         let more = ["codex-atividade", "etiquetas-maquina-conta", "sugestao-de-nome", "cofre-de-senhas", "relatorio-automatico", "ocultar-da-lista", "tour-nativo"]
             .map(|name| news(name, name, "new", "Texto de amostra da novidade, com duas linhas para o cartão ter a altura de um real.",
                 Some("abra e teste"), Some(name)));
-        return open_whats_new(items.into_iter().chain(more).collect(), Some(close_only), window, cx);
+        use crate::app::tutorials::{MEMORY_POSTER, MEMORY_VIDEO};
+        let video = News { anchor: Some(crate::tour::anchors::PRIVATE_MEMORY.into()),
+            video: Some(crate::news::NewsVideo { url: MEMORY_VIDEO.into(), preview: MEMORY_VIDEO.replace(".mp4", "-preview.mp4"),
+                poster: MEMORY_POSTER.into(), duration: "1:23".into() }),
+            ..news("memoria-video", "Vídeo de como a Memória funciona", "improvement", "Um vídeo de 1 minuto e meio mostra a Memória em ação. \
+                Ele toca aqui mesmo no Hangar, com som, e fica em Configurações › Memória para rever quando quiser.", None, None) };
+        return open_whats_new(std::iter::once(video).chain(items).chain(more).collect(), Some(close_only), window, cx);
     }
     let notes = Notes { version: Some("0.1.0.8242 → 0.1.0.8311".into()), news: items, server: "preview".into(), failed: false,
         incomplete: false, label: None,
@@ -651,10 +679,47 @@ mod tests {
     #[test]
     fn a_later_arrival_joins_the_open_whats_new_newest_first_without_repeats() {
         let item = |id: &str, title: &str| News { id: id.into(), title: title.into(), kind: "new".into(), text: String::new(),
-            platforms: "desktop".into(), try_it: None, animation: None, anchor: None };
+            platforms: "desktop".into(), try_it: None, animation: None, anchor: None, video: None };
         let merged = merge_news(vec![item("c", "C"), item("a", "novo A")], &[item("a", "velho A"), item("b", "B")]);
         assert_eq!(merged.iter().map(|n| (n.id.as_str(), n.title.as_str())).collect::<Vec<_>>(),
             [("c", "C"), ("a", "novo A"), ("b", "B")]);
+    }
+
+    #[test]
+    fn news_video_reads_and_an_old_server_has_none() {
+        let old: News = serde_json::from_value(serde_json::json!({"id": "a", "title": "t", "kind": "new"})).unwrap();
+        assert_eq!(old.video, None);
+        let with: News = serde_json::from_value(serde_json::json!({"id": "b", "title": "t", "kind": "improvement",
+            "video": {"url": "https://hangar.dev.br/v.mp4", "preview": "https://hangar.dev.br/p.mp4", "poster": "https://hangar.dev.br/c.jpg",
+                "duration": "1:23"}})).unwrap();
+        assert_eq!(with.video.map(|v| (v.url, v.duration)), Some(("https://hangar.dev.br/v.mp4".to_owned(), "1:23".to_owned())));
+    }
+
+    #[::gpui::test]
+    fn enter_in_whats_new_presses_the_focused_control_instead_of_closing(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() }
+        }
+        let draw = |cx: &mut gpui::VisualTestContext| { cx.run_until_parked(); cx.update(|window, cx| { let _ = window.draw(cx); }); };
+        cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
+        let (_, cx) = cx.add_window_view(|window, cx| { let view = cx.new(|_| Host); gpui_kit::component::Root::new(view, window, cx) });
+        cx.simulate_resize(size(px(900.), px(900.)));
+        let shown = Rc::new(Cell::new(0));
+        let count = shown.clone();
+        let show: ShowInApp = Rc::new(move |_, _, _| count.set(count.get() + 1));
+        let item = News { id: "a".into(), title: "t".into(), kind: "new".into(), text: "corpo".into(), platforms: "desktop".into(),
+            try_it: None, animation: None, anchor: Some(crate::tour::anchors::PRIVATE_MEMORY.into()), video: None };
+        cx.update(|window, cx| open_whats_new(vec![item], Some(show), window, cx));
+        draw(cx);
+        draw(cx);
+        // O clique de teclado do botão sai na tecla solta; o "confirmar" do aviso, na apertada.
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false, physical_digit: None });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        draw(cx);
+        let open = cx.update(|window, cx| WHATS_NEW.with_borrow(|o| o.as_ref().map(|o| o.dialog)).is_some_and(|d| window.is_dialog_open(d, cx)));
+        assert!(open && shown.get() == 1, "aberto {open}, Mostrar no app apertado {} vez(es)", shown.get());
     }
 
     #[test]

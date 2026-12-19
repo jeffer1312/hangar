@@ -418,6 +418,49 @@ fn idle_compact_age_counts_from_the_last_api_call() {
     assert_eq!(engine.idle_compact_age(3400.0),Some(3380.0));
 }
 
+/// Comando de shell ao fundo não impede o resumo antes de o cache vencer, mas segura o processo; subagente impede os dois.
+#[test]
+fn idle_compact_ignores_background_shells_but_waits_for_agents() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    let shell = json!({"task_id":"b1","task_type":"local_bash","description":"npm run dev"});
+    line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[shell]}),22.0);
+    assert_eq!(engine.idle_compact_age(3400.0),Some(3380.0));
+    assert_eq!(engine.park_idle(3400.0),None,"estacionar mataria o comando");
+    line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[shell,{"task_id":"a1","run_id":"r","task_type":"local_agent"}]}),23.0);
+    assert_eq!(engine.idle_compact_age(3400.0),None,"o subagente ainda vai devolver o resultado");
+}
+
+/// O `/compact` da sessão parada que nem saiu ao cano solta o turno e pode ser tentado de novo.
+#[test]
+fn an_unwritten_idle_compact_releases_the_turn_and_can_retry() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3400.0)).unwrap();
+    assert_eq!(engine.view()["in_progress"],true);
+    engine.apply(EngineInput::WriteAck { operation_id:"op-1".into(),outcome:WriteOutcome::NotWritten },clock(3400.1)).unwrap();
+    assert_eq!(engine.view()["in_progress"],false);
+    assert_eq!(engine.idle_compact_age(3401.0),Some(3381.0),"a tentativa recusada não conta como feita");
+    let effects = engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3401.0)).unwrap();
+    assert_eq!(writes(&effects)[0]["message"]["content"][0]["text"],"/compact");
+}
+
+/// Ack `Unknown` do resumo não prova que ele parou: o turno segue até o `result`.
+#[test]
+fn an_unknown_ack_keeps_the_idle_compact_turn() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    engine.command(command(OperationKind::Compact,json!({"idle_after_s":3360.0})),clock(3400.0)).unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id:"op-1".into(),outcome:WriteOutcome::Unknown },clock(3400.1)).unwrap();
+    assert_eq!(engine.view()["in_progress"],true);
+}
+
 #[test]
 fn first_150ms_last_and_clear() {
     let mut engine = engine(json!({"name":"session","initialized":true}));
@@ -1805,4 +1848,31 @@ fn session_state_changed_idle_reports_turn_error_and_does_not_leak_it_into_next_
     engine.command(RuntimeCommand { operation_id:"op-2".into(),kind:OperationKind::Input,payload:json!({"text":"de novo"}) },clock(13.0)).unwrap();
     let next = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed"}),14.0);
     assert!(!next.iter().any(|e|matches!(e,Effect::AuthFailed { .. })),"o erro do turno anterior não pode voltar: {next:?}");
+}
+
+#[test]
+fn turn_end_emits_input_consumed_when_write_ack_already_finalized_active_input() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    engine.command(command(OperationKind::Input,json!({"text":"turno longo"})),clock(11.0)).unwrap();
+    let acked = engine.apply(EngineInput::WriteAck { operation_id:"op-1".into(),outcome:WriteOutcome::Written },clock(11.1)).unwrap();
+    assert!(acked.iter().any(|e|matches!(e,Effect::Reply { operation_id,disposition:Disposition::Accepted,.. } if operation_id == "op-1")));
+
+    // Como o WriteAck já finalizou `op-1`, o `result` emite InputConsumed em vez de um segundo Effect::Reply.
+    let done = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed"}),20.0);
+    assert!(done.iter().any(|e|matches!(e,Effect::InputConsumed { operation_id } if operation_id == "op-1")),"{done:?}");
+    assert!(!done.iter().any(|e|matches!(e,Effect::Reply { operation_id,.. } if operation_id == "op-1")),"{done:?}");
+
+    // O mesmo vale para `transcript_turn_end` e para `session_state_changed: idle`.
+    engine.command(RuntimeCommand { operation_id:"op-2".into(),kind:OperationKind::Input,payload:json!({"text":"segundo"}) },clock(21.0)).unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id:"op-2".into(),outcome:WriteOutcome::Written },clock(21.1)).unwrap();
+    let deaf_done = engine.transcript_turn_end();
+    assert!(deaf_done.iter().any(|e|matches!(e,Effect::InputConsumed { operation_id } if operation_id == "op-2")),"{deaf_done:?}");
+    assert!(!deaf_done.iter().any(|e|matches!(e,Effect::Reply { operation_id,.. } if operation_id == "op-2")),"{deaf_done:?}");
+
+    engine.command(RuntimeCommand { operation_id:"op-3".into(),kind:OperationKind::Input,payload:json!({"text":"terceiro"}) },clock(30.0)).unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id:"op-3".into(),outcome:WriteOutcome::Written },clock(30.1)).unwrap();
+    line(&mut engine,json!({"type":"system","subtype":"session_state_changed","state":"running"}),30.2);
+    let idle_done = line(&mut engine,json!({"type":"system","subtype":"session_state_changed","state":"idle"}),31.0);
+    assert!(idle_done.iter().any(|e|matches!(e,Effect::InputConsumed { operation_id } if operation_id == "op-3")),"{idle_done:?}");
+    assert!(!idle_done.iter().any(|e|matches!(e,Effect::Reply { operation_id,.. } if operation_id == "op-3")),"{idle_done:?}");
 }

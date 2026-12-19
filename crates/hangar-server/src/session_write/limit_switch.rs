@@ -531,7 +531,7 @@ struct Switcher {
     ledger:Option<Arc<Mutex<Ledger>>>,
 }
 
-enum Outcome { Switched { label:String, explicit:bool }, Stayed(&'static str), Failed(String), Busy(String), Capped(Cap) }
+enum Outcome { Switched { label:String, explicit:bool, cross_harness:bool }, Stayed(&'static str), Failed(String), Busy(String), Capped(Cap) }
 
 /// O que o teto do registro precisa saber do aviso: a origem, a chave e se o turno foi do Hangar.
 struct Gate<'a> { source:Source, key:&'a str, auto:bool }
@@ -631,9 +631,9 @@ impl Switcher {
                     });
                     let spent = self.spent.blocks(&cred_id, row, now);
                     let max_pct = row.and_then(quota_max_pct);
-                    // Só a conta Claude troca pela folga por hora até o reset; as outras seguem pelo uso.
+                    // Só a conta Claude troca pela folga por hora até o reset (a Pro por último); as outras seguem pelo uso.
                     let priority = row.filter(|row| acc.harness == hangar_limit_switch::Harness::Claude && row["estado"] == "lida")
-                        .and_then(|row| hangar_quota_priority::claude_priority(row["janelas"].as_array()?, now));
+                        .and_then(|row| hangar_quota_priority::claude_row_priority(row, now));
                     hangar_limit_switch::Candidate {
                         credential_id: cred_id,
                         harness: acc.harness,
@@ -706,7 +706,7 @@ impl Switcher {
             .await
         };
         match result {
-            Ok(()) => Outcome::Switched { label, explicit: spec.account_source == AccountSource::Explicit },
+            Ok(()) => Outcome::Switched { label, explicit: spec.account_source == AccountSource::Explicit, cross_harness },
             Err(outcome) => outcome,
         }
     }
@@ -795,7 +795,9 @@ impl Switcher {
             }
         }
         self.mark_refused(hit,&current_id,now);
-        let Some(config) = host.config().await else { return Some(Outcome::Stayed("limit_switch_config_unreadable")); };
+        let Some(mut config) = host.config().await else { return Some(Outcome::Stayed("limit_switch_config_unreadable")); };
+        // O /login resolve a recusa: outro agente levaria a conversa para longe da original.
+        config.allow_cross_harness = false;
         Some(self.move_away(host,&hit.name,&spec,current_harness,&current_id,&config).await)
     }
 
@@ -869,7 +871,7 @@ impl Switcher {
                 report("login_reopened","login recusado: a sessão reabriu na mesma conta para reler o login");
                 Some(self.continue_counted(host,&hit.name,Source::LoginRetry,&key).await)
             }
-            Some(Outcome::Switched { label,explicit })=>{
+            Some(Outcome::Switched { label,explicit,.. })=>{
                 tracing::info!(session=%hit.name,code=%hit.code,to=%label,explicit,"login recusado: sessão reaberta em outra conta");
                 report("login_switched","login recusado: a sessão reabriu na conta logada de mais folga");
                 if *explicit { report("explicit_account","login recusado: a conta escolhida pela pessoa foi trocada"); }
@@ -920,9 +922,10 @@ impl Switcher {
         match &outcome {
             // Barrado, o aviso sai da memória: depois de uma resposta ou de uma mensagem da pessoa, relido, tenta de novo.
             Outcome::Capped(cap) => Self::report_capped(host,&hit.name,*cap),
-            Outcome::Switched { label,explicit } => {
-                tracing::info!(session=%hit.name,window=%hit.limit.window,to=%label,explicit,"limite de uso: sessão reaberta em outra conta");
-                report("switched","limite de uso: a sessão reabriu na conta de mais folga");
+            Outcome::Switched { label,explicit,cross_harness } => {
+                tracing::info!(session=%hit.name,window=%hit.limit.window,to=%label,explicit,cross_harness,"limite de uso: sessão reaberta em outra conta");
+                if *cross_harness { report("transferred","limite de uso: a conversa foi transferida para outro agente com folga"); }
+                else { report("switched","limite de uso: a sessão reabriu na conta de mais folga"); }
                 // O limite vence a conta escolhida pela pessoa, e isso fica registrado.
                 if *explicit { report("explicit_account","limite de uso: a conta escolhida pela pessoa foi trocada"); }
                 continue_failed = self.continue_counted(host,&hit.name,Source::LimitSwitch,&key).await;
@@ -1551,7 +1554,7 @@ mod tests {
             surface:Surface::Headless,account,account_source:AccountSource::Default,model:None,effort:None,service_tier:None,
             permission_mode:None,subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,
             created_at:1.0,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,
-            auto_continue_off:false,scheduled_task:None,bench_env:None }
+            auto_continue_off:false,scheduled_task:None,bench_env:None,bench_isolation:None }
     }
     fn catalog(paths:&[&str]) -> Value { Value::Array(paths.iter().map(|p|json!({"path":p,"label":p.trim_start_matches('/')})).collect()) }
     fn quota(path:&str,pct:f64) -> Value { json!({"provedor":"claude","id":format!("claude:{path}"),"label":path.trim_start_matches('/'),"estado":"lida","janelas":[{"pct":pct},{"pct":pct/2.0}]}) }
@@ -2695,6 +2698,35 @@ mod tests {
         Switcher::default().handle(&fake, hit("/a", 2000.0)).await;
         assert_eq!(fake.log(), vec!["release"]);
         assert_eq!(*fake.problems.lock().unwrap(), vec![LimitProblem::NoRoom { resets_at: Some(2000.0) }]);
+    }
+
+    /// O login recusado se resolve com /login na mesma conta; outro agente levaria a conversa para longe da original.
+    #[tokio::test]
+    async fn a_refused_login_never_moves_the_session_to_another_agent() {
+        use hangar_limit_switch::Harness;
+        let fake = Fake::new("/a", vec![quota("/a", 10.0), provider_quota("codex:/codex-default", "codex", 5.0)]);
+        fake.no_login.lock().unwrap().push("/a".into());
+        *fake.custom_accounts.lock().unwrap() = Some(vec![
+            entry("claude:/a", Harness::Claude, "a", false),
+            entry("codex:/codex-default", Harness::Codex, "Codex", true),
+        ]);
+        Switcher::default().handle_auth(&fake, refused("/a")).await;
+        assert_eq!(fake.log(), vec!["release"], "nada reabre nem transfere");
+        assert_eq!(fake.diary(), vec!["limit_switch_no_room"]);
+        assert_eq!(*fake.problems.lock().unwrap(), vec![LimitProblem::LoginLost { code: "limit_switch_no_room".into() }]);
+    }
+
+    #[tokio::test]
+    async fn a_limit_that_moves_the_session_to_another_agent_has_its_own_diary_code() {
+        use hangar_limit_switch::Harness;
+        let fake = Fake::new("/a", vec![quota("/a", 100.0), provider_quota("codex:/codex-default", "codex", 10.0)]);
+        *fake.custom_accounts.lock().unwrap() = Some(vec![
+            entry("claude:/a", Harness::Claude, "a", true),
+            entry("codex:/codex-default", Harness::Codex, "Codex", true),
+        ]);
+        Switcher::default().handle(&fake, hit("/a", 2000.0)).await;
+        assert_eq!(fake.log(), vec!["transfer codex:/codex-default model=- effort=-", "release", "continue"]);
+        assert_eq!(fake.diary(), vec!["transferred", "limit_switch_continue_delivered"]);
     }
 
     #[test]

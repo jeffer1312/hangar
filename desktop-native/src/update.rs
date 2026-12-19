@@ -89,6 +89,13 @@ pub(crate) fn alvo(state: &Value) -> String {
     state["pre_voo"]["alvo"].as_str().filter(|alvo| !alvo.is_empty()).unwrap_or("main").to_owned()
 }
 
+/// Espera antes de reler o servidor desta máquina: só sem resposta ou com 5xx (ele reiniciando), 15 s dobrando, e só
+/// quatro vezes; cada leitura que falha ocupa a lista de falhas recentes que o relatório de problema envia.
+fn server_retry_wait(failures: u32, status: Option<u16>) -> Option<Duration> {
+    let passing = status.is_none_or(|status| status >= 500);
+    (passing && failures < 4).then(|| Duration::from_secs(15 << failures))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -397,7 +404,7 @@ fn published_api(state: &Value) -> u32 {
 
 /// `GET /api/client-api`. 404 é servidor anterior à rota; qualquer outra falha (o 503 do modo python inclusive) é
 /// desconhecido, que nunca vira 1.
-fn client_api(read: Result<Value, Failure>) -> Option<u32> {
+pub(crate) fn client_api(read: Result<Value, Failure>) -> Option<u32> {
     match read {
         Ok(value) => value["api"].as_u64().and_then(|api| u32::try_from(api).ok()),
         Err(error) if error.status == Some(404) => Some(first_api()),
@@ -637,6 +644,8 @@ pub struct Updater {
     batch: Option<all::Batch>,
     all_running: bool,
     arrived: ArrivedState,
+    /// Leituras do servidor desta máquina que falharam em seguida; zera na primeira que responde.
+    server_failures: u32,
 }
 
 /// "O que chegou para você" do servidor desta máquina: lido quando a versão dele muda, inclusive a primeira vista.
@@ -686,10 +695,11 @@ pub fn start(runtime: Arc<Runtime>, cx: &mut App) {
     let exe_stamp = exe.as_deref().and_then(modified);
     let entity = cx.new(|_| Updater { runtime, client, exe, exe_stamp, offer: None, local: None, server: None,
         server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0, run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-        arrived: ArrivedState::default() });
+        arrived: ArrivedState::default(), server_failures: 0 });
     let weak = entity.downgrade();
     cx.spawn(async move |cx| loop {
         let Ok(()) = weak.update(cx, |this, cx| {
+            this.server_failures = 0;
             this.refresh_server(cx);
             this.refresh_active(cx);
             this.check_app(cx);
@@ -715,7 +725,7 @@ fn read_api(runtime: &Runtime, api: &Api) -> tokio::task::JoinHandle<Option<u32>
 
 pub(crate) fn mark_seen(runtime: &Runtime, api: Api, device: String, through: u64) {
     runtime.spawn(async move {
-        let body = serde_json::json!({"device": device, "through": through});
+        let body = serde_json::json!({"device": device, "through": through, "app": confirm::NEWS_APP_LEVEL});
         if let Err(error) = api.server_send(reqwest::Method::POST, &["update", "arrived", "seen"], Some(body), 20).await {
             crate::log_line(&format!("update news: marcar visto falhou: {}", error.detail));
         }
@@ -761,7 +771,7 @@ impl Updater {
         self.arrived.due = false;
         self.arrived.reading = true;
         let task = { let (api, device) = (api.clone(), device.clone());
-            self.runtime.spawn(async move { api.server_read(&["update", "arrived"], &[("device", &device)], 20).await }) };
+            self.runtime.spawn(async move { confirm::read_arrived(&api, &device).await }) };
         cx.spawn(async move |this, cx| {
             let read = task.await.unwrap_or_else(|e| Err(Failure::local(e.to_string())));
             let Ok(open) = this.update(cx, |this, _| this.receive_arrived(read)) else { return };
@@ -809,10 +819,18 @@ impl Updater {
     /// O canal de testes do servidor mudou pela tela: relê o estado e, com ele, a release do app.
     pub fn refresh(&mut self, cx: &mut Context<Self>) { self.refresh_server(cx) }
 
+    /// "Procurar atualização": o canal vem do servidor desta máquina, e o lido ao abrir pode ser de antes de ele mudar.
+    /// A releitura que trouxer outro canal refaz a procura (`receive_server`).
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        self.server_failures = 0;
+        self.refresh_server(cx);
+        self.check_app(cx);
+    }
+
     /// A lista de servidores ou o servidor ativo mudou: relê o estado dos dois.
     pub fn set_servers(&mut self, local: Option<Api>, active: Option<Api>, cx: &mut Context<Self>) {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
-            (self.known_channel, self.arrived) = (None, ArrivedState::default());
+            (self.known_channel, self.arrived, self.server_failures) = (None, ArrivedState::default(), 0);
         }
         if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
             (self.active_state, self.active_api) = (None, None);
@@ -1013,6 +1031,17 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if this.server_seq != seq { return; }
                 this.server_api = running;
+                match &result {
+                    Ok(_) => this.server_failures = 0,
+                    // O app que abre com o servidor reiniciando ficaria no canal do build até a leitura de 6 h.
+                    Err(failure) => if let Some(wait) = server_retry_wait(this.server_failures, failure.status) {
+                        this.server_failures += 1;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(wait).await;
+                            let _ = this.update(cx, |this, cx| if this.server_seq == seq { this.refresh_server(cx) });
+                        }).detach();
+                    },
+                }
                 // Servidor local fora do ar: sem ele o botão cuida só do app.
                 this.receive_server(result.map_err(|e| eprintln!("estado do servidor desta máquina: {}", e.detail)).ok(), cx);
                 cx.notify();
@@ -1478,7 +1507,7 @@ mod tests {
             local: Some(local.clone()), server: Some(server(serde_json::json!({"atualizacao_disponivel": true}))), server_api: Some(2),
             server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0, run: Run::Idle, checking: false, checked: None,
             checked_channel: None, known_channel: None, channel_blocked: Some(local.identity()), suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default() };
+            arrived: ArrivedState::default(), server_failures: 0 };
         assert_eq!(updater.plan(), Plan { server: ServerStep::Held(Hold::ChannelDraft), app: true });
         assert!(!Hold::ChannelDraft.stops());
         updater.channel_blocked = Some("http://other-machine:8765".into());
@@ -1502,7 +1531,7 @@ mod tests {
             offer: Some(Offer { version: "9999.0.0.0".into(), url: String::new(), sha256: String::new(), channel: "main".into(), requires_api: REQUIRED_API }),
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: Some(REQUIRED_API), active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default() };
+            arrived: ArrivedState::default(), server_failures: 0 };
         assert!(updater.plan().app);
         assert!(!updater.server_outdated());
         updater.active_api = Some(REQUIRED_API - 1);
@@ -1583,6 +1612,15 @@ mod tests {
     }
 
     #[test]
+    fn a_server_restarting_is_read_again_and_a_refusal_is_not() {
+        let waits: Vec<Option<u64>> = (0..5).map(|failures| server_retry_wait(failures, None).map(|wait| wait.as_secs())).collect();
+        assert_eq!(waits, [Some(15), Some(30), Some(60), Some(120), None], "sem resposta: quatro releituras, depois o ciclo de 6 h");
+        assert_eq!(server_retry_wait(0, Some(503)), Some(Duration::from_secs(15)), "servidor subindo");
+        assert_eq!(server_retry_wait(0, Some(401)), None, "chave recusada não muda relendo");
+        assert_eq!(server_retry_wait(0, Some(404)), None, "servidor sem a rota");
+    }
+
+    #[test]
     fn release_tag_matches_the_workflow_cleanup() {
         assert_eq!(release_tag("main"), "native-latest");
         assert_eq!(release_tag("hangar-server-parte1"), "native-hangar-server-parte1");
@@ -1608,7 +1646,7 @@ mod tests {
             local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
             run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: Some("hangar-server-parte1".into()),
             channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
-            arrived: ArrivedState::default() };
+            arrived: ArrivedState::default(), server_failures: 0 };
         assert_eq!(updater.channel(), "main", "sem servidor local não há canal");
         updater.local = Some(Api::new("http://127.0.0.1:8765", "synthetic-token").unwrap());
         assert_eq!(updater.channel(), "hangar-server-parte1", "leitura que falhou mantém o último canal");

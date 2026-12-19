@@ -23,6 +23,9 @@ const PROJECTS_REGISTRY: &str = ".hangar-projects.json";
 struct ProjectRecord {
     dir: String,
     label: String,
+    /// Pasta de trabalho do projeto nesta máquina; registro antigo não tem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -30,6 +33,8 @@ pub struct ProjectInfo {
     pub id: String,
     pub label: String,
     pub dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Identifica a pasta ou o projeto Git com uma chave opaca e estável.
@@ -219,16 +224,32 @@ fn write_bindings(memory_root: &Path, bindings: &Bindings) -> Result<(), Error> 
 
 /// Deriva um rótulo legível do projeto (nome da raiz comum do repo Git ou da pasta).
 pub fn label_from_cwd(cwd: &Path) -> String {
-    let base = directory(cwd)
+    label_of(&project_root(cwd))
+}
+
+fn project_root(cwd: &Path) -> PathBuf {
+    directory(cwd)
         .ok()
         .and_then(|canon| git_root(&canon).ok().flatten().or(Some(canon)))
-        .unwrap_or_else(|| cwd.to_path_buf());
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+fn label_of(base: &Path) -> String {
     base.file_name()
         .and_then(|n| n.to_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("projeto")
         .to_owned()
+}
+
+/// Rótulo e pasta do projeto que o cwd indica; a pasta só quando existe e é texto válido.
+fn hint_from_cwd(cwd: &Path) -> (String, Option<String>) {
+    let base = project_root(cwd);
+    // Sem o prefixo \\?\ que o canonicalize põe no Windows.
+    let path = (base.is_dir() && base.to_str().is_some())
+        .then(|| hangar_core::account_env::display_account_path(&base));
+    (label_of(&base), path)
 }
 
 /// Abre o `Store` de um projeto resolvendo sua pasta legível em `<private_root>/<projeto>/`.
@@ -240,8 +261,16 @@ pub fn open_store(
     project_id: &str,
     hint_cwd: Option<&Path>,
 ) -> Result<Store, Error> {
-    let hint_label = hint_cwd.map(label_from_cwd);
-    open_store_with_label(memory_root, project_id, hint_label.as_deref())
+    refuse_forgotten(memory_root, project_id)?;
+    let private = crate::settings::private_root(memory_root)?;
+    let (hint_label, hint_path) = hint_cwd.map(hint_from_cwd).unzip();
+    let (dir, label) = resolve_project_location(
+        &private,
+        project_id,
+        hint_label.as_deref(),
+        hint_path.flatten().as_deref(),
+    )?;
+    Ok(Store::with_project(&dir, project_id.to_owned(), label))
 }
 
 /// Abre o `Store` de um projeto informando diretamente um rótulo legível (ex.: importação de
@@ -254,9 +283,18 @@ pub fn open_store_with_label(
     project_id: &str,
     hint_label: Option<&str>,
 ) -> Result<Store, Error> {
+    refuse_forgotten(memory_root, project_id)?;
     let private = crate::settings::private_root(memory_root)?;
-    let (dir, label) = resolve_project_location(&private, project_id, hint_label)?;
+    let (dir, label) = resolve_project_location(&private, project_id, hint_label, None)?;
     Ok(Store::with_project(&dir, project_id.to_owned(), label))
+}
+
+// Toda pasta de projeto nasce ao abrir: barrar aqui vale para a sincronização, as sessões e a importação.
+fn refuse_forgotten(memory_root: &Path, project_id: &str) -> Result<(), Error> {
+    if crate::forget::forgotten(memory_root, project_id)? {
+        return Err(Error::Disabled);
+    }
+    Ok(())
 }
 
 /// Resolve o caminho no disco da pasta de um projeto (legível quando conhecido, com fallback
@@ -270,8 +308,13 @@ pub fn project_dir(
     hint_cwd: Option<&Path>,
 ) -> Result<PathBuf, Error> {
     let private = crate::settings::private_root(memory_root)?;
-    let hint_label = hint_cwd.map(label_from_cwd);
-    let (dir, _) = resolve_project_location(&private, project_id, hint_label.as_deref())?;
+    let (hint_label, hint_path) = hint_cwd.map(hint_from_cwd).unzip();
+    let (dir, _) = resolve_project_location(
+        &private,
+        project_id,
+        hint_label.as_deref(),
+        hint_path.flatten().as_deref(),
+    )?;
     Ok(dir)
 }
 
@@ -305,6 +348,7 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
     for (id, rec) in &registry {
         by_dir.insert(rec.dir.as_str(), (id.as_str(), rec.label.as_str()));
     }
+    let path_of = |id: &str| registry.get(id).and_then(|rec| rec.path.clone());
     let entries = match fs::read_dir(&private) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -346,14 +390,15 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
             continue;
         };
         if seen.insert(id.clone()) {
-            out.push(ProjectInfo { id, label, dir });
+            let path = path_of(&id);
+            out.push(ProjectInfo { id, label, dir, path });
         }
     }
     out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
     Ok(out)
 }
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -415,7 +460,7 @@ fn write_registry(
 /// listá-la quando ela existir.
 pub(crate) fn register_fixed(private: &Path, id: &str, dir: &str, label: &str) -> Result<(), Error> {
     let mut registry = read_registry(private)?;
-    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned() };
+    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned(), path: None };
     if registry.get(id) != Some(&record) {
         registry.insert(id.to_owned(), record);
         write_registry(private, &registry)?;
@@ -463,17 +508,18 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
         && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
 }
 
-// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
-fn bundle_by_meta(
-    private: &Path,
-    project_id: &str,
-) -> Result<Option<(String, Option<String>)>, Error> {
+/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas, e o
+/// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
+type Found = (Vec<(String, Option<String>)>, Option<Error>);
+
+fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
         Err(err) => return Err(err.into()),
     };
-    let mut found = None;
+    let mut found = Vec::new();
+    let mut unreadable = None;
     for entry in entries {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -483,28 +529,58 @@ fn bundle_by_meta(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
+        // A pasta com o nome do id é a legada: `remove` a confere à parte e a abertura não a procura aqui.
         if name.starts_with('.') || name == project_id {
             continue;
         }
-        if let Some((id, label)) = read_dir_project_meta(&entry.path())?
-            && id == project_id
-        {
-            if found.is_some() {
-                return Ok(None);
+        match read_dir_project_meta(&entry.path()) {
+            Ok(Some((id, label))) if id == project_id => found.push((name, label)),
+            Ok(_) => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
             }
-            found = Some((name, label.filter(|l| !is_hex64(l))));
         }
     }
-    Ok(found)
+    Ok((found, unreadable))
+}
+
+// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
+fn bundle_by_meta(
+    private: &Path,
+    project_id: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let (found, unreadable) = dirs_of(private, project_id)?;
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    let mut found = found.into_iter();
+    Ok(match (found.next(), found.next()) {
+        (Some((name, label)), None) => Some((name, label.filter(|l| !is_hex64(l)))),
+        _ => None,
+    })
 }
 
 fn resolve_project_location(
     private: &Path,
     project_id: &str,
     hint_label: Option<&str>,
+    hint_path: Option<&str>,
 ) -> Result<(PathBuf, Option<String>), Error> {
     let mut registry = read_registry(private)?;
     if let Some(existing) = registry.get(project_id).cloned() {
+        // Só troca a pasta gravada quando ela sumiu, para worktrees do mesmo projeto não se alternarem.
+        if let Some(path) = hint_path
+            && existing
+                .path
+                .as_deref()
+                .is_none_or(|old| old != path && !Path::new(old).is_dir())
+        {
+            let mut record = existing.clone();
+            record.path = Some(path.to_owned());
+            registry.insert(project_id.to_owned(), record);
+            // A pasta só aparece na tela; sem gravá-la, a próxima abertura tenta de novo.
+            let _ = write_registry(private, &registry);
+        }
         let dir = private.join(&existing.dir);
         // Se havia uma pasta legada 64-hex e a nova ainda não existe, migra uma única vez.
         let legacy = private.join(project_id);
@@ -533,6 +609,7 @@ fn resolve_project_location(
             ProjectRecord {
                 dir: dir_name.clone(),
                 label: label.clone(),
+                path: hint_path.map(str::to_owned),
             },
         );
         if write_registry(private, &registry).is_ok() {
@@ -565,6 +642,7 @@ fn resolve_project_location(
                 ProjectRecord {
                     dir: project_id.to_owned(),
                     label: raw_label.to_owned(),
+                    path: hint_path.map(str::to_owned),
                 },
             );
             if write_registry(private, &registry).is_ok() {
@@ -580,6 +658,7 @@ fn resolve_project_location(
         ProjectRecord {
             dir: dir_name,
             label: raw_label.to_owned(),
+            path: hint_path.map(str::to_owned),
         },
     );
     // Sem o vínculo gravado, a próxima abertura alocaria outra pasta para o mesmo projeto.
@@ -591,6 +670,70 @@ fn resolve_project_location(
     }
     let _ = write_root_index(private, &registry);
     Ok((target, Some(raw_label.to_owned())))
+}
+
+/// Ids gravados no registro, com ou sem pasta.
+pub(crate) fn registered(private: &Path) -> Result<Vec<String>, Error> {
+    Ok(read_registry(private)?.into_keys().collect())
+}
+
+/// Apaga as pastas do projeto dentro de `private` (a do registro, a legada `<id>` e as que se identificam pelo
+/// `project.json`), tira a entrada do registro e regrava o índice da raiz. Link simbólico é recusado sem apagar o alvo.
+pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
+    let mut registry = read_registry(private)?;
+    let mut candidates = vec![project_id.to_owned()];
+    if let Some(record) = registry.get(project_id) {
+        if !crate::portable::valid_folder_name(&record.dir) {
+            return Err(Error::Invalid);
+        }
+        // Pasta que o registro também dá a outro projeto é dele, mesmo sem `project.json`.
+        if !registry.iter().any(|(id, other)| id != project_id && other.dir == record.dir) {
+            candidates.push(record.dir.clone());
+        }
+    }
+    // Registro torto ou cópia restaurada pode pôr a pasta de outro projeto no caminho: essa fica.
+    // Link simbólico segue para o laço, que o recusa sem apagar o alvo.
+    let mut dirs = Vec::new();
+    let mut unreadable = None;
+    for name in candidates {
+        let dir = private.join(&name);
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.is_symlink()) {
+            dirs.push(name);
+            continue;
+        }
+        match read_dir_project_meta(&dir) {
+            Ok(meta) if meta.as_ref().is_none_or(|(id, _)| id == project_id) => dirs.push(name),
+            Ok(_) => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
+            }
+        }
+    }
+    let (found, scan_error) = dirs_of(private, project_id)?;
+    let unreadable = unreadable.or(scan_error);
+    dirs.extend(found.into_iter().map(|(name, _)| name));
+    dirs.sort();
+    dirs.dedup();
+    for name in &dirs {
+        let dir = private.join(name);
+        match fs::symlink_metadata(&dir) {
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => fs::remove_dir_all(&dir)?,
+            Ok(_) => return Err(Error::Invalid),
+        }
+    }
+    // A pasta ilegível pode ser deste projeto: a entrada fica no registro e a próxima volta tenta de novo.
+    if let Some(err) = unreadable {
+        return Err(err);
+    }
+    // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
+    // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
+    if registry.remove(project_id).is_some() {
+        write_root_index(private, &registry)?;
+        write_registry(private, &registry)?;
+    }
+    Ok(())
 }
 
 fn allocate_project_dir_name(

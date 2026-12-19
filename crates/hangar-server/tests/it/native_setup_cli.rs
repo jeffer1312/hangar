@@ -199,7 +199,7 @@ fn hidden(command:&mut Command)->&mut Command{command}
 fn refreshed_path()->String{std::env::var("PATH").unwrap()}
 fn run_with_timeout(command:Command,limit:Duration)->String {
  assert_eq!(limit,Duration::from_secs(40));
- format!("{}|{}|{}",command.get_program().to_string_lossy(),command.get_args().map(|v|v.to_string_lossy()).collect::<Vec<_>>().join(";"),command.get_current_dir().unwrap().display())
+ format!("{}|{}|{}",command.get_program().to_string_lossy(),command.get_args().map(|v|v.to_string_lossy()).collect::<Vec<_>>().join(";"),command.get_current_dir().map_or_else(||"-".to_owned(),|d|d.display().to_string()))
 }
 "###;
 
@@ -213,6 +213,9 @@ const DOCTOR_SUFFIX: &str = r###"
  }
  let (binary,backend)=doctor_paths(Mode::Package,&root,false);
  std::fs::create_dir_all(binary.parent().unwrap()).unwrap();std::fs::write(&binary,b"fixture").unwrap();
+ // O pacote não tem backend/: sem pasta de trabalho, ou o Windows recusa o processo.
+ assert_eq!(doctor(Mode::Package,&root),Some(format!("{}|doctor;--backend;{}|-",binary.display(),backend.display())));
+ std::fs::create_dir_all(&backend).unwrap();
  assert_eq!(doctor(Mode::Package,&root),Some(format!("{}|doctor;--backend;{}|{}",binary.display(),backend.display(),backend.display())));
 }
 "###;

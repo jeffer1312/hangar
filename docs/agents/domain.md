@@ -14,7 +14,7 @@ armadilhas medidas vivem em:
 - **`README.md`** — arquitetura e tabela de rotas da API.
 - **`docs/USAGE.md`** — o produto do ponto de vista de quem usa.
 - **`docs/polish-backlog.md`** — dívida conhecida e o motivo de ela ainda não ter sido paga.
-- **`docs/superpowers/specs/`** — research por assunto, com `arquivo:linha`.
+- **`docs/specs/`** — research por assunto, com `arquivo:linha`.
 
 Não há `docs/adr/`. Uma decisão nova de arquitetura entra em duas partes: o que foi decidido, como regra em "Regras
 vigentes" da área (no `AGENTS.md` só quando todo trabalho precisa dela), e o que foi **medido**, com a
@@ -38,6 +38,10 @@ Use os termos deste domínio com os sentidos abaixo.
 | **Sonho** (dreaming) | revisão fora da sessão. Na beta de memória, a máquina escolhida cria uma síntese vinculada às fontes do acervo local dos projetos habilitados. Com a beta desligada, revisa as transcrições e os arquivos de memória do Claude. | `crates/hangar-dream` e `crates/hangar-server/src/dream/` |
 | **balanceamento** | a escolha, feita pelo servidor na abertura, da máquina onde nasce uma sessão nova cujo pedido não disse a máquina. Olha regras do dono, mesma pasta, trabalho não publicado e limites de carga; não move sessão já aberta e nunca vence a máquina escolhida à mão | spec em `docs/superpowers/specs/2026-11-27-balanceamento-de-sessoes-design.md` |
 | **cofre** | as senhas do dono guardadas pelo Hangar, uma lista só, numa **máquina dona**; as outras máquinas pedem a ela pelos peers. Cada senha é **pedir sempre** (o uso por agente abre cartão de aprovação) ou **liberada**. Não é o chaveiro do sistema: a chave do cofre mora nele, e por isso um processo do mesmo usuário, o agente inclusive, consegue abrir o cofre; a aprovação barra o uso normal, não um agente decidido a burlá-la | máquina dona: a que tem o `vault.bin`, escolhida na tela Cofre |
+| **Assistente** | o lugar onde o assistente proativo conversa com o dono: uma conversa única, aberta por um botão próprio na barra de cima do desktop e do app, que parece uma sessão mas não é. Junta resumo da manhã, avisos, cartões de tarefa sugerida e o que o dono escreve no campo de mensagem. Não aparece na lista de sessões e fica atrás de "Assistente (Beta)" | `crates/hangar-assistant` e `crates/hangar-server/src/assistant/`; plano em `docs/superpowers/plans/2026-12-15-assistente-proativo.md` |
+| **rodada do assistente** | uma chamada curta e enxuta do modelo (`claude -p` sem o perfil do usuário: sem CLAUDE.md, hooks, skills nem MCP do perfil), feita pelo servidor num horário ou quando o dono escreve no Assistente. Só enxerga o MCP `/mcp/assistant/`: a leitura das integrações (`integrations_list`, `integration_tools`, `integration_call`) e as quatro ferramentas do Assistente — `assistant_post` (mensagem, com ou sem push), `assistant_suggest_task` (tarefa sugerida), `assistant_propose_action` (cartão de ação que o dono aprova) e `assistant_remember` (nota, só em rodada pedida pelo dono). Acrescenta mensagens ao Assistente; não abre sessão. Sem `assistant_post`, vira a linha discreta "nada novo". Exemplo: a checagem das 14h que acha um pedido de revisão e deixa um cartão | idem |
+| **máquina do assistente** | a única máquina do dono onde o Assistente roda: a primeira que liga. Com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso. Os clientes a acham perguntando `GET /api/assistant` a cada servidor conhecido, e o interruptor do Beta grava nela (sem nenhuma ligada, na máquina ativa) | `enabled_at` na configuração em `~/.hangar/assistant/`; `crates/hangar-server/src/assistant/enable.rs` |
+| **tarefa sugerida** | cartão que uma rodada deixa no Assistente com título, contexto e os botões **Iniciar** (abre uma sessão nova já com o pedido) e **Ocultar**. Não executa nada sozinha | idem |
 
 Sessão, pane e transcript também têm sentido fixo: **sessão** é a linha na lista do app,
 **pane** é o retângulo do tmux, **transcript** é o `.jsonl` de onde vem o chat.

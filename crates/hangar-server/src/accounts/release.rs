@@ -130,6 +130,8 @@ pub(crate) async fn release(state: &Arc<crate::routes::AppState>, account: &Acco
     for session in sessions {
         let closed = mux.kill_session(session).await;
         tracing::info!(session, ?closed, code = "account_release_mux", "terminal preso na conta encerrado antes de apagar");
+        // Fechada pelo Hangar: não volta no reboot nem fica na lista como caída com a conta apagada.
+        if let Some(dirs) = state.list.env().dirs.as_ref() { crate::session_open::restore::forget(&dirs.home, session); }
     }
     for holder in found.iter().filter(|h| h.session.is_none()) {
         if let Err(error) = crate::runtime::process::terminate(holder.pid) {

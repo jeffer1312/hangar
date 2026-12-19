@@ -150,6 +150,10 @@ pub struct SessionInfo {
     /// A resposta final terminou com opções em letras para a pessoa escolher; o estado segue `idle`. Servidor antigo não
     /// manda, e fica falso.
     #[serde(default)] pub awaiting_reply: bool,
+    /// Subagentes rodando agora, pela lista do servidor; servidor antigo não manda, e fica zero.
+    #[serde(default)] pub subagents_running: u32,
+    /// Começo (segundos desde a época) do subagente rodando mais antigo, quando o servidor sabe.
+    #[serde(default)] pub subagents_since: Option<f64>,
     pub problema: Option<String>,
     pub label: Option<String>,
     #[serde(default)] pub startup_steps: Vec<String>,
@@ -180,6 +184,10 @@ pub struct SessionInfo {
     pub then_target: Option<String>,
     /// Conta que a sessão usa ("claude:<pasta>", "codex:<pasta>"): selo da linha e id da lista de contas.
     pub conta: Option<String>,
+    /// Id da conta Codex da sessão, o mesmo das listas de contas; ausente na conta padrão.
+    #[serde(default)] pub codex_account: Option<String>,
+    /// Pasta da conta Claude com que a sessão abriu; só a resposta da criação traz.
+    #[serde(default)] pub config_dir: Option<String>,
     pub last_reply: Option<String>,
     pub last_reply_at: Option<f64>,
     pub worktree: Option<bool>,

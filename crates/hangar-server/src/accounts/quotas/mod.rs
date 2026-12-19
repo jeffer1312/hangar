@@ -209,14 +209,15 @@ pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value 
         "idade_s":null,"reset_credits":null,"refresh_expires_at":null})
 }
 
-/// A conta Claude lida de maior `claude_priority` (a ativa no empate): mais folga por hora até o reset semanal.
+/// A conta Claude lida de maior `claude_row_priority` (a ativa no empate): mais folga por hora até o reset
+/// semanal, e a Pro só sem outra abaixo do limite.
 pub fn suggestion(rows: &[Value], now: f64) -> Option<Value> {
     rows.iter()
         .filter(|row| row["provedor"] == "claude" && row["estado"] == "lida")
         .filter_map(|row| {
             let windows = row["janelas"].as_array()?;
             let usage = hangar_quota_priority::general_usage(windows, now)?;
-            let priority = hangar_quota_priority::claude_priority(windows, now)?;
+            let priority = hangar_quota_priority::claude_row_priority(row, now)?;
             Some((priority, row["ativa"] == true, 100.0 - usage, row))
         })
         .reduce(|best, next| {
@@ -667,16 +668,21 @@ impl AccountService {
                 .as_f64()
                 .map(|at| json!(now() - at))
                 .unwrap_or(Value::Null);
-            value["refresh_expires_at"] = if let Origin::Account(Provider::Claude, account) = origin {
-                std::fs::read(account.home.join(".credentials.json"))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .and_then(|v| v["claudeAiOauth"]["refreshTokenExpiresAt"].as_f64())
-                    .map(|ms| json!(ms / 1000.0))
-                    .unwrap_or(Value::Null)
-            } else {
-                Value::Null
+            let oauth = match &origin {
+                Origin::Account(Provider::Claude, account) => super::claude_refresh::oauth(&account.home),
+                _ => Value::Null,
             };
+            value["refresh_expires_at"] = oauth["refreshTokenExpiresAt"].as_f64().map_or(Value::Null, |ms| json!(ms / 1000.0));
+            // Da credencial, fora do cache: o plano acompanha o login, e a escolha automática deixa a Pro por último.
+            // No macOS a credencial mora no Keychain; o perfil gravado pelo Claude Code diz o plano.
+            let plan = match &origin {
+                Origin::Account(Provider::Claude, account) => oauth["subscriptionType"].as_str().map(str::to_owned)
+                    .or_else(|| profile_plan(&account.home, account.is_default)),
+                _ => None,
+            };
+            if let Some(plan) = plan {
+                value["plano"] = json!(plan);
+            }
             output.push(value);
         }
         Ok(json!(output))
@@ -871,6 +877,23 @@ pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, Acco
             tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das cotas não montou");
             AccountError::io()
         })
+}
+
+/// O plano pelo `organizationRateLimitTier` do `.claude.json` da conta; a padrão sem
+/// `CLAUDE_CONFIG_DIR` guarda o dela ao lado da pasta, em `~/.claude.json`. Só a pasta `~/.claude` lê esse
+/// vizinho: numa padrão em outra pasta (`~/.claude-work`) ele pode ser de outra conta.
+fn profile_plan(home: &std::path::Path, is_default: bool) -> Option<String> {
+    let conventional = is_default && home.file_name().is_some_and(|name| name == ".claude");
+    let beside = conventional.then(|| home.parent().map(|parent| parent.join(".claude.json"))).flatten();
+    let tier = [Some(home.join(".claude.json")), beside].into_iter().flatten().find_map(|path| {
+        let profile: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        profile["oauthAccount"]["organizationRateLimitTier"].as_str().map(str::to_owned)
+    })?;
+    match tier.as_str() {
+        "default_claude_ai" => Some("pro".into()),
+        tier if tier.contains("max") => Some("max".into()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1190,6 +1213,16 @@ mod tests {
         assert_eq!(result["folga"], 30.0);
     }
     #[test]
+    fn suggestion_takes_the_pro_only_without_another_account_below_the_limit() {
+        let pro = json!({"id":"claude:pro","provedor":"claude","estado":"lida","ativa":true,"plano":"pro",
+            "janelas":[{"rotulo":"5h","pct":0},{"rotulo":"7d","pct":10,"reset_ts":2.0 * 3600.0}]});
+        let max = |pct: u32| json!({"id":"claude:max","provedor":"claude","estado":"lida","ativa":false,"plano":"max",
+            "janelas":[{"rotulo":"5h","pct":pct},{"rotulo":"7d","pct":80,"reset_ts":160.0 * 3600.0}]});
+        assert_eq!(suggestion(&[pro.clone(), max(50)], 0.0).unwrap()["id"], "claude:max");
+        assert_eq!(suggestion(&[pro.clone(), max(96)], 0.0).unwrap()["id"], "claude:pro");
+        assert_eq!(suggestion(&[pro], 0.0).unwrap()["id"], "claude:pro");
+    }
+    #[test]
     fn suggestion_counts_a_renewed_window_as_empty_in_the_room_too() {
         let rows = vec![json!({"id":"claude:renewed","provedor":"claude","estado":"lida","ativa":true,
             "janelas":[{"rotulo":"5h","pct":100,"reset_ts":10.0},{"rotulo":"7d","pct":20}]})];
@@ -1297,4 +1330,22 @@ mod tests {
             "após novo login em disco, a renovação volta a rodar na hora"
         );
     }
+
+    #[test]
+    fn the_plan_comes_from_the_profile_when_the_credential_has_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".claude-pro");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_ai"}}"#).unwrap();
+        assert_eq!(profile_plan(&home, false).as_deref(), Some("pro"));
+        let default = temp.path().join(".claude");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::write(temp.path().join(".claude.json"), r#"{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}"#).unwrap();
+        assert_eq!(profile_plan(&default, true).as_deref(), Some("max"));
+        assert_eq!(profile_plan(&default, false), None, "só a padrão lê o perfil ao lado da pasta");
+        let work = temp.path().join(".claude-work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert_eq!(profile_plan(&work, true), None, "a padrão fora de ~/.claude não herda o perfil vizinho");
+    }
+
 }

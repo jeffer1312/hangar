@@ -175,6 +175,14 @@ async fn citation_rows(st: &Arc<AppState>, ctx: &Value, ingress: Option<&Ingress
     }).await.map_err(|_| hangar_workspace::unavailable("pânico na leitura"))?
 }
 
+/// A pergunta ainda aberta como linha de transcript: o Claude Code com terminal só grava a chamada do AskUserQuestion
+/// depois da resposta, e o app mostra antes a imagem que ela cita.
+async fn pending_question_rows(ctx: &Value) -> Option<Vec<String>> {
+    let jsonl = std::path::PathBuf::from(ctx["session"]["jsonl"].as_str()?);
+    let pending = tokio::task::spawn_blocking(move || crate::state::ask::read_pending(&jsonl)).await.ok()?.ok()??;
+    Some(vec![serde_json::to_string(&pending).ok()?])
+}
+
 async fn transfer_blocked(st: &Arc<AppState>, name: &str) -> Result<bool, &'static str> {
     let rows = st.list.discover(None).await.map_err(|_| "sessoes")?;
     let dirs = st.list.env().dirs.clone().ok_or("sessoes")?;
@@ -488,7 +496,15 @@ async fn run(
             Ok(w) => w,
             Err(r) => return Ok(r),
         };
-        let path = execute(st, op, ingress).await?;
+        let path = match execute(st, op, ingress).await {
+            Err(e) if e.detail["code"] == "erro_arquivo_nao_citado" => {
+                let Some(rows) = pending_question_rows(&ctx).await else { return Err(e) };
+                let Some(Operation::ResolveCited { cwd, jsonl, path, write, .. }) = map_operation(tail, &method, &params, &payload, &ctx)
+                    else { return Err(e) };
+                execute(st, Operation::ResolveCited { cwd, jsonl, path, write, rows: Some(rows) }, ingress).await?
+            }
+            other => other?,
+        };
         return Ok(serve_file(
             Path::new(path.as_str().unwrap_or("")),
             &parts.headers,

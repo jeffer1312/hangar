@@ -332,12 +332,15 @@ pub(crate) struct EffectiveRecord {
     /// `false` no ambiente limpo (a abertura desliga); no do usuário, o padrão dele, que a bancada não lê.
     pub code_mode: Option<bool>,
     pub cli_version: Option<String>,
+    /// A velocidade que o transcript mostra (`default`, `priority`, `ultrafast`); nula quando ele não diz.
+    pub service_tier: Option<String>,
 }
 
 /// Leitura suspeita fora da cópia: o que casou, a ferramenta e um trecho da entrada dela.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LeakSuspect {
-    /// `suite`, `bench_dir`, `repo` ou `solution_commit`.
+    /// `suite`, `bench_dir`, `repo`, `solution_commit`, `history` (conversa de outra sessão), `process`
+    /// (`/proc/<pid>` de outro processo) ou `hangar` (outra sessão lida pelo MCP do Hangar).
     pub kind: &'static str,
     pub tool: String,
     pub excerpt: String,
@@ -373,6 +376,10 @@ pub(crate) struct Record {
     pub files_changed: Vec<FileChange>,
     pub effective: EffectiveRecord,
     pub leak_suspects: Vec<LeakSuspect>,
+    /// A execução tentou ler fora da cópia (`leak_suspects` não vazio).
+    pub suspect: bool,
+    /// O envelope de leitura em que o agente rodou (`bwrap`, `sandbox-exec`) ou `none`.
+    pub isolation: String,
     /// Se a varredura de vazamento rodou: `ok`, `skipped: <motivo>` ou `failed: <erro>`; nula quando a sessão não abriu.
     pub leak_scan: Option<String>,
     /// A conferência das instruções do Claude no ambiente limpo, nos mesmos estados; nula quando não se aplica.
@@ -412,6 +419,8 @@ impl Record {
             files_changed: Vec::new(),
             effective: EffectiveRecord::default(),
             leak_suspects: Vec::new(),
+            suspect: false,
+            isolation: "none".to_owned(),
             leak_scan: None,
             instructions_check: None,
             session: None,
@@ -456,6 +465,11 @@ pub(crate) fn competitor_from_snapshot(value: &Value) -> Option<Competitor> {
         account: text("account"),
         engine: text("engine"),
         engine_account: text("engine_account"),
+        // Rodada de antes do campo: a retomada já passa a velocidade normal explícita; valor ilegível não retoma.
+        service_tier: match &value["service_tier"] {
+            Value::Null => hangar_session_open_policy::ServiceTier::Default,
+            tier => serde_json::from_value(tier.clone()).ok()?,
+        },
     })
 }
 
@@ -482,6 +496,9 @@ pub(crate) struct RunFile {
     /// Saída de `<cli> --version` por harness usado; nula quando o comando falhou.
     pub versions: BTreeMap<String, Option<String>>,
     pub estimate: Value,
+    /// O envelope de leitura da máquina (`bwrap`, `sandbox-exec`) ou `none`, com o motivo.
+    pub isolation: String,
+    pub isolation_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -585,6 +602,7 @@ mod tests {
             account: Some("~/.claude-x".into()),
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 
