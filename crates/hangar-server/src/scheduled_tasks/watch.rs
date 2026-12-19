@@ -839,8 +839,9 @@ async fn retry_close_or_reveal(
     close_retries.remove(&run.run_id);
     let send_push = run.visibility == Visibility::HiddenNotify;
     let why = Some("a tarefa oculta terminou, mas a conversa não fechou sozinha".to_owned());
-    // Disco sem gravar: o push (se pedido) já saiu na revelação; larga o acompanhamento para não repetir.
-    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() {
+    // Disco sem gravar: no modo com aviso o push já saiu e o acompanhamento sai para não repetir o Jev;
+    // no modo sem aviso ele fica e tenta de novo até expirar, já que ninguém foi avisado.
+    if reveal_session(st, live_name, Some(run.session_key.clone()), why, send_push).await.is_err() && send_push {
         st.scheduled_tasks.tracker.remove(home, &run.run_id).await;
     }
 }
