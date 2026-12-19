@@ -9,7 +9,9 @@ import { removeContextRef, setContextRefComment, type DraftContextRef } from '..
 
 // Bandeja de citações acima do campo de mensagem: mesmo cartão da prévia do anexo, uma linha por
 // citação. O lápis abre o comentário; o X tira da bandeja.
-export function ContextRefTray({ refs, draftKey, disabled }: { refs: DraftContextRef[]; draftKey: string; disabled?: boolean }) {
+export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken }: {
+  refs: DraftContextRef[]; draftKey: string; disabled?: boolean; onRemoveSessionToken?: (token: string) => void;
+}) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = useState<string | null>(null);
   return (
@@ -19,19 +21,30 @@ export function ContextRefTray({ refs, draftKey, disabled }: { refs: DraftContex
         return (
           <View key={ref.draftId} style={[styles.item, { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.subtle }]}>
             <View style={styles.row}>
-              <Icon name={ref.kind === 'quote' ? 'TextQuote' : ref.kind === 'code' ? 'FileCode' : 'MousePointerClick'} size={16} color={theme.tokens.accent.base} />
+              <Icon
+                name={ref.kind === 'quote' ? 'TextQuote' : ref.kind === 'code' ? 'FileCode' : ref.kind === 'session' ? 'SquareTerminal' : 'MousePointerClick'}
+                size={16}
+                color={theme.tokens.accent.base}
+              />
               <Text style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>{label}</Text>
+              {ref.kind !== 'session' ? (
+                <Pressable
+                  onPress={() => setEditing(editing === ref.draftId ? null : ref.draftId)}
+                  style={[styles.btn, { borderColor: theme.tokens.border.subtle }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={m.cite_edit_comment()}
+                  accessibilityState={{ expanded: editing === ref.draftId }}
+                >
+                  <Icon name="Pencil" size={16} color={theme.tokens.text.secondary} />
+                </Pressable>
+              ) : null}
               <Pressable
-                onPress={() => setEditing(editing === ref.draftId ? null : ref.draftId)}
-                style={[styles.btn, { borderColor: theme.tokens.border.subtle }]}
-                accessibilityRole="button"
-                accessibilityLabel={m.cite_edit_comment()}
-                accessibilityState={{ expanded: editing === ref.draftId }}
-              >
-                <Icon name="Pencil" size={16} color={theme.tokens.text.secondary} />
-              </Pressable>
-              <Pressable
-                onPress={() => { if (editing === ref.draftId) setEditing(null); removeContextRef(draftKey, i); }}
+                onPress={() => {
+                  if (editing === ref.draftId) setEditing(null);
+                  const token = ref.kind === 'session' ? ref.token : '';
+                  removeContextRef(draftKey, i);
+                  if (token) onRemoveSessionToken?.(token);
+                }}
                 disabled={disabled}
                 style={[styles.btn, { borderColor: theme.tokens.border.subtle }, disabled && styles.disabled]}
                 accessibilityRole="button"

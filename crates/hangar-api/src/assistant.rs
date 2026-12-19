@@ -4,6 +4,27 @@ use serde_json::Value;
 
 /// Anexos por mensagem do dono: o servidor recusa acima disso e os clientes não deixam passar.
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Menções de sessão (`@`) por mensagem do dono.
+pub const MAX_MENTIONS: usize = 10;
+/// Teto do rótulo amigável de máquina em `SessionMention`.
+pub const MENTION_LABEL_MAX: usize = 128;
+
+/// Uma sessão referenciada com `@` numa mensagem do dono, ligada ao alvo canônico dela.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMention {
+    /// O texto exato que aparece na mensagem do dono (ex.: `@hangar` ou `@delphi-02::hangar`).
+    pub token: String,
+    /// O alvo canônico que as tools do Hangar aceitam, relativo à máquina dona (`nome` ou `servidor::nome`).
+    pub target: String,
+    /// Nome da sessão, sem prefixo de máquina.
+    pub name: String,
+    /// Id da máquina (peer); `None` = máquina dona do Assistente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Rótulo amigável da máquina no momento do envio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_label: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -23,6 +44,9 @@ pub struct Message {
     /// `GET /api/assistant/uploads/{nome}`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Sessões referenciadas com `@` na mensagem do dono, com o alvo exato (`nome` ou `servidor::nome`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<SessionMention>,
     /// As pendências que a mensagem mostra (`Pending::id`): no resumo, agrupadas por `PendingKind`; nas outras, em lista.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pendings: Vec<String>,
@@ -541,6 +565,8 @@ impl EngineProvider {
     }
 }
 
+/// A API do servidor em que `POST /api/assistant/messages` ganhou `mentions`.
+pub const MENTIONS_API: u32 = 58;
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
 pub const ENGINES_API: u32 = 57;
 /// Teto de `Settings::engines`.

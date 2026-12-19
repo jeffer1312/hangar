@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
-import { MAX_ATTACHMENTS, type Server } from '@hangar/core';
+import {
+  ASSISTANT_MAX_MENTIONS, MAX_ATTACHMENTS, insertSessionMention, mentionQueryAt, reconcileSessionMentions,
+  removeSessionMention, type AssistantSessionMention, type RankedSessionMention, type Server,
+} from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
+import { SessionMentionSuggest, SessionMentionTray, useSessionMentionCandidates } from '../../chat/SessionMentionSuggest';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments } from '../attachments/composerAttachments';
@@ -11,6 +15,7 @@ import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill
 import { useHomeDictation } from '../create/useHomeDictation';
 import { useServers } from '../../stores/servers';
 import { assistantDraft, patchAssistantDraft, useAssistantDraft, useAssistantSnapshot, type AssistantDraftFiles } from './model';
+import { SuggestionIdentities } from './SuggestionCard';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
@@ -20,11 +25,38 @@ import * as m from '@hangar/core/src/paraglide/messages';
  * (`useAssistantSnapshot`): sobrevivem ao campo que desmonta, e as cópias só somem quando a mensagem sai ou o anexo é removido.
  */
 export function AssistantComposer({ server, sending, onSend }: {
-  server: Server; sending: boolean; onSend: (text: string, attachments: readonly PickedAttachment[]) => Promise<boolean>;
+  server: Server; sending: boolean;
+  onSend: (text: string, attachments: readonly PickedAttachment[], mentions: readonly AssistantSessionMention[]) => Promise<boolean>;
 }) {
-  const text = useAssistantDraft(server.id).text;
-  const setText = (next: string | ((current: string) => string)) =>
-    patchAssistantDraft(server.id, { text: typeof next === 'function' ? next(assistantDraft(server.id).text) : next });
+  const draft = useAssistantDraft(server.id);
+  const text = draft.text;
+  const mentions = draft.mentions;
+  const identities = useContext(SuggestionIdentities);
+  const [cursor, setCursor] = useState(text.length);
+  const setText = (next: string | ((current: string) => string)) => {
+    const prev = assistantDraft(server.id);
+    const updated = typeof next === 'function' ? next(prev.text) : next;
+    patchAssistantDraft(server.id, { text: updated, mentions: reconcileSessionMentions(updated, prev.mentions) });
+  };
+  const mentionMatch = !sending ? mentionQueryAt(text, Math.min(cursor, text.length)) : null;
+  const { sessions: mentionSessions, offlineMachines, loading: mentionsLoading } = useSessionMentionCandidates({
+    hostServerId: server.id,
+    identities,
+    query: mentionMatch?.query ?? null,
+  });
+  const pickMention = (candidate: RankedSessionMention) => {
+    if (!mentionMatch) return;
+    const prev = assistantDraft(server.id);
+    const inserted = insertSessionMention(prev.text, mentionMatch, candidate, prev.mentions, ASSISTANT_MAX_MENTIONS);
+    if (inserted.limited || !inserted.mention) return;
+    patchAssistantDraft(server.id, { text: inserted.text, mentions: inserted.mentions });
+    setCursor(inserted.cursor);
+  };
+  const removeMention = (target: string) => {
+    const prev = assistantDraft(server.id);
+    const next = removeSessionMention(prev.text, prev.mentions, target);
+    patchAssistantDraft(server.id, { text: next.text, mentions: next.mentions });
+  };
   const slot = assistantDraftFiles(server.id).slot;
   const {
     attachments, copying, error: attachError, setError: setAttachError, pick, remove: removeAttachment, paste, pasteClipboard,
@@ -56,11 +88,12 @@ export function AssistantComposer({ server, sending, onSend }: {
   const submit = async () => {
     if (!canSend) return;
     const sent = attachments;
-    const draft = text.trimEnd();
-    if (!(await onSend(text.trim(), sent))) return;
+    const draftText = text.trimEnd();
+    const sentMentions = reconcileSessionMentions(text.trim(), mentions);
+    if (!(await onSend(text.trim(), sent, sentMentions))) return;
     // Pelo rascunho guardado: o campo pode ter desmontado durante o envio, e o que remontou mostra o campo limpo. Sai só o
     // que o envio levou: a fala de um ditado anterior que chegou durante ele fica para o próximo.
-    setText((current) => (current.startsWith(draft) ? current.slice(draft.length).trimStart() : current));
+    setText((current) => (current.startsWith(draftText) ? current.slice(draftText.length).trimStart() : current));
     setAttachError('');
     // Entregue, a cópia de cada anexo já não serve a ninguém.
     for (const a of sent) removeAttachment(a.uri);
@@ -69,7 +102,12 @@ export function AssistantComposer({ server, sending, onSend }: {
   return <>
     <ComposerDock style={styles.dock}>
       <ComposerBox focused={focused} recording={dictation.gravando}
-        field={<ComposerInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
+        field={<ComposerInput value={text} onChangeText={(v) => { setText(v); setCursor(v.length); }}
+          onSelectionChange={(e) => {
+            const sel = e.nativeEvent.selection;
+            setCursor(sel.start === sel.end ? sel.end : -1);
+          }}
+          placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
           editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           recording={dictation.gravando} rms={dictation.rms} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
@@ -91,6 +129,9 @@ export function AssistantComposer({ server, sending, onSend }: {
             recording: dictation.gravando, styleLabel, onStyle: () => setStyleOpen(true) }}
           settings={null}
           send={{ label: m.assistant_send(), disabled: !canSend, busy: sending || copying > 0, showBusy: true, onPress: () => void submit() }} />}>
+        <SessionMentionSuggest query={mentionMatch?.query ?? null} sessions={mentionSessions}
+          loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />
+        <SessionMentionTray mentions={mentions} disabled={sending} onRemove={removeMention} />
         <AttachmentStrip attachments={attachments} onRemove={remove} disabled={sending} />
       </ComposerBox>
     </ComposerDock>

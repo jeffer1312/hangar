@@ -665,8 +665,8 @@ enum Payload {
     UploadStep(SessionKey, u64, Option<Result<Uploaded, Failure>>),
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
-    /// O lote do compositor do Assistente fechou: a máquina dona e o texto do Enter vão com ele até a mensagem sair.
-    AssistantUploadsDone(Api, String),
+    /// O lote do compositor do Assistente fechou: a máquina dona, o texto e as menções do Enter vão com ele até a mensagem sair.
+    AssistantUploadsDone(Api, String, Vec<(hangar_api::assistant::SessionMention, Option<String>)>, bool, Option<String>),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -1425,6 +1425,7 @@ pub struct Hangar {
     slash_open: bool,
     suggest_dismissed: Option<String>,
     mention: mention::Mention,
+    mention_peek: Option<mention::MentionPeek>,
     command_panel: bool,
     /// Cartão aberto pelo anel de contexto do compositor.
     context_card: bool,
@@ -1891,6 +1892,11 @@ impl Hangar {
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
                         "assistant-done" => this.assistant_done_preview(window, cx),
+                        "assistant-mention-popup" => this.assistant_mention_preview(false, window, cx),
+                        "assistant-mention-chips" => this.assistant_mention_preview(true, window, cx),
+                        "assistant-mention-peek" => this.assistant_mention_peek_preview(window, cx),
+                        "assistant-mention-demo" => this.assistant_mention_demo_preview(window, cx),
+                        "session-mention-popup" => this.session_mention_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -1958,6 +1964,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
+            mention_peek: None,
             terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
@@ -2539,6 +2546,7 @@ impl Hangar {
 
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
+        self.mention_peek = None;
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -3034,7 +3042,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
-            Payload::AssistantUploadsDone(api, text) => { self.finish_assistant_uploads(api, text, window, cx); cx.notify(); return; }
+            Payload::AssistantUploadsDone(api, text, mentions, supports_mentions, origin_owner) => { self.finish_assistant_uploads(api, text, mentions, supports_mentions, origin_owner, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -8383,7 +8391,7 @@ impl Hangar {
         // botão moram na camada da raiz (`popup.rs`), presos ao botão.
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
-            .chain(self.render_mentions(cx).map(|el| chrome::popover(el, false)))
+            .chain(self.render_mentions(window, cx))
             .collect();
         let status = self.status();
         let repo = status.as_ref().and_then(|s| s.repo.clone()).filter(|_| readable);
@@ -8592,7 +8600,7 @@ impl Hangar {
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when(!floating.is_empty(), |el| {
-                    let layer = div().absolute().left_0().right_0().flex().flex_col().gap_2().occlude().children(floating);
+                    let layer = div().absolute().left_0().right_0().flex().flex_col().items_start().gap_2().occlude().children(floating);
                     // Na Central a caixa fica no topo da tela: as sugestões descem, por cima das faixas de baixo.
                     el.child(if central { deferred(layer.top(relative(1.)).pt_2()).into_any_element() }
                         else { layer.bottom(relative(1.)).pb_2().into_any_element() })
@@ -12889,8 +12897,9 @@ impl Render for Hangar {
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
-                    // O menu da frase de um cartão fecha antes da página.
-                    if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    // O Peek de menção e o menu da frase de um cartão fecham antes da página.
+                    if this.mention_peek.take().is_some() { cx.notify(); }
+                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }

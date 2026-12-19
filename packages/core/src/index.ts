@@ -110,6 +110,7 @@ export * from './dreamProjects';
 export * from './assistant';
 export * from './assistantPending';
 export * from './assistantSuggestion';
+export * from './sessionMentions';
 export * from './memorySync';
 export * from './memoryTeam';
 export * from './privateMemory';

@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use hangar_api::assistant::{
     CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, DoneAction, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
-    MAX_INSTRUCTIONS, Message, MessageKind, Note, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
-    TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
+    MAX_INSTRUCTIONS, MAX_MENTIONS, MENTION_LABEL_MAX, Message, MessageKind, Note, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger,
+    SessionMention, Settings, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
 };
 
 mod pending;
@@ -183,6 +183,21 @@ impl Store {
         attachments: Vec<String>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
+        self.add_owner_message_with_mentions(text, attachments, Vec::new(), now)
+    }
+
+    /// Mensagem do dono com anexos e menções de sessão (`@`) já normalizadas pela rota.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto fora dos limites, anexos/menções demais ou campos inválidos.
+    pub fn add_owner_message_with_mentions(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        mentions: Vec<SessionMention>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
         if attachments.len() > MAX_ATTACHMENTS {
             return Err(Error::invalid(format!(
                 "A mensagem leva até {MAX_ATTACHMENTS} anexos."
@@ -191,8 +206,10 @@ impl Store {
         if let Some(name) = attachments.iter().find(|name| !short(name, 255)) {
             return Err(Error::invalid(format!("Nome de anexo inválido: '{name}'.")));
         }
+        let mentions = clean_mentions(mentions)?;
         let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
         message.attachments = attachments;
+        message.mentions = mentions;
         self.insert(message, now)
     }
 
@@ -994,6 +1011,7 @@ fn new_message(
         }),
         summary,
         attachments: Vec::new(),
+        mentions: Vec::new(),
         pendings: Vec::new(),
         filtered: Vec::new(),
         open_pendings: None,
@@ -1301,6 +1319,40 @@ fn check_message(message: &Message) -> Result<(), Error> {
         validate_card(&card.body)?;
     }
     Ok(())
+}
+
+/// Valida e deduplica as menções de sessão da mensagem do dono.
+fn clean_mentions(mentions: Vec<SessionMention>) -> Result<Vec<SessionMention>, Error> {
+    if mentions.len() > MAX_MENTIONS {
+        return Err(Error::invalid(format!("A mensagem leva até {MAX_MENTIONS} menções de sessão.")));
+    }
+    let mut out = Vec::with_capacity(mentions.len());
+    for mut mention in mentions {
+        mention.token = mention.token.trim().to_owned();
+        mention.target = mention.target.trim().to_owned();
+        mention.name = mention.name.trim().to_owned();
+        mention.machine = mention.machine.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        mention.machine_label = mention.machine_label.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        if !mention.token.starts_with('@') || !short(&mention.token, CARD_SESSION_MAX + 1) {
+            return Err(Error::invalid(format!("Menção inválida: '{}'.", mention.token)));
+        }
+        if !short(&mention.target, CARD_SESSION_MAX) {
+            return Err(Error::invalid(format!("Alvo de menção inválido: '{}'.", mention.target)));
+        }
+        if !hangar_core::ids::valid_session_name(&mention.name) {
+            return Err(Error::invalid(format!("Nome de sessão inválido na menção: '{}'.", mention.name)));
+        }
+        if mention.machine.as_deref().is_some_and(|m| !short(m, MENTION_LABEL_MAX)) {
+            return Err(Error::invalid("Identificador de máquina inválido na menção."));
+        }
+        if mention.machine_label.as_deref().is_some_and(|m| !short(m, MENTION_LABEL_MAX)) {
+            return Err(Error::invalid("Rótulo de máquina inválido na menção."));
+        }
+        if !out.iter().any(|seen: &SessionMention| seen.token == mention.token && seen.target == mention.target) {
+            out.push(mention);
+        }
+    }
+    Ok(out)
 }
 
 fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {

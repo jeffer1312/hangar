@@ -14,8 +14,8 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, Round, RoundStatus, RoundTrigger,
-    Settings, Status,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, Round, RoundStatus,
+    RoundTrigger, SessionMention, Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -99,12 +99,16 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 /// Nomes devolvidos por `POST /uploads`; só os que estão no cofre do Assistente.
                 #[serde(default)]
                 attachments: Vec<String>,
+                /// Sessões mencionadas com `@` pelo dono, com o alvo canônico delas.
+                #[serde(default)]
+                mentions: Vec<SessionMention>,
             }
             let post: Post = body(req).await?;
             check_attachments(st, &post.attachments).await?;
+            let mentions = normalize_mentions(st, post.mentions).await?;
             let message = with_store(st, move |store| {
                 active(store)?;
-                store.add_owner_message(&post.text, post.attachments, Utc::now())
+                store.add_owner_message_with_mentions(&post.text, post.attachments, mentions, Utc::now())
             })
             .await?;
             st.assistant.mark_changed();
@@ -889,6 +893,27 @@ fn active(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error::new(409, "assistant_disabled", "O Assistente está desligado."))
     }
+}
+
+/// Normaliza o `target` de cada menção de sessão contra a frota desta máquina (`nome` local ou `<peer_id>::<nome>`).
+/// Não exige que a sessão ainda esteja viva no instante do POST: se acabou de fechar, o Assistente vê o alvo exato e avisa.
+async fn normalize_mentions(st: &Arc<AppState>, mentions: Vec<SessionMention>) -> Result<Vec<SessionMention>, Error> {
+    if mentions.len() > MAX_MENTIONS {
+        return Err(Error::invalid(format!("A mensagem leva até {MAX_MENTIONS} menções de sessão.")));
+    }
+    let mut out = Vec::with_capacity(mentions.len());
+    for mut mention in mentions {
+        let target = super::suggest::session_target(st, &mention.target).await.map_err(Error::invalid)?;
+        let (machine, name) = match target.split_once("::") {
+            Some((peer, name)) => (Some(peer.to_owned()), name.to_owned()),
+            None => (mention.machine.take(), target.clone()),
+        };
+        mention.target = target;
+        mention.machine = machine;
+        mention.name = name;
+        out.push(mention);
+    }
+    Ok(out)
 }
 
 /// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e

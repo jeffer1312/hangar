@@ -6,8 +6,8 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
-  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, getAssistant, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, sendAssistantCard, startAssistantCard, type AssistantDismissReason, type AssistantTaskSuggestion,
+  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant, openCountKind, ownUpdatableServers,
+  restoreAssistantCard, sendAssistantCard, startAssistantCard, ASSISTANT_MENTIONS_API, type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
   resolveAssistantPending, runAssistant, snoozeAssistantPending, uploadAssistantFile,
@@ -661,7 +661,7 @@ export function Chat({ server, status, onDisabled, onStatus }: {
     try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
     catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
   }, [server]);
-  const send = async (body: string, files: readonly PickedAttachment[]): Promise<boolean> => {
+  const send = async (body: string, files: readonly PickedAttachment[], mentions: readonly AssistantSessionMention[] = []): Promise<boolean> => {
     if ((!body && !files.length) || assistantDraft(server.id).sending) return false;
     patchAssistantDraft(server.id, { sending: true }); setNotice('');
     // Nome publicado de cada anexo já subido: tentar de novo depois de uma falha não sobe o mesmo arquivo outra vez.
@@ -676,6 +676,15 @@ export function Chat({ server, status, onDisabled, onStatus }: {
       haptic.success();
     };
     let names: string[] | null = null;
+    let wireBody = body;
+    let wireMentions: readonly AssistantSessionMention[] = [];
+    const sameMentions = (
+      a: readonly AssistantSessionMention[] | undefined,
+      b: readonly AssistantSessionMention[],
+    ) => {
+      const left = a ?? [];
+      return left.length === b.length && left.every((item, i) => item.token === b[i].token && item.target === b[i].target);
+    };
     try {
       // A mensagem cita os anexos na ordem da escolha.
       names = await mapLimited(files, UPLOADS_AT_ONCE, async (f) => {
@@ -686,7 +695,11 @@ export function Chat({ server, status, onDisabled, onStatus }: {
         uploaded.set(f.uri, name);
         return name;
       });
-      const sent = await postAssistantMessage(server, body, names);
+      const apiLevel = mentions.length ? await getClientApiForServer(server).catch(() => null) : null;
+      const supportsMentions = typeof apiLevel === 'number' && apiLevel >= ASSISTANT_MENTIONS_API;
+      wireBody = supportsMentions || !mentions.length ? body : expandMentionsForLegacyServer(body, mentions);
+      wireMentions = supportsMentions ? mentions : [];
+      const sent = await postAssistantMessage(server, wireBody, names, wireMentions);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();
       return true;
@@ -700,7 +713,7 @@ export function Chat({ server, status, onDisabled, onStatus }: {
       // Falha ao subir anexo nunca chegou: a mensagem nem saiu.
       if (names && typeof code !== 'number') {
         const latest = await load();
-        if (latest?.some((x) => x.kind === 'owner' && x.text === body && sameFiles(x.attachments, names!) && !known.has(x.id))) { delivered(); return true; }
+        if (latest?.some((x) => x.kind === 'owner' && x.text === wireBody && sameFiles(x.attachments, names!) && sameMentions(x.mentions, wireMentions) && !known.has(x.id))) { delivered(); return true; }
         haptic.error(); setNotice(m.assistant_send_uncertain()); return false;
       }
       haptic.error(); setNotice(errorText(e)); return false;

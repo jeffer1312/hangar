@@ -2201,7 +2201,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
+            summary: false, attachments: Vec::new(), mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");

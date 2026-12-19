@@ -14,6 +14,7 @@ import {
   type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
+import { MentionInlineBody } from '../../chat/SessionMentionSuggest';
 import { UserBubble } from '../../chat/UserBubble';
 import { AttachmentGallery, splitUploaded, uploadedMedia } from '../../chat/AttachmentGallery';
 import { useRouteBase } from '../../net/routeBase';
@@ -104,9 +105,19 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
       {roundOpen ? <RoundCalls round={round} pendingsOpen={!!message.open_pendings} /> : null}
     </View>;
   }
-  if (message.kind === 'owner') return message.attachments?.length
-    ? <OwnerMessage text={message.text} files={message.attachments} serverId={serverId} ts={ts} />
-    : <UserBubble text={message.text} serverId={serverId} ts={ts} />;
+  if (message.kind === 'owner') {
+    const ownerBubble = message.mentions?.length
+      ? <View style={styles.ownerBubbleWrap}>
+          <View style={[styles.ownerMentionBubble, { backgroundColor: superficie(theme, 0.8) }]}>
+            <MentionInlineBody text={message.text} mentions={message.mentions} serverId={serverId} onOpenSession={handlers.onOpenRef} />
+          </View>
+          <BubbleActions text={message.text} ts={ts} serverId={serverId} align="end" />
+        </View>
+      : <UserBubble text={message.text} serverId={serverId} ts={ts} />;
+    return message.attachments?.length
+      ? <OwnerMessage text={message.text} files={message.attachments} serverId={serverId} ts={ts} mentions={message.mentions} onOpenSession={handlers.onOpenRef} />
+      : ownerBubble;
+  }
   const card = message.card && !cardCited ? message.card : null;
   const extra = message.pendings?.length || message.filtered?.length
     ? <PendingBlock list={pendings} grouped={message.summary} filtered={message.filtered ?? []}
@@ -138,7 +149,11 @@ const probedUploads = new Set<string>();
 
 /** Mensagem do dono com anexos: o texto na bolha de sempre e, embaixo, miniaturas que abrem no visor e cartões de arquivo,
  * como na conversa da sessão. Os anexos vêm do cofre do Assistente, não de uma sessão; o que ele já apagou vira um aviso. */
-function OwnerMessage({ text, files, serverId, ts }: { text: string; files: readonly string[]; serverId: string; ts: number }) {
+function OwnerMessage({ text, files, serverId, ts, mentions, onOpenSession }: {
+  text: string; files: readonly string[]; serverId: string; ts: number;
+  mentions?: AssistantMessage['mentions']; onOpenSession?: (target: string) => void;
+}) {
+  const { theme } = useUnistyles();
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   // Recalcula as URLs quando a rota do servidor muda (rede local ↔ Tailscale).
   useRouteBase(server);
@@ -162,7 +177,14 @@ function OwnerMessage({ text, files, serverId, ts }: { text: string; files: read
   const { videos, images, others } = splitUploaded(files.filter((f) => !expired.includes(f)));
   const url = (f: string, width?: number) => assistantUploadUrlNative(server!, f, width);
   return <View style={styles.owner}>
-    {text ? <UserBubble text={text} serverId={serverId} ts={ts} /> : null}
+    {text ? (mentions?.length
+      ? <View style={styles.ownerBubbleWrap}>
+          <View style={[styles.ownerMentionBubble, { backgroundColor: superficie(theme, 0.8) }]}>
+            <MentionInlineBody text={text} mentions={mentions} serverId={serverId} onOpenSession={onOpenSession} />
+          </View>
+          <BubbleActions text={text} ts={ts} serverId={serverId} align="end" />
+        </View>
+      : <UserBubble text={text} serverId={serverId} ts={ts} />) : null}
     {server ? <AttachmentGallery media={uploadedMedia(videos, images, url, headers)} files={others} url={url} headers={headers}
       thumbsStyle={styles.ownerThumbs} filesStyle={styles.ownerFiles} onMediaFailed={probe} onFileMissing={markExpired} /> : null}
     {expired.length ? <View style={styles.expiredRow}>
@@ -617,6 +639,9 @@ const styles = StyleSheet.create((theme) => ({
   greeting: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold, color: theme.tokens.text.primary, paddingRight: theme.base.space[10] },
   why: { paddingLeft: theme.base.space[4] },
   linkWrap: { gap: theme.base.space[2] },
+  ownerBubbleWrap: { alignSelf: 'flex-end', maxWidth: '88%', alignItems: 'flex-end', gap: theme.base.space[1] },
+  ownerMentionBubble: { borderRadius: theme.base.radius.lg, borderBottomRightRadius: theme.base.radius.sm,
+    paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2] },
   linkRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 36 },
   bullet: { width: 5, height: 5, borderRadius: theme.base.radius.full, marginHorizontal: theme.base.space[1] },
   linkTitle: { flex: 1, minWidth: 0 },

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
   assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantIntegration, type AssistantMessage,
-  type AssistantPending, type AssistantPlace, type AssistantStatus, type Server,
+  type AssistantPending, type AssistantPlace, type AssistantSessionMention, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
@@ -54,7 +54,7 @@ export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: s
   (owner ? byServer[owner]?.openCards ?? 0 : 0);
 
 /** O rascunho do campo de uma máquina: `sending` vale para a conversa que remonta no meio do envio. */
-export interface AssistantDraft { text: string; sending: boolean }
+export interface AssistantDraft { text: string; mentions: AssistantSessionMention[]; sending: boolean }
 /** Os anexos do rascunho e o nome publicado de cada um (pela uri da cópia), que o envio reaproveita ao tentar de novo. */
 export interface AssistantDraftFiles { slot: AttachmentSlot; published: Map<string, string> }
 
@@ -98,7 +98,7 @@ export function mergeAssistantPendings(serverId: string, list: readonly Assistan
   });
 }
 
-const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
+const EMPTY_DRAFT: AssistantDraft = { text: '', mentions: [], sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);
 export const assistantDraft = (serverId: string) => useAssistantSnapshot.getState().drafts[serverId] ?? EMPTY_DRAFT;
 export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
