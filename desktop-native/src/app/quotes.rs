@@ -237,12 +237,18 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Mantém na bandeja apenas as menções de sessão cujo `@token` continua no texto do campo.
+    /// Mantém na bandeja apenas as menções de sessão cujo `@token` completo continua reconhecido no texto.
     pub(super) fn reconcile_session_refs(&mut self, key: &SessionKey, text: &str) -> bool {
         let Some(list) = self.quotes.context_refs.get_mut(key) else { return false };
+        let tokens: Vec<(String, String)> = list.iter().filter_map(|h| match &h.r {
+            ContextRef::Session(s) if !s.token.is_empty() => Some((s.token.clone(), s.target.clone())),
+            _ => None,
+        }).collect();
+        if tokens.is_empty() { return false; }
+        let present = super::mention::present_session_targets(text, &tokens);
         let before = list.len();
         list.retain(|h| match &h.r {
-            ContextRef::Session(s) if !s.token.is_empty() => text.contains(&s.token),
+            ContextRef::Session(s) if !s.token.is_empty() => present.contains(s.target.as_str()),
             _ => true,
         });
         let changed = list.len() != before;
@@ -527,21 +533,22 @@ impl Hangar {
 
     /// Tira a referência da bandeja; a de um elemento leva junto o anexo do recorte dele, e a de sessão limpa o `@token`.
     fn remove_context_ref(&mut self, key: &SessionKey, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let all_tokens = self.session_ref_tokens(key);
         let mut shot = None;
-        let mut removed_token = None;
+        let mut removed_target = None;
         if let Some(list) = self.quotes.context_refs.get_mut(key) && at < list.len() {
             let held = list.remove(at);
             shot = held.shot;
             if let ContextRef::Session(session) = held.r && !session.token.is_empty() {
-                removed_token = Some(session.token);
+                removed_target = Some(session.target);
             }
             if list.is_empty() { self.quotes.context_refs.remove(key); }
         }
         self.quotes.editing = None;
         if let Some(id) = shot { self.remove_attachment(id, window, cx); }
-        if let Some(token) = removed_token {
+        if let Some(target) = removed_target {
             let current = self.composer.read(cx).value().to_string();
-            let next = super::mention::strip_token_from_text(&current, &token);
+            let next = super::mention::strip_target_preserving(&current, &all_tokens, &target);
             if next != current {
                 self.composer.update(cx, |input, cx| input.set_value(next, window, cx));
             }

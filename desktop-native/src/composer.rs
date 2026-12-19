@@ -828,11 +828,18 @@ pub fn slash_replacement(text: &str, token: &SlashToken, name: &str) -> (std::op
     (token.range.start..end, format!("/{name} "))
 }
 
-/// Menção sob o cursor; e-mail não abre o popup. Aceita `@` no início ou após espaço, `(`, `[` ou `,`.
+/// Menção sob o cursor; e-mail não abre o popup. Aceita `@` no início ou após espaço, `(`, `[` ou `,`,
+/// sem cortar caminhos que contenham pontuação como `@src/foo(bar`.
 pub fn mention_query(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, &str)> {
     let before = text.get(..cursor)?;
-    let start = before.trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | ',')).len();
-    let query = before.get(start..)?.strip_prefix('@')?;
+    let token_start = before.trim_end_matches(|c: char| !c.is_whitespace()).len();
+    let slice = &before[token_start..];
+    let at_rel = slice.rfind('@')?;
+    if at_rel > 0 && !matches!(slice[..at_rel].chars().next_back(), Some('(' | '[' | ',')) {
+        return None;
+    }
+    let start = token_start + at_rel;
+    let query = before.get(start + 1..)?;
     if query.contains('@') { return None; }
     Some((start..cursor, query))
 }
@@ -1388,6 +1395,8 @@ mod tests {
         replaced.replace_range(range, "@src/main.rs");
         assert_eq!(replaced, "ação @src/main.rs depois");
         assert_eq!(mention_query("@", 1), Some((0..1, "")));
+        assert_eq!(mention_query("@src/foo(bar", 12), Some((0..12, "src/foo(bar")));
+        assert_eq!(mention_query("veja (@api", 10), Some((6..10, "api")));
         assert!(mention_query("a@b", 3).is_none());
         assert!(mention_query("/co", 3).is_none());
         assert!(mention_query("@src ", 5).is_none());

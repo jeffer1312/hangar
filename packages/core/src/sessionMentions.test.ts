@@ -25,6 +25,7 @@ describe('sessionMentions', () => {
     expect(mentionQueryAt('@', 1)).toEqual({ start: 0, end: 1, query: '' });
     expect(mentionQueryAt('manda pra @han', 14)).toEqual({ start: 10, end: 14, query: 'han' });
     expect(mentionQueryAt('veja (@api', 10)).toEqual({ start: 6, end: 10, query: 'api' });
+    expect(mentionQueryAt('@src/foo(bar', 12)).toEqual({ start: 0, end: 12, query: 'src/foo(bar' });
     expect(mentionQueryAt('contato eu@empresa.com', 22)).toBeNull();
   });
 
@@ -68,5 +69,60 @@ describe('sessionMentions', () => {
       { kind: 'mention', mention: amb },
       { kind: 'text', text: ' revisar' },
     ]);
+  });
+
+  it('reutiliza token existente, respeita limite, corta rótulo longo e protege prefixos/cascatas', () => {
+    const api = { token: '@api', target: 'delphi::api', name: 'api', machine: 'delphi', machine_label: 'Delphi' };
+    const apiV2 = { token: '@api.v2', target: 'api.v2', name: 'api.v2', machine: 'local', machine_label: 'Local' };
+    const dev = { token: '@dev', target: 'other::dev', name: 'dev', machine: 'other', machine_label: 'Other' };
+    const apiDev = { token: '@api', target: 'dev::api', name: 'api', machine: 'dev', machine_label: 'Dev' };
+
+    // T17: reutiliza token já registrado para o mesmo target mesmo quando agora é ambíguo
+    const again = insertSessionMention(
+      '@api e @ap',
+      { start: 7, end: 10 },
+      { ...cand({ name: 'api', target: 'delphi::api', machine: 'delphi', machineLabel: 'Delphi' }), ambiguous: true },
+      [api],
+    );
+    expect(again.text).toBe('@api e @api ');
+    expect(again.mention?.token).toBe('@api');
+
+    // T18: limite verificado antes de alterar o texto
+    const capped = insertSessionMention(
+      '@api @nova',
+      { start: 5, end: 10 },
+      { ...cand({ name: 'nova', target: 'nova' }), ambiguous: false },
+      [api],
+      1,
+    );
+    expect(capped.limited).toBe(true);
+    expect(capped.text).toBe('@api @nova');
+    expect(capped.mentions).toEqual([api]);
+
+    // T1: machine_label acima de 128 caracteres é cortado no cliente
+    const longLabel = 'M'.repeat(200);
+    const withLong = insertSessionMention(
+      '@x',
+      { start: 0, end: 2 },
+      { ...cand({ name: 'x', target: 'x', machineLabel: longLabel }), ambiguous: true },
+      [],
+    );
+    expect(withLong.mention?.machine_label?.length).toBe(128);
+
+    // T19: reconciliação exige token completo, não substring
+    expect(reconcileSessionMentions('@api-v2', [api])).toEqual([]);
+    expect(reconcileSessionMentions('@api.v2', [api])).toEqual([]);
+    expect(reconcileSessionMentions('veja @api.', [api])).toEqual([api]);
+    expect(reconcileSessionMentions('veja @api, agora', [api])).toEqual([api]);
+
+    // T20: remoção preserva tokens maiores com ponto
+    expect(removeSessionMention('@api e @api.v2', [api, apiV2], 'delphi::api')).toEqual({
+      text: 'e @api.v2',
+      mentions: [apiV2],
+    });
+
+    // T21: expansão em passagem única sem prefixo nem cascata
+    expect(expandMentionsForLegacyServer('@api e @api.v2', [api, apiV2])).toBe('@delphi::api e @api.v2');
+    expect(expandMentionsForLegacyServer('@api', [apiDev, dev])).toBe('@dev::api');
   });
 });

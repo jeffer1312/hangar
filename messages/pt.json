@@ -12415,6 +12415,7 @@
   "mention_key_close": "fechar",
   "mention_peek_closed": "Encerrada",
   "mention_peek_close": "Fechar",
+  "mention_limit": "A mensagem leva até {max} menções de sessão.",
   "mermaid_drawing": "Desenhando o diagrama…",
   "mermaid_error": "Não deu para desenhar o diagrama: {message}",
   "mermaid_retry": "Tentar de novo",

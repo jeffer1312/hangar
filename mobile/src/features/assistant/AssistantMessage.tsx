@@ -109,7 +109,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
     const ownerBubble = message.mentions?.length
       ? <View style={styles.ownerBubbleWrap}>
           <View style={[styles.ownerMentionBubble, { backgroundColor: superficie(theme, 0.8) }]}>
-            <MentionInlineBody text={message.text} mentions={message.mentions} onOpenSession={handlers.onOpenRef} />
+            <MentionInlineBody text={message.text} mentions={message.mentions} serverId={serverId} onOpenSession={handlers.onOpenRef} />
           </View>
           <BubbleActions text={message.text} ts={ts} serverId={serverId} align="end" />
         </View>
@@ -180,7 +180,7 @@ function OwnerMessage({ text, files, serverId, ts, mentions, onOpenSession }: {
     {text ? (mentions?.length
       ? <View style={styles.ownerBubbleWrap}>
           <View style={[styles.ownerMentionBubble, { backgroundColor: superficie(theme, 0.8) }]}>
-            <MentionInlineBody text={text} mentions={mentions} onOpenSession={onOpenSession} />
+            <MentionInlineBody text={text} mentions={mentions} serverId={serverId} onOpenSession={onOpenSession} />
           </View>
           <BubbleActions text={text} ts={ts} serverId={serverId} align="end" />
         </View>

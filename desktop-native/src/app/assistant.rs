@@ -91,7 +91,7 @@ pub(super) struct Assistant {
     busy: HashSet<String>,
     card_errors: HashMap<String, String>,
     /// A falha da última ação da página (mandar, rodar, ligar).
-    notice: Option<Notice>,
+    pub(super) notice: Option<Notice>,
     pub(super) input: Option<Entity<TextareaState>>,
     _input_events: Option<Subscription>,
     _input_observe: Option<Subscription>,
@@ -145,7 +145,7 @@ pub(super) struct Assistant {
 /// O aviso da página. `restore`: o cartão cujo Desfazer falhou e o mostrou; o aviso de outra origem com o mesmo texto não
 /// é dele, e a restauração que termina não o apaga.
 #[derive(Clone, Debug, PartialEq)]
-struct Notice { text: String, restore: Option<String> }
+pub(super) struct Notice { text: String, restore: Option<String> }
 
 impl From<String> for Notice {
     fn from(text: String) -> Self { Self { text, restore: None } }
@@ -488,21 +488,25 @@ impl Hangar {
     /// fica: uma resposta só poderia trocar a dona e apagar a conversa à toa.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
         if !self.assistant.pending.is_empty() { return cx.notify(); }
-        let a = &mut self.assistant;
-        let owner = a.machines.iter()
+        let old_owner = self.assistant.owner.clone();
+        let owner = self.assistant.machines.iter()
             .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
             .min().map(|(_, key)| key.clone());
-        let changed = owner != a.owner;
-        a.owner = owner;
+        let changed = owner != old_owner;
+        self.assistant.owner = owner;
         if changed {
+            let ids = self.identities();
+            let old_owner_id = old_owner.as_deref().and_then(|k| super::grouping::identity_of(k, &ids).map(str::to_owned));
+            let new_owner_id = self.assistant.owner.as_deref().and_then(|k| super::grouping::identity_of(k, &ids).map(str::to_owned));
+            let a = &mut self.assistant;
             a.messages.reset();
             a.cursor = None;
             a.rounds.clear();
-            a.mention.clear_all();
+            a.mention.retarget_for_owner(old_owner_id.as_deref(), new_owner_id.as_deref());
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
-        let read = changed || a.messages.ok().is_none();
+        let read = changed || self.assistant.messages.ok().is_none();
         // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
         // curso, ele termina na dona para quem saiu, e o fim do lote faz o mesmo com o que ficar no compositor.
         if changed {
@@ -666,24 +670,24 @@ impl Hangar {
         self.assistant.busy.insert("send".into());
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
-        let mentions: Vec<SessionMention> = std::mem::take(&mut self.assistant.mention.chosen)
-            .into_iter().filter(|m| text.contains(&m.token)).collect();
+        let mentions = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
+        let supports_mentions = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= MENTIONS_API);
         self.assistant.mention.close();
         input.update(cx, |input, cx| input.set_value("", window, cx));
         // Com anexo, a mensagem sai quando o lote fecha, pelo mesmo caminho dos anexos da sessão.
-        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions), cx); }
-        else { self.post_assistant_message(api, text, Vec::new(), mentions, window, cx); }
+        if attached > 0 { self.upload_batch(key, api.clone(), Payload::AssistantUploadsDone(api, text, mentions, supports_mentions), cx); }
+        else { self.post_assistant_message(api, text, Vec::new(), mentions, supports_mentions, window, cx); }
     }
 
     /// O lote do compositor fechou: com todos os anexos no cofre, a mensagem sai com os nomes deles; com algum de fora,
     /// nada sai pela metade e o texto volta ao campo.
-    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<SessionMention>, supports_mentions: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
         let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
-            Some(files) => self.post_assistant_message(api, text, files, mentions, window, cx),
+            Some(files) => self.post_assistant_message(api, text, files, mentions, supports_mentions, window, cx),
             None => {
                 self.end_assistant_batch();
                 self.assistant.busy.remove("send");
@@ -695,8 +699,7 @@ impl Hangar {
 
     /// Manda a mensagem com os anexos já no cofre e as menções de sessão; contra servidor antigo (`api_level < MENTIONS_API`),
     /// omite `mentions` (evitando `deny_unknown_fields`) e expande `@nome` remoto para `@target` no texto.
-    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<SessionMention>, window: &mut Window, cx: &mut Context<Self>) {
-        let supports_mentions = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= MENTIONS_API);
+    fn post_assistant_message(&mut self, api: Api, text: String, files: Vec<String>, mentions: Vec<SessionMention>, supports_mentions: bool, window: &mut Window, cx: &mut Context<Self>) {
         let wire_text = if supports_mentions || mentions.is_empty() {
             text.clone()
         } else {
@@ -1144,7 +1147,7 @@ impl Hangar {
     }
 
     /// O markdown da mensagem, guardado entre quadros como o da conversa.
-    fn assistant_text_view(&mut self, id: &str, source: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+    pub(super) fn assistant_text_view(&mut self, id: &str, source: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
         match self.assistant.texts.get_mut(id) {
             Some((text, view)) => {
                 if text != source { view.update(cx, |view, cx| view.set_text(source, cx)); *text = source.to_owned(); }

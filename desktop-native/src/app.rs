@@ -665,7 +665,7 @@ enum Payload {
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
     /// O lote do compositor do Assistente fechou: a máquina dona, o texto e as menções do Enter vão com ele até a mensagem sair.
-    AssistantUploadsDone(Api, String, Vec<hangar_api::assistant::SessionMention>),
+    AssistantUploadsDone(Api, String, Vec<hangar_api::assistant::SessionMention>, bool),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -2527,6 +2527,7 @@ impl Hangar {
 
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
+        self.mention_peek = None;
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -3022,7 +3023,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
-            Payload::AssistantUploadsDone(api, text, mentions) => { self.finish_assistant_uploads(api, text, mentions, window, cx); cx.notify(); return; }
+            Payload::AssistantUploadsDone(api, text, mentions, supports_mentions) => { self.finish_assistant_uploads(api, text, mentions, supports_mentions, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -12831,8 +12832,9 @@ impl Render for Hangar {
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
-                    // O menu da frase de um cartão fecha antes da página.
-                    if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    // O Peek de menção e o menu da frase de um cartão fecham antes da página.
+                    if this.mention_peek.take().is_some() { cx.notify(); }
+                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }

@@ -34,6 +34,29 @@ export type MentionBubbleSegment =
   | { kind: 'mention'; mention: AssistantSessionMention };
 
 const BOUNDARY_BEFORE = /[\s([,]/;
+const SESSION_NAME_CHAR = /[A-Za-z0-9._-]/;
+
+/** Teto do rótulo de máquina aceito pelo servidor (`MENTION_LABEL_MAX`). */
+export const MENTION_LABEL_MAX = 128;
+
+/** Recorta o rótulo da máquina ao limite do servidor sem gerar menção inválida. */
+export function clampMentionLabel(label: string | null | undefined): string | null {
+  const trimmed = label?.trim() ?? '';
+  if (!trimmed) return null;
+  const chars = [...trimmed];
+  return chars.length <= MENTION_LABEL_MAX ? trimmed : chars.slice(0, MENTION_LABEL_MAX).join('');
+}
+
+function isAfterMentionBoundary(text: string, index: number): boolean {
+  if (index >= text.length) return true;
+  const ch = text[index];
+  if (/[\s)\],!?;:]/.test(ch)) return true;
+  if (ch === '.') {
+    const next = text[index + 1];
+    return next === undefined || !SESSION_NAME_CHAR.test(next);
+  }
+  return false;
+}
 
 /** Remove acentos e normaliza para minúsculas para busca tolerante. */
 function foldText(value: string): string {
@@ -42,13 +65,18 @@ function foldText(value: string): string {
 
 /**
  * Extrai `@consulta` imediatamente antes do cursor (`cursor` em unidades UTF-16).
- * E-mails (`eu@empresa.com`) e `@` precedido de caractere de palavra não abrem o popup.
+ * E-mails (`eu@empresa.com`) e `@` precedido de caractere de palavra não abrem o popup;
+ * pontuação dentro de caminhos (`@src/foo(bar`) não corta a consulta.
  */
 export function mentionQueryAt(text: string, cursor: number): MentionQueryMatch | null {
   if (cursor <= 0 || cursor > text.length) return null;
-  let start = cursor;
-  while (start > 0 && !BOUNDARY_BEFORE.test(text[start - 1])) start--;
-  if (text[start] !== '@') return null;
+  let tokenStart = cursor;
+  while (tokenStart > 0 && !/\s/.test(text[tokenStart - 1])) tokenStart--;
+  const slice = text.slice(tokenStart, cursor);
+  const atRel = slice.lastIndexOf('@');
+  if (atRel < 0) return null;
+  if (atRel > 0 && !BOUNDARY_BEFORE.test(slice[atRel - 1])) return null;
+  const start = tokenStart + atRel;
   const query = text.slice(start + 1, cursor);
   if (query.includes('@')) return null;
   return { start, end: cursor, query };
@@ -105,18 +133,21 @@ export function filterSessionMentions(
 }
 
 /**
- * Token inserido no texto do campo: `@nome` quando único, ou `@nome (Máquina)` quando há nome repetido
- * entre máquinas — sem expor `servidor::nome` cru no texto, caindo para `@target` só se o rótulo colidir.
+ * Token inserido no texto do campo: reutiliza o token já registrado para o mesmo `target`;
+ * senão `@nome` quando único, ou `@nome (Máquina)` quando há nome repetido entre máquinas
+ * (sem expor `servidor::nome` cru), caindo para `@target` só se o rótulo colidir.
  */
 export function mentionTokenFor(
   candidate: Pick<SessionMentionCandidate, 'name' | 'target' | 'machine' | 'machineLabel'>,
   existing: readonly AssistantSessionMention[],
   ambiguous: boolean,
 ): string {
+  const sameTarget = existing.find((m) => m.target === candidate.target && m.token.startsWith('@'));
+  if (sameTarget) return sameTarget.token;
   const short = `@${candidate.name}`;
   const collides = (tok: string) => existing.some((m) => m.token === tok && m.target !== candidate.target);
   if (!ambiguous && !collides(short)) return short;
-  const label = candidate.machineLabel?.trim();
+  const label = clampMentionLabel(candidate.machineLabel);
   if (label) {
     const friendly = `@${candidate.name} (${label})`;
     if (!collides(friendly)) return friendly;
@@ -133,7 +164,11 @@ export function insertSessionMention(
   candidate: RankedSessionMention,
   existing: readonly AssistantSessionMention[],
   maxMentions = 10,
-): { text: string; cursor: number; mention: AssistantSessionMention; mentions: AssistantSessionMention[] } {
+): { text: string; cursor: number; mention: AssistantSessionMention | null; mentions: AssistantSessionMention[]; limited?: boolean } {
+  const already = existing.findIndex((m) => m.target === candidate.target);
+  if (already < 0 && existing.length >= maxMentions) {
+    return { text, cursor: range.end, mention: null, mentions: [...existing], limited: true };
+  }
   const token = mentionTokenFor(candidate, existing, candidate.ambiguous);
   const after = text.slice(range.end);
   const insert = after.startsWith(' ') ? token : `${token} `;
@@ -144,31 +179,29 @@ export function insertSessionMention(
     target: candidate.target,
     name: candidate.name,
     machine: candidate.machine,
-    machine_label: candidate.machineLabel || null,
+    machine_label: clampMentionLabel(candidate.machineLabel),
   };
-  const already = existing.findIndex((m) => m.target === mention.target);
-  let nextMentions: AssistantSessionMention[];
-  if (already >= 0) {
-    nextMentions = existing.map((m, i) => (i === already ? mention : m));
-  } else if (existing.length < maxMentions) {
-    nextMentions = [...existing, mention];
-  } else {
-    nextMentions = [...existing];
-  }
+  const nextMentions = already >= 0
+    ? existing.map((m, i) => (i === already ? mention : m))
+    : [...existing, mention];
   return { text: nextText, cursor, mention, mentions: nextMentions };
 }
 
-/** Mantém na bandeja só as menções cujo `token` ainda aparece no texto. */
+/** Mantém na bandeja só as menções cujo `token` completo continua reconhecido no texto. */
 export function reconcileSessionMentions(
   text: string,
   mentions: readonly AssistantSessionMention[],
 ): AssistantSessionMention[] {
   if (!mentions.length) return [];
-  const kept = mentions.filter((m) => text.includes(m.token));
+  const present = new Set<string>();
+  for (const seg of splitMentionSegments(text, mentions)) {
+    if (seg.kind === 'mention') present.add(seg.mention.target);
+  }
+  const kept = mentions.filter((m) => present.has(m.target));
   return kept.length === mentions.length ? [...mentions] : kept;
 }
 
-/** Remove uma menção pela chave `target` e limpa as ocorrências do `token` dela no texto. */
+/** Remove uma menção pela chave `target` preservando tokens mais longos (ex.: `@api` não toca `@api.v2`). */
 export function removeSessionMention(
   text: string,
   mentions: readonly AssistantSessionMention[],
@@ -176,27 +209,31 @@ export function removeSessionMention(
 ): { text: string; mentions: AssistantSessionMention[] } {
   const removed = mentions.find((m) => m.target === target);
   if (!removed) return { text, mentions: [...mentions] };
-  const escaped = removed.token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const nextText = text
-    .replace(new RegExp(`(^|[\\s([,])${escaped}(?=\\s|$|[)\\].,!?;:])`, 'g'), '$1')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/^[ \t]+/, '');
+  const segments = splitMentionSegments(text, mentions);
+  let out = '';
+  for (const seg of segments) {
+    if (seg.kind === 'mention') {
+      if (seg.mention.target === target) continue;
+      out += seg.mention.token;
+    } else {
+      let chunk = seg.text;
+      if (out.endsWith(' ') && chunk.startsWith(' ')) chunk = chunk.slice(1);
+      out += chunk;
+    }
+  }
+  const nextText = out.replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/, '');
   return { text: nextText, mentions: mentions.filter((m) => m.target !== target) };
 }
 
-/** Fallback para servidor antigo (`api_level < ASSISTANT_MENTIONS_API`): qualifica `@nome` de sessão remota. */
+/** Fallback para servidor antigo (`api_level < ASSISTANT_MENTIONS_API`): expande tokens em uma única passagem. */
 export function expandMentionsForLegacyServer(
   text: string,
   mentions: readonly AssistantSessionMention[],
 ): string {
-  let out = text;
-  for (const m of mentions) {
-    const qualified = `@${m.target}`;
-    if (m.token === qualified) continue;
-    const escaped = m.token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`(^|[\\s([,])${escaped}(?=$|[\\s)\\].,!?;:])`, 'g'), `$1${qualified}`);
-  }
-  return out;
+  if (!text || !mentions.length) return text;
+  return splitMentionSegments(text, mentions)
+    .map((seg) => (seg.kind === 'mention' ? `@${seg.mention.target}` : seg.text))
+    .join('');
 }
 
 /**
@@ -221,8 +258,7 @@ export function splitMentionSegments(
     if (boundaryOk && text[i] === '@') {
       for (const m of ordered) {
         if (!text.startsWith(m.token, i)) continue;
-        const after = text[i + m.token.length];
-        if (after === undefined || /[\s)\].,!?;:]/.test(after)) {
+        if (isAfterMentionBoundary(text, i + m.token.length)) {
           matched = m;
           break;
         }

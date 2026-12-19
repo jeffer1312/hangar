@@ -48,6 +48,7 @@ export function AssistantComposer({ server, sending, onSend }: {
     if (!mentionMatch) return;
     const prev = assistantDraft(server.id);
     const inserted = insertSessionMention(prev.text, mentionMatch, candidate, prev.mentions, ASSISTANT_MAX_MENTIONS);
+    if (inserted.limited || !inserted.mention) return;
     patchAssistantDraft(server.id, { text: inserted.text, mentions: inserted.mentions });
     setCursor(inserted.cursor);
   };

@@ -41,14 +41,14 @@ export function ContextRefView({ text, serverId, onQuoteClick, onLinkLongPress }
   return (
     <View style={styles.col}>
       {segments.map((seg, i) => ('ref' in seg
-        ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} onOpenSession={openTarget} onLinkLongPress={onLinkLongPress} />
+        ? <RefItem key={i} refItem={seg.ref} md={md} serverId={serverId} identities={identities} onQuoteClick={onQuoteClick} onOpenSession={openTarget} onLinkLongPress={onLinkLongPress} />
         : seg.text.trim() ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
     </View>
   );
 }
 
-function RefItem({ refItem, md, onQuoteClick, onOpenSession, onLinkLongPress }: ContextActions & {
-  refItem: ContextRef; md: MarkdownStyle; onOpenSession?: (target: string) => void;
+function RefItem({ refItem, md, serverId, identities, onQuoteClick, onOpenSession, onLinkLongPress }: ContextActions & {
+  refItem: ContextRef; md: MarkdownStyle; identities: ReadonlyMap<string, string>; onOpenSession?: (target: string) => void;
 }) {
   const { theme } = useUnistyles();
   const [html, setHtml] = useState(false);
@@ -116,6 +116,8 @@ function RefItem({ refItem, md, onQuoteClick, onOpenSession, onLinkLongPress }: 
                 machine: refItem.machine || null,
                 machine_label: refItem.machineLabel || null,
               }}
+              hostServerId={serverId}
+              identities={identities}
               onOpen={onOpenSession}
               onClose={() => setPeekOpen(false)}
             />

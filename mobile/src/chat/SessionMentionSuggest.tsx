@@ -10,9 +10,12 @@ import { Icon } from '../ui/Icon';
 import { StateDot } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
 import { usePressScale } from '../ui/pressScale';
+import { InlineText } from './InlineText';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
+import { useIdentities } from '../features/pair/identities';
+import { sessionTarget } from '../features/assistant/suggestion';
 import { isDemoUrl } from '../net/demo';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -321,10 +324,14 @@ export function SessionMentionTray({
 /** Mini-cartão Peek ao tocar numa pílula de menção na conversa (Estilo A aprovado). */
 export function SessionMentionPeekCard({
   mention,
+  hostServerId,
+  identities: providedIdentities,
   onOpen,
   onClose,
 }: {
   mention: Pick<AssistantSessionMention, 'target' | 'name' | 'machine' | 'machine_label'>;
+  hostServerId?: string;
+  identities?: ReadonlyMap<string, string>;
   onOpen?: (target: string) => void;
   onClose: () => void;
 }) {
@@ -333,24 +340,36 @@ export function SessionMentionPeekCard({
   const rows = useSessions((s) => s.rows);
   const tags = useSessions((s) => s.tags);
   const servers = useServers((s) => s.servers);
+  const { identities: fetchedIdentities } = useIdentities(providedIdentities ? [] : servers);
+  const identities = providedIdentities ?? fetchedIdentities;
 
   const live = useMemo(() => {
     const serverById = new Map(servers.map((s) => [s.id, s]));
-    const found = rows.find((r) => {
-      if (r.state === 'dead' || r.outside) return false;
-      if (r.name !== mention.name) return false;
-      if (!mention.machine_label && !mention.machine) return true;
-      const srv = serverById.get(r.serverId);
-      const label = srv ? machineLabel(srv, tags?.[srv.id] ?? null) : '';
-      return !mention.machine_label || label.toLowerCase() === mention.machine_label.toLowerCase() || r.serverId === mention.machine;
-    });
+    const resolved = hostServerId
+      ? sessionTarget(mention.target, hostServerId, hostServerId, identities)
+      : null;
+    // Resolve a identidade canônica da máquina antes de procurar a sessão (nunca por rótulo repetido).
+    let expectedServerId: string | null = resolved?.serverId ?? null;
+    if (!expectedServerId && mention.machine) {
+      for (const [srvId, machineId] of identities) {
+        if (machineId === mention.machine) { expectedServerId = srvId; break; }
+      }
+      if (!expectedServerId && serverById.has(mention.machine)) {
+        expectedServerId = mention.machine;
+      }
+    }
+    const found = expectedServerId
+      ? rows.find((r) => r.state !== 'dead' && !r.outside && r.name === mention.name && r.serverId === expectedServerId)
+      : (!mention.machine && !mention.target.includes('::')
+          ? rows.find((r) => r.state !== 'dead' && !r.outside && r.name === mention.name)
+          : undefined);
     if (!found) return null;
     const srv = serverById.get(found.serverId);
     const place = srv ? machineLabel(srv, tags?.[srv.id] ?? null) : (mention.machine_label ?? mention.machine ?? '');
     const st = stateLabel(found.state) ?? m.mention_state_idle();
     const desc = shortDescription(found.cwd, found.description, found.pair_task);
     return { place, state: found.state, stateText: st, desc };
-  }, [rows, servers, tags, mention]);
+  }, [rows, servers, tags, mention, hostServerId, identities]);
 
   const place = live?.place || mention.machine_label?.trim() || mention.machine?.trim() || '';
   const stateText = live ? live.stateText : m.mention_peek_closed();
@@ -451,42 +470,49 @@ function InlineMentionPill({
   );
 }
 
-/** Corpo de mensagem do dono com pílulas amigáveis (Estilo A): tocar abre o Peek antes de pular para a sessão. */
+/** Corpo de mensagem do dono com pílulas amigáveis (Estilo A): preserva links acionáveis e quebras de linha. */
 export function MentionInlineBody({
   text,
   mentions,
+  serverId,
   onOpenSession,
 }: {
   text: string;
   mentions: readonly AssistantSessionMention[];
+  serverId?: string;
   onOpenSession?: (target: string) => void;
 }) {
   const { theme } = useUnistyles();
   const [peekTarget, setPeekTarget] = useState<string | null>(null);
-  const segments = useMemo(() => splitMentionSegments(text, mentions), [text, mentions]);
+  const lines = useMemo(() => text.split('\n').map((line) => splitMentionSegments(line, mentions)), [text, mentions]);
   const peekMention = useMemo(() => mentions.find((item) => item.target === peekTarget) ?? null, [mentions, peekTarget]);
   return (
     <View style={styles.bubbleStack}>
-      <View style={styles.bubbleWrap}>
-        {segments.map((seg, i) => {
-          if (seg.kind === 'text') {
-            const trimmed = seg.text.trim();
-            return trimmed ? <Text key={i} style={[styles.bubbleText, { color: theme.tokens.text.primary }]}>{trimmed}</Text> : null;
-          }
-          const target = seg.mention.target;
-          return (
-            <InlineMentionPill
-              key={`${target}-${i}`}
-              mention={seg.mention}
-              active={peekTarget === target}
-              onPress={() => setPeekTarget((cur) => (cur === target ? null : target))}
-            />
-          );
-        })}
-      </View>
+      {lines.map((segments, lineIdx) => (
+        <View key={lineIdx} style={styles.bubbleWrap}>
+          {segments.map((seg, i) => {
+            if (seg.kind === 'text') {
+              const trimmed = seg.text.trim();
+              return trimmed
+                ? <InlineText key={i} plain selectable={false} style={[styles.bubbleText, { color: theme.tokens.text.primary }]}>{trimmed}</InlineText>
+                : null;
+            }
+            const target = seg.mention.target;
+            return (
+              <InlineMentionPill
+                key={`${target}-${i}`}
+                mention={seg.mention}
+                active={peekTarget === target}
+                onPress={() => setPeekTarget((cur) => (cur === target ? null : target))}
+              />
+            );
+          })}
+        </View>
+      ))}
       {peekMention ? (
         <SessionMentionPeekCard
           mention={peekMention}
+          hostServerId={serverId}
           onOpen={onOpenSession}
           onClose={() => setPeekTarget(null)}
         />

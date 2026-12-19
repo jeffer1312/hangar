@@ -1643,21 +1643,20 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return () => { cancelled = true; clearTimeout(timer); };
   }, [mentionQuery, hostServer, name]);
 
-  useEffect(() => { reconcileSessionContextRefs(refsKey, text); }, [refsKey, text]);
-
   const pickSessionMention = useCallback((candidate: RankedSessionMention) => {
     if (!mentionMatch) return;
     const existing = contextRefsSnapshot(refsKey)
       .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session')
       .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
     const inserted = insertSessionMention(textRef.current, mentionMatch, candidate, existing);
+    if (inserted.limited || !inserted.mention) return;
     replaceText(inserted.text, inserted.cursor);
     addSessionContextRef(refsKey, {
       kind: 'session',
       target: candidate.target,
       name: candidate.name,
       machine: candidate.machine ?? '',
-      machineLabel: candidate.machineLabel,
+      machineLabel: inserted.mention.machine_label ?? '',
       token: inserted.mention.token,
       comment: '',
     });
@@ -1674,22 +1673,35 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [mentionMatch, replaceText]);
 
   const removeSessionToken = useCallback((token: string) => {
-    const next = removeSessionMention(textRef.current, [{ token, target: token, name: token }], token).text;
+    if (!token) return;
+    const all = contextRefsSnapshot(refsKey)
+      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session' && Boolean(r.token))
+      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
+    const target = all.find((m) => m.token === token)?.target ?? token;
+    const list = all.some((m) => m.target === target) ? all : [...all, { token, target, name: target, machine: null, machine_label: null }];
+    const next = removeSessionMention(textRef.current, list, target).text;
     if (next !== textRef.current) replaceText(next, next.length);
-  }, [replaceText]);
+  }, [refsKey, replaceText]);
 
   // Toda saída da edição devolve o campo aqui (o store não alcança o campo): o texto que a saída deixou em
-  // `queueEditExit` ou, sem ele, o rascunho de antes dela.
+  // `queueEditExit` ou, sem ele, o rascunho de antes dela. A reconciliação de menções da bandeja fica suspensa
+  // durante a edição da fila e só roda depois que o campo volta a representar o rascunho.
   const lastEditRef = useRef<QueueEdit | null>(null);
   useEffect(() => {
     const prev = lastEditRef.current;
     lastEditRef.current = queueEdit;
-    if (!prev || queueEdit) return;
-    const exit = chat.use.getState().queueEditExit;
-    if (exit !== null) chat.use.setState({ queueEditExit: null });
-    const next = exit ?? prev.savedDraft;
-    replaceText(next, next.length);
-  }, [queueEdit, replaceText, chat]);
+    if (prev && !queueEdit) {
+      const exit = chat.use.getState().queueEditExit;
+      if (exit !== null) chat.use.setState({ queueEditExit: null });
+      const next = exit ?? prev.savedDraft;
+      replaceText(next, next.length);
+      reconcileSessionContextRefs(refsKey, next);
+      return;
+    }
+    if (!queueEdit) {
+      reconcileSessionContextRefs(refsKey, text);
+    }
+  }, [queueEdit, replaceText, chat, refsKey, text]);
 
   // A mensagem saiu da fila durante a edição (entregue, orientada ou apagada noutro aparelho).
   useEffect(() => {

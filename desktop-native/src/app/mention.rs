@@ -2,7 +2,7 @@ use super::*;
 use super::grouping::identity_of;
 use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::input::{Rope, RopeExt};
-use hangar_api::assistant::{MAX_MENTIONS, SessionMention};
+use hangar_api::assistant::{MAX_MENTIONS, MENTION_LABEL_MAX, SessionMention};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -148,6 +148,7 @@ pub(super) struct Mention {
     pub(super) task: Option<JoinHandle<()>>,
     result: Option<Result<Vec<String>, Failure>>,
     pick: usize,
+    scroll: ScrollHandle,
     glide: HighlightGlide,
     #[cfg(debug_assertions)]
     pub(super) preview_candidates: Option<Vec<SessionCandidate>>,
@@ -205,6 +206,7 @@ pub(super) struct AssistantMention {
     range: Option<Range<usize>>,
     query: String,
     pick: usize,
+    scroll: ScrollHandle,
     glide: HighlightGlide,
     /// Pulso breve quando o dono escolhe uma sessão que já está na bandeja (estilo affectUI Tag Input).
     duplicate_flash: Option<(String, Instant)>,
@@ -221,11 +223,22 @@ impl AssistantMention {
         self.glide.reset();
     }
 
-    pub(super) fn clear_all(&mut self) {
+    /// Ao trocar a máquina dona do Assistente, preserva os chips do rascunho e recalcula `target` relativo à nova dona.
+    pub(super) fn retarget_for_owner(&mut self, old_owner_id: Option<&str>, new_owner_id: Option<&str>) {
         self.snapshot = None;
         self.duplicate_flash = None;
         self.close();
-        self.chosen.clear();
+        for m in &mut self.chosen {
+            let machine = m.machine.as_deref().filter(|s| !s.is_empty())
+                .or_else(|| old_owner_id.filter(|s| !s.is_empty()))
+                .map(str::to_owned);
+            m.target = match (&machine, new_owner_id) {
+                (Some(mid), Some(new_id)) if mid == new_id => m.name.clone(),
+                (Some(mid), _) => format!("{mid}::{}", m.name),
+                (None, _) => m.name.clone(),
+            };
+            m.machine = machine;
+        }
     }
 
     fn sync_token(&mut self, token: Option<(Range<usize>, String)>) -> bool {
@@ -308,13 +321,39 @@ fn filter_session_candidates(mut candidates: Vec<SessionCandidate>, query: &str,
     scored.into_iter().take(limit).map(|(_, c)| c).collect()
 }
 
-/// Token inserido no campo: `@nome` se único; `@nome (Máquina)` quando repetido entre máquinas
-/// (amigável no texto sem expor `servidor::nome` cru), caindo para `@target` só se o rótulo colidir.
+/// Limite após um `@token`: ponto só conta como pontuação final se NÃO for seguido por caractere de nome de sessão.
+fn after_mention_boundary(after: &str) -> bool {
+    let mut chars = after.chars();
+    let Some(first) = chars.next() else { return true };
+    if first.is_whitespace() || matches!(first, ')' | ']' | ',' | '!' | '?' | ';' | ':') {
+        return true;
+    }
+    if first == '.' {
+        return chars.next().is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')));
+    }
+    false
+}
+
+/// Recorta rótulo de máquina ao limite aceito pelo servidor (`MENTION_LABEL_MAX`).
+fn clamp_mention_label(label: &str) -> String {
+    let trimmed = label.trim();
+    if trimmed.chars().count() <= MENTION_LABEL_MAX {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(MENTION_LABEL_MAX).collect()
+    }
+}
+
+/// Token inserido no campo: reutiliza o token já registrado para o mesmo `target`; senão `@nome` se único
+/// ou `@nome (Máquina)` quando repetido entre máquinas, caindo para `@target` só se o rótulo colidir.
 pub(super) fn mention_token_for(candidate: &SessionCandidate, existing: &[(String, String)]) -> String {
+    if let Some((tok, _)) = existing.iter().find(|(t, tgt)| tgt == &candidate.target && t.starts_with('@')) {
+        return tok.clone();
+    }
     let short = format!("@{}", candidate.name);
     let collides = |tok: &str| existing.iter().any(|(t, tgt)| t == tok && tgt != &candidate.target);
     if !candidate.ambiguous && !collides(&short) { return short; }
-    let label = candidate.machine_label.trim();
+    let label = clamp_mention_label(&candidate.machine_label);
     if !label.is_empty() {
         let friendly = format!("@{} ({label})", candidate.name);
         if !collides(&friendly) { return friendly; }
@@ -326,53 +365,93 @@ pub(super) fn mention_token_for(candidate: &SessionCandidate, existing: &[(Strin
     short
 }
 
-/// Remove ocorrências do `@token` como palavra inteira do texto do compositor.
-pub(super) fn strip_token_from_text(text: &str, token: &str) -> String {
-    if token.is_empty() { return text.to_owned(); }
-    let mut out = String::with_capacity(text.len());
+/// Segmenta `text` usando pares `(token, target)` priorizando os tokens mais longos.
+fn split_token_spans<'a>(text: &'a str, tokens: &'a [(String, String)]) -> Vec<Result<&'a str, (&'a str, &'a str)>> {
+    if text.is_empty() || tokens.is_empty() {
+        return if text.is_empty() { Vec::new() } else { vec![Ok(text)] };
+    }
+    let mut ordered: Vec<(&str, &str)> = tokens.iter()
+        .filter(|(t, _)| t.starts_with('@') && t.len() > 1)
+        .map(|(t, tgt)| (t.as_str(), tgt.as_str()))
+        .collect();
+    ordered.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
+    if ordered.is_empty() { return vec![Ok(text)]; }
+    let mut out = Vec::new();
     let mut i = 0;
+    let mut plain = 0;
     while i < text.len() {
         let before_ok = i == 0 || text[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | ','));
-        if before_ok && text[i..].starts_with(token) {
-            let after_at = i + token.len();
-            let after_ok = after_at == text.len() || text[after_at..].chars().next().is_some_and(|c| c.is_whitespace() || matches!(c, ')' | ']' | '.' | ',' | '!' | '?' | ';' | ':'));
-            if after_ok {
-                i = after_at;
-                if out.ends_with(' ') && text[i..].starts_with(' ') { i += 1; }
-                continue;
-            }
+        let hit = if before_ok && text[i..].starts_with('@') {
+            ordered.iter().copied().find(|(tok, _)| {
+                text[i..].starts_with(tok) && after_mention_boundary(&text[i + tok.len()..])
+            })
+        } else { None };
+        if let Some((tok, tgt)) = hit {
+            if i > plain { out.push(Ok(&text[plain..i])); }
+            out.push(Err((tok, tgt)));
+            i += tok.len();
+            plain = i;
+        } else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
     }
-    out.trim_start_matches([' ', '\t']).to_owned()
+    if plain < text.len() { out.push(Ok(&text[plain..])); }
+    out
 }
 
-/// Fallback para servidor antigo (`api_level < MENTIONS_API`): expande `@nome` remoto para `@target`.
-pub(super) fn expand_mentions_for_legacy(text: &str, mentions: &[SessionMention]) -> String {
-    let mut out = text.to_owned();
-    for m in mentions {
-        let qualified = format!("@{}", m.target);
-        if m.token == qualified { continue; }
-        let mut rebuilt = String::with_capacity(out.len() + 16);
-        let mut i = 0;
-        while i < out.len() {
-            let before_ok = i == 0 || out[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | ','));
-            if before_ok && out[i..].starts_with(&m.token) {
-                let after_at = i + m.token.len();
-                let after_ok = after_at == out.len() || out[after_at..].chars().next().is_some_and(|c| c.is_whitespace() || matches!(c, ')' | ']' | '.' | ',' | '!' | '?' | ';' | ':'));
-                if after_ok {
-                    rebuilt.push_str(&qualified);
-                    i = after_at;
-                    continue;
-                }
+/// Targets cujo token completo aparece reconhecido no texto (sem casar prefixo de outro nome como `@api-v2`).
+pub(super) fn present_session_targets<'a>(text: &'a str, tokens: &'a [(String, String)]) -> HashSet<&'a str> {
+    split_token_spans(text, tokens).into_iter().filter_map(|span| span.err().map(|(_, tgt)| tgt)).collect()
+}
+
+/// Mantém apenas as menções cujo token completo continua reconhecido no texto.
+pub(super) fn reconcile_mentions(text: &str, mentions: Vec<SessionMention>) -> Vec<SessionMention> {
+    if mentions.is_empty() { return mentions; }
+    let present: HashSet<String> = split_mention_pieces(text, &mentions).into_iter().filter_map(|piece| match piece {
+        MentionPiece::Mention(m) => Some(m.target.clone()),
+        MentionPiece::Text(_) => None,
+    }).collect();
+    mentions.into_iter().filter(|m| present.contains(&m.target)).collect()
+}
+
+/// Remove ocorrências do `target` preservando tokens mais longos (ex.: remover `@api` não corta `@api.v2`).
+pub(super) fn strip_target_preserving(text: &str, tokens: &[(String, String)], target: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for span in split_token_spans(text, tokens) {
+        match span {
+            Err((_, tgt)) if tgt == target => {}
+            Err((tok, _)) => out.push_str(tok),
+            Ok(mut chunk) => {
+                if out.ends_with(' ') && chunk.starts_with(' ') { chunk = &chunk[1..]; }
+                out.push_str(chunk);
             }
-            let ch = out[i..].chars().next().unwrap();
-            rebuilt.push(ch);
-            i += ch.len_utf8();
         }
-        out = rebuilt;
+    }
+    let mut collapsed = String::with_capacity(out.len());
+    let mut prev_space = false;
+    for ch in out.chars() {
+        if matches!(ch, ' ' | '\t') {
+            if !prev_space { collapsed.push(' '); prev_space = true; }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed.trim_start_matches([' ', '\t']).to_owned()
+}
+
+/// Fallback para servidor antigo (`api_level < MENTIONS_API`): expande tokens em uma única passagem sem cascata.
+pub(super) fn expand_mentions_for_legacy(text: &str, mentions: &[SessionMention]) -> String {
+    if text.is_empty() || mentions.is_empty() { return text.to_owned(); }
+    let mut out = String::with_capacity(text.len() + 16);
+    for piece in split_mention_pieces(text, mentions) {
+        match piece {
+            MentionPiece::Text(chunk) => out.push_str(chunk),
+            MentionPiece::Mention(m) => {
+                out.push('@');
+                out.push_str(&m.target);
+            }
+        }
     }
     out
 }
@@ -394,10 +473,7 @@ pub(super) fn split_mention_pieces<'a>(text: &'a str, mentions: &'a [SessionMent
         let before_ok = i == 0 || text[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | ','));
         let hit = if before_ok && text[i..].starts_with('@') {
             ordered.iter().copied().find(|m| {
-                text[i..].starts_with(&m.token) && {
-                    let after_at = i + m.token.len();
-                    after_at == text.len() || text[after_at..].chars().next().is_some_and(|c| c.is_whitespace() || matches!(c, ')' | ']' | '.' | ',' | '!' | '?' | ';' | ':'))
-                }
+                text[i..].starts_with(&m.token) && after_mention_boundary(&text[i + m.token.len()..])
             })
         } else { None };
         if let Some(m) = hit {
@@ -751,9 +827,18 @@ impl Hangar {
 
     pub(super) fn move_mention(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
         if !self.mention_is_open(cx) { return false; }
-        let total = self.session_popup_list(cx).len();
+        let (sessions, _, _, files) = self.session_mention_items(cx);
+        let total = sessions.len() + files.len();
         if total > 0 {
-            self.mention.pick = (self.mention.pick as isize + step).rem_euclid(total as isize) as usize;
+            let cur = self.mention.pick.min(total - 1);
+            let next = (cur as isize + step).rem_euclid(total as isize) as usize;
+            self.mention.pick = next;
+            let child_ix = if next < sessions.len() {
+                3 + next
+            } else {
+                5 + sessions.len().max(1) + (next - sessions.len())
+            };
+            self.mention.scroll.scroll_to_item(child_ix);
         }
         self.redraw(panes::Area::Bottom, cx);
         true
@@ -762,8 +847,9 @@ impl Hangar {
     pub(super) fn accept_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.mention_is_open(cx) { return false; }
         let items = self.session_popup_list(cx);
-        if let Some(item) = items.get(self.mention.pick).cloned() {
-            match item {
+        if !items.is_empty() {
+            let ix = self.mention.pick.min(items.len() - 1);
+            match items[ix].clone() {
                 SessionPopupItem::Session(candidate) => self.pick_session_mention(candidate, window, cx),
                 SessionPopupItem::File(path) => self.pick_mention(path, window, cx),
             }
@@ -824,9 +910,14 @@ impl Hangar {
         let glide = active_key.as_deref().and_then(|key| self.mention.glide.resolve(key, window, cx));
         let fallback_bg = glide.is_none();
         let enter_t = motion::enter("session-mention-popup-in", motion::MENU_IN, window, cx);
-        let mut list = div().relative().w_full().flex().flex_col().gap(px(1.))
+        let mut list = div().id("session-mention-popup").relative().w_full().max_h(px(330.))
+            .overflow_y_scroll().track_scroll(&self.mention.scroll).flex().flex_col().gap(px(1.))
+            // Filhos fixos 0 (sonda), 1 (fundo deslizante) e 2 (título): os índices de `scroll_to_item` são determinísticos.
             .child(self.mention.glide.container_probe())
-            .when_some(glide, |el, (y, h)| el.child(render_glide_backdrop(y, h)));
+            .child(match glide {
+                Some((y, h)) => render_glide_backdrop(y, h).into_any_element(),
+                None => div().absolute().size_0().into_any_element(),
+            });
         // Seção 1: Sessões vivas
         list = list.child(popup::title(tr_shared("mention_sessions_heading", &[]), None));
         if sessions.is_empty() {
@@ -880,7 +971,7 @@ impl Hangar {
             }
         }
         let body = div().w(px(POPUP_WIDTH)).max_w_full().flex().flex_col().p(px(popup::INSET))
-            .child(div().id("session-mention-popup").w_full().max_h(px(330.)).overflow_y_scroll().child(list))
+            .child(list)
             .child(render_popup_footer(&offline));
         let animated = div().relative().opacity(0.2 + 0.8 * enter_t).top(px(6. * (1. - enter_t)))
             .child(chrome::popover(body.into_any_element(), false));
@@ -908,8 +999,9 @@ impl Hangar {
             (state.value().to_string(), mention_query_in_rope(state.text(), &selected))
         };
         let before = self.assistant.mention.chosen.len();
-        self.assistant.mention.chosen.retain(|m| text.contains(&m.token));
-        let reconciled = self.assistant.mention.chosen.len() != before;
+        let kept = reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
+        let reconciled = kept.len() != before;
+        self.assistant.mention.chosen = kept;
         let token = token.filter(|(_, q)| !self.assistant.mention.chosen.iter().any(|m| m.token.strip_prefix('@') == Some(q.as_str())));
         let synced = self.assistant.mention.sync_token(token);
         if reconciled || synced { cx.notify(); }
@@ -927,7 +1019,10 @@ impl Hangar {
         if !self.assistant_mention_is_open(cx) { return false; }
         let (items, _, _) = self.assistant_mention_candidates(cx);
         if !items.is_empty() {
-            self.assistant.mention.pick = (self.assistant.mention.pick as isize + step).rem_euclid(items.len() as isize) as usize;
+            let cur = self.assistant.mention.pick.min(items.len() - 1);
+            let next = (cur as isize + step).rem_euclid(items.len() as isize) as usize;
+            self.assistant.mention.pick = next;
+            self.assistant.mention.scroll.scroll_to_item(3 + next);
         }
         cx.notify();
         true
@@ -943,14 +1038,23 @@ impl Hangar {
     pub(super) fn accept_assistant_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.assistant_mention_is_open(cx) { return false; }
         let (items, _, _) = self.assistant_mention_candidates(cx);
-        if let Some(candidate) = items.get(self.assistant.mention.pick).cloned() {
-            self.pick_assistant_mention(candidate, window, cx);
+        if !items.is_empty() {
+            let ix = self.assistant.mention.pick.min(items.len() - 1);
+            self.pick_assistant_mention(items[ix].clone(), window, cx);
         }
         true
     }
 
     pub(super) fn pick_assistant_mention(&mut self, candidate: SessionCandidate, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_mention_is_open(cx) { return; }
+        let already_chosen = self.assistant.mention.chosen.iter().any(|m| m.target == candidate.target);
+        if !already_chosen && self.assistant.mention.chosen.len() >= MAX_MENTIONS {
+            let max = MAX_MENTIONS.to_string();
+            self.assistant.notice = Some(tr_shared("mention_limit", &[("max", &max)]).into());
+            self.assistant.mention.close();
+            cx.notify();
+            return;
+        }
         let Some(range) = self.assistant.mention.range.clone() else { return };
         let Some(input) = self.assistant.input.clone() else { return };
         let existing: Vec<(String, String)> = self.assistant.mention.chosen.iter().map(|m| (m.token.clone(), m.target.clone())).collect();
@@ -968,18 +1072,19 @@ impl Hangar {
             state.set_selected_range(cursor..cursor, cx);
             state.focus(window, cx);
         });
+        let label = clamp_mention_label(&candidate.machine_label);
         let mention = SessionMention {
             token,
             target: candidate.target,
             name: candidate.name,
             machine: candidate.machine,
-            machine_label: (!candidate.machine_label.is_empty()).then_some(candidate.machine_label),
+            machine_label: (!label.is_empty()).then_some(label),
         };
         if let Some(slot) = self.assistant.mention.chosen.iter_mut().find(|m| m.target == mention.target) {
             let target = mention.target.clone();
             *slot = mention;
             self.assistant.mention.duplicate_flash = Some((target, Instant::now()));
-        } else if self.assistant.mention.chosen.len() < MAX_MENTIONS {
+        } else {
             self.assistant.mention.chosen.push(mention);
         }
         let state = input.read(cx);
@@ -990,11 +1095,12 @@ impl Hangar {
     }
 
     pub(super) fn remove_assistant_mention(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pos) = self.assistant.mention.chosen.iter().position(|m| m.target == target) else { return };
-        let removed = self.assistant.mention.chosen.remove(pos);
+        if !self.assistant.mention.chosen.iter().any(|m| m.target == target) { return; }
+        let all_tokens: Vec<(String, String)> = self.assistant.mention.chosen.iter().map(|m| (m.token.clone(), m.target.clone())).collect();
+        self.assistant.mention.chosen.retain(|m| m.target != target);
         if let Some(input) = self.assistant.input.clone() {
             let current = input.read(cx).value().to_string();
-            let next = strip_token_from_text(&current, &removed.token);
+            let next = strip_target_preserving(&current, &all_tokens, &target);
             if next != current {
                 input.update(cx, |state, cx| state.set_value(next, window, cx));
             }
@@ -1019,9 +1125,13 @@ impl Hangar {
         let glide = active_key.as_deref().and_then(|key| self.assistant.mention.glide.resolve(key, window, cx));
         let fallback_bg = glide.is_none();
         let enter_t = motion::enter("assistant-mention-popup-in", motion::MENU_IN, window, cx);
-        let mut list = div().relative().w_full().flex().flex_col().gap(px(1.))
+        let mut list = div().id("assistant-mention-popup").relative().w_full().max_h(px(300.))
+            .overflow_y_scroll().track_scroll(&self.assistant.mention.scroll).flex().flex_col().gap(px(1.))
             .child(self.assistant.mention.glide.container_probe())
-            .when_some(glide, |el, (y, h)| el.child(render_glide_backdrop(y, h)));
+            .child(match glide {
+                Some((y, h)) => render_glide_backdrop(y, h).into_any_element(),
+                None => div().absolute().size_0().into_any_element(),
+            });
         list = list.child(popup::title(tr_shared("mention_sessions_heading", &[]), None));
         if sessions.is_empty() {
             let msg = if loading { tr_shared("mention_sessions_loading", &[]) }
@@ -1045,7 +1155,7 @@ impl Hangar {
             }
         }
         let body = div().w(px(POPUP_WIDTH)).max_w_full().flex().flex_col().p(px(popup::INSET))
-            .child(div().id("assistant-mention-popup").w_full().max_h(px(300.)).overflow_y_scroll().child(list))
+            .child(list)
             .child(render_popup_footer(&offline));
         let animated = div().relative().opacity(0.2 + 0.8 * enter_t).top(px(6. * (1. - enter_t)))
             .child(chrome::popover(body.into_any_element(), false));
@@ -1186,52 +1296,64 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Texto da bolha do dono com pílulas amigáveis clicáveis (Estilo A: abre o mini-cartão Peek antes de pular).
-    pub(super) fn render_owner_mention_text(&self, msg_id: &str, text: &str, mentions: &[SessionMention], cx: &mut Context<Self>) -> AnyElement {
-        let pieces = split_mention_pieces(text, mentions);
+    /// Texto da bolha do dono com pílulas amigáveis clicáveis (Estilo A), preservando Markdown e quebras de linha.
+    pub(super) fn render_owner_mention_text(&mut self, msg_id: &str, text: &str, mentions: &[SessionMention], cx: &mut Context<Self>) -> AnyElement {
         let owner_server = self.assistant.owner.clone();
-        let mut row = div().flex().flex_wrap().items_center().gap_x(px(5.)).gap_y(px(4.)).text_sm().text_color(theme::text());
-        for (ix, piece) in pieces.into_iter().enumerate() {
-            match piece {
-                MentionPiece::Text(chunk) => {
-                    let trimmed = chunk.trim();
-                    if !trimmed.is_empty() {
-                        row = row.child(div().whitespace_normal().child(trimmed.to_owned()));
+        let mut stack = div().flex().flex_col().gap_1();
+        for (line_ix, line) in text.split('\n').enumerate() {
+            if line.trim().is_empty() { continue; }
+            let pieces = split_mention_pieces(line, mentions);
+            let has_mention = pieces.iter().any(|p| matches!(p, MentionPiece::Mention(_)));
+            if !has_mention {
+                let view = self.assistant_text_view(&format!("{msg_id}-line-{line_ix}"), line, cx);
+                stack = stack.child(chat_text(&view, cx));
+                continue;
+            }
+            let mut row = div().flex().flex_wrap().items_center().gap_x(px(5.)).gap_y(px(4.));
+            for (ix, piece) in pieces.into_iter().enumerate() {
+                match piece {
+                    MentionPiece::Text(chunk) => {
+                        let trimmed = chunk.trim();
+                        if !trimmed.is_empty() {
+                            let view = self.assistant_text_view(&format!("{msg_id}-seg-{line_ix}-{ix}"), trimmed, cx);
+                            row = row.child(chat_text(&view, cx));
+                        }
+                    }
+                    MentionPiece::Mention(m) => {
+                        let full_label = mention_chip_label(m);
+                        let open_label = tr_shared("mention_open_session", &[("name", &full_label)]);
+                        let anchor_id = format!("owner-mention-{msg_id}-{line_ix}-{ix}");
+                        let click_anchor = anchor_id.clone();
+                        let click_mention = m.clone();
+                        let host = owner_server.clone();
+                        let place = m.machine_label.as_deref().filter(|v| !v.trim().is_empty())
+                            .or_else(|| m.machine.as_deref().filter(|v| !v.trim().is_empty()));
+                        let dot_col = machine_dot_color(m.machine.as_deref(), m.machine_label.as_deref());
+                        let active = self.mention_peek.as_ref().is_some_and(|p| p.anchor == anchor_id);
+                        let pill = Button::new(SharedString::from(anchor_id.clone()))
+                            .custom(ButtonCustomVariant::new(cx)
+                                .color(if active { theme::accent().opacity(0.24) } else { theme::accent_dim() })
+                                .foreground(theme::accent_text())
+                                .hover(theme::accent().opacity(0.22))
+                                .active(theme::accent().opacity(0.30)))
+                            .h(px(24.)).pl(px(8.)).pr(px(8.)).rounded(px(12.))
+                            .border_1().border_color(if active { theme::accent().opacity(0.55) } else { theme::accent().opacity(0.26) })
+                            .tooltip(open_label.clone()).accessibility_label(open_label)
+                            .child(div().flex().items_center().gap(px(5.))
+                                .child(div().size(px(5.5)).flex_shrink_0().rounded_full().bg(dot_col))
+                                .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(m.name.clone()))
+                                .children(place.map(|p| div().text_size(px(11.)).text_color(theme::muted()).child(format!("· {p}"))))
+                                .child(div().text_size(px(11.)).text_color(theme::accent_text().opacity(0.7)).child("↗")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_mention_peek(click_anchor.clone(), click_mention.clone(), host.clone(), cx);
+                            }));
+                        row = row.child(popup::anchor(div(), SharedString::from(anchor_id)).child(pill));
                     }
                 }
-                MentionPiece::Mention(m) => {
-                    let full_label = mention_chip_label(m);
-                    let open_label = tr_shared("mention_open_session", &[("name", &full_label)]);
-                    let anchor_id = format!("owner-mention-{msg_id}-{ix}");
-                    let click_anchor = anchor_id.clone();
-                    let click_mention = m.clone();
-                    let host = owner_server.clone();
-                    let place = m.machine_label.as_deref().filter(|v| !v.trim().is_empty())
-                        .or_else(|| m.machine.as_deref().filter(|v| !v.trim().is_empty()));
-                    let dot_col = machine_dot_color(m.machine.as_deref(), m.machine_label.as_deref());
-                    let active = self.mention_peek.as_ref().is_some_and(|p| p.anchor == anchor_id);
-                    let pill = Button::new(SharedString::from(anchor_id.clone()))
-                        .custom(ButtonCustomVariant::new(cx)
-                            .color(if active { theme::accent().opacity(0.24) } else { theme::accent_dim() })
-                            .foreground(theme::accent_text())
-                            .hover(theme::accent().opacity(0.22))
-                            .active(theme::accent().opacity(0.30)))
-                        .h(px(24.)).pl(px(8.)).pr(px(8.)).rounded(px(12.))
-                        .border_1().border_color(if active { theme::accent().opacity(0.55) } else { theme::accent().opacity(0.26) })
-                        .tooltip(open_label.clone()).accessibility_label(open_label)
-                        .child(div().flex().items_center().gap(px(5.))
-                            .child(div().size(px(5.5)).flex_shrink_0().rounded_full().bg(dot_col))
-                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(m.name.clone()))
-                            .children(place.map(|p| div().text_size(px(11.)).text_color(theme::muted()).child(format!("· {p}"))))
-                            .child(div().text_size(px(11.)).text_color(theme::accent_text().opacity(0.7)).child("↗")))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_mention_peek(click_anchor.clone(), click_mention.clone(), host.clone(), cx);
-                        }));
-                    row = row.child(popup::anchor(div(), SharedString::from(anchor_id)).child(pill));
-                }
             }
+            stack = stack.child(row);
         }
-        row.into_any_element()
+        stack.into_any_element()
     }
 }
 
@@ -1327,6 +1449,46 @@ mod tests {
         let mentions = [m.clone()];
         let pieces = split_mention_pieces("manda pra @site atualizar", &mentions);
         assert_eq!(pieces, vec![MentionPiece::Text("manda pra "), MentionPiece::Mention(&mentions[0]), MentionPiece::Text(" atualizar")]);
-        assert_eq!(strip_token_from_text("manda pra @site atualizar", "@site"), "manda pra atualizar");
+        assert_eq!(strip_target_preserving("manda pra @site atualizar", &[("@site".into(), "tardis::site".into())], "tardis::site"), "manda pra atualizar");
+    }
+
+    #[test]
+    fn mention_reuses_token_preserves_dotted_prefix_and_avoids_cascade() {
+        let api = SessionMention {
+            token: "@api".into(), target: "dev::api".into(), name: "api".into(),
+            machine: Some("dev".into()), machine_label: Some("Dev".into()),
+        };
+        let api_v2 = SessionMention {
+            token: "@api.v2".into(), target: "other::api.v2".into(), name: "api.v2".into(),
+            machine: Some("other".into()), machine_label: Some("Other".into()),
+        };
+        let dev = SessionMention {
+            token: "@dev".into(), target: "other::dev".into(), name: "dev".into(),
+            machine: Some("other".into()), machine_label: Some("Other".into()),
+        };
+        // T5: reutiliza o token já registrado para o mesmo target mesmo que agora seja ambíguo
+        let mut dup = cand("api", "dev::api", Some("dev"), "Dev", "", 10.0);
+        dup.ambiguous = true;
+        assert_eq!(mention_token_for(&dup, &[("@api".into(), "dev::api".into())]), "@api");
+        // T6: remover @api preserva @api.v2
+        let tokens = vec![("@api".into(), "dev::api".into()), ("@api.v2".into(), "other::api.v2".into())];
+        assert_eq!(strip_target_preserving("@api e @api.v2", &tokens, "dev::api"), "e @api.v2");
+        // T7: expansão em uma única passagem sem corromper @api.v2 nem cascatear @dev
+        assert_eq!(expand_mentions_for_legacy("@api e @api.v2", &[api.clone(), api_v2.clone()]), "@dev::api e @other::api.v2");
+        assert_eq!(expand_mentions_for_legacy("@api", &[api.clone(), dev]), "@dev::api");
+        // T9: reconciliação exige token completo (descarta @api em @api-v2, preserva em @api,)
+        assert!(reconcile_mentions("@api-v2", vec![api.clone()]).is_empty());
+        assert_eq!(reconcile_mentions("veja @api, agora", vec![api.clone()]).len(), 1);
+        assert_eq!(reconcile_mentions("veja @api.", vec![api.clone()]).len(), 1);
+        // T3: retarget ao trocar dona
+        let mut am = AssistantMention::default();
+        am.chosen.push(SessionMention {
+            token: "@api".into(), target: "api".into(), name: "api".into(),
+            machine: Some("notebook".into()), machine_label: Some("Notebook".into()),
+        });
+        am.retarget_for_owner(Some("notebook"), Some("delphi"));
+        assert_eq!(am.chosen[0].target, "notebook::api");
+        am.retarget_for_owner(Some("delphi"), Some("notebook"));
+        assert_eq!(am.chosen[0].target, "api");
     }
 }
