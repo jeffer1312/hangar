@@ -251,10 +251,12 @@ fn plan_path(escaped: &str) -> Option<String> {
     }
     // Nome repetido vale o da pasta preferida, o mesmo plano que o painel e a orquestrar usam. A base
     // sai do caminho original (a troca de `\\` por `/` não muda os offsets) para manter o separador dele.
-    let preferred = dirs[..i].iter()
-        .map(|dir| dir.split('/').chain(rest.split('/')).fold(PathBuf::from(&path[..base.len()]), |p, c| p.join(c)))
+    // Caminho relativo seria procurado na pasta do servidor, não na da sessão: fica como foi citado.
+    let root = Path::new(&path[..base.len()]);
+    let preferred = root.is_absolute().then(|| dirs[..i].iter()
+        .map(|dir| dir.split('/').chain(rest.split('/')).fold(root.to_path_buf(), |p, c| p.join(c)))
         .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned());
+        .map(|p| p.to_string_lossy().into_owned())).flatten();
     Some(preferred.unwrap_or(path))
 }
 fn source_section(o: &Origin) -> Vec<String> {
@@ -771,6 +773,12 @@ mod cited_plan_tests {
         }
         let line = serde_json::json!({"input": {"file_path": format!("{root}/docs/superpowers/plans/p.md")}}).to_string();
         assert_eq!(super::cited_plan(&[line]).map(std::path::PathBuf::from), Some(dir.path().join("docs").join("planos").join("p.md")));
+    }
+
+    #[test]
+    fn a_relative_cited_plan_is_kept_as_cited() {
+        let line = r#"{"input":{"file_path":"docs/superpowers/plans/p.md"}}"#;
+        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some("docs/superpowers/plans/p.md"));
     }
 
     #[test]

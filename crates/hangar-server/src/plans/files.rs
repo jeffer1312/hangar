@@ -192,6 +192,13 @@ mod tests {
         write_pin(&plans_dirs(wt.path()).unwrap(), Some("!none")).unwrap();
         assert_eq!(fs::read_to_string(wt_plans.join(".cp-plan-pin")).unwrap(), "!none\n");
         assert_eq!(pin_path(&wt_plans), wt_plans.join(".cp-plan-pin"));
+        // Worktree dentro de outro repositório: o pin não sobe até o `.git/` de cima.
+        let outer = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outer.path().join(".git")).unwrap();
+        let inner = outer.path().join("wt");
+        fs::create_dir_all(inner.join("docs/planos")).unwrap();
+        fs::write(inner.join(".git"), "gitdir: x").unwrap();
+        assert_eq!(pin_path(&inner.join("docs/planos")), inner.join("docs/planos/.cp-plan-pin"));
         // O pin de antes de `docs/planos` existir continua lido, e soltar apaga dos dois lugares.
         fs::create_dir_all(wt.path().join("docs/planos")).unwrap();
         let both = plans_dirs(wt.path()).unwrap();
