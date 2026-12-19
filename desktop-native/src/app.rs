@@ -652,6 +652,7 @@ enum HistoryKind { Initial, Revalidate, Expand, Manual }
 
 enum Payload {
     Sessions(Result<Vec<SessionInfo>, Failure>),
+    LocalTokenRecovered { address: String, token: String, sessions: Vec<SessionInfo> },
     Stream(Update),
     History(u64, u64, usize, HistoryKind, Result<api::History, Failure>),
     // Mensagem entregue e o texto do campo que a originou (com anexo os dois diferem).
@@ -2009,7 +2010,14 @@ impl Hangar {
             cx.notify();
         }).detach();
         chrome::set_window_active(window.is_window_active());
-        chrome::set_software_gpu(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated));
+        let software_gpu = window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated);
+        chrome::set_software_gpu(software_gpu);
+        // VM Windows com renderizador por software (WARP) costuma herdar ClientAreaAnimation=0 de sessões RDP anteriores.
+        #[cfg(target_os = "windows")]
+        if software_gpu && cx.reduce_motion() && std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_none() {
+            crate::log_line("windows: VM/WARP com reduce_motion do sistema; animações reativadas");
+            gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Allow, cx);
+        }
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             chrome::set_window_active(active);
@@ -2292,7 +2300,7 @@ impl Hangar {
             }
         };
         // Como o `cp_active` do web: a máquina que abriu vira a da próxima abertura.
-        self.unsaved_connection = Some((address, token.clone()));
+        self.unsaved_connection = Some((address.clone(), token.clone()));
         self.keep_draft(cx);
         let reopen = self.selected.clone().zip(self.session_server().map(|s| servers::norm(&s)));
         // A lista da máquina que sai fica na barra até o SSE dela chegar, sem piscar vazia.
@@ -2306,7 +2314,7 @@ impl Hangar {
             integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
         }
         if let Some(connect) = connect { self.connect = connect; }
-        self.active_token = token;
+        self.active_token = token.clone();
         self.api = Some(api.clone());
         self.server = Some(api.identity());
         if let Some((key, sessions, online, error, live_terms)) = previous {
@@ -2317,9 +2325,20 @@ impl Hangar {
         let tx = self.tx.clone();
         let connection = self.connection;
         let ready_sessions = self.ready_sessions.take();
+        let invite = self.active_invite();
         self.list_task = Some(self.runtime.spawn(async move {
             api::route::ensure(&api).await;
             let result = match ready_sessions { Some(sessions) => Ok(sessions), None => api.sessions().await };
+            if let Err(error) = &result
+                && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_token).await
+            {
+                let _ = tx.send(Envelope {
+                    connection,
+                    selection: None,
+                    payload: Payload::LocalTokenRecovered { address, token: fresh_token, sessions },
+                }).await;
+                return;
+            }
             let fatal = result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403 | 410)));
             if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
             forward_stream(api, None, connection, None, tx).await;
@@ -3337,6 +3356,14 @@ impl Hangar {
                     && let Some(session) = self.sessions.iter().find(|s| s.name == name).cloned() {
                     self.select(session, window, cx);
                 }
+            }
+            Payload::LocalTokenRecovered { address, token, sessions } => {
+                crate::log_line("token salvo recusado no servidor local; reconectando com o token da instalação local");
+                self.address.update(cx, |input, cx| input.set_value(address, window, cx));
+                self.token.update(cx, |input, cx| input.set_value(token, window, cx));
+                self.ready_sessions = Some(sessions);
+                self.connect(window, cx);
+                notify_areas = None;
             }
             Payload::Sessions(Err(error)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
@@ -10693,6 +10720,28 @@ fn saved_connection_path() -> Option<PathBuf> {
     Some(appearance::dir()?.join("connection.json"))
 }
 
+/// Depois de trocar a instalação local, o token salvo pode ficar velho: antes de mostrar "Token recusado",
+/// tenta uma vez o token do `.env` local quando o destino é loopback e não é convite.
+async fn try_local_token_recovery(
+    api: &Api,
+    address: &str,
+    refused_token: &str,
+    invite: bool,
+    error: &Failure,
+    read_local_token: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<(String, Vec<SessionInfo>)> {
+    if invite || !api.is_loopback() || !matches!(error.status, Some(401 | 403)) {
+        return None;
+    }
+    let fresh = tokio::task::spawn_blocking(read_local_token).await.ok().flatten()?;
+    if fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
+        return None;
+    }
+    let candidate = Api::new(address, &fresh).ok()?;
+    let sessions = candidate.sessions().await.ok()?;
+    Some((fresh, sessions))
+}
+
 use crate::browser::downloads::downloads_dir as downloads_folder;
 
 fn load_connection() -> Option<(String, String)> {
@@ -12400,7 +12449,7 @@ impl Render for Hangar {
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
-            return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
+            return div().id("hangar-root").relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
@@ -13866,5 +13915,52 @@ mod tests {
         assert!(should_redraw_bottom_on_change(false, false, false, false, true, false, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, true, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, false, true));
+    }
+
+    #[tokio::test]
+    async fn local_token_recovery_uses_local_env_token_after_401_on_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ok = req.contains("Bearer fresh-local-token");
+                let resp = if ok {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let stale = crate::api::Api::new(&url, "old-token").unwrap();
+        let err_401 = crate::api::Failure { status: Some(401), detail: "unauthorized".into(), code: None, retry_after: None, uncertain: false };
+        let err_500 = crate::api::Failure { status: Some(500), detail: "boom".into(), code: None, retry_after: None, uncertain: false };
+
+        // Token local novo aceito: recupera sem mostrar erro.
+        let recovered = super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some("fresh-local-token".into())).await;
+        assert_eq!(recovered.as_ref().map(|(t, s)| (t.as_str(), s.len())), Some(("fresh-local-token", 0)));
+
+        // Token local igual ao recusado não tenta de novo nem entra em loop.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some(" old-token ".into())).await.is_none());
+
+        // Token local também recusado devolve None para cair na tela de erro.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, || Some("still-wrong".into())).await.is_none());
+
+        // Convite, erro não-auth e endereço não-loopback nunca leem nem enviam o token local.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", true, &err_401, || panic!("convite não lê token local")).await.is_none());
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_500, || panic!("500 não lê token local")).await.is_none());
+        let remote_url = format!("http://0.0.0.0:{}", addr.port());
+        let remote = crate::api::Api::new(&remote_url, "old-token").unwrap();
+        assert!(super::try_local_token_recovery(&remote, &remote_url, "old-token", false, &err_401, || panic!("remoto não lê token local")).await.is_none());
+
+        server.abort();
     }
 }

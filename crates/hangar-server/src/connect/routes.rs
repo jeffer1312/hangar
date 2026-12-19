@@ -609,7 +609,11 @@ async fn account_devices_list(State(st): State<Arc<AppState>>, ConnectInfo(peer)
     let headers = req.headers().clone();
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::list(&linked).await {
-        Ok(rows) => reply(&headers, StatusCode::OK, json!(rows)),
+        Ok(rows) => {
+            // Máquina recém-liberada: destrava os aparelhos da conta na hora, sem esperar os 60 s do laço periódico.
+            st.connect_supervisor.note_account_devices(&rows).await;
+            reply(&headers, StatusCode::OK, json!(rows))
+        }
         Err(failure) => failed(&headers, failure.into()),
     }
 }

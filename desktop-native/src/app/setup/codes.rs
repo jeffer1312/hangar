@@ -97,6 +97,7 @@ pub(crate) fn sentence(code: &str) -> Option<String> {
         "precisa-administrador" => tr("setup_code_precisa_administrador"),
         "hangar-send" => tr("setup_code_hangar_send"),
         "connect" => tr("setup_code_connect"),
+        "ja-instalado" => tr("setup_code_ja_instalado"),
         _ => return None,
     })
 }
@@ -105,7 +106,7 @@ pub(crate) fn sentence(code: &str) -> Option<String> {
 pub(crate) fn fixes(code: &str) -> &'static [Fix] {
     match code {
         "sem-internet" | "sem-agente" | "parado" | "inesperado" | "download-parado" | "pacotes-ocupados" | "instalacao-ocupada"
-            | "winget-falhou" | "precisa-administrador" | "hangar-send" => &[Fix::Retry],
+            | "winget-falhou" | "precisa-administrador" | "hangar-send" | "ja-instalado" => &[Fix::Retry],
         "sem-winget" => &[Fix::OpenStore],
         "sem-sudo" | "politica-travada" => &[Fix::HowToAllow],
         "senha-cancelada" => &[Fix::AskAgain],
@@ -159,10 +160,10 @@ mod tests {
 
     /// A tabela da spec, o `modo-desenvolvedor` do plano 1, os códigos dos scripts com prazo e o `parado` do botão Parar
     /// (o `outro` usa o texto do próprio script).
-    const KNOWN: [&str; 25] = ["sem-internet", "sem-winget", "sem-sudo", "senha-cancelada", "politica-travada", "checkout-sujo",
+    const KNOWN: [&str; 26] = ["sem-internet", "sem-winget", "sem-sudo", "senha-cancelada", "politica-travada", "checkout-sujo",
         "sem-systemd", "pacotes-desatualizados", "tailscale-https", "tailscale-login", "agente-nao-instalou", "sem-agente",
         "versao-diferente", "modo-desenvolvedor", "roda-do-mouse", "parado", "inesperado", "download-parado", "tailscale-prazo",
-        "pacotes-ocupados", "instalacao-ocupada", "winget-falhou", "precisa-administrador", "hangar-send", "connect"];
+        "pacotes-ocupados", "instalacao-ocupada", "winget-falhou", "precisa-administrador", "hangar-send", "connect", "ja-instalado"];
 
     #[test]
     fn every_known_code_has_its_sentence_and_button() {
@@ -191,6 +192,7 @@ mod tests {
         assert_eq!(fixes("instalacao-ocupada"), &[Fix::Retry]);
         assert_eq!(fixes("precisa-administrador"), &[Fix::Retry]);
         assert_eq!(fixes("hangar-send"), &[Fix::Retry]);
+        assert_eq!(fixes("ja-instalado"), &[Fix::Retry]);
         assert_eq!(fixes("agente-nao-instalou"), &[Fix::Retry, Fix::InstallLater]);
         assert_eq!(fixes("versao-diferente"), &[Fix::UpdateApp]);
         assert_eq!(fixes("roda-do-mouse"), &[Fix::FixMouseWheel]);

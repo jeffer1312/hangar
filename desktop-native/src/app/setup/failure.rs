@@ -113,79 +113,118 @@ impl Outbox {
     /// Fechar o aviso; um envio em andamento continua na tela até responder.
     pub(crate) fn dismiss(&mut self, id: u64) { self.items.retain(|(n, state, _)| *n != id || *state == SendState::Sending); }
 
+    /// Limpa os envios já concluídos quando o erro anterior foi resolvido ou o assistente avançou de etapa.
+    pub(crate) fn clear_sent(&mut self) { self.items.retain(|(_, state, _)| *state != SendState::Sent); }
+
     /// O que ainda não saiu, para a última tentativa ao fechar o assistente.
     pub(crate) fn failed(&self) -> Vec<Payload> {
         self.items.iter().filter(|(_, state, _)| matches!(state, SendState::Failed(_))).map(|(.., p)| p.clone()).collect()
     }
 }
 
-fn meta(text: String) -> Div { div().text_xs().font_family(theme::MONO).text_color(theme::muted()).child(text) }
-
-fn fix_button(id: String, fix: Fix, primary: bool, on_action: OnFailureAction) -> Button {
-    let button = Button::new(SharedString::from(id)).small().label(fix.label())
+fn fix_button(id: String, fix: Fix, primary: bool, on_action: OnFailureAction, cx: &App) -> Button {
+    let button = Button::new(SharedString::from(id)).small().rounded_full().label(fix.label())
         .on_click(move |_, window, cx| on_action(FailureAction::Fix(fix), window, cx));
-    if primary { button.primary() } else { button.outline() }
+    if primary {
+        button.font_weight(FontWeight::SEMIBOLD)
+            .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
+                .hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8)))
+            .bg(theme::text()).text_color(theme::background())
+    } else {
+        button.border_1().border_color(theme::border_strong())
+            .custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(theme::text())
+                .hover(theme::selected_row()).active(theme::selected_row()))
+            .bg(theme::hover()).text_color(theme::text())
+    }
 }
 
-/// O painel da falha (mock "Travou num ponto"): numa caixa só, a frase do código em linguagem comum com o código técnico no
-/// canto, os botões do código, a ajuda do agente, o envio do relatório e, no fim, "Ver detalhes técnicos".
-pub(crate) fn failure_panel(failure: &Failure, details_open: bool, lines: &[String], view: &PanelView, on_action: OnFailureAction) -> AnyElement {
+/// Dica da coluna lateral da tela de falha (mock `.tip`).
+fn failure_tip(id: &'static str, icon: IconName, body: AnyElement) -> Stateful<Div> {
+    div().id(id).flex().items_start().gap(px(10.)).px(px(13.)).py(px(12.)).rounded(px(14.))
+        .border_1().border_color(theme::border()).bg(theme::boxed())
+        .child(div().size(px(22.)).flex_shrink_0().rounded_full().bg(theme::accent_dim())
+            .flex().items_center().justify_center().child(chrome::small_icon(icon, 12., theme::accent_text())))
+        .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(body))
+}
+
+/// O painel da falha (mock `instErr` "Travou num ponto"): 2 colunas — à esquerda o cartão `.err`, a oferta do agente
+/// `.agentfix` e a caixa de envio `.chk`; à direita as dicas com o código e "Ver detalhes técnicos".
+pub(crate) fn failure_panel(failure: &Failure, details_open: bool, lines: &[String], view: &PanelView, on_action: OnFailureAction,
+    cx: &App) -> AnyElement {
     let sentence = failure.code.as_deref().and_then(codes::sentence);
-    let code_line = match (&failure.code, &sentence) {
-        (Some(code), Some(_)) => tr("setup_failure_code").replace("{code}", code),
-        (Some(code), None) => format!("{} · {}", tr("setup_failure_unexpected"), tr("setup_failure_code").replace("{code}", code)),
-        (None, _) => tr("setup_failure_unexpected"),
-    };
+    let code_label = failure.code.as_deref().unwrap_or("inesperado");
     // Com frase da tabela, a mensagem do script fica como apoio; sem ela, é a própria frase.
     let support = sentence.as_ref().filter(|s| **s != failure.text).map(|_| failure.text.clone())
         .filter(|t| !t.is_empty() && *t != tr("setup_failure_title"));
     let buttons: Vec<Button> = failure.fixes.iter().enumerate()
-        .map(|(n, fix)| fix_button(format!("setup-fix-{}", fix.id()), *fix, n == 0, on_action.clone())).collect();
-    let section = || div().pt_4().border_t_1().border_color(theme::border());
-    let toggle = on_action.clone();
-    div().id("setup-failure").role(Role::Alert).flex().flex_col().gap_4().p_5().rounded_xl().border_1()
-        .border_color(theme::danger().opacity(0.4)).bg(theme::danger().opacity(0.06))
-        .child(div().flex().items_start().gap_3()
-            .child(div().size_7().flex_shrink_0().rounded_full().bg(theme::danger().opacity(0.14)).flex().items_center().justify_center()
-                .child(chrome::small_icon(IconName::CircleAlert, 14., theme::danger())))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(sentence.unwrap_or_else(|| failure.text.clone())))
-                .when_some(support, |el, text| el.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))))
-            .child(meta(code_line).flex_shrink_0()))
-        .when_some(failure.help.clone(), |el, help| el.child(div().id("setup-failure-help").p_3().rounded_md().bg(theme::inset())
+        .map(|(n, fix)| fix_button(format!("setup-fix-{}", fix.id()), *fix, n == 0, on_action.clone(), cx)).collect();
+    let toggle_side = on_action.clone();
+    let toggle_inline = on_action.clone();
+    let err_icon = if failure.code.as_deref() == Some("sem-internet") { IconName::Wifi } else { IconName::CircleAlert };
+    let err_card = div().id("setup-failure").role(Role::Alert).flex().flex_col().gap_3().p(px(18.)).rounded(px(14.))
+        .border_1().border_color(theme::danger().opacity(0.4)).bg(theme::boxed())
+        .child(div().flex().items_center().gap(px(10.))
+            .child(div().size(px(22.)).flex_shrink_0().rounded_full().bg(theme::danger().opacity(0.22)).flex().items_center().justify_center()
+                .child(chrome::small_icon(err_icon, 12., theme::danger())))
+            .child(div().flex_1().min_w_0().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).whitespace_normal()
+                .child(sentence.unwrap_or_else(|| failure.text.clone()))))
+        .when_some(support, |el, text| el.child(div().text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(text)))
+        .when_some(failure.help.clone(), |el, help| el.child(div().id("setup-failure-help").p_3().rounded_lg().bg(theme::inset())
             .text_sm().whitespace_normal().child(help)))
-        .when(!buttons.is_empty(), |el| el.child(div().flex().flex_wrap().gap_2().children(buttons)))
-        .children(agent_block(view, on_action.clone()).map(|block| section().child(block)))
-        .child(section().child(report_block(view, on_action)))
-        .child(details("setup-failure-details", details_open, lines, tr("setup_failure_details"),
-            move |_, window, cx| toggle(FailureAction::ToggleDetails, window, cx)))
-        .into_any_element()
+        .when(!buttons.is_empty(), |el| el.child(div().flex().flex_wrap().gap_2().pt_1().children(buttons)));
+    let left = div().flex_1().min_w_0().flex().flex_col().gap_3()
+        .child(err_card)
+        .children(agent_block(view, on_action.clone(), cx))
+        .child(report_block(view, on_action))
+        .when(details_open, |el| el.child(details("setup-failure-details", true, lines, tr("setup_failure_details"),
+            move |_, window, cx| toggle_inline(FailureAction::ToggleDetails, window, cx))));
+    let code_tip = failure_tip("setup-failure-code-tip", IconName::Info, div().flex().flex_col().gap_1()
+        .child(div().flex().flex_wrap().gap_1()
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("setup_failure_code").replace("{code}", code_label))))
+        .child(div().child(tr("setup_failure_code_tip"))).into_any_element());
+    let details_tip = failure_tip("setup-failure-details-tip", IconName::Terminal, div().flex().flex_col().items_start().gap_1()
+        .child(Button::new("setup-failure-details-link").ghost().xsmall().p_0()
+            .label(if details_open { tr("setup_details_hide") } else { tr("setup_failure_details") })
+            .on_click(move |_, window, cx| toggle_side(FailureAction::ToggleDetails, window, cx)))
+        .child(div().child(tr("setup_failure_details_tip"))).into_any_element());
+    let right = div().w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(10.)).child(code_tip).child(details_tip);
+    div().flex().items_start().gap(px(28.)).child(left).child(right).into_any_element()
 }
 
 /// Logo abaixo do painel: o relatório inteiro, a caixa de envio e o estado do envio.
-pub(crate) fn after_panel(view: &PanelView, on_action: OnFailureAction) -> Div {
-    div().flex().flex_col().gap_4().children(agent_block(view, on_action.clone())).child(report_block(view, on_action))
+pub(crate) fn after_panel(view: &PanelView, on_action: OnFailureAction, cx: &App) -> Div {
+    div().flex().flex_col().gap_4().children(agent_block(view, on_action.clone(), cx)).child(report_block(view, on_action))
 }
 
 /// Sem agente chamado: os botões "Pedir ajuda ao X"; chamado: em que pé está, "Parar" e, no fim, a explicação dele.
-pub(crate) fn agent_block(view: &PanelView, on_action: OnFailureAction) -> Option<AnyElement> {
+pub(crate) fn agent_block(view: &PanelView, on_action: OnFailureAction, cx: &App) -> Option<AnyElement> {
     let Some(panel) = &view.agent else {
         if view.agents.is_empty() { return None; }
         let ready = view.report.is_some();
         let buttons: Vec<Button> = view.agents.iter().map(|agent| {
             let (agent, on_action) = (*agent, on_action.clone());
             // O primário do painel é o botão do código: pedir ajuda vem depois dele.
-            Button::new(SharedString::from(format!("setup-agent-ask-{}", agent.id()))).small().outline().disabled(!ready)
+            let btn = Button::new(SharedString::from(format!("setup-agent-ask-{}", agent.id()))).small().rounded_full().disabled(!ready)
+                .border_1().border_color(theme::border_strong())
+                .custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(theme::text())
+                    .hover(theme::selected_row()).active(theme::selected_row()))
+                .bg(theme::hover()).text_color(theme::text())
                 .label(tr("setup_agent_ask").replace("{agente}", agent.name()))
-                .on_click(move |_, window, cx| on_action(FailureAction::AskAgent(agent), window, cx))
+                .on_click(move |_, window, cx| on_action(FailureAction::AskAgent(agent), window, cx));
+            if ready { btn } else { btn.opacity(0.4) }
         }).collect();
         let first = view.agents[0];
-        return Some(div().id("setup-agent-offer").flex().items_start().gap_3()
-            .child(chrome::provider_glyph(first.id(), 28.))
+        let (color, _) = theme::provider(first.id());
+        let badge = div().size(px(34.)).flex_shrink_0().rounded(px(9.)).bg(color.opacity(0.22)).border_1().border_color(color.opacity(0.35))
+            .flex().items_center().justify_center()
+            .children(chrome::provider_logo(first.id(), 18., color));
+        return Some(div().id("setup-agent-offer").flex().items_start().gap_3().p_4().rounded(px(14.))
+            .border_1().border_color(theme::border()).bg(theme::boxed())
+            .child(badge)
             .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("setup_agent_offer_title").replace("{agente}", first.name())))
-                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_agent_hint")))
-                .child(div().flex().flex_wrap().gap_2().pt_1().children(buttons)))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_agent_hint")))
+                .child(div().flex().flex_wrap().gap_2().pt_2().children(buttons)))
             .into_any_element());
     };
     let name = panel.agent.name();
@@ -287,16 +326,20 @@ fn pending_text(code: &str, text: &str, folder: &str) -> (String, Option<String>
     (name, (!detail.is_empty()).then(|| detail.join("\n")))
 }
 
-/// Uma `##HANGAR-PENDENCIA## <código> <texto>` da tela final, em amarelo, com os botões da tabela.
-pub(crate) fn pending_row(code: &str, text: &str, on_action: OnFailureAction) -> Stateful<Div> {
+/// Uma `##HANGAR-PENDENCIA## <código> <texto>` da tela final, em amarelo, com os botões da tabela (mock `.pend`).
+pub(crate) fn pending_row(code: &str, text: &str, on_action: OnFailureAction, cx: &App) -> Stateful<Div> {
     // ponytail: a assinatura do plano 2 não leva a pasta; só `sem-systemd` usa `{pasta}`, e ele é falha, nunca pendência.
     let folder = super::local::default_dir().map(|d| d.display().to_string()).unwrap_or_default();
     let (name, detail) = pending_text(code, text, &folder);
     let buttons: Vec<Button> = codes::pending_buttons(code).into_iter().enumerate()
-        .map(|(n, fix)| fix_button(format!("setup-pending-{code}-{}", fix.id()), fix, n == 0, on_action.clone())).collect();
-    super::screens::row(&format!("pending-{code}"), super::screens::RowMark::Warn, name, detail,
-        // Com as saídas da Tailscale são quatro botões: quebram em duas linhas em vez de espremer a frase.
-        Some(div().flex_shrink_0().max_w(rems(26.)).flex().flex_wrap().justify_end().gap_2().children(buttons).into_any_element()))
+        .map(|(_, fix)| fix_button(format!("setup-pending-{code}-{}", fix.id()), fix, false, on_action.clone(), cx)).collect();
+    div().id(SharedString::from(format!("setup-row-pending-{code}"))).flex().items_center().gap_3().px_4().py(px(14.))
+        .rounded(px(14.)).border_1().border_color(theme::warning().opacity(0.35)).bg(theme::boxed())
+        .child(chrome::small_icon(IconName::CircleAlert, 18., theme::warning()))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(name))
+            .when_some(detail, |el, detail| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(detail))))
+        .child(div().flex_shrink_0().max_w(rems(26.)).flex().flex_wrap().justify_end().gap_2().children(buttons))
 }
 
 /// "Ver detalhes" recolhido: as últimas linhas cruas do script (e, com o agente, os comandos dele). Texto selecionável e
@@ -394,6 +437,20 @@ mod tests {
         assert_eq!(outbox.items.iter().map(|(n, ..)| *n).collect::<Vec<_>>(), vec![c]);
         outbox.dismiss(c);
         assert_eq!(states(&outbox), vec![SendState::Sending]);
+    }
+
+    #[test]
+    fn clear_sent_drops_only_completed_reports() {
+        let mut outbox = Outbox::default();
+        let (a, _) = outbox.push(payload("sem-internet"));
+        outbox.finish(a, Err("dns".into()));
+        let (b, _) = outbox.push(payload("ja-instalado"));
+        outbox.finish(b, Ok(()));
+        let (c, _) = outbox.push(payload("parado"));
+        // `push` já removeu `b` (Sent); marcamos `c` como Sent para conferir o `clear_sent` explícito.
+        outbox.finish(c, Ok(()));
+        outbox.clear_sent();
+        assert_eq!(states(&outbox), vec![SendState::Failed("dns".into())]);
     }
 
     #[test]

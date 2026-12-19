@@ -259,6 +259,8 @@ expect_no "canal-igual: sem aviso de canal" "$S/out" 'instalado no canal'
 # --- install-package recusa (instalação existente): para com o motivo ---
 new_box recusa; publish latest
 FAKE_RC=4 run_boot "$S/out" --app
+expect_line "recusa: código ja-instalado" "$S/out" '^##HANGAR-ERRO## ja-instalado$'
+expect_line "recusa: falha leva o motivo real" "$S/out" '^##HANGAR-FALHA## .*já está instalado pelo git'
 expect_line "recusa: motivo na tela" "$S/out" 'já está instalado pelo git'
 expect_eq "recusa: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
 expect_absent "recusa: nada de git" "$S/git.log"
@@ -270,6 +272,7 @@ new_box checkout; publish latest
 mkdir -p "$S/home/hangar/.git"; echo "https://github.com/jeffer1312/hangar.git" > "$S/home/hangar/.git/origin"
 run_boot "$S/out" --app
 expect_absent "checkout: hangar-server não rodou" "$S/server.log" "$S/out"
+expect_line "checkout: código ja-instalado" "$S/out" '^##HANGAR-ERRO## ja-instalado$'
 expect_line "checkout: aponta o Atualizar e o --dev" "$S/out" "$S/home/hangar.*use o Atualizar do app.*--dev"
 expect_eq "checkout: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
 

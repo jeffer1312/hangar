@@ -290,6 +290,15 @@ impl AccountSync {
         self.pass_since(linked, None).await
     }
 
+    /// Aplica uma lista já lida da conta: limpa a suspensão assim que a máquina é liberada, sem esperar os 60 s do laço.
+    async fn apply_read(&self, rows: &[account_devices::AccountDevice]) {
+        if account_devices::apply_revocations_from(rows, &self.devices).await.is_ok() {
+            self.devices.suspend_account_devices(false);
+            self.failing.store(false, Ordering::Relaxed);
+            self.read.send_if_modified(|good| !std::mem::replace(good, true));
+        }
+    }
+
     /// `suspended_before`: a suspensão de antes da subida, que já a ligou; o aviso no log sai quando ela começa.
     async fn pass_since(&self, linked: &Linked, suspended_before: Option<bool>) -> Pass {
         let failure = match account_devices::apply_revocations(linked, &self.devices).await {
@@ -874,6 +883,11 @@ impl Supervisor {
     /// Uma leitura dos aparelhos da conta, a mesma que o laço faz a cada `ACCOUNT_SYNC_EVERY`.
     pub async fn sync_account_devices(&self, linked: &Linked) {
         let _ = self.account_sync.pass(linked).await;
+    }
+
+    /// Aproveita uma leitura boa feita pela rota da tela para liberar os aparelhos da conta na hora.
+    pub async fn note_account_devices(&self, rows: &[account_devices::AccountDevice]) {
+        self.account_sync.apply_read(rows).await;
     }
 
     /// Muda para `true` quando a conta passa a ser lida: Connect ligado depois da subida ou PC liberado na conta.
@@ -2638,5 +2652,23 @@ mod tests {
         stop.send_replace(true);
         task.await.unwrap();
         assert!(passes.try_recv().is_err(), "nada depois da parada");
+    }
+
+    #[tokio::test]
+    async fn note_account_devices_lifts_suspension_immediately() {
+        let dir = tempfile_dir("note-account-devices");
+        let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
+        let supervisor = Supervisor::new(dir.path().to_path_buf(), dir.path().to_path_buf(), devices.clone(), 8765);
+        // Máquina recém-ligada numa conta existente nasce suspensa até a primeira leitura boa.
+        assert!(!devices.suspend_account_devices(true));
+        let mut read = supervisor.account_read();
+        assert!(!*read.borrow_and_update());
+        let rows: Vec<account_devices::AccountDevice> = serde_json::from_value(serde_json::json!([
+            {"device_id": "phone-1", "name": "iPhone", "status": "approved", "created_at": 1.0}
+        ])).expect("aparelho da conta");
+        supervisor.note_account_devices(&rows).await;
+        // Suspensão levantada na hora e sinal de conta lida publicado, sem esperar o laço de 60 s.
+        assert!(!devices.suspend_account_devices(false), "a suspensão já devia estar desligada");
+        assert!(*read.borrow_and_update());
     }
 }

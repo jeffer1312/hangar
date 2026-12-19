@@ -12,9 +12,60 @@ use super::run::Access;
 use super::system::AGENTS;
 use super::wizard::{AfterStop, AppCopy, SetupWizard, Skip, STALL_AFTER};
 use crate::motion;
-use gpui_kit::component::{progress::Progress as Bar, stepper::{Stepper, StepperItem}};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// Botão primário em pílula de alto contraste (mock `.ray .btn.pri`: branco no escuro, escuro no claro).
+fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+    Button::new(id).rounded_full().label(label).active(press(cx))
+        .font_weight(FontWeight::SEMIBOLD)
+        .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
+            .hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8)))
+        .bg(theme::text()).text_color(theme::background())
+}
+
+/// Botão secundário em pílula (mock `.ray .btn`).
+fn pill_outline(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+    Button::new(id).rounded_full().label(label).active(press(cx))
+        .border_1().border_color(theme::border_strong())
+        .custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(theme::text())
+            .hover(theme::selected_row()).active(theme::selected_row()))
+        .bg(theme::hover()).text_color(theme::text())
+}
+
+/// Botão discreto em pílula (mock `.ray .btn.gh`).
+fn pill_ghost(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+    Button::new(id).ghost().rounded_full().label(label).active(press(cx))
+}
+
+/// Selo colorido do assistente no estilo do mock (`.bo .ai`, `.agc .ci`, `.chip .ci`): fundo 22% e borda 35% da cor da marca.
+fn provider_badge(id: &str, box_size: f32, icon_size: f32, radius: f32) -> Div {
+    let (color, glyph) = theme::provider(id);
+    let seal = div().size(px(box_size)).flex_shrink_0().rounded(px(radius))
+        .bg(color.opacity(0.22)).border_1().border_color(color.opacity(0.35))
+        .flex().items_center().justify_center().text_color(color);
+    match chrome::provider_logo(id, icon_size, color) {
+        Some(logo) => seal.child(logo),
+        None => seal.text_size(px((icon_size * 0.65).max(10.))).font_weight(FontWeight::BOLD).child(glyph),
+    }
+}
+
+/// Caixa de ícone neutro com tint colorido (mock `.wide .bo .ai`).
+fn tinted_icon_badge(icon: IconName, color: Hsla, box_size: f32, icon_size: f32, radius: f32) -> Div {
+    div().size(px(box_size)).flex_shrink_0().rounded(px(radius))
+        .bg(color.opacity(0.22)).border_1().border_color(color.opacity(0.35))
+        .flex().items_center().justify_center()
+        .child(chrome::small_icon(icon, icon_size, color))
+}
+
+/// Cartão de vídeo da coluna lateral (mock `.vid`): capa 16:9 com pílula de duração + título e subtítulo.
+fn video_card(slide: usize, title: String, subtitle: String) -> Div {
+    div().flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed()).overflow_hidden()
+        .child(tutorials::setup_video_cover(slide))
+        .child(div().px(px(13.)).py(px(11.)).flex().flex_col().gap(px(2.))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+            .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(subtitle)))
+}
 
 /// Itens do Windows que o script não liga sozinho quando a regra está travada: o botão abre a página onde a pessoa liga
 /// (Windows 11: "Para desenvolvedores" tem o Modo Desenvolvedor e a permissão de scripts do PowerShell).
@@ -104,10 +155,6 @@ fn check_row(check: &CheckRow) -> Stateful<Div> {
     row(check_id(check.check), mark, name, (!detail.is_empty()).then_some(detail), Some(trailing))
 }
 
-fn status_icon(status: Status) -> Option<IconName> {
-    match status { Status::Done => Some(IconName::Check), Status::Doing => Some(IconName::LoaderCircle), Status::NeedsYou => Some(IconName::CircleAlert), Status::Pending => None }
-}
-
 /// O nome e a linha de baixo de cada etapa da lateral.
 fn step_names(step: Screen, access: Access) -> (String, String) {
     match step {
@@ -135,43 +182,46 @@ fn screen_copy(screen: Screen, access: Access) -> (String, String) {
 }
 
 fn header(eyebrow: String, title: String, lead: String) -> Div {
-    div().flex().flex_col().gap_2()
-        .child(div().text_xs().font_family(theme::MONO).text_color(theme::accent_text()).child(eyebrow))
-        .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_base().text_color(theme::muted()).max_w(rems(36.)).whitespace_normal().child(lead))
+    div().flex().flex_col().gap(px(6.))
+        .child(div().text_xs().font_family(theme::MONO).text_color(theme::text().opacity(0.8)).child(eyebrow))
+        .child(div().text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .when(!lead.is_empty(), |el| el.child(div().text_size(px(14.5)).line_height(px(22.)).text_color(theme::muted())
+            .max_w(px(600.)).whitespace_normal().child(lead)))
 }
 
-/// O topo das perguntas (mock `qhead`): três tracinhos, "Pergunta n de 3", título e a explicação.
+/// O topo das perguntas (mock `qhead`): três barrinhas em largura toda (`.qsub`), "Pergunta n de 3", título e explicação.
 fn question_header(question: Question, title: String, lead: String) -> Div {
     let n = match question { Question::Agents => 1, Question::Access => 2, Question::Summary => 3 };
-    div().flex().flex_col().gap_2()
-        .child(div().flex().gap_1().pb_2().children((1..=3).map(|i| div().h_1().w_8().rounded_full()
-            .bg(if i <= n { theme::accent() } else { theme::border() }))))
-        .child(div().text_xs().font_family(theme::MONO).text_color(theme::accent_text()).child(tr("setup_question_eyebrow").replace("{n}", &n.to_string())))
-        .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_base().text_color(theme::muted()).max_w(rems(36.)).whitespace_normal().child(lead))
+    div().max_w(px(760.)).flex().flex_col().gap(px(6.))
+        .child(div().flex().gap(px(6.)).mb(px(8.)).children((1..=3).map(|i| div().flex_1().h(px(4.)).rounded_full()
+            .bg(if i <= n { theme::text() } else { theme::raised() }))))
+        .child(div().text_xs().font_family(theme::MONO).text_color(theme::text().opacity(0.8))
+            .child(tr("setup_question_eyebrow").replace("{n}", &n.to_string())))
+        .child(div().text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_size(px(14.5)).line_height(px(22.)).text_color(theme::muted()).max_w(px(600.)).whitespace_normal().child(lead))
 }
 
-/// Uma linha do resumo das escolhas (mock `.sum .li`): ícone, título, o que foi escolhido e o "Mudar".
+/// Uma linha do resumo das escolhas (mock `.sum .li`): ícone em caixa 34×34, título, o que foi escolhido e o "Mudar".
 fn summary_row(id: &'static str, icon: IconName, title: String, body: AnyElement, action: Option<AnyElement>) -> Stateful<Div> {
-    div().id(id).flex().items_start().gap_3().px_4().py_3()
-        .child(div().size_8().flex_shrink_0().rounded_lg().bg(theme::inset()).flex().items_center().justify_center()
-            .child(chrome::small_icon(icon, 15., theme::muted())))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+    div().id(id).flex().items_center().gap(px(14.)).px(px(18.)).py(px(16.))
+        .child(div().size(px(34.)).flex_shrink_0().rounded(px(10.)).bg(theme::raised()).flex().items_center().justify_center()
+            .child(chrome::small_icon(icon, 16., theme::text())))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(body))
         .children(action)
 }
 
-fn muted_text(text: String) -> AnyElement { div().text_xs().text_color(theme::muted()).whitespace_normal().child(text).into_any_element() }
+fn muted_text(text: String) -> AnyElement { div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text).into_any_element() }
 
-/// Um dos três próximos passos de "Tudo pronto".
+/// Um dos três próximos passos de "Tudo pronto" (mock `.nx`).
 fn next_card(id: &'static str, icon: IconName, title: String, body: String) -> Stateful<Div> {
-    div().id(id).w_full().h_full().flex().flex_col().gap_2().p_4().rounded_lg().border_1().border_color(theme::border()).bg(theme::boxed())
-        .child(div().size_8().rounded_lg().bg(theme::inset()).flex().items_center().justify_center()
-            .child(chrome::small_icon(icon, 15., theme::accent_text())))
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(body))
+    div().id(id).w_full().h_full().flex().flex_col().gap(px(4.)).p(px(14.)).rounded(px(14.))
+        .border_1().border_color(theme::border()).bg(theme::boxed())
+        .child(div().size(px(32.)).rounded(px(9.)).bg(theme::raised()).mb(px(6.)).flex().items_center().justify_center()
+            .child(chrome::small_icon(icon, 16., theme::text())))
+        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(body))
 }
 
 /// O que cada fase da instalação diz: ícone, nome, a linha enquanto anda e a de quando acaba.
@@ -186,12 +236,6 @@ fn phase_copy(phase: Phase) -> (IconName, String, String, String) {
 
 fn agent_name(id: &'static str) -> &'static str { AGENTS.iter().find(|(a, _)| *a == id).map_or(id, |(_, name)| *name) }
 
-fn section_head(title: String, hint: String) -> Div {
-    div().flex().items_center().justify_between().gap_4()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_xs().text_color(theme::faint()).child(hint))
-}
-
 fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
     div().id(id).role(Role::Status).flex().items_center().gap_2().text_sm().text_color(theme::muted())
         .when(spinner, |el| el.child(chrome::Spinner::new(SharedString::from(format!("{id}-spin")), IconName::LoaderCircle, px(14.), theme::muted())))
@@ -200,57 +244,67 @@ fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
 
 pub(super) const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
 
-/// Aviso que pede a pessoa (mock `.callout`): ícone, título, linhas e as ações.
+/// Aviso que pede a pessoa (mock `.warn`): fundo em degrau com borda amarela sutil, ícone, título, linhas e ações em pílula.
 fn callout(id: &'static str, title: String, lines: Vec<String>, actions: Vec<AnyElement>) -> Stateful<Div> {
-    div().id(id).role(Role::Alert).flex().gap_3().p_4().rounded_lg().border_1().border_color(theme::warning().opacity(0.3)).bg(theme::warning().opacity(0.06))
-        .child(chrome::small_icon(IconName::CircleAlert, 16., theme::warning()))
+    div().id(id).role(Role::Alert).flex().gap_3().px(px(18.)).py(px(16.)).rounded(px(14.))
+        .border_1().border_color(theme::warning().opacity(0.35)).bg(theme::boxed())
+        .child(div().pt(px(2.)).child(chrome::small_icon(IconName::CircleAlert, 16., theme::warning())))
         .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-            .children(lines.into_iter().map(|line| div().text_sm().text_color(theme::muted()).whitespace_normal().child(line)))
-            .child(div().flex().flex_wrap().gap_2().pt_1().children(actions)))
+            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(lines.into_iter().map(|line| div().text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(line)))
+            .when(!actions.is_empty(), |el| el.child(div().flex().flex_wrap().gap_2().pt_1().children(actions))))
 }
 
-fn tips(tailscale: bool) -> Div {
-    let first = if tailscale { tr("setup_phone_tip_tailscale") } else { tr("setup_phone_tip_lan") };
-    div().flex().flex_col().gap_2().children([first, tr("setup_phone_tip_scan"), tr("setup_phone_tip_done")].into_iter().enumerate()
-        .map(|(n, text)| div().flex().items_start().gap_2()
-            .child(div().size_5().flex_shrink_0().rounded_md().bg(theme::inset()).flex().items_center().justify_center()
-                .text_xs().font_family(theme::MONO).text_color(theme::muted()).child((n + 1).to_string()))
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))))
-}
-
-/// Uma dica da coluna do lado (mock `tip`).
+/// Uma dica da coluna do lado (mock `.tip`): bolinha 22×22 com ícone + texto.
 fn side_tip(id: &'static str, icon: IconName, text: String) -> Stateful<Div> {
-    div().id(id).flex().items_start().gap_2().p_3().rounded_lg().border_1().border_color(theme::border()).bg(theme::boxed())
-        .child(div().pt(px(2.)).child(chrome::small_icon(icon, 14., theme::muted())))
-        .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().child(text))
+    side_tip_rich(id, icon, None, text, None)
 }
 
-/// Um dos três passos da ligação do Connect (mock `.ph`): feito, agora ou esperando.
-fn connect_phase_row(n: usize, at: usize, icon: IconName, title: String, window: &mut Window, cx: &App) -> Stateful<Div> {
+fn side_tip_rich(id: &'static str, icon: IconName, bold: Option<String>, text: String, action: Option<AnyElement>) -> Stateful<Div> {
+    div().id(id).flex().items_start().gap(px(10.)).px(px(13.)).py(px(12.)).rounded(px(14.))
+        .border_1().border_color(theme::border()).bg(theme::boxed())
+        .child(div().size(px(22.)).flex_shrink_0().rounded_full().bg(theme::accent_dim())
+            .flex().items_center().justify_center().child(chrome::small_icon(icon, 12., theme::accent_text())))
+        .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(4.))
+            .when_some(bold, |el, bold| el.child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(bold)))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text))
+            .children(action))
+}
+
+/// Conector vertical da timeline (mock `.ph:not(:last-child):before`): 2 px centrado no ícone 36×36, contínuo até o próximo item.
+fn timeline_step(id: SharedString, mark: AnyElement, status: Status, is_last: bool, body: Div) -> Stateful<Div> {
+    let line_color = if status == Status::Done { theme::success().opacity(0.55) } else { theme::border() };
+    div().id(id).relative().flex().items_stretch().gap(px(14.))
+        .child(div().w(px(36.)).flex_shrink_0().flex().flex_col().items_center()
+            .child(mark)
+            .when(!is_last, |el| el.child(div().flex_1().w(px(2.)).min_h(px(14.)).my(px(4.)).bg(line_color))))
+        .child(body.flex_1().min_w_0().pt(px(2.)).when(!is_last, |el| el.pb(px(18.))))
+}
+
+/// Um dos três passos da ligação do Connect (mock `.ph`): feito, agora ou esperando, ligado pelo fio vertical.
+fn connect_phase_row(n: usize, at: usize, is_last: bool, icon: IconName, title: String, window: &mut Window, cx: &App) -> Stateful<Div> {
     let (status, sub) = match n.cmp(&at) {
         std::cmp::Ordering::Less => (Status::Done, tr("setup_connect_phase_done")),
         std::cmp::Ordering::Equal => (Status::Doing, tr("setup_connect_phase_now")),
         std::cmp::Ordering::Greater => (Status::Pending, String::new()),
     };
-    let mark = phase_mark(&format!("setup-connect-phase-mark-{n}"), SharedString::from(format!("setup-connect-phase-spin-{n}")), status, icon, window, cx);
-    div().id(SharedString::from(format!("setup-connect-phase-{n}"))).flex().items_start().gap_3().py_2()
-        .child(mark)
-        .child(div().flex_1().min_w_0().flex().flex_col().gap_1().pt_1()
-            .child(div().text_sm().font_weight(if n == at { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .text_color(if n > at { theme::muted() } else { theme::text() }).child(title))
-            .when(!sub.is_empty(), |el| el.child(div().text_xs().text_color(theme::muted()).child(sub))))
+    let mark = phase_mark(&format!("setup-connect-phase-mark-{n}"), status, icon, window, cx);
+    let body = div().flex().flex_col().gap(px(2.))
+        .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD)
+            .text_color(if n > at { theme::muted() } else { theme::text() }).child(title))
+        .when(!sub.is_empty(), |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).child(sub)));
+    timeline_step(SharedString::from(format!("setup-connect-phase-{n}")), mark, status, is_last, body)
 }
 
-/// Um passo do celular pela conta (mock `cel`); `current` é o que espera a pessoa.
-fn phone_step(n: usize, icon: IconName, title: String, hint: String, current: bool) -> Stateful<Div> {
-    let slot = div().size_9().flex_shrink_0().rounded_full().flex().items_center().justify_center()
-        .bg(if current { theme::accent().opacity(0.14) } else { theme::inset() });
-    div().id(SharedString::from(format!("setup-phone-step-{n}"))).flex().items_start().gap_3()
-        .child(slot.child(chrome::small_icon(icon, 16., if current { theme::accent() } else { theme::muted() })))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap_1().pt_1()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
-            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(hint)))
+/// Um passo do celular pela conta (mock `cel`): ligado pela linha vertical, `current` branco pulsante, `done` verde.
+fn phone_step(n: usize, icon: IconName, title: String, hint: String, status: Status, is_last: bool, extra: Option<Div>,
+    window: &mut Window, cx: &App) -> Stateful<Div> {
+    let mark = phase_mark(&format!("setup-phone-step-mark-{n}"), status, icon, window, cx);
+    let body = div().flex().flex_col().gap(px(3.))
+        .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+        .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(hint))
+        .children(extra);
+    timeline_step(SharedString::from(format!("setup-phone-step-{n}")), mark, status, is_last, body)
 }
 
 fn connect_offer() -> Div {
@@ -260,7 +314,7 @@ fn connect_offer() -> Div {
 }
 
 fn recheck_button(id: &'static str, cx: &mut Context<SetupWizard>) -> AnyElement {
-    Button::new(id).outline().small().label(tr("setup_recheck")).on_click(cx.listener(|w, _, window, cx| w.retry(window, cx))).into_any_element()
+    pill_outline(id, tr("setup_recheck"), cx).small().on_click(cx.listener(|w, _, window, cx| w.retry(window, cx))).into_any_element()
 }
 
 /// O pulinho do mock (`pop`): o que chega cresce de 40% ao tamanho inteiro.
@@ -287,10 +341,13 @@ fn press(cx: &App) -> impl Fn(StyleRefinement) -> StyleRefinement + Copy + 'stat
 
 /// O halo da fase de agora (mock `nowGlow`): respira no tempo do `PULSE`, só com a janela em foco.
 fn glow(slot: Div, key: SharedString, cx: &App) -> AnyElement {
-    if cx.reduce_motion() || !chrome::window_active() { return slot.into_any_element(); }
+    if cx.reduce_motion() || !chrome::window_active() {
+        return slot.shadow(vec![BoxShadow { color: theme::text().opacity(0.09), offset: point(px(0.), px(0.)), blur_radius: px(0.),
+            spread_radius: px(5.), inset: false }]).into_any_element();
+    }
     slot.with_animation(key, Animation::new(motion::PULSE).repeat(), |el, t| {
         let wave = motion::pulse_wave(t);
-        el.shadow(vec![BoxShadow { color: theme::accent().opacity(0.18 - 0.1 * wave), offset: point(px(0.), px(0.)), blur_radius: px(0.),
+        el.shadow(vec![BoxShadow { color: theme::text().opacity(0.11 - 0.07 * wave), offset: point(px(0.), px(0.)), blur_radius: px(0.),
             spread_radius: px(5. + 4. * wave), inset: false }])
     }).into_any_element()
 }
@@ -303,17 +360,30 @@ fn popped_check(slot: Div, key: SharedString, icon: f32, color: Hsla, window: &m
 /// A escala do pulinho de quem acabou de ser desenhado: `key` só desenhado enquanto ligado, então pula a cada vez que liga.
 fn popped(key: SharedString, window: &mut Window, cx: &App) -> f32 { pop_scale(motion::enter(key, motion::PAGE_TOGGLE, window, cx)) }
 
-/// A marca redonda de uma fase (instalação e Connect): check com pulinho ao terminar e halo na de agora.
-fn phase_mark(key: &str, spin: SharedString, status: Status, icon: IconName, window: &mut Window, cx: &App) -> AnyElement {
-    let slot = div().size_9().flex_shrink_0().rounded_full().flex().items_center().justify_center();
+/// A marca quadrada arredondada de uma fase (mock `.ph .pi`, 36×36, raio 11): destaque branco pulsante na de agora, check
+/// verde com pulinho ao terminar, amarelo quando precisa da pessoa, cinza quando na fila.
+fn phase_mark(key: &str, status: Status, icon: IconName, window: &mut Window, cx: &App) -> AnyElement {
+    let slot = div().size(px(36.)).flex_shrink_0().rounded(px(11.)).flex().items_center().justify_center().border_1();
     match status {
-        Status::Done => popped_check(slot.bg(theme::success().opacity(0.14)), SharedString::from(format!("{key}-done")), 16., theme::success(), window, cx)
-            .into_any_element(),
-        Status::Doing => glow(slot.bg(theme::accent().opacity(0.14)).child(chrome::Spinner::new(spin, IconName::LoaderCircle, px(16.), theme::accent())),
+        Status::Done => popped_check(slot.bg(theme::success().opacity(0.18)).border_color(theme::success().opacity(0.45)),
+            SharedString::from(format!("{key}-done")), 18., theme::success(), window, cx).into_any_element(),
+        Status::Doing => glow(slot.bg(theme::text()).border_color(theme::text())
+            .child(chrome::small_icon(icon, 18., theme::background())),
             SharedString::from(format!("{key}-glow")), cx),
-        Status::NeedsYou => slot.bg(theme::warning().opacity(0.14)).child(chrome::small_icon(IconName::CircleAlert, 16., theme::warning())).into_any_element(),
-        Status::Pending => slot.border_1().border_color(theme::border()).child(chrome::small_icon(icon, 16., theme::faint())).into_any_element(),
+        Status::NeedsYou => slot.bg(theme::warning()).border_color(theme::warning())
+            .child(chrome::small_icon(icon, 18., theme::background())).into_any_element(),
+        Status::Pending => slot.bg(theme::hover()).border_color(theme::border_strong())
+            .child(chrome::small_icon(icon, 18., theme::muted())).into_any_element(),
     }
+}
+
+fn tips(tailscale: bool) -> Div {
+    let first = if tailscale { tr("setup_phone_tip_tailscale") } else { tr("setup_phone_tip_lan") };
+    div().flex().flex_col().gap_2().children([first, tr("setup_phone_tip_scan"), tr("setup_phone_tip_done")].into_iter().enumerate()
+        .map(|(n, text)| div().flex().items_start().gap_2()
+            .child(div().size(px(22.)).flex_shrink_0().rounded(px(7.)).bg(theme::raised()).border_1().border_color(theme::border_strong())
+                .flex().items_center().justify_center().text_xs().font_family(theme::MONO).text_color(theme::text()).child((n + 1).to_string()))
+            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))))
 }
 
 /// Quanto cada vídeo do carrossel fica na tela antes de trocar sozinho (o tempo do mock): é leitura, não curva de movimento.
@@ -359,6 +429,9 @@ impl Celebration {
     }
 
     pub(super) fn since(&self) -> Option<Duration> { self.since }
+
+    /// Recomeça a festa a pedido ("Ver a animação de novo").
+    pub(super) fn replay(&mut self, now: Duration) { self.since = Some(now); }
 }
 
 /// O lado do desenho da festa; o ícone parado ocupa a mesma caixa, para a festa não empurrar o título ao começar.
@@ -430,7 +503,7 @@ impl SetupWizard {
         let account_marked = self.runs.items(Step::Tailscale).iter().any(|i| i.id == "tailscale-conta" && i.state == State::Ok);
         if self.tailscale_running || account_marked { return None; }
         let url = latest.link("tailscale-login")?.to_owned();
-        let mut actions = vec![Button::new("setup-tailscale-login-open").primary().small().icon(IconName::ExternalLink).label(tr("setup_tailscale_login"))
+        let mut actions = vec![pill_primary("setup-tailscale-login-open", tr("setup_tailscale_login"), cx).small().icon(IconName::ExternalLink)
             .on_click(move |_, _, cx| cx.open_url(&url)).into_any_element()];
         // Passou o teto do script sem login: "Conferir de novo" roda o script de novo, só depois do FIM (a pendência não o para),
         // e seguir pelo Connect, sem a Tailscale, também está à mão.
@@ -441,8 +514,7 @@ impl SetupWizard {
         Some(callout("setup-tailscale-login", tr("setup_tailscale_login"), vec![tr("setup_tailscale_login_hint"), tr("setup_tailscale_any_account")], actions))
     }
 
-    /// O HTTPS da conta desligado: o link que a Tailscale imprimiu (sem ele, a página de DNS da conta), com Abrir, Copiar e
-    /// "Já fiz". Aparece em qualquer tela enquanto o script espera; no Windows o `tailscale serve` roda na instalação.
+    /// O HTTPS da conta desligado (mock `ts` `.warn`): passos numerados 1–3, Abrir a Tailscale, Já fiz e link pra mandar.
     fn https_notice(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let latest = self.runs.latest()?;
         let link = latest.link("tailscale-https").map(str::to_owned);
@@ -451,30 +523,41 @@ impl SetupWizard {
             .any(|step| self.runs.items(step).iter().any(|i| i.id == "tailscale-https" && i.state == State::Ok));
         if served || (link.is_none() && !flagged) { return None; }
         let ended = self.runs.end().is_some();
-        let mut lines = match &link {
-            Some(url) => vec![tr("setup_tailscale_https_link_lead"), url.clone()],
-            None => vec![tr("setup_tailscale_https_lead"), tr("setup_tailscale_https_1"), tr("setup_tailscale_https_2")],
-        };
-        if self.https_ack && !ended { lines.push(tr("setup_tailscale_https_waiting")); }
         let open = link.clone().unwrap_or_else(|| TAILSCALE_DNS.to_owned());
-        let mut actions = vec![Button::new("setup-tailscale-https-open").primary().small().icon(IconName::ExternalLink)
-            .label(if link.is_some() { tr("setup_tailscale_https_open") } else { tr("setup_tailscale_open_settings") })
-            .on_click(move |_, _, cx| cx.open_url(&open)).into_any_element()];
-        if let Some(url) = link {
-            actions.push(Button::new("setup-tailscale-https-copy").ghost().small().icon(IconName::Copy).label(tr("setup_phone_copy"))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))).into_any_element());
+        let copy_url = open.clone();
+        let num_step = |n: &str, text: String| div().flex().items_center().gap(px(10.)).text_size(px(13.5))
+            .child(div().size(px(22.)).flex_shrink_0().rounded(px(7.)).bg(theme::raised())
+                .border_1().border_color(theme::border_strong()).border_b_2()
+                .flex().items_center().justify_center().text_size(px(11.5)).text_color(theme::text()).child(n.to_owned()))
+            .child(div().flex_1().min_w_0().whitespace_normal().child(text));
+        let mut actions = vec![
+            pill_primary("setup-tailscale-https-open", tr("setup_tailscale_open"), cx).small()
+                .on_click(move |_, _, cx| cx.open_url(&open)).into_any_element(),
+            pill_outline("setup-tailscale-https-done", tr("setup_tailscale_https_done"), cx).small()
+                .on_click(cx.listener(|w, _, window, cx| w.https_done(window, cx))).into_any_element(),
+        ];
+        if ended && self.viewing != Screen::Outside {
+            actions.push(self.use_connect_button("setup-tailscale-https-connect", cx));
         }
-        actions.push(Button::new("setup-tailscale-https-done").outline().small().label(tr("setup_tailscale_https_done"))
-            .on_click(cx.listener(|w, _, window, cx| w.https_done(window, cx))).into_any_element());
-        // Depois do fim, seguir sem a Tailscale também está à mão.
-        if ended { actions.push(self.use_connect_button("setup-tailscale-https-connect", cx)); }
-        Some(callout("setup-tailscale-https", tr("setup_tailscale_https_title"), lines, actions))
+        Some(div().id("setup-tailscale-https").role(Role::Alert).flex().flex_col().gap(px(12.)).px(px(18.)).py(px(16.)).rounded(px(14.))
+            .border_1().border_color(theme::warning().opacity(0.35)).bg(theme::boxed())
+            .child(div().flex().flex_col().gap(px(9.))
+                .child(num_step("1", tr("setup_tailscale_step_1")))
+                .child(num_step("2", tr("setup_tailscale_step_2")))
+                .child(num_step("3", tr("setup_tailscale_step_3"))))
+            .when(self.https_ack && !ended, |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("setup_tailscale_https_waiting"))))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(actions))
+            .child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+                .child(tr("setup_tailscale_company_hint"))
+                .child(Button::new("setup-tailscale-https-copy").ghost().xsmall().p_0().underline()
+                    .label(tr("setup_tailscale_copy_send"))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()))))))
     }
 
     /// "Usar o Connect" dos avisos da Tailscale: o mesmo botão da frase da falha.
     fn use_connect_button(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let handler = self.failure_handler(cx);
-        Button::new(id).outline().small().label(Fix::UseConnect.label())
+        pill_outline(id, Fix::UseConnect.label(), cx).small()
             .on_click(move |_, window, cx| handler(failure::FailureAction::Fix(Fix::UseConnect), window, cx)).into_any_element()
     }
 
@@ -485,9 +568,9 @@ impl SetupWizard {
             .unwrap_or_else(|| tr("setup_slow_item_generic"));
         let mut lines = vec![tr("setup_slow_lead").replace("{min}", &(STALL_AFTER.as_secs() / 60).to_string()).replace("{item}", &item)];
         let mut actions = vec![
-            Button::new("setup-slow-wait").outline().small().label(tr("setup_slow_wait"))
+            pill_outline("setup-slow-wait", tr("setup_slow_wait"), cx).small()
                 .on_click(cx.listener(|w, _, _, cx| w.wait_more(cx))).into_any_element(),
-            Button::new("setup-slow-stop").outline().small().label(tr("setup_stop"))
+            pill_outline("setup-slow-stop", tr("setup_stop"), cx).small()
                 .on_click(cx.listener(|w, _, window, cx| w.stop_run(AfterStop::Fail { stalled: true }, window, cx))).into_any_element(),
         ];
         if let Some(skip) = self.skip_offer() {
@@ -495,7 +578,7 @@ impl SetupWizard {
                 Skip::Outside => tr("setup_slow_skip_outside"),
                 Skip::Agent(id) => tr("setup_slow_skip_agent").replace("{agente}", agent_name(id)),
             });
-            actions.push(Button::new("setup-slow-skip").outline().small().label(tr("setup_slow_skip"))
+            actions.push(pill_outline("setup-slow-skip", tr("setup_slow_skip"), cx).small()
                 .on_click(cx.listener(|w, _, window, cx| w.skip_stalled(window, cx))).into_any_element());
         }
         Some(callout("setup-slow", tr("setup_slow_title"), lines, actions))
@@ -505,9 +588,9 @@ impl SetupWizard {
     fn resume_notice(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.resume_choice || !self.is_running() || self.stopping.is_some() { return None; }
         Some(callout("setup-resume", tr("setup_resume_title"), vec![tr("setup_resume_lead")], vec![
-            Button::new("setup-resume-follow").primary().small().label(tr("setup_resume_follow"))
+            pill_primary("setup-resume-follow", tr("setup_resume_follow"), cx).small()
                 .on_click(cx.listener(|w, _, _, cx| { w.resume_choice = false; cx.notify(); })).into_any_element(),
-            Button::new("setup-resume-restart").outline().small().label(tr("setup_resume_restart"))
+            pill_outline("setup-resume-restart", tr("setup_resume_restart"), cx).small()
                 .on_click(cx.listener(|w, _, window, cx| w.stop_run(AfterStop::Restart, window, cx))).into_any_element(),
         ]))
     }
@@ -571,77 +654,119 @@ impl SetupWizard {
         (steps.iter().position(|s| *s == self.viewing.step()).unwrap_or(0), steps.len())
     }
 
-    fn render_side(&self, cx: &mut Context<Self>) -> Div {
+    /// Barra lateral fiel ao mock (`.side`, 248 px): fundo próprio, lista `.steps` sem corte na esquerda e rodapé numa linha.
+    fn render_side(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = self.view();
         let list = flow::steps(self.access);
         let (viewing, _) = self.step_position();
-        let items: Vec<StepperItem> = list.iter().map(|step| {
-            let status = flow::status(*step, &view);
-            let (label, sub) = step_names(*step, self.access);
-            // O estado vai em palavra além do ícone: cor nunca sozinha.
+        let failed_step = self.failure.as_ref().map(|f| f.screen.step());
+        let rows: Vec<Stateful<Div>> = list.iter().enumerate().map(|(ix, &step)| {
+            let status = flow::status(step, &view);
+            let current = ix == viewing;
+            let errored = failed_step == Some(step.step());
+            let done_ready = step == Screen::Done && current && matches!(self.runs.end(), Some(End::Ok | End::Pending));
+            let warned = status == Status::NeedsYou && !errored && !done_ready;
+            let ok = (status == Status::Done || done_ready) && !errored && !warned;
+            let can_click = flow::reachable(list, step, &view);
+            let (label, sub) = step_names(step, self.access);
             let sub = match status {
-                Status::NeedsYou => tr("setup_state_needs_you"),
-                Status::Doing if *step != self.viewing.step() => tr("setup_state_doing"),
+                Status::NeedsYou if !done_ready => tr("setup_state_needs_you"),
+                Status::Doing if !current && step == Screen::Install => tr("setup_state_doing"),
                 _ => sub,
             };
-            StepperItem::new().disabled(!flow::reachable(list, *step, &view))
-                .when_some(status_icon(status), |item, icon| item.icon(icon))
-                .child(div().flex().flex_col().gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                    .child(div().text_xs().text_color(if status == Status::NeedsYou { theme::warning_text() } else { theme::muted() }).child(sub)))
+            let badge = div().size(px(22.)).flex_shrink_0().mt(px(1.)).rounded_full().flex().items_center().justify_center()
+                .text_size(px(11.)).map(|el| {
+                    if errored {
+                        el.bg(theme::danger()).text_color(gpui::white()).font_weight(FontWeight::BOLD).child("!")
+                    } else if warned {
+                        el.bg(theme::warning()).text_color(theme::background()).font_weight(FontWeight::BOLD).child("!")
+                    } else if ok {
+                        el.bg(theme::success()).child(chrome::small_icon(IconName::Check, 12., theme::background()))
+                    } else if current {
+                        el.border_1().border_color(theme::text()).text_color(theme::text()).child((ix + 1).to_string())
+                    } else {
+                        el.border_1().border_color(theme::border_strong()).text_color(theme::muted()).child((ix + 1).to_string())
+                    }
+                });
+            let title_color = if current || ok || warned || errored { theme::text() } else { theme::muted() };
+            let sub_color = if errored { theme::danger_text() } else if warned { theme::warning_text() } else { theme::faint() };
+            let this = cx.entity().downgrade();
+            div().id(SharedString::from(format!("setup-step-{ix}"))).role(Role::Button)
+                .w_full().min_w_0().flex().items_start().gap(px(11.)).px(px(10.)).py(px(8.)).rounded(px(10.))
+                .when(current, |el| el.bg(theme::hover()))
+                .when(can_click && !current, |el| el.cursor_pointer().hover(|s| s.bg(theme::hover().opacity(0.6))))
+                .child(badge)
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(title_color).truncate().child(label))
+                    .child(div().text_size(px(12.)).text_color(sub_color).truncate().child(sub)))
+                .when(can_click, |el| el.on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |w, cx| if flow::reachable(list, step, &w.view()) { w.go_step(step, cx) });
+                }))
         }).collect();
-        let this = cx.entity().downgrade();
-        div().w_64().flex_shrink_0().h_full().flex().flex_col().gap_6().px_4().py_6().border_r_1().border_color(theme::border())
-            .child(div().flex().items_center().gap_3().px_2()
-                .child(svg().path(crate::HANGAR_MARK).size_8().text_color(theme::text()))
-                .child(div().flex().flex_col()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Hangar"))
-                    .child(div().text_xs().text_color(theme::faint()).child(tr("setup_brand")))))
-            .child(Stepper::new("setup-steps").vertical().selected_index(viewing).items(items).on_click(move |ix, _, cx| {
-                let Some(step) = list.get(*ix).copied() else { return };
-                let _ = this.update(cx, |w, cx| if flow::reachable(list, step, &w.view()) { w.go_step(step, cx) });
-            }))
-            .child(div().mt_auto().flex().flex_col().gap_3()
+        div().id("setup-side").w(px(248.)).flex_shrink_0().h_full().overflow_hidden().bg(theme::chrome())
+            .border_r_1().border_color(theme::border()).px(px(18.)).py(px(26.)).flex().flex_col()
+            .child(div().flex().items_center().gap(px(10.)).mb(px(28.)).min_w_0()
+                .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(theme::raised()).flex().items_center().justify_center()
+                    .child(svg().path(crate::HANGAR_MARK).size(px(18.)).text_color(theme::text())))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).truncate().child("Hangar"))
+                    .child(div().text_size(px(12.)).text_color(theme::muted()).truncate().child(tr("setup_brand")))))
+            .child(div().id("setup-steps").role(Role::List).w_full().min_w_0().flex().flex_col().gap(px(4.)).children(rows))
+            .child(div().mt_auto().w_full().min_w_0().flex().flex_col().gap(px(14.))
                 // Fechar no meio não perde nada: reabrir o app retoma pelo `state.json`.
-                .child(div().id("setup-close-note").flex().flex_col().gap_1().p_3().rounded_lg().border_1().border_color(theme::border()).bg(theme::boxed())
-                    .child(div().flex().items_center().gap_2().text_xs().font_weight(FontWeight::SEMIBOLD)
-                        .child(chrome::small_icon(IconName::ShieldCheck, 13., theme::text())).child(tr("setup_close_any_time")))
-                    .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_close_any_time_hint"))))
-                // Versão numa linha própria: na mesma linha do "Fechar" ela não encolhe e encosta no botão.
-                .child(div().pt_3().border_t_1().border_color(theme::border()).flex().flex_col().items_start().gap_2()
-                    .child(div().text_xs().font_family(theme::MONO).text_color(theme::faint())
-                        .child(format!("v{} · {}-{}", crate::update::CURRENT, std::env::consts::OS, std::env::consts::ARCH)))
-                    .child(Button::new("setup-close").ghost().xsmall().label(tr("setup_close")).on_click(cx.listener(|w, _, window, cx| w.close(window, cx))))))
+                .child(div().id("setup-close-note").w_full().min_w_0().flex().flex_col().gap(px(3.)).p(px(12.)).rounded(px(12.))
+                    .border_1().border_color(theme::border()).bg(theme::boxed())
+                    .child(div().flex().items_center().gap(px(7.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+                        .child(chrome::small_icon(IconName::ShieldCheck, 13., theme::text()))
+                        .child(div().flex_1().min_w_0().truncate().child(tr("setup_close_any_time"))))
+                    .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("setup_close_any_time_hint"))))
+                .child(div().w_full().min_w_0().flex().items_center().justify_between().gap_2()
+                    .child(div().min_w_0().truncate().text_size(px(11.)).font_family(theme::MONO).text_color(theme::faint())
+                        .child(format!("v{}", crate::update::CURRENT)))
+                    .child(pill_ghost("setup-close", tr("setup_close"), cx).xsmall().flex_shrink_0()
+                        .on_click(cx.listener(|w, _, window, cx| w.close(window, cx))))))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
         let view = self.view();
         let (ix, total) = self.step_position();
+        let in_choices = matches!(self.viewing, Screen::Choices(_));
         let mut meta = if flow::status(Screen::Done, &view) == Status::Done { tr("setup_footer_finished") }
             else { tr("setup_footer_meta").replace("{n}", &(ix + 1).to_string()).replace("{total}", &total.to_string()) };
-        if matches!(self.viewing, Screen::Choices(_)) { meta = format!("{meta} · {}", tr("setup_step_choices")); }
-        let pct = (ix + 1) as f32 * 100. / total as f32;
-        // Depois de uma falha ou de parar, o resumo roda de novo: basta um agente e nada segurando a trava.
+        if in_choices { meta = format!("{meta} · {}", tr("setup_step_choices")); }
+        // Na instalação a barrinha acompanha a porcentagem ao vivo dentro da fatia da etapa (mock `fprog`).
+        let pct = if self.viewing == Screen::Install {
+            let slice = 100. / total as f32;
+            (ix as f32 * slice + self.ring.at(clock()) * slice).clamp(0., 100.)
+        } else {
+            (ix + 1) as f32 * 100. / total as f32
+        };
         let again = self.viewing == Screen::Choices(Question::Summary) && self.failure.is_some();
         let enabled = if again { !self.agents.is_empty() && !self.retry_blocked() } else { flow::primary_enabled(self.viewing, &view, self.can_start(cx)) };
         let stoppable = self.is_running() && self.active_run().is_some();
         let stopping = self.stopping.is_some();
         let label = match flow::primary(self.viewing, self.started && self.failure.is_none()) {
             Primary::Start => tr("setup_install_now"), Primary::Continue => tr("setup_continue"),
-            Primary::PhoneConnected => tr("setup_phone_done"), Primary::OpenHangar => tr("setup_open_hangar"),
+            Primary::PhoneConnected => tr("setup_continue"), Primary::OpenHangar => tr("setup_open_hangar"),
         };
         let first = flow::screens(self.access).first() == Some(&self.viewing);
-        let press = press(cx);
-        div().flex().items_center().gap_4().px_6().py_3().border_t_1().border_color(theme::border())
-            .child(div().flex_1().min_w_0().flex().items_center().gap_3()
-                .child(div().w_32().child(Bar::new("setup-progress").value(pct).accessibility_label(meta.clone())))
-                .child(div().text_xs().text_color(theme::faint()).child(meta)))
-            .when(!first, |el| el.child(Button::new("setup-back").ghost().label(tr("setup_back")).active(press).on_click(cx.listener(|w, _, _, cx| w.back(cx)))))
-            .when(stoppable, |el| el.child(Button::new("setup-stop").outline().label(if stopping { tr("setup_stopping") } else { tr("setup_stop") })
-                .disabled(stopping).on_click(cx.listener(|w, _, window, cx| { let stalled = w.stall_shown; w.stop_run(AfterStop::Fail { stalled }, window, cx) }))))
-            .when(self.viewing == Screen::Phone, |el| el.child(Button::new("setup-phone-skip").outline().label(tr("setup_phone_skip")).disabled(!enabled)
-                .on_click(cx.listener(|w, _, _, cx| w.finish_phone(PhoneOutcome::Skipped, cx)))))
-            .child(Button::new("setup-primary").primary().label(label).disabled(!enabled).active(press).on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx))))
+        let show_primary = !(self.viewing == Screen::Install && self.failure.is_some());
+        div().h(px(62.)).flex_shrink_0().flex().items_center().gap(px(12.)).px(px(22.)).border_t_1().border_color(theme::border())
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(12.))
+                .when(!in_choices, |el| el.child(div().id("setup-progress").w(px(120.)).h(px(5.)).rounded_full().bg(theme::raised()).overflow_hidden()
+                    .child(div().h_full().w(relative(pct / 100.)).rounded_full().bg(theme::text()))))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).child(meta)))
+            .when(self.viewing == Screen::Outside && self.access == Access::Tailscale, |el| el.child(
+                pill_ghost("setup-tailscale-later", tr("setup_tailscale_later"), cx)
+                    .on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx)))))
+            .when(self.viewing == Screen::Phone, |el| el.child(pill_ghost("setup-phone-skip", tr("setup_phone_skip"), cx)
+                .disabled(!enabled).on_click(cx.listener(|w, _, _, cx| w.finish_phone(PhoneOutcome::Skipped, cx)))))
+            .when(!first, |el| el.child(pill_ghost("setup-back", tr("setup_back"), cx).on_click(cx.listener(|w, _, _, cx| w.back(cx)))))
+            .when(stoppable, |el| el.child(pill_outline("setup-stop", if stopping { tr("setup_stopping") } else { tr("setup_stop") }, cx)
+                .disabled(stopping).when(stopping, |b| b.opacity(0.4))
+                .on_click(cx.listener(|w, _, window, cx| { let stalled = w.stall_shown; w.stop_run(AfterStop::Fail { stalled }, window, cx) }))))
+            .when(show_primary, |el| el.child(pill_primary("setup-primary", label, cx).disabled(!enabled).when(!enabled, |b| b.opacity(0.4))
+                .on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx)))))
     }
 
     /// O título e a explicação da tela; os do Connect e do celular pela conta mudam conforme ele anda.
@@ -661,69 +786,66 @@ impl SetupWizard {
         let (ix, total) = self.step_position();
         let eyebrow = tr("setup_footer_meta").replace("{n}", &(ix + 1).to_string()).replace("{total}", &total.to_string());
         let failed_here = self.failure.as_ref().filter(|f| f.screen == self.viewing);
+        // Na instalação sem falha, o cartão `.hero` fica dentro da coluna esquerda do `render_install`, ao lado do carrossel.
         let head = match self.viewing {
-            // Com a falha na tela, o topo diz que dá para resolver; o que travou vem na caixa logo abaixo.
-            _ if failed_here.is_some() => header(eyebrow, tr("setup_failure_heading"), tr("setup_failure_lead")),
-            Screen::Choices(question) => { let (title, lead) = screen_copy(self.viewing, self.access); question_header(question, title, lead) }
-            Screen::Install => self.install_header(eyebrow),
-            Screen::Done => self.done_header(window, cx),
-            _ => { let (title, lead) = self.copy_now(); header(eyebrow, title, lead) }
+            _ if failed_here.is_some() => Some(header(eyebrow.clone(), tr("setup_failure_heading"), tr("setup_failure_lead"))),
+            Screen::Choices(question) => { let (title, lead) = screen_copy(self.viewing, self.access); Some(question_header(question, title, lead)) }
+            Screen::Install => None,
+            Screen::Done => Some(self.done_header(window, cx)),
+            _ => { let (title, lead) = self.copy_now(); Some(header(eyebrow.clone(), title, lead)) }
         };
         let busy = self.agent.as_ref().is_some_and(|run| run.busy());
         let failure = failed_here.map(|f| {
             let mut lines: Vec<String> = self.runs.latest().map(|p| p.lines().cloned().collect()).unwrap_or_default();
-            // Cada comando do agente aparece em "Ver detalhes" (spec), depois da saída do script.
             if let Some(run) = &self.agent {
                 lines.push(format!("— {} —", run.agent.name()));
                 lines.extend(run.transcript.lines.iter().cloned());
             }
-            // Agente trabalhando: os botões da frase somem, nada sobe na pasta que ele edita.
             let shown = if busy { Failure { fixes: Vec::new(), ..f.clone() } } else { f.clone() };
-            failure::failure_panel(&shown, self.details_open, &lines, &self.panel_view(), self.failure_handler(cx))
+            failure::failure_panel(&shown, self.details_open, &lines, &self.panel_view(), self.failure_handler(cx), cx)
         });
-        // Na instalação a falha toma o lugar das fases (mock); nas outras etapas o corpo fica, para trocar a escolha ali.
         let body = match self.viewing {
             Screen::Install if failure.is_some() => div(),
             Screen::Choices(Question::Agents) => self.render_agents(window, cx),
             Screen::Choices(Question::Access) => self.render_access(window, cx),
             Screen::Choices(Question::Summary) => self.render_summary(cx),
-            Screen::Install => self.render_install(window, cx),
-            Screen::Outside if self.access == Access::Tailscale => self.render_tailscale(cx),
+            Screen::Install => self.render_install(eyebrow, window, cx),
+            Screen::Outside if self.access == Access::Tailscale => self.render_tailscale(window, cx),
             Screen::Outside => self.render_connect(window, cx),
-            Screen::Phone => self.render_phone(cx),
+            Screen::Phone => self.render_phone(window, cx),
             Screen::Done => self.render_done(window, cx),
         };
-        // Na etapa da Tailscale os avisos já vêm no corpo; nas outras eles sobem enquanto o script espera o login ou o HTTPS.
         let waiting_here = !(self.viewing == Screen::Outside && self.access == Access::Tailscale) && self.runs.end().is_none();
         let login = waiting_here.then(|| self.login_notice(cx)).flatten();
         let https = waiting_here.then(|| self.https_notice(cx)).flatten();
-        let stall = self.stall_notice(cx);
+        let stall = (self.viewing != Screen::Install).then(|| self.stall_notice(cx)).flatten();
         let resume = self.resume_notice(cx);
-        // A reconferência roda nas telas do script, sem o painel da falha: o andamento do agente sobe junto.
         let rechecking = (failure.is_none() && self.agent.as_ref().is_some_and(|run| run.phase == AgentPhase::Rechecking))
-            .then(|| failure::agent_block(&self.panel_view(), self.failure_handler(cx))).flatten();
-        // O envio continua visível depois de sair da falha, até sair ou a pessoa fechar o aviso.
+            .then(|| failure::agent_block(&self.panel_view(), self.failure_handler(cx), cx)).flatten();
         let outbox = failure::outbox_lines(&self.outbox, self.failure_handler(cx));
         let recovered = self.recovered_notice(cx);
-        // O envio fica no alto: depois de "Tentar de novo" a falha nova pode ser idêntica, e a linha é o sinal de que algo saiu.
-        div().flex().flex_col().gap_6().child(head).children(outbox).children(recovered).children(resume).children(stall).children(failure)
+        div().flex().flex_col().gap(px(20.)).children(head).children(outbox).children(recovered).children(resume).children(stall).children(failure)
             .children(rechecking).children(login).children(https).child(body)
     }
 
-    /// O anel com a porcentagem ao lado do título e do tempo que falta (mock `.hero`).
-    fn install_header(&self, eyebrow: String) -> Div {
+    /// Cartão hero da instalação (mock `.hero`): anel 84×84 branco, brilho suave no topo esquerdo, título e tempo restante.
+    fn install_hero(&self, eyebrow: String) -> Stateful<Div> {
         let view = self.view();
-        // O anel e o número andam juntos até a porcentagem nova (`step_motion` acerta o alvo).
         let shown = self.ring.at(clock());
-        div().flex().items_center().gap_5()
-            .child(div().id("setup-ring").relative().size(px(76.)).flex_shrink_0()
-                .child(chrome::progress_ring("setup-ring-arc", Some(shown), 76., 6., true))
-                .child(div().absolute().inset_0().flex().items_center().justify_center().text_base().font_weight(FontWeight::SEMIBOLD)
-                    .font_family(theme::MONO).child(format!("{}%", (shown * 100.).round() as u32))))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                .child(div().text_xs().font_family(theme::MONO).text_color(theme::accent_text()).child(eyebrow))
-                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(tr("setup_install_title")))
-                .child(div().id("setup-eta").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(self.eta_text(&view))))
+        let ring = div().id("setup-ring").relative().size(px(84.)).flex_shrink_0()
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                chrome::paint_ring_on(bounds, 77., 7., theme::raised(), &[(0., shown.clamp(0., 1.), theme::text())], window);
+            }).size_full())
+            .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{}%", (shown * 100.).round() as u32)));
+        div().id("setup-install-hero").relative().overflow_hidden().flex().items_center().gap(px(18.))
+            .px(px(22.)).py(px(20.)).rounded(px(16.)).border_1().border_color(theme::border())
+            .bg(gpui::linear_gradient(135., gpui::linear_color_stop(theme::hover(), 0.), gpui::linear_color_stop(theme::boxed(), 0.55)))
+            .child(ring)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(div().text_xs().font_family(theme::MONO).text_color(theme::text().opacity(0.8)).child(eyebrow))
+                .child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child(tr("setup_install_title")))
+                .child(div().id("setup-eta").role(Role::Status).text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(self.eta_text(&view))))
     }
 
     /// Pela média das fases que já terminaram; antes da primeira, a estimativa da lateral.
@@ -743,43 +865,60 @@ impl SetupWizard {
         let on = self.agents.contains(&id);
         let (state, color) = if self.installed.contains(&id) { (tr("setup_agent_installed"), theme::success_text()) }
             else { (tr("setup_agent_will_install"), theme::faint()) };
-        self.choice_tile(SharedString::from(format!("setup-agent-{id}")), on, format!("{name}: {state}"), cx).w_full().p_4()
-            .child(div().w_full().flex().flex_col().items_start().gap_3()
+        let check = if on {
+            let pop = popped(SharedString::from(format!("setup-agent-check-{id}")), window, cx);
+            div().size(px(20.)).flex().items_center().justify_center()
+                .child(div().size(px(20. * pop)).rounded_full().bg(theme::text()).flex().items_center().justify_center()
+                    .child(chrome::small_icon(IconName::Check, 12. * pop, theme::background()))).into_any_element()
+        } else {
+            div().size(px(20.)).rounded_full().border_1().border_color(theme::border_strong()).into_any_element()
+        };
+        self.choice_tile(SharedString::from(format!("setup-agent-{id}")), on, format!("{name}: {state}"), cx).w_full().p(px(18.))
+            .child(div().w_full().flex().flex_col().items_start().gap(px(10.))
                 .child(div().w_full().flex().items_center().justify_between()
-                    .child(chrome::provider_glyph(id, 32.))
-                    // A caixinha marcada chega com pulinho (mock `.bo.on .ck2`), cada vez que a escolha liga.
-                    .child(if on {
-                        let pop = popped(SharedString::from(format!("setup-agent-check-{id}")), window, cx);
-                        div().size_5().flex().items_center().justify_center()
-                            .child(div().size(px(20. * pop)).rounded_md().bg(theme::accent()).flex().items_center().justify_center()
-                                .child(chrome::small_icon(IconName::Check, 12. * pop, theme::background()))).into_any_element()
-                    } else { div().size_5().rounded_md().border_1().border_color(theme::border()).into_any_element() }))
-                .child(div().flex().items_center().gap_2().text_base().font_weight(FontWeight::SEMIBOLD).child(name)
-                    .when(id == "claude", |el| el.child(div().px_1p5().rounded_md().bg(theme::accent().opacity(0.14)).text_xs()
-                        .font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(tr("setup_agents_default")))))
-                .child(div().text_xs().text_color(color).child(state)))
+                    .child(provider_badge(id, 40., 20., 11.))
+                    .child(check))
+                .child(div().flex().flex_wrap().items_center().gap(px(6.))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .when(id == "claude", |el| el.child(div().px(px(7.)).py(px(1.)).rounded_full().bg(theme::text())
+                        .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(theme::background()).child(tr("setup_agents_default")))))
+                .child(div().text_size(px(11.5)).text_color(color).child(state)))
             .on_click(cx.listener(move |w, _, _, cx| w.toggle_agent(id, cx)))
     }
 
-    /// O cartão de uma escolha (mock `.bo`): fundo de destaque quando marcado, travado quando as escolhas já não mudam.
+    /// O cartão de uma escolha (mock `.bo`): borda branca e fundo em degrau quando marcado, travado quando já começou.
     fn choice_tile(&self, id: impl Into<ElementId>, on: bool, label: String, cx: &mut Context<Self>) -> Button {
         Button::new(id)
-            .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { theme::boxed() }).foreground(theme::text())
-                .hover(theme::hover()).active(theme::hover()))
-            .h_auto().rounded_lg().toggled(on).disabled(!self.choices_editable()).active(press(cx)).accessibility_label(label)
+            .border_1().border_color(if on { theme::text() } else { theme::border() })
+            .custom(ButtonCustomVariant::new(cx)
+                .color(if on { theme::hover() } else { theme::boxed() })
+                .foreground(theme::text())
+                .hover(if on { theme::hover() } else { theme::selected_row() })
+                .active(theme::selected_row()))
+            .bg(if on { theme::hover() } else { theme::boxed() })
+            .text_color(theme::text())
+            .h_auto().rounded(px(16.)).toggled(on).disabled(!self.choices_editable()).active(press(cx)).accessibility_label(label)
     }
 
     fn access_tile(&self, id: &'static str, access: Access, icon: IconName, title: String, desc: String, window: &mut Window,
         cx: &mut Context<Self>) -> Button {
-        // "Em casa e fora de casa" vale para o Connect e para a Tailscale: tocar nele de novo não troca a forma escolhida.
         let on = (self.access == Access::Home) == (access == Access::Home);
-        let pop = if on { popped(SharedString::from(format!("{id}-pop")), window, cx) } else { 1. };
-        self.choice_tile(id, on, format!("{title}. {desc}"), cx).flex_1().p_5()
-            .child(div().w_full().flex().flex_col().items_start().gap_2()
-                .child(div().size_10().rounded_lg().bg(theme::inset()).flex().items_center().justify_center()
-                    .child(chrome::small_icon(icon, 20. * pop, if on { theme::accent_text() } else { theme::muted() })))
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(desc)))
+        let check = if on {
+            let pop = popped(SharedString::from(format!("{id}-pop")), window, cx);
+            div().size(px(20.)).flex().items_center().justify_center()
+                .child(div().size(px(20. * pop)).rounded_full().bg(theme::text()).flex().items_center().justify_center()
+                    .child(chrome::small_icon(IconName::Check, 12. * pop, theme::background()))).into_any_element()
+        } else {
+            div().size(px(20.)).rounded_full().border_1().border_color(theme::border_strong()).into_any_element()
+        };
+        let tint = if access == Access::Home { theme::muted() } else { theme::accent() };
+        self.choice_tile(id, on, format!("{title}. {desc}"), cx).flex_1().p(px(22.))
+            .child(div().w_full().flex().flex_col().items_start().gap(px(10.))
+                .child(div().w_full().flex().items_center().justify_between()
+                    .child(tinted_icon_badge(icon, tint, 46., 22., 13.))
+                    .child(check))
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(desc)))
             .on_click(cx.listener(move |w, _, _, cx| {
                 let keep = access != Access::Home && w.access != Access::Home;
                 w.set_access(if keep { w.access } else { access }, cx);
@@ -790,15 +929,16 @@ impl SetupWizard {
     fn access_way(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let tailscale = self.access == Access::Tailscale;
         let mark = if tailscale { chrome::small_icon(IconName::ShieldCheck, 18., theme::accent_text()).into_any_element() }
-            else { connect::connect_mark("setup-access-connect", 22., false, true) };
+            else { connect::connect_mark("setup-access-connect", 22., false, cx.reduce_motion()) };
         let (title, desc) = if tailscale { (tr("setup_access_by_tailscale"), tr("setup_access_by_tailscale_desc")) }
             else { (tr("setup_access_by_connect"), tr("setup_access_by_connect_desc")) };
         let other = if tailscale { Access::Connect } else { Access::Tailscale };
-        div().id("setup-access-way").flex().items_center().gap_3().p_4().rounded_lg().border_1().border_color(theme::border()).bg(theme::boxed())
-            .child(div().size_9().flex_shrink_0().rounded_lg().bg(theme::inset()).flex().items_center().justify_center().child(mark))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(desc)))
+        div().id("setup-access-way").flex().items_center().gap(px(12.)).px(px(16.)).py(px(14.)).rounded(px(14.))
+            .border_1().border_color(theme::border()).bg(theme::boxed())
+            .child(div().size(px(34.)).flex_shrink_0().rounded(px(10.)).bg(theme::raised()).flex().items_center().justify_center().child(mark))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(desc)))
             .child(Button::new("setup-access-switch").ghost().small().disabled(!self.choices_editable())
                 .label(if tailscale { tr("setup_fix_use_connect") } else { tr("setup_access_use_tailscale") })
                 .on_click(cx.listener(move |w, _, _, cx| w.set_access(other, cx))))
@@ -854,11 +994,11 @@ impl SetupWizard {
             let tile = self.agent_tile(id, name, window, cx);
             stagger_in(SharedString::from(format!("setup-in-agent-{id}")), n, lift(tile, editable, cx), window, cx).flex()
         }).collect();
-        div().flex().flex_col().gap_4()
-            .child(div().grid().grid_cols(3).gap_3().children(tiles))
+        div().max_w(px(760.)).flex().flex_col().gap(px(14.))
+            .child(div().grid().grid_cols(3).gap(px(12.)).children(tiles))
             .when(self.agents.is_empty(), |el| el.child(div().id("setup-agents-need").role(Role::Alert).text_sm().text_color(theme::warning_text())
                 .child(tr("setup_agents_need"))))
-            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_agents_account")))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_agents_account")))
     }
 
     fn render_access(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -869,8 +1009,8 @@ impl SetupWizard {
         let home = stagger_in("setup-in-access-home", 0, lift(home, editable, cx), window, cx).flex().flex_1();
         let away = stagger_in("setup-in-access-outside", 1, lift(away, editable, cx), window, cx).flex().flex_1();
         let way = (self.access != Access::Home).then(|| stagger_in("setup-in-access-way", 2, self.access_way(cx), window, cx));
-        div().flex().flex_col().gap_4()
-            .child(div().flex().gap_3().child(home).child(away))
+        div().max_w(px(760.)).flex().flex_col().gap(px(14.))
+            .child(div().flex().gap(px(14.)).child(home).child(away))
             .children(way)
     }
 
@@ -881,8 +1021,9 @@ impl SetupWizard {
 
     /// O resumo antes de "Instalar agora": as escolhas com "Mudar", a senha, o que vai acontecer e a conferência prévia.
     fn render_summary(&self, cx: &mut Context<Self>) -> Div {
-        let chips = div().flex().flex_wrap().gap_1p5().children(self.agents.iter().map(|&id| div().flex().items_center().gap_1p5().px_2().py_0p5()
-            .rounded_md().bg(theme::inset()).text_xs().child(chrome::provider_glyph(id, 14.)).child(agent_name(id))));
+        let chips = div().flex().flex_wrap().gap(px(6.)).pt(px(2.)).children(self.agents.iter().map(|&id| div().flex().items_center().gap(px(6.))
+            .pl(px(5.)).pr(px(9.)).py(px(3.)).rounded_full().bg(theme::raised()).text_size(px(12.))
+            .child(provider_badge(id, 18., 12., 6.)).child(agent_name(id))));
         let (access_title, access_way) = match self.access {
             Access::Home => (tr("setup_access_home"), tr("setup_access_home_desc")),
             Access::Connect => (tr("setup_access_outside"), tr("setup_access_by_connect")),
@@ -900,7 +1041,9 @@ impl SetupWizard {
             self.render_password(cx),
             summary_row("setup-summary-what", IconName::Download, tr("setup_summary_what_title"), what.into_any_element(), None),
         ];
-        div().flex().flex_col().gap_4().child(card(rows)).children(self.render_precheck_summary(cx))
+        let sum = div().flex().flex_col().rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::boxed()).overflow_hidden()
+            .children(rows.into_iter().enumerate().map(|(ix, row)| row.when(ix > 0, |row| row.border_t_1().border_color(theme::border()))));
+        div().max_w(px(760.)).flex().flex_col().gap_4().child(sum).children(self.render_precheck_summary(cx))
     }
 
     /// Só o que ainda anda ou deu errado depois do script: o que passou não aparece.
@@ -919,8 +1062,9 @@ impl SetupWizard {
         rows
     }
 
-    /// Uma fase da instalação (mock `.ph`): a marca do estado, o nome, a linha do que anda e o que pede a pessoa.
-    fn phase_row(&self, phase: Phase, view: &flow::View, window: &mut Window, cx: &App) -> Stateful<Div> {
+    /// Uma fase da instalação (mock `.ph`): marca quadrada 36×36 ligada pela linha vertical, shimmer na fase atual e cartões dos assistentes.
+    fn phase_row(&self, phase: Phase, is_last: bool, view: &flow::View, stall: Option<Stateful<Div>>, window: &mut Window,
+        cx: &App) -> Stateful<Div> {
         let status = flow::phase_status(phase, view);
         let (icon, title, doing, done) = phase_copy(phase);
         let items = self.runs.placed(Place::Phase(phase));
@@ -937,96 +1081,152 @@ impl SetupWizard {
                 .unwrap_or(doing),
             Status::Pending => doing,
         };
-        let mark = phase_mark(&format!("setup-phase-mark-{phase:?}"), SharedString::from(format!("setup-phase-spin-{phase:?}")), status, icon, window, cx);
-        // A fase de agora leva o brilho do título que roda (`TOOL_SHIMMER`); parado, o título comum.
-        let title: AnyElement = if status == Status::Doing && !cx.reduce_motion() {
-            div().h(px(20.)).child(chrome::Shimmer::new(SharedString::from(format!("setup-phase-shimmer-{phase:?}")), SharedString::from(title))
-                .with_style(chrome::ShimmerStyle { accent: false, size: 14., weight: FontWeight::SEMIBOLD })).into_any_element()
+        let mark = phase_mark(&format!("setup-phase-mark-{phase:?}"), status, icon, window, cx);
+        let title_el: AnyElement = if status == Status::Doing && !cx.reduce_motion() {
+            div().h(px(21.)).child(chrome::Shimmer::new(SharedString::from(format!("setup-phase-shimmer-{phase:?}")), SharedString::from(title))
+                .with_style(chrome::ShimmerStyle { accent: false, size: 14.5, weight: FontWeight::SEMIBOLD })).into_any_element()
         } else {
-            div().text_sm().font_weight(if status == Status::Doing { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD)
                 .text_color(if status == Status::Pending { theme::muted() } else { theme::text() }).child(title).into_any_element()
         };
-        // Item que pede a pessoa fica à vista na fase: o botão das Configurações do Windows mora nele.
         let asks: Vec<Stateful<Div>> = items.iter().filter(|i| phase != Phase::Agents && matches!(i.state, State::Pending | State::Failed))
             .map(item_row).collect();
-        div().id(SharedString::from(format!("setup-phase-{phase:?}"))).flex().items_start().gap_3().py_2()
-            .child(mark)
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().pt_1()
-                .child(title)
-                .child(div().text_xs().text_color(if status == Status::NeedsYou { theme::warning_text() } else { theme::muted() }).whitespace_normal().child(sub))
-                .when(phase == Phase::Agents, |el| el.child(self.agent_cards(&agents, window, cx)))
-                .when(!asks.is_empty(), |el| el.child(card(asks))))
+        let body = div().flex().flex_col().gap(px(3.))
+            .child(title_el)
+            .child(div().text_size(px(12.5)).text_color(if status == Status::NeedsYou { theme::warning_text() } else { theme::muted() }).whitespace_normal().child(sub))
+            .when(phase == Phase::Agents, |el| el.child(self.agent_cards(&agents, window, cx)))
+            .when(status == Status::Doing, |el| el.children(stall))
+            .when(!asks.is_empty(), |el| el.child(div().pt(px(8.)).child(card(asks))));
+        timeline_step(SharedString::from(format!("setup-phase-{phase:?}")), mark, status, is_last, body)
     }
 
-    /// Os cartões da fase dos assistentes, um por agente, com o ícone e o estado em palavra. Trocando de estado, a palavra
-    /// nova entra com fade, o pronto chega com pulinho e o que instala ganha a borda mais forte (mock `.agc.now`).
+    /// Os cartões da fase dos assistentes (mock `.agrow` / `.agc`): compactos numa linha, selo 24×24, fade na troca de estado e check com pulinho.
     fn agent_cards(&self, agents: &[(&'static str, State)], window: &mut Window, cx: &App) -> Div {
-        div().flex().flex_wrap().gap_2().pt_1().children(agents.iter().map(|&(id, state)| {
+        div().flex().flex_wrap().gap(px(8.)).pt(px(8.)).children(agents.iter().map(|&(id, state)| {
             let warn = matches!(state, State::Pending | State::Failed);
+            let slow = state == State::Doing && self.stall_shown;
             let shown = motion::enter(SharedString::from(format!("setup-agent-card-state-{id}-{state:?}")), motion::WORKING, window, cx);
-            let mark = match state {
-                State::Ok => {
-                    let slot = div().size_5().flex_shrink_0().rounded_full().flex().items_center().justify_center().bg(theme::success().opacity(0.12));
-                    popped_check(slot, SharedString::from(format!("setup-agent-card-ok-{id}")), 12., theme::success(), window, cx).into_any_element()
-                }
-                _ => row_mark(&format!("agent-{id}"), state.into()),
+            let status_color = match state {
+                State::Ok => theme::success_text(),
+                State::Pending | State::Failed => theme::warning_text(),
+                State::Doing if slow => theme::warning_text(),
+                _ => theme::faint(),
             };
-            div().id(SharedString::from(format!("setup-agent-card-{id}"))).flex().items_center().gap_2().px_3().py_2().rounded_lg().border_1()
+            let status_text = if slow { tr("setup_item_slow") } else { state_label(state) };
+            let mark: AnyElement = match state {
+                State::Ok => {
+                    let pop = popped(SharedString::from(format!("setup-agent-card-ok-{id}")), window, cx);
+                    div().ml(px(4.)).flex().items_center().justify_center()
+                        .child(chrome::small_icon(IconName::Check, 14. * pop, theme::success())).into_any_element()
+                }
+                State::Doing => div().ml(px(4.)).child(chrome::Spinner::new(SharedString::from(format!("setup-agent-spin-{id}")),
+                    IconName::LoaderCircle, px(14.), theme::muted())).into_any_element(),
+                State::Queued => div().ml(px(4.)).child(chrome::small_icon(IconName::Clock, 14., theme::faint())).into_any_element(),
+                State::Pending | State::Failed => div().ml(px(4.)).child(chrome::small_icon(IconName::CircleAlert, 14.,
+                    if warn { theme::warning() } else { theme::danger() })).into_any_element(),
+            };
+            div().id(SharedString::from(format!("setup-agent-card-{id}"))).flex().items_center().gap(px(8.))
+                .pl(px(7.)).pr(px(10.)).py(px(7.)).rounded(px(11.)).border_1()
                 .border_color(if state == State::Doing { theme::border_strong() } else { theme::border() }).bg(theme::boxed())
-                .child(chrome::provider_glyph(id, 20.))
-                .child(div().flex().flex_col()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(agent_name(id)))
-                    .child(div().text_xs().opacity(shown).text_color(if warn { theme::warning_text() } else { theme::muted() }).child(state_label(state))))
+                .child(provider_badge(id, 24., 14., 7.))
+                .child(div().flex().flex_col().whitespace_nowrap()
+                    .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(agent_name(id)))
+                    .child(div().text_size(px(11.)).opacity(shown).text_color(status_color).child(status_text)))
                 .child(mark)
         }).collect::<Vec<_>>())
     }
 
-    /// Os três vídeos, um por vez, com as bolinhas que trocam; o vídeo e a legenda novos entram com fade, e a troca sozinha é
-    /// do `auto_slide` do assistente.
+    /// Os três vídeos num cartão unificado (mock `.carousel`), com capa, título+legenda com fade, bolinhas pílula dentro do
+    /// cartão e a dica "Seguro de fechar." logo abaixo.
     fn carousel(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let slide = self.slide % 3;
+        let titles = [tr("setup_video_chat_title"), tr("setup_video_connect_title"), tr("setup_video_install_title")];
         let captions = [tr("setup_video_chat"), tr("setup_video_connect"), tr("setup_video_install")];
-        let tile = tutorials::setup_video(slide);
         let shown = motion::enter(SharedString::from(format!("setup-slide-in-{slide}")), motion::PAGE_REVEAL, window, cx);
-        div().w(rems(19.)).flex_shrink_0().flex().flex_col().gap_2()
-            .child(div().text_xs().font_family(theme::MONO).text_color(theme::faint()).child(tr("setup_videos_title")))
-            .child(div().opacity(shown).flex().flex_col().gap_2().child(tile)
-                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(captions[slide].clone())))
-            .child(div().flex().items_center().gap_1().children((0..3).map(|ix| Button::new(SharedString::from(format!("setup-slide-{ix}"))).ghost().xsmall()
-                .toggled(ix == slide).accessibility_label(tr("setup_videos_slide").replace("{n}", &(ix + 1).to_string()))
-                .child(div().size_2().rounded_full().bg(if ix == slide { theme::accent() } else { theme::border() }))
-                .on_click(cx.listener(move |w, _, _, cx| w.set_slide(ix, cx))))))
+        let card = div().flex().flex_col().rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::boxed()).overflow_hidden()
+            .child(div().opacity(shown).child(tutorials::setup_video_cover(slide)))
+            .child(div().opacity(shown).px(px(16.)).py(px(14.)).flex().flex_col().gap(px(4.))
+                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(titles[slide].clone()))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(captions[slide].clone())))
+            .child(div().flex().items_center().gap(px(5.)).px(px(16.)).pb(px(14.)).children((0..3).map(|ix| {
+                let on = ix == slide;
+                Button::new(SharedString::from(format!("setup-slide-{ix}"))).ghost().xsmall().p_0().h(px(12.))
+                    .toggled(on).accessibility_label(tr("setup_videos_slide").replace("{n}", &(ix + 1).to_string()))
+                    .child(div().h(px(6.)).w(px(if on { 16. } else { 6. })).rounded_full()
+                        .bg(if on { theme::text() } else { theme::border_strong() }))
+                    .on_click(cx.listener(move |w, _, _, cx| w.set_slide(ix, cx)))
+            })));
+        div().w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(10.))
+            .child(card)
+            .child(side_tip_rich("setup-safe-to-close", IconName::ShieldCheck, Some(tr("setup_safe_to_close_title")),
+                tr("setup_safe_to_close_body"), None))
     }
 
-    /// A instalação em quatro fases (mock `instLive`); a lista de itens e a saída crua ficam em "Ver o que está rodando".
-    fn render_install(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// A instalação em 2 colunas (mock `instLive`): esquerda com cartão `.hero` + timeline de 4 fases + detalhes; direita com carrossel.
+    fn render_install(&self, eyebrow: String, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let view = self.view();
-        let phases: Vec<Stateful<Div>> = flow::PHASES.iter().map(|phase| self.phase_row(*phase, &view, window, cx)).collect();
+        let mut stall = self.stall_notice(cx);
+        let last_ix = flow::PHASES.len() - 1;
+        let phases: Vec<Stateful<Div>> = flow::PHASES.iter().enumerate().map(|(ix, phase)| {
+            let phase_stall = if flow::phase_status(*phase, &view) == Status::Doing { stall.take() } else { None };
+            self.phase_row(*phase, ix == last_ix, &view, phase_stall, window, cx)
+        }).collect();
         // A lista só existe com "Ver o que está rodando" aberto: fechado, nada dela é montado a cada quadro.
         let rows: Vec<Stateful<Div>> = if self.details_open {
             let checks = self.precheck.iter().flatten().map(check_row);
             checks.chain(flow::PHASES.iter().flat_map(|phase| self.runs.placed(Place::Phase(*phase))).map(|item| item_row(&item))).collect()
         } else { Vec::new() };
-        div().flex().items_start().gap_8()
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_4()
-                .child(div().flex().flex_col().children(phases))
+        let tech = div().flex().flex_col().gap_2()
+            .child(div().flex().items_center().gap(px(6.))
+                .child(chrome::small_icon(IconName::Terminal, 13., theme::muted()))
                 .child(self.render_details("setup-details-install", tr("setup_details_running"), cx))
-                .when(!rows.is_empty(), |el| el.child(card(rows))))
+                .when(!self.details_open, |el| el.child(div().text_size(px(12.5)).text_color(theme::faint())
+                    .child(tr("setup_details_running_hint")))))
+            .when(!rows.is_empty(), |el| el.child(card(rows)));
+        div().flex().items_start().gap(px(28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(16.))
+                .child(self.install_hero(eyebrow))
+                .children(stall)
+                .child(div().flex().flex_col().children(phases))
+                .child(tech))
             .child(self.carousel(window, cx))
     }
 
-    pub(super) fn render_tailscale(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_tailscale(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let items = self.runs.placed(Place::Outside);
-        let account_marked = items.iter().any(|i| i.id == "tailscale-conta" && i.state == State::Ok);
-        let mut rows: Vec<Stateful<Div>> = items.iter().map(item_row).collect();
-        if self.tailscale_running && !account_marked { rows.push(row("tailscale-running", RowMark::Ok, tr("setup_tailscale_connected"), None, None)); }
+        let item_state = |id: &str| items.iter().find(|i| i.id == id).map(|i| i.state);
+        let installed = item_state("tailscale") == Some(State::Ok);
+        let account_ok = self.tailscale_running || item_state("tailscale-conta") == Some(State::Ok);
+        let https_ok = item_state("tailscale-https") == Some(State::Ok);
         let login_callout = self.login_notice(cx);
         let https_callout = self.https_notice(cx);
-        div().flex().flex_col().gap_4()
-            .when(!rows.is_empty(), |el| el.child(card(rows)))
-            .children(login_callout)
-            .children(https_callout)
-            .child(self.render_details("setup-details-tailscale", tr("setup_details_show"), cx))
+        let step_status = |ok: bool, prev: bool| if ok { Status::Done } else if prev { Status::NeedsYou } else { Status::Pending };
+        let s1 = step_status(installed, true);
+        let s2 = step_status(account_ok, installed);
+        let s3 = step_status(https_ok, account_ok);
+        let tl = div().flex().flex_col()
+            .child(timeline_step("setup-ts-1".into(), phase_mark("setup-ts-1", s1, IconName::Download, window, cx), s1, false,
+                div().flex().flex_col().gap(px(2.))
+                    .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(tr("setup_tailscale_installed")))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(if installed { tr("setup_connect_phase_done") } else { tr("setup_item_doing") }))))
+            .child(timeline_step("setup-ts-2".into(), phase_mark("setup-ts-2", s2, IconName::User, window, cx), s2, false,
+                div().flex().flex_col().gap(px(4.))
+                    .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(tr("setup_tailscale_connected")))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(if account_ok { tr("setup_connect_phase_done") } else { tr("setup_state_needs_you") }))
+                    .children(login_callout.map(|c| div().pt(px(6.)).child(c)))))
+            .child(timeline_step("setup-ts-3".into(), phase_mark("setup-ts-3", s3, IconName::Lock, window, cx), s3, true,
+                div().flex().flex_col().gap(px(4.))
+                    .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(tr("setup_tailscale_https_title")))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(if https_ok { tr("setup_connect_phase_done") } else { tr("setup_state_needs_you") }))
+                    .children(https_callout.map(|c| div().pt(px(6.)).child(c)))));
+        let switch = side_tip_rich("setup-ts-switch-tip", IconName::ArrowLeftRight, None, tr("setup_tailscale_switch_tip"),
+            Some(self.use_connect_button("setup-ts-use-connect", cx)));
+        let wait = side_tip("setup-ts-wait-tip", IconName::Clock, tr("setup_tailscale_waiting_tip"));
+        div().flex().items_start().gap(px(28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_4()
+                .child(tl)
+                .child(self.render_details("setup-details-tailscale", tr("setup_details_show"), cx)))
+            .child(div().w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(10.)).child(switch).child(wait))
     }
 
     /// A etapa do Connect pela conta (mock `cn`): a abertura com o formulário, a ligação em três passos ou "ligado"; ao lado, o
@@ -1034,7 +1234,6 @@ impl SetupWizard {
     fn render_connect(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let view = self.connect_view();
         let saving = self.link.saving;
-        // A abertura e o formulário entram um depois do outro (mock `.chero.in`, `.card.in`).
         let hero = |this: &Self, window: &mut Window, cx: &mut Context<Self>| {
             let hero = this.connect_hero(cx);
             stagger_in("setup-in-connect-hero", 0, hero, window, cx)
@@ -1043,151 +1242,239 @@ impl SetupWizard {
             this.connect_form(relink, waiting, cx).map(|form| stagger_in("setup-in-connect-form", 1, form, window, cx))
         };
         let main = match &view {
-            ConnectView::Waiting => div().flex().flex_col().gap_4().child(hero(self, window, cx)).children(form(self, false, true, window, cx))
+            ConnectView::Waiting => div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx)).children(form(self, false, true, window, cx))
                 .child(muted_line("setup-connect-waiting", true, tr("setup_connect_waiting"))),
             ConnectView::Reading => div().child(muted_line("setup-connect-reading", true, tr("setup_connect_reading"))),
             ConnectView::ReadFailed(why) => div().flex().flex_col().gap_2()
                 .child(div().id("setup-connect-read-error").role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(why.clone()))
-                .child(div().child(Button::new("setup-connect-read-retry").outline().small().label(tr("setup_phone_retry"))
+                .child(div().child(pill_outline("setup-connect-read-retry", tr("setup_phone_retry"), cx).small()
                     .on_click(cx.listener(|w, _, _, cx| w.read_connect(cx))))),
-            ConnectView::Form { relink } => div().flex().flex_col().gap_4().when(!relink, |el| el.child(hero(self, window, cx)))
+            ConnectView::Form { relink } => div().flex().flex_col().gap(px(14.)).when(!relink, |el| el.child(hero(self, window, cx)))
                 .children(form(self, *relink, false, window, cx)),
             ConnectView::Linking(at) => self.connect_progress(Some(*at), window, cx),
             ConnectView::Failed(text) => div().flex().flex_col().gap_3()
-                .child(div().id("setup-connect-failed").role(Role::Alert).p_4().rounded_lg().border_1().border_color(theme::danger().opacity(0.3))
-                    .bg(theme::danger().opacity(0.06)).text_sm().text_color(theme::danger_text()).whitespace_normal().child(text.clone()))
-                .child(div().child(Button::new("setup-connect-retry").primary().small().label(crate::i18n::tr_shared("connect_retry", &[]))
-                    .loading(saving).disabled(saving).on_click(cx.listener(|w, _, window, cx| w.retry_link(window, cx))))),
+                .child(div().id("setup-connect-failed").role(Role::Alert).p_4().rounded(px(14.)).border_1().border_color(theme::danger().opacity(0.4))
+                    .bg(theme::boxed()).text_sm().text_color(theme::danger_text()).whitespace_normal().child(text.clone()))
+                .child(div().child(pill_primary("setup-connect-retry", crate::i18n::tr_shared("connect_retry", &[]), cx).small()
+                    .loading(saving).disabled(saving).when(saving, |b| b.opacity(0.4))
+                    .on_click(cx.listener(|w, _, window, cx| w.retry_link(window, cx))))),
             ConnectView::Ready => self.connect_progress(None, window, cx),
         };
         let error = self.link.error.clone().map(|error| div().id("setup-connect-error").role(Role::Alert).text_sm().text_color(theme::danger_text())
             .whitespace_normal().child(error));
-        // A conta nova chega na etapa do código ainda ligando: ela segue aberta em qualquer estado.
         let email = self.link.email_step.as_ref().map(|step| connect::email_step_view(step, false,
             connect::EmailActions { send: Self::email_send, confirm: Self::email_confirm, close: Self::close_email }, cx));
-        let video = tutorials::setup_video(1);
-        let ready = view == ConnectView::Ready;
-        div().flex().items_start().gap_8()
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_4().children(error).child(main).children(email))
-            .child(div().w(rems(19.)).flex_shrink_0().flex().flex_col().gap_3()
+        let video = video_card(1, tr("setup_video_connect_card_title"), tr("setup_video_connect_card_sub"));
+        let show_later = !matches!(view, ConnectView::Ready | ConnectView::Linking(_));
+        div().flex().items_start().gap(px(28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(12.)).children(error).child(main).children(email))
+            .child(div().w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(10.))
                 .child(video)
                 .child(side_tip("setup-connect-any-email", IconName::Mail, tr("setup_connect_any_email")))
-                .when(!ready, |el| el.child(div().flex().flex_col().items_start().gap_1()
-                    .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_connect_later")))
-                    .child(Button::new("setup-connect-later").ghost().small().label(tr("setup_connect_do_later"))
+                .when(show_later, |el| el.child(div().pt(px(4.)).flex().flex_col().items_start().gap_1()
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_connect_later")))
+                    .child(Button::new("setup-connect-later").ghost().small().p_0().underline().label(tr("setup_connect_do_later"))
                         .on_click(cx.listener(|w, _, _, cx| w.defer_connect(cx)))))))
     }
 
-    /// A abertura do Connect (mock `.chero`): a marca, "Grátis", o que ele faz e os três benefícios.
+    /// A abertura do Connect (mock `.chero`): brilho accent suave à esquerda, marca animada 64px, "Grátis" e 3 benefícios.
     fn connect_hero(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div().id("setup-connect-hero").flex().items_start().gap_4().p_5().rounded_xl().border_1().border_color(theme::border()).bg(theme::boxed())
+        div().id("setup-connect-hero").relative().overflow_hidden().flex().items_center().gap(px(18.))
+            .px(px(20.)).py(px(16.)).rounded(px(16.)).border_1().border_color(theme::border())
+            .bg(gpui::linear_gradient(90., gpui::linear_color_stop(theme::accent().opacity(0.09), 0.), gpui::linear_color_stop(theme::boxed(), 0.55)))
             .child(connect::connect_mark("setup-connect-mark", 64., false, cx.reduce_motion()))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
-                .child(div().flex().items_center().gap_2()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child(crate::i18n::tr_shared("connect_title", &[])))
-                    .child(server_config::chip(crate::i18n::tr_shared("connect_free", &[]), theme::accent_text(), theme::accent_dim())))
-                .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(crate::i18n::tr_shared("connect_hero_subtitle", &[])))
-                .child(connect::connect_perks().pt_1()))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(crate::i18n::tr_shared("connect_title", &[])))
+                    .child(div().px(px(8.)).py(px(2.)).rounded_full().bg(theme::accent_dim())
+                        .text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text())
+                        .child(crate::i18n::tr_shared("connect_free", &[]))))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(crate::i18n::tr_shared("connect_hero_subtitle", &[])))
+                .child(connect::connect_perks().pt(px(2.))))
     }
 
-    /// O formulário real da conta: Criar conta ou Já tenho conta, os campos da página do Connect e o botão de ligar.
-    /// `relink`: a ligação gravada parou e volta pelo entrar; `waiting`: o servidor ainda não está de pé para receber.
+    /// O formulário real da conta (mock `.card` + `.seg` em pílula + botão primário branco).
     fn connect_form(&self, relink: bool, waiting: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let form = self.link.form.as_ref()?;
         let saving = self.link.saving;
         let create = self.creating_account();
         let label = connect::link_button_label(saving, relink, create);
         let ready = connect::link_form_ready(form, create, cx);
-        let tabs = div().flex().gap_1().p_1().rounded_lg().bg(theme::inset())
-            .child(Button::new("setup-connect-create").ghost().small().toggled(create).disabled(saving)
-                .label(crate::i18n::tr_shared("connect_sign_up", &[])).on_click(cx.listener(|w, _, _, cx| w.set_login(false, cx))))
-            .child(Button::new("setup-connect-login").ghost().small().toggled(!create).disabled(saving)
-                .label(crate::i18n::tr_shared("connect_have_account", &[])).on_click(cx.listener(|w, _, _, cx| w.set_login(true, cx))));
-        Some(div().id("setup-connect-form").flex().flex_col().gap_4().p_5().rounded_xl().border_1().border_color(theme::border()).bg(theme::boxed())
+        let tab = |id: &'static str, active: bool, text: String| {
+            let btn = Button::new(id).small().rounded_full().label(text).disabled(saving);
+            if active {
+                btn.custom(ButtonCustomVariant::new(cx).color(theme::raised()).foreground(theme::text())
+                    .hover(theme::raised()).active(theme::raised()))
+                    .bg(theme::raised()).text_color(theme::text())
+            } else {
+                btn.ghost()
+            }
+        };
+        let tabs = div().flex().gap(px(3.)).p(px(3.)).rounded_full().bg(theme::background()).border_1().border_color(theme::border())
+            .child(tab("setup-connect-create", create, crate::i18n::tr_shared("connect_sign_up", &[]))
+                .on_click(cx.listener(|w, _, _, cx| w.set_login(false, cx))))
+            .child(tab("setup-connect-login", !create, crate::i18n::tr_shared("connect_have_account", &[]))
+                .on_click(cx.listener(|w, _, _, cx| w.set_login(true, cx))));
+        let submit_disabled = saving || waiting || !ready;
+        Some(div().id("setup-connect-form").flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(14.))
+            .border_1().border_color(theme::border()).bg(theme::boxed())
             .when(!relink, |el| el.child(div().flex().child(tabs)))
             .when(relink, |el| el.child(div().flex().flex_col().gap_1()
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("connect_stopped")))
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_stopped_help")))))
             .child(connect::link_form_fields(form, create, saving, cx))
-            .child(div().child(Button::new("setup-connect-submit").primary().label(label).loading(saving).disabled(saving || waiting || !ready)
+            .child(div().pt(px(2.)).flex().child(pill_primary("setup-connect-submit", label, cx).loading(saving)
+                .disabled(submit_disabled).when(submit_disabled, |b| b.opacity(0.4))
                 .on_click(cx.listener(|w, _, window, cx| w.submit_link(window, cx))))))
     }
 
-    /// A ligação em três passos (mock `prog`); `None` é ligada, com os três feitos.
+    /// A ligação em três passos (mock `prog`): marca 84px pulsando, título centralizado e timeline com linha vertical.
     fn connect_progress(&self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ready = at.is_none();
         let at = at.unwrap_or(3);
         let phases = [(IconName::User, tr("setup_connect_phase_account")), (IconName::Lock, tr("setup_connect_phase_address")),
             (IconName::Globe, tr("setup_connect_phase_outside"))];
-        // Os arcos entram e, enquanto liga, pulsam (`connect_mark`); o cartão e cada passo entram um depois do outro (mock `.ph.in`).
-        let card = div().id("setup-connect-progress").role(Role::Status).flex().flex_col().items_center().gap_2().p_6().rounded_xl().border_1()
-            .border_color(theme::border()).bg(theme::boxed())
-            .child(connect::connect_mark("setup-connect-progress-mark", 72., !ready, cx.reduce_motion()))
-            .child(div().text_lg().font_weight(FontWeight::BOLD).child(if ready { tr("setup_connect_ready") } else { tr("setup_connect_linking") }))
-            .child(div().text_sm().text_color(theme::muted()).text_center().whitespace_normal()
+        let hero_card = div().id("setup-connect-progress").role(Role::Status).relative().overflow_hidden()
+            .flex().flex_col().items_center().gap(px(6.)).p(px(28.)).rounded(px(16.))
+            .border_1().border_color(theme::border())
+            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(theme::accent().opacity(0.08), 0.), gpui::linear_color_stop(theme::boxed(), 0.7)))
+            .child(connect::connect_mark("setup-connect-progress-mark", 84., !ready, cx.reduce_motion()))
+            .child(div().pt(px(6.)).text_size(px(18.)).font_weight(FontWeight::BOLD)
+                .child(if ready { tr("setup_connect_ready") } else { tr("setup_connect_linking") }))
+            .child(div().text_size(px(13.)).text_color(theme::muted()).text_center().whitespace_normal()
                 .child(if ready { tr("setup_connect_ready_hint") } else { tr("setup_connect_linking_hint") }));
+        let last_ix = phases.len() - 1;
         let rows: Vec<Div> = phases.into_iter().enumerate().map(|(n, (icon, title))| {
-            let row = connect_phase_row(n, at, icon, title, window, cx);
+            let row = connect_phase_row(n, at, n == last_ix, icon, title, window, cx);
             stagger_in(SharedString::from(format!("setup-in-connect-phase-{n}")), n + 1, row, window, cx)
         }).collect();
-        div().flex().flex_col().gap_4()
-            .child(stagger_in("setup-in-connect-progress", 0, card, window, cx))
+        div().flex().flex_col().gap(px(16.))
+            .child(stagger_in("setup-in-connect-progress", 0, hero_card, window, cx))
             .child(div().flex().flex_col().children(rows))
     }
 
-    pub(super) fn render_phone(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_phone(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if flow::status(Screen::Phone, &self.view()) == Status::Pending {
             return div().child(muted_line("setup-phone-waiting", false, tr("setup_phone_waiting")));
         }
         if self.access == Access::Connect && self.link.status.is_none() {
             return div().child(muted_line("setup-phone-reading", true, tr("setup_connect_reading")));
         }
-        if phone::by_account(self.access, self.link.ready()) { return self.render_phone_account(cx); }
+        if phone::by_account(self.access, self.link.ready()) { return self.render_phone_account(window, cx); }
         self.render_qr(cx)
     }
 
-    /// O celular pela conta (mock `cel`): três passos e o pedido de acesso com o código, Liberar e "Não sou eu"; ao lado, o
-    /// vídeo e o QR como opção do mesmo Wi-Fi.
-    fn render_phone_account(&self, cx: &mut Context<Self>) -> Div {
+    /// Cartão de pedido de liberação no estilo do mock `cel`: ícone celular, nome + tempo, código verde grande `.code`,
+    /// botão "Não sou eu" e botão primário branco "Liberar".
+    fn phone_request_card(&self, id: String, name: String, created_at: Option<f64>, code: Option<&str>, is_machine: bool,
+        local: bool, cx: &mut Context<Self>) -> AnyElement {
         let now = super::super::side::now_seconds();
         let busy = self.link.answering.is_some();
-        let requests: Vec<&connect::Device> = match &self.link.requests { Some(Ok(list)) => connect::account_requests(list), _ => Vec::new() };
-        let cards: Vec<AnyElement> = requests.into_iter().map(|device| {
-            let id = device.id().to_owned();
-            let error = self.link.device_error.as_ref().filter(|(at, _)| *at == id).map(|(_, error)| error.clone());
-            let (deny, release, release_name) = (id.clone(), id.clone(), device.name().to_owned());
-            let actions = div().flex().items_center().gap_2()
-                .child(Button::new(SharedString::from(format!("setup-request-deny-{id}"))).outline().small().flex_shrink_0().disabled(busy)
-                    .label(tr("setup_phone_not_me")).on_click(cx.listener(move |w, _, _, cx| w.answer_request(deny.clone(), false, cx))))
-                .child(Button::new(SharedString::from(format!("setup-request-release-{id}"))).primary().small().flex_shrink_0().disabled(busy)
-                    .loading(self.link.answering.as_deref() == Some(id.as_str())).label(crate::i18n::tr_shared("connect_account_device_release", &[]))
-                    .on_click(cx.listener(move |w, _, window, cx| w.confirm_release(release.clone(), release_name.clone(), window, cx))));
-            connect::account_request_strip(device, now, error, actions)
-        }).collect();
-        let waiting = match &self.link.requests {
-            Some(Err(why)) => Some(div().id("setup-phone-requests-error").role(Role::Alert).text_sm().text_color(theme::warning_text()).whitespace_normal()
-                .child(why.clone()).into_any_element()),
-            _ if cards.is_empty() => Some(muted_line("setup-phone-requests-waiting", true, tr("setup_phone_account_waiting")).into_any_element()),
-            _ => None,
+        let when = created_at.map(|ts| super::super::side::ago(now - ts)).unwrap_or_default();
+        let error = self.link.device_error.as_ref().filter(|(at, _)| *at == id).map(|(_, error)| error.clone());
+        let (deny_id, release_id, release_name) = (id.clone(), id.clone(), name.clone());
+        let title = tr("connect_request_title").replace("{name}", &name);
+        div().id(SharedString::from(format!("setup-request-card-{id}"))).flex().flex_col().gap_2()
+            .px(px(16.)).py(px(14.)).rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed())
+            .child(div().flex().flex_wrap().items_center().gap(px(14.))
+                .child(chrome::small_icon(if is_machine { IconName::Monitor } else { IconName::Smartphone }, 20., theme::muted()))
+                .child(div().flex_1().min_w(px(140.)).flex().flex_col().gap(px(2.))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+                    .when(!when.is_empty(), |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).child(when))))
+                .when_some(code, |el, code| el.child(div().px(px(14.)).py(px(6.)).rounded(px(10.))
+                    .border_1().border_color(theme::success().opacity(0.5))
+                    .font_family(theme::MONO).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::success())
+                    .child(code.to_owned())))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(pill_outline(SharedString::from(format!("setup-request-deny-{id}")), tr("setup_phone_not_me"), cx)
+                        .small().flex_shrink_0().disabled(busy)
+                        .on_click(cx.listener(move |w, _, _, cx| if local { w.answer_local_request(deny_id.clone(), false, cx) }
+                            else { w.answer_request(deny_id.clone(), false, cx) })))
+                    .child(pill_primary(SharedString::from(format!("setup-request-release-{id}")),
+                        crate::i18n::tr_shared("connect_account_device_release", &[]), cx)
+                        .small().flex_shrink_0().disabled(busy).when(busy, |b| b.opacity(0.4))
+                        .loading(self.link.answering.as_deref() == Some(id.as_str()))
+                        .on_click(cx.listener(move |w, _, window, cx| if local { w.confirm_local_release(release_id.clone(), release_name.clone(), window, cx) }
+                            else { w.confirm_release(release_id.clone(), release_name.clone(), window, cx) })))))
+            .when_some(error, |el, error| el.child(div().id(SharedString::from(format!("setup-request-error-{id}"))).role(Role::Alert)
+                .text_xs().text_color(theme::danger_text()).whitespace_normal().child(error)))
+            .into_any_element()
+    }
+
+    /// O celular pela conta (mock `cel`): timeline de 3 passos com linha vertical, pedidos da conta e locais com código verde,
+    /// aviso específico quando este PC ainda espera liberação e reconhecimento de celulares já liberados na conta.
+    fn render_phone_account(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let account_reqs: Vec<&connect::Device> = match &self.link.requests { Some(Ok(list)) => connect::account_requests(list), _ => Vec::new() };
+        let local_reqs: Vec<&connect::LocalDevice> = match &self.link.local_devices {
+            Some(Ok(list)) => list.iter().filter(|d| d.is_pending()).collect(),
+            _ => Vec::new(),
         };
-        let video = tutorials::setup_video(1);
+        let mut cards: Vec<AnyElement> = account_reqs.into_iter().map(|d| {
+            self.phone_request_card(d.id().to_owned(), d.name().to_owned(), Some(d.created_at()), d.install_code(), d.is_machine(), false, cx)
+        }).collect();
+        for d in local_reqs {
+            cards.push(self.phone_request_card(d.id().to_owned(), d.name().to_owned(), d.created_at(), d.install_code(), false, true, cx));
+        }
+        // Celulares já liberados na conta ou já conectados a esta máquina (conta existente): não trava esperando pedido novo.
+        let mut approved_names: Vec<String> = match &self.link.requests {
+            Some(Ok(list)) => connect::account_approved_phones(list).into_iter().map(|d| d.name().to_owned()).collect(),
+            _ => Vec::new(),
+        };
+        if approved_names.is_empty() && let Some(Ok(local)) = &self.link.local_devices {
+            approved_names.extend(local.iter().filter(|d| d.is_approved_app()).map(|d| d.name().to_owned()));
+        }
+        let already_connected = cards.is_empty() && !self.link.machine_pending && !approved_names.is_empty();
+        let machine_banner = self.link.machine_pending.then(|| callout(
+            "setup-phone-machine-pending",
+            tr("setup_phone_machine_pending_title"),
+            vec![tr("setup_phone_machine_pending_body")],
+            Vec::new(),
+        ));
+        let has_cards = !cards.is_empty();
+        let step3_extra = {
+            let mut box_div = div().pt(px(10.)).flex().flex_col().gap(px(10.)).children(cards);
+            if already_connected {
+                let phones = approved_names.join(", ");
+                box_div = box_div.child(div().id("setup-phone-already-connected").role(Role::Status)
+                    .flex().items_start().gap(px(12.)).px(px(16.)).py(px(14.)).rounded(px(14.))
+                    .border_1().border_color(theme::success().opacity(0.4)).bg(theme::boxed())
+                    .child(div().pt(px(2.)).child(chrome::small_icon(IconName::CircleCheck, 16., theme::success())))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("setup_phone_already_connected_title")))
+                        .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
+                            .child(tr("setup_phone_already_connected_body").replace("{phones}", &phones)))));
+            } else if !self.link.machine_pending && let Some(Err(why)) = &self.link.requests {
+                box_div = box_div.child(div().id("setup-phone-requests-error").role(Role::Alert)
+                    .flex().flex_col().items_start().gap_2()
+                    .child(div().text_sm().text_color(theme::warning_text()).whitespace_normal().child(why.clone()))
+                    .child(pill_outline("setup-phone-requests-retry", tr("setup_phone_retry"), cx).small()
+                        .on_click(cx.listener(|w, _, _, cx| w.read_connect(cx)))));
+            } else if !has_cards && !self.link.machine_pending {
+                box_div = box_div.child(muted_line("setup-phone-requests-waiting", true, tr("setup_phone_account_waiting")));
+            }
+            Some(box_div)
+        };
+        let step3_status = if already_connected { Status::Done } else if self.link.machine_pending { Status::NeedsYou } else { Status::Doing };
+        let video = video_card(1, tr("setup_video_phone_card_title"), tr("setup_video_phone_card_sub"));
         let qr_open = self.link.qr_open;
-        div().flex().items_start().gap_8()
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_3()
-                .child(phone_step(1, IconName::Smartphone, tr("setup_phone_account_install"), tr("setup_phone_account_install_hint"), false))
-                .child(phone_step(2, IconName::User, tr("setup_phone_account_sign_in"), tr("setup_phone_account_sign_in_hint"), false))
-                .child(phone_step(3, IconName::ShieldCheck, tr("setup_phone_account_release"), tr("setup_phone_account_release_hint"), true))
-                .child(div().pl(px(48.)).flex().flex_col().gap_2().children(cards).children(waiting))
+        let qr_tip = side_tip_rich("setup-phone-same-wifi", IconName::QrCode, None, tr("setup_phone_same_wifi"),
+            Some(Button::new("setup-phone-show-qr").ghost().small().p_0()
+                .label(if qr_open { tr("setup_phone_hide_qr") } else { tr("setup_phone_show_qr") })
+                .on_click(cx.listener(|w, _, _, cx| w.toggle_phone_qr(cx))).into_any_element()));
+        div().flex().items_start().gap(px(28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.))
+                .children(machine_banner)
+                .child(div().flex().flex_col()
+                    .child(phone_step(1, IconName::Smartphone, tr("setup_phone_account_install"), tr("setup_phone_account_install_hint"),
+                        Status::Done, false, None, window, cx))
+                    .child(phone_step(2, IconName::User, tr("setup_phone_account_sign_in"), tr("setup_phone_account_sign_in_hint"),
+                        Status::Done, false, None, window, cx))
+                    .child(phone_step(3, IconName::ShieldCheck, tr("setup_phone_account_release"), tr("setup_phone_account_release_hint"),
+                        step3_status, true, step3_extra, window, cx)))
                 .when(qr_open, |el| el.child(self.render_qr(cx))))
-            .child(div().w(rems(19.)).flex_shrink_0().flex().flex_col().gap_3()
+            .child(div().w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(10.))
                 .child(video)
-                .child(div().id("setup-phone-same-wifi").flex().flex_col().items_start().gap_2().p_3().rounded_lg().border_1()
-                    .border_color(theme::border()).bg(theme::boxed())
-                    .child(div().flex().items_start().gap_2()
-                        .child(div().pt(px(2.)).child(chrome::small_icon(IconName::QrCode, 14., theme::muted())))
-                        .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("setup_phone_same_wifi"))))
-                    .child(Button::new("setup-phone-show-qr").ghost().small().label(if qr_open { tr("setup_phone_hide_qr") } else { tr("setup_phone_show_qr") })
-                        .on_click(cx.listener(|w, _, _, cx| w.toggle_phone_qr(cx))))))
+                .child(qr_tip))
     }
 
     /// O QR do pareamento (Wi-Fi de casa, Tailscale, Connect adiado, ou a opção do mesmo Wi-Fi).
@@ -1223,11 +1510,8 @@ impl SetupWizard {
         }
     }
 
-    /// Ficou algo para depois: "Tudo pronto" sem festa, com o aviso no lugar do check.
-    fn done_pending(&self) -> bool { matches!(self.runs.end(), Some(End::Pending)) || flow::connect_pending(&self.view()) }
-
     /// O relógio das animações que dependem do estado: o anel anda até a porcentagem nova e a festa do "Tudo pronto" marca a
-    /// primeira vez que a tela aparece pronta. Pede quadro só enquanto algo anda.
+    /// primeira vez que a tela aparece pronta (mesmo com pendência opcional, como no mock `fim`). Pede quadro só enquanto algo anda.
     fn step_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (now, reduce) = (clock(), cx.reduce_motion());
         if self.viewing == Screen::Install {
@@ -1235,42 +1519,38 @@ impl SetupWizard {
             self.ring.aim(pct, now, reduce);
             if self.ring.moving(now) { motion::request_frame(window, cx); }
         }
-        let ready = self.viewing == Screen::Done && !self.done_pending() && matches!(self.runs.end(), Some(End::Ok));
+        let ready = self.viewing == Screen::Done && matches!(self.runs.end(), Some(End::Ok | End::Pending));
         if let Some(since) = self.celebration.start(ready, now) && self.viewing == Screen::Done && !reduce && !Party::over(now.saturating_sub(since)) {
             motion::request_frame(window, cx);
         }
     }
 
     fn done_header(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let pending = self.done_pending();
-        let (icon, color) = if pending { (IconName::CircleAlert, theme::warning()) } else { (IconName::CircleCheck, theme::success()) };
-        let mark = match self.celebration.since().filter(|_| !pending) {
+        let mark = match self.celebration.since() {
             Some(since) => party_mark(if cx.reduce_motion() { Party::STILL } else { Party::at(clock().saturating_sub(since)) }),
             None => div().size(px(PARTY_SIDE)).flex_shrink_0().flex().items_center().justify_center()
-                .child(div().size_16().rounded_full().flex().items_center().justify_center().bg(color.opacity(0.12)).border_1()
-                    .border_color(color.opacity(0.35)).child(chrome::small_icon(icon, 30., color))),
+                .child(div().size_16().rounded_full().flex().items_center().justify_center().bg(theme::success().opacity(0.12)).border_1()
+                    .border_color(theme::success().opacity(0.35)).child(chrome::small_icon(IconName::CircleCheck, 30., theme::success()))),
         };
-        let title = div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(if pending { tr("setup_done_title_pending") } else { tr("setup_done_title") });
-        let lead = div().text_base().text_color(theme::muted()).max_w(rems(36.)).whitespace_normal().child(tr("setup_done_lead"));
-        div().flex().flex_col().items_start().gap_3()
+        let title = div().text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD)
+            .child(tr("setup_done_title"));
+        let lead = div().text_size(px(14.5)).line_height(px(22.)).text_color(theme::muted()).max_w(px(600.)).whitespace_normal()
+            .child(tr("setup_done_lead"));
+        div().flex().flex_col().items_start().gap(px(10.))
             .child(mark)
             .child(stagger_in("setup-in-done-title", 2, title, window, cx))
             .child(stagger_in("setup-in-done-lead", 3, lead, window, cx))
     }
 
-    /// "Tudo pronto": três próximos passos e, numa linha cada, o que ficou para depois. A conferência final (8/8) não
-    /// aparece quando passa.
+    /// "Tudo pronto": três próximos passos, pendências no estilo `.pend` e botão "Ver a animação de novo".
     fn render_done(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let on_action = self.failure_handler(cx);
         let mut rows: Vec<Stateful<Div>> = self.runs.latest().iter().flat_map(|p| p.pendings.iter())
-            .map(|(code, text)| failure::pending_row(code, text, on_action.clone())).collect();
-        if flow::connect_pending(&self.view()) { rows.push(failure::pending_row("connect", "", on_action.clone())); }
+            .map(|(code, text)| failure::pending_row(code, text, on_action.clone(), cx)).collect();
+        if flow::connect_pending(&self.view()) { rows.push(failure::pending_row("connect", "", on_action.clone(), cx)); }
         rows.extend(self.app_rows(cx));
-        // Reconferência passou com o agente chamado: o que ele disse e o relatório que saiu ficam em "Tudo pronto" — também
-        // quando ele terminou com erro e o relatório foi como "aberto".
         let fixed = self.agent.as_ref().is_some_and(|run| matches!(run.phase, AgentPhase::Done { .. }))
-            .then(|| failure::after_panel(&self.panel_view(), on_action.clone()));
-        // Os próximos passos e o que ficou para depois entram depois do título (mock `.nx.in`, `.pend.in`) e sobem sob o ponteiro.
+            .then(|| failure::after_panel(&self.panel_view(), on_action.clone(), cx));
         let next: [AnyElement; 3] = [
             next_card("setup-next-chat", IconName::Sparkles, tr("setup_next_chat"), tr("setup_next_chat_desc")).into_any_element(),
             next_card("setup-next-phone", IconName::Smartphone, tr("setup_next_phone"), tr("setup_next_phone_desc")).into_any_element(),
@@ -1280,25 +1560,33 @@ impl SetupWizard {
         ];
         let next: Vec<Div> = next.into_iter().enumerate()
             .map(|(n, el)| stagger_in(SharedString::from(format!("setup-in-done-next-{n}")), 4 + n, lift(el, true, cx), window, cx).flex()).collect();
-        let later = (!rows.is_empty()).then(|| stagger_in("setup-in-done-later", 7, div().flex().flex_col().gap_3()
-            .child(section_head(tr("setup_done_later"), tr("setup_done_later_hint")))
-            .child(card(rows)), window, cx));
-        div().flex().flex_col().gap_6()
+        let later = (!rows.is_empty()).then(|| stagger_in("setup-in-done-later", 7, div().flex().flex_col().gap(px(10.))
+            .children(rows), window, cx));
+        let show_replay = matches!(self.runs.end(), Some(End::Ok | End::Pending)) && !cx.reduce_motion();
+        div().flex().flex_col().gap(px(16.))
             .when(self.runs.end().is_none(), |el| el.child(muted_line("setup-done-waiting", true, tr("setup_done_waiting"))))
-            .child(div().grid().grid_cols(3).gap_3().children(next))
+            .child(div().grid().grid_cols(3).gap(px(10.)).children(next))
             .children(later)
             .children(fixed)
+            .when(show_replay, |el| el.child(div().flex().pt(px(2.))
+                .child(Button::new("setup-done-replay").ghost().xsmall().p_0().underline().label(tr("setup_done_replay"))
+                    .on_click(cx.listener(|w, _, _, cx| w.replay_celebration(cx))))))
     }
 }
 
 impl Render for SetupWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_motion(window, cx);
-        div().id("setup").track_focus(&self.focus).size_full().flex().items_stretch()
+        // No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
+        let win_bar = cfg!(target_os = "windows").then(|| div().id("setup-window-bar").h(px(32.)).flex_shrink_0()
+            .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
+            .child(super::super::topbar::window_buttons(window, false)));
+        div().id("setup").track_focus(&self.focus).size_full().overflow_hidden().flex().items_stretch()
             .child(self.render_side(cx))
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+            .child(div().flex_1().min_w_0().h_full().overflow_hidden().flex().flex_col()
+                .children(win_bar)
                 .child(div().id("setup-content").flex_1().min_h_0().overflow_y_scroll()
-                    .child(div().px_10().pt_8().pb_6().max_w(rems(64.)).child(self.render_screen(window, cx))))
+                    .child(div().px(px(44.)).pt(px(34.)).pb(px(24.)).max_w(px(1032.)).child(self.render_screen(window, cx))))
                 .child(self.render_footer(cx)))
     }
 }
@@ -1355,6 +1643,9 @@ mod tests {
         // Sair e voltar, ou a tela deixar de estar pronta e voltar: o começo é sempre o primeiro.
         assert_eq!(party.start(false, MS(6_000)), Some(MS(1_000)));
         assert_eq!(party.start(true, MS(60_000)), Some(MS(1_000)));
+        // "Ver a animação de novo" recomeça do tempo atual.
+        party.replay(MS(70_000));
+        assert_eq!(party.since(), Some(MS(70_000)));
     }
 
     #[test]
