@@ -249,8 +249,13 @@ fn plan_path(escaped: &str) -> Option<String> {
     if rest.len() <= ".md".len() || !rest.ends_with(".md") {
         return None;
     }
-    // Nome repetido vale o da pasta preferida, o mesmo plano que o painel e a orquestrar usam.
-    Some(dirs[..i].iter().map(|dir| format!("{base}{dir}/{rest}")).find(|p| Path::new(p).is_file()).unwrap_or(path))
+    // Nome repetido vale o da pasta preferida, o mesmo plano que o painel e a orquestrar usam. A base
+    // sai do caminho original (a troca de `\\` por `/` não muda os offsets) para manter o separador dele.
+    let preferred = dirs[..i].iter()
+        .map(|dir| dir.split('/').chain(rest.split('/')).fold(PathBuf::from(&path[..base.len()]), |p, c| p.join(c)))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned());
+    Some(preferred.unwrap_or(path))
 }
 fn source_section(o: &Origin) -> Vec<String> {
     let mut out = vec![format!("- Sessão de origem: `{}` (harness `{}`)",o.row.name,o.row.provider),
@@ -765,7 +770,7 @@ mod cited_plan_tests {
             std::fs::write(dir.path().join(folder).join("p.md"), "- [ ] **Step 1: a**\n").unwrap();
         }
         let line = serde_json::json!({"input": {"file_path": format!("{root}/docs/superpowers/plans/p.md")}}).to_string();
-        assert_eq!(super::cited_plan(&[line]), Some(format!("{root}/docs/planos/p.md")));
+        assert_eq!(super::cited_plan(&[line]).map(std::path::PathBuf::from), Some(dir.path().join("docs").join("planos").join("p.md")));
     }
 
     #[test]

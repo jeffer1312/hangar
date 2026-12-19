@@ -30,8 +30,11 @@ pub fn write_pin(dirs: &PlanDirs, stem: Option<&str>) -> Result<(), WriteError> 
     }
     for path in dirs.dirs.iter().map(|d| pin_path(d)).filter(|p| stem.is_none() || *p != kept) {
         match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Ao soltar, o pin que fica ainda vale: falha. Ao fixar, o novo já vence a leitura: só avisa.
+            Err(e) if stem.is_none() => return Err(e.into()),
+            Err(e) => tracing::warn!(code = "plan_pin_cleanup_failed", kind = ?e.kind(), "pin novo gravado, o antigo ficou"),
+            Ok(()) => {}
         }
     }
     Ok(())
