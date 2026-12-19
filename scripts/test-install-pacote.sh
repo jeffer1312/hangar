@@ -106,9 +106,9 @@ printf '#!/bin/sh\nexit 0\n' > "$B/unzip"; chmod +x "$B/unzip"
 EOF
 chmod +x "$B/apt-get"
 run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
-expect_line "sem-unzip: pede o unzip ao sistema" "$S/log/calls" '^sudo -n apt-get install -y unzip$'
+expect_line "sem-unzip: pede o unzip ao sistema" "$S/log/calls" '^sudo -n timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 unzip$'
 expect_eq "sem-unzip: sai 0" "$rc" 0
-before "$S/log/calls" 'apt-get install -y unzip' 'fnm\.vercel\.app' && pass "sem-unzip: unzip antes do fnm" || flunk "sem-unzip: unzip antes do fnm" "$S/log/calls"
+before "$S/log/calls" 'apt-get install -y -o DPkg::Lock::Timeout=120 unzip' 'fnm\.vercel\.app' && pass "sem-unzip: unzip antes do fnm" || flunk "sem-unzip: unzip antes do fnm" "$S/log/calls"
 
 # --- Caso: o instalador do fnm falhou: a saída dele fica no log ---
 fnm_box fnm-falha falha

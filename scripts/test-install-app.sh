@@ -36,7 +36,7 @@ new_sandbox() {
   done
   # Sub-scripts do repositório: só registram que foram chamados.
   for t in install-native.sh install-claude-wrapper.sh services-setup.sh install-hangar-send.sh \
-           install-skills-bridge.sh tmux-persist-setup.sh lan-setup.sh install-server-binaries.sh; do
+           install-skills-bridge.sh tmux-persist-setup.sh lan-setup.sh install-server-binaries.sh hangar-doctor; do
     printf '#!/bin/sh\necho "$0 $*" >> "%s/log/scripts"\nexit 0\n' "$S" > "$R/scripts/$t"
     chmod +x "$R/scripts/$t"
   done
@@ -147,7 +147,7 @@ APP_ARGS=(--app --tailscale=nao --sem-nativo --no-frontend)
 new_sandbox feliz
 TEST_TOKEN='segredo-do-app-123' run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
 expect_eq "feliz: sai 0" "$rc" 0
-expect_eq "feliz: PROTOCOLO é a primeira marca" "$(first_mark "$S/out")" '##HANGAR-PROTOCOLO## 1'
+expect_eq "feliz: PROTOCOLO é a primeira marca" "$(first_mark "$S/out")" '##HANGAR-PROTOCOLO## 2'
 expect_eq "feliz: FIM ok é a última linha" "$(last_line "$S/out")" '##HANGAR-FIM## ok'
 expect_eq "feliz: etapas na ordem" "$(steps "$S/out")" \
   'preparar fazendo|preparar ok|instalar fazendo|celular fazendo|celular ok|instalar fazendo|instalar ok|final fazendo|final ok'
@@ -233,6 +233,7 @@ run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
 expect_eq "fumaça-falha: sai com erro" "$rc" 1
 expect_line "fumaça-falha: FALHA diz que o hangar-server não executa" "$S/out" '^##HANGAR-FALHA## o hangar-server não executa nesta máquina'
 expect_line "fumaça-falha: etapa final falhou" "$S/out" '^##HANGAR-PASSO## final falhou$'
+if before "$S/out" '^##HANGAR-ERRO## inesperado$' '^##HANGAR-FALHA## o hangar-server não executa'; then pass "fumaça-falha: fail sem código sai inesperado, antes da FALHA"; else flunk "fumaça-falha: fail sem código sai inesperado, antes da FALHA" "$S/out"; fi
 expect_eq "fumaça-falha: FIM falhou é a última linha" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
 
 # --- Caso: chaves do push não geradas: pendência com o comando, sem parar a instalação ---
@@ -259,6 +260,13 @@ new_sandbox binario-antigo-novo
 run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
 expect_eq "binário-antigo na instalação nova: falha" "$rc" 1
 expect_line "binário-antigo na instalação nova: FALHA da fumaça" "$S/out" '^##HANGAR-FALHA## o hangar-server não executa nesta máquina'
+
+# --- Caso: os binários Rust estouram o prazo: pendência download-parado ---
+new_sandbox rust-prazo
+printf '#!/bin/sh\nexit 124\n' > "$R/scripts/install-server-binaries.sh"
+run_install "$S/out" "${APP_ARGS[@]}"
+expect_line "rust-prazo: pendência download-parado" "$S/out" '^##HANGAR-PENDENCIA## download-parado binários Rust não baixaram'
+expect_line "rust-prazo: item pendente" "$S/out" '^##HANGAR-ITEM## rust pendente '
 
 # --- Caso: a marca dos passos no checkout falhou: pendência com o comando ---
 new_sandbox marca-falha
@@ -313,9 +321,10 @@ expect_eq "pendente: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pende
 
 # --- Caso: --check --app só confere ---
 new_sandbox check
+fake git 'echo "git version 2.47.0"'
 run_install "$S/out" --check --app --no-frontend; rc=$?
 expect_eq "check: sai 0" "$rc" 0
-expect_eq "check: PROTOCOLO primeiro" "$(first_mark "$S/out")" '##HANGAR-PROTOCOLO## 1'
+expect_eq "check: PROTOCOLO primeiro" "$(first_mark "$S/out")" '##HANGAR-PROTOCOLO## 2'
 expect_eq "check: etapas" "$(steps "$S/out")" 'preparar fazendo|preparar ok'
 expect_eq "check: FIM ok" "$(last_line "$S/out")" '##HANGAR-FIM## ok'
 if [ ! -e "$R/backend/.env" ] && [ ! -e "$S/home/.hangar" ]; then pass "check: nada escrito"; else flunk "check: nada escrito"; fi
@@ -323,7 +332,7 @@ if [ ! -e "$R/backend/.env" ] && [ ! -e "$S/home/.hangar" ]; then pass "check: n
 # --- Caso: sem --app a saída não ganha marcas do assistente ---
 new_sandbox terminal
 run_install "$S/out" --check --no-frontend
-expect_no "terminal: sem marcas do assistente" "$S/out" '^##HANGAR-(PROTOCOLO|PASSO|ITEM|LINK|PENDENCIA|FIM)'
+expect_no "terminal: sem marcas do assistente" "$S/out" '^##HANGAR-(PROTOCOLO|PASSO|ITEM|LINK|PENDENCIA|VIVO|FIM)'
 
 # --- Caso: --tailscale com valor inválido ---
 new_sandbox ts-invalido
@@ -348,6 +357,38 @@ run_install "$S/out" "${APP_ARGS[@]}"
 for i in 'backend ok' 'token ok' 'nativo ok' 'rust ok' 'wrappers ok' 'rede-local ok' 'servicos ok' 'hangar-send ok' 'backend-importa ok' 'multiplexador ok'; do
   expect_line "itens-feliz: $i" "$S/out" "^##HANGAR-ITEM## $i "
 done
+# A sandbox não tem curl: a espera do servidor não pula calada.
+expect_line "itens-feliz: sem curl a espera do servidor avisa" "$S/out" 'sem curl: o registro do hangar-send não espera'
+
+# --- Caso: o servidor ainda prepara os arquivos (503): o registro do hangar-send espera ele ficar pronto ---
+new_sandbox send-espera
+fake curl "case \"\$*\" in *api/status*) ;; *) exit 7 ;; esac
+n=\$(cat '$S/curl-n' 2>/dev/null || echo 0); n=\$((n + 1)); echo \$n > '$S/curl-n'
+[ \$n -lt 3 ] && printf 503 || printf 401"
+printf '#!/bin/sh\ncat "%s/curl-n" > "%s/send-viu"\nexit 0\n' "$S" "$S" > "$R/scripts/install-hangar-send.sh"
+run_install "$S/out" "${APP_ARGS[@]}"
+expect_eq "send-espera: o registro roda depois da resposta sem 503" "$(cat "$S/send-viu" 2>/dev/null)" 3
+expect_line "send-espera: hangar-send ok" "$S/out" '^##HANGAR-ITEM## hangar-send ok '
+
+# --- Caso: o registro deixa parte pendente: a pendência tem o código hangar-send e as linhas erro: ---
+new_sandbox send-pendente
+printf '#!/bin/sh\necho "erro: /x/.claude.json: MCP hangar não registrado: trava ocupada" >&2\necho "erro: alguma conta do Claude ficou sem o MCP hangar (veja acima)" >&2\nexit 3\n' > "$R/scripts/install-hangar-send.sh"
+run_install "$S/out" "${APP_ARGS[@]}"
+expect_line "send-pendente: código hangar-send com as linhas erro:" "$S/out" \
+  '^##HANGAR-PENDENCIA## hangar-send hangar-send \+ skills: parte ficou pendente: /x/\.claude\.json: MCP hangar não registrado: trava ocupada; alguma conta do Claude'
+expect_line "send-pendente: item pendente" "$S/out" '^##HANGAR-ITEM## hangar-send pendente '
+
+# --- Caso: o servidor segue em 503 até o prazo e o registro sai com 3: a frase junta as duas causas ---
+# O date falso anda 100 s por consulta: o prazo de 120 s estoura sem esperar de verdade.
+new_sandbox send-estoura
+fake curl "case \"\$*\" in *api/status*) printf 503 ;; *) exit 7 ;; esac"
+fake date "case \"\$1\" in +%s) ;; *) exec '$S/sys/date' \"\$@\" ;; esac
+n=\$(cat '$S/date-n' 2>/dev/null || echo 1000); n=\$((n + 100)); echo \$n > '$S/date-n'; echo \$n"
+printf '#!/bin/sh\necho "erro: /x/.claude.json: trava ocupada" >&2\nexit 3\n' > "$R/scripts/install-hangar-send.sh"
+run_install "$S/out" "${APP_ARGS[@]}"
+expect_line "send-estoura: a espera estourada aparece" "$S/out" 'o servidor não terminou de subir em 120 s; o registro segue'
+expect_line "send-estoura: pendência com a espera e as linhas erro:" "$S/out" \
+  '^##HANGAR-PENDENCIA## hangar-send hangar-send \+ skills: parte ficou pendente: o servidor não terminou de subir em 120 s; /x/\.claude\.json: trava ocupada$'
 
 # --- Caso: nenhum agente ficou instalado ---
 new_sandbox sem-agente
@@ -374,12 +415,12 @@ fake curl 'exit 7'
 run_install "$S/out" --app --tailscale=nao --sem-nativo
 if before "$S/out" '^##HANGAR-ERRO## sem-internet$' '^##HANGAR-FALHA## faltam: Node'; then pass "sem-internet: ERRO antes da FALHA"; else flunk "sem-internet: ERRO antes da FALHA" "$S/out"; fi
 
-# --- Caso: o Node não instalou com a internet no ar: nenhum código inventado ---
+# --- Caso: o Node não instalou com a internet no ar: nenhum código de rede inventado, só o inesperado ---
 new_sandbox node-com-rede
 sem_node
 fake curl 'exit 0'
 run_install "$S/out" --app --tailscale=nao --sem-nativo
-expect_no "node-com-rede: sem código" "$S/out" '^##HANGAR-ERRO##'
+expect_eq "node-com-rede: só o código inesperado" "$(grep -a '^##HANGAR-ERRO##' "$S/out" | paste -sd'|')" '##HANGAR-ERRO## inesperado'
 
 # --- Caso: o código de erro também sai no terminal ---
 new_sandbox erro-terminal
@@ -404,7 +445,7 @@ TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
 expect_line "sudo-app: tenta a credencial guardada antes" "$S/log/calls" '^sudo -n true$'
 expect_line "sudo-app: o auxiliar recebe o motivo" "$S/log/calls" '^askpass instalar o tmux$'
 expect_line "sudo-app: a senha só autentica" "$S/log/calls" '^sudo -S -p +-v$'
-expect_line "sudo-app: pacote pelo sudo -n" "$S/log/calls" '^sudo -n apt-get install -y tmux$'
+expect_line "sudo-app: pacote pelo sudo -n, com prazo, sem pergunta e esperando a trava" "$S/log/calls" '^sudo -n timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_line "sudo-app: tmux instalado" "$S/out" '^##HANGAR-ITEM## tmux ok tmux$'
 expect_no "sudo-app: a senha fica fora da saída" "$S/out" 's3nha-certa'
 expect_no "sudo-app: auxiliar e código fora do ambiente dos outros programas" "$S/log/vazou" 'HANGAR_ASKPASS'
@@ -439,6 +480,13 @@ fake sudo '[ "$1" = -n ] && exit 1; echo "maria is not in the sudoers file." >&2
 TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
 expect_eq "sem-sudo: não pede a senha de novo" "$(grep -c '^askpass ' "$S/log/calls")" 1
 if before "$S/out" '^##HANGAR-ERRO## sem-sudo$' '^##HANGAR-FALHA## faltam: tmux'; then pass "sem-sudo: ERRO antes da FALHA"; else flunk "sem-sudo: ERRO antes da FALHA" "$S/out"; fi
+
+# --- Caso: outro programa segura o gerenciador de pacotes ---
+new_sandbox pacotes-ocupados
+rm -f "$B/tmux"; fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+fake apt-get 'echo "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1234 (unattended-upgr)" >&2; exit 100'
+TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
+if before "$S/out" '^##HANGAR-ERRO## pacotes-ocupados$' '^##HANGAR-FALHA## faltam: tmux'; then pass "pacotes-ocupados: ERRO antes da FALHA"; else flunk "pacotes-ocupados: ERRO antes da FALHA" "$S/out"; fi
 
 # --- Caso: lista de pacotes velha ---
 new_sandbox pacotes
@@ -525,14 +573,14 @@ expect_eq "sem-askpass: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falh
 new_sandbox credencial
 rm -f "$B/tmux"; apt_installs_tmux; fake sudo "$SUDO_EXEC"; askpass_says 'echo s3nha-certa'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" "${APP_ARGS[@]}"
-expect_line "credencial: o pacote vai pelo sudo -n" "$S/log/calls" '^sudo -n apt-get install -y tmux$'
+expect_line "credencial: o pacote vai pelo sudo -n" "$S/log/calls" '^sudo -n timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_no "credencial: sem pedido de senha" "$S/log/calls" '^askpass '
 
 # --- Caso: fora do --app o sudo é o de sempre ---
 new_sandbox sudo-terminal
 rm -f "$B/tmux"; apt_installs_tmux; fake sudo "$SUDO_EXEC"; askpass_says 'echo s3nha-certa'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --yes --tailscale=nao --no-frontend
-expect_line "sudo-terminal: sudo direto" "$S/log/calls" '^sudo apt-get install -y tmux$'
+expect_line "sudo-terminal: sudo direto" "$S/log/calls" '^sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 tmux$'
 expect_no "sudo-terminal: sem auxiliar" "$S/log/calls" '^askpass '
 
 # --- Caso: Tailscale — login pela app_sudo, link do login e HTTPS desligado ---
@@ -560,7 +608,7 @@ chmod +x "$B/tailscale"
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
 expect_line "tailscale: link do login" "$S/out" '^##HANGAR-LINK## tailscale-login https://login\.tailscale\.com/a/abc123$'
 expect_line "tailscale: motivo do login" "$S/log/calls" '^askpass entrar na conta Tailscale$'
-expect_line "tailscale: login pelo sudo -n" "$S/log/calls" '^sudo -n timeout 300 tailscale up$'
+expect_line "tailscale: login pelo sudo -n" "$S/log/calls" '^sudo -n timeout 300 (.*/)?tailscale up$'
 expect_line "tailscale: conta conectada" "$S/out" '^##HANGAR-ITEM## tailscale-conta ok '
 expect_line "tailscale: HTTPS vira pendência" "$S/out" '^##HANGAR-PENDENCIA## tailscale-https '
 expect_line "tailscale: etapa pendente" "$S/out" '^##HANGAR-PASSO## tailscale pendente$'
@@ -571,9 +619,136 @@ new_sandbox ts-instala
 fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
 fake curl 'echo "echo instalador-da-tailscale"'
 TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
-expect_line "ts-instala: sh -c pelo sudo -n" "$S/log/calls" '^sudo -n sh -c curl -fsSL https://tailscale\.com/install\.sh \| sh$'
+expect_line "ts-instala: sh -c pelo sudo -n, com prazo" "$S/log/calls" '^sudo -n timeout 600 sh -c curl -fsSL --speed-limit 1024 --speed-time 60 https://tailscale\.com/install\.sh \| sh$'
 expect_line "ts-instala: o script rodou" "$S/out" '^instalador-da-tailscale$'
 expect_line "ts-instala: sem o comando, item falhou" "$S/out" '^##HANGAR-ITEM## tailscale falhou Tailscale$'
+
+# --- Caso: o serve imprime o link do HTTPS e fica esperando: sai em 60 s com o link e a pendência ---
+new_sandbox serve-espera
+fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+cat > "$B/tailscale" <<EOF
+#!/bin/sh
+echo "tailscale \$*" >> "$S/log/calls"
+case "\$1" in
+  status) [ "\$2" = --json ] && echo '{"Self":{"DNSName":"pc.tail1.ts.net."}}'; exit 0 ;;
+  serve)
+    [ "\$2" = status ] && exit 1
+    echo 'Serve is not enabled on your tailnet.'
+    echo 'To enable, visit:'
+    echo '         https://login.tailscale.com/f/serve?node=abc123'
+    sleep 300 ;;
+esac
+exit 0
+EOF
+chmod +x "$B/tailscale"
+inicio=$SECONDS
+TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+dur=$((SECONDS - inicio))
+expect_line "serve-espera: serve com prazo de 60 s" "$S/log/calls" '^sudo -n timeout 60 (.*/)?tailscale serve --bg 8765$'
+expect_line "serve-espera: link do HTTPS" "$S/out" '^##HANGAR-LINK## tailscale-https https://login\.tailscale\.com/f/serve\?node=abc123$'
+expect_line "serve-espera: marca de vida enquanto espera" "$S/out" '^##HANGAR-VIVO## tailscale-https$'
+if before "$S/out" '^##HANGAR-LINK## tailscale-https ' '^##HANGAR-VIVO## tailscale-https$'; then pass "serve-espera: link sai na hora"; else flunk "serve-espera: link sai na hora" "$S/out"; fi
+expect_line "serve-espera: pendência com o link" "$S/out" '^##HANGAR-PENDENCIA## tailscale-https .*https://login\.tailscale\.com/f/serve\?node=abc123'
+expect_line "serve-espera: etapa pendente" "$S/out" '^##HANGAR-PASSO## tailscale pendente$'
+expect_eq "serve-espera: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
+expect_no "serve-espera: nenhum endereço público gravado" "$R/backend/.env" '^CP_PUBLIC_URL='
+if [ "$dur" -lt 100 ]; then pass "serve-espera: a etapa sai no prazo ($dur s)"; else flunk "serve-espera: a etapa sai no prazo ($dur s)" "$S/out"; fi
+
+# --- Caso: a prova do serve confere a porta do 443, não só que ele existe ---
+for caso in outra-porta mesma-porta; do
+  new_sandbox "serve-$caso"
+  fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+  porta=9999; [ "$caso" = mesma-porta ] && porta=8765
+  cat > "$B/tailscale" <<EOF
+#!/bin/sh
+echo "tailscale \$*" >> "$S/log/calls"
+case "\$1 \$2" in
+  "status --json") echo '{"Self":{"DNSName":"pc.tail1.ts.net."}}' ;;
+  "serve status") echo '{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.tail1.ts.net:10000":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}},"pc.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:$porta"}}}}}' ;;
+esac
+exit 0
+EOF
+  chmod +x "$B/tailscale"
+  TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+done
+expect_line "serve-mesma-porta: endereço gravado" "$ROOT/serve-mesma-porta/repo/backend/.env" '^CP_PUBLIC_URL=https://maquina\.tail\.ts\.net$'
+expect_line "serve-mesma-porta: HTTPS ok" "$ROOT/serve-mesma-porta/out" '^##HANGAR-ITEM## tailscale-https ok '
+expect_no "serve-outra-porta: endereço não gravado" "$ROOT/serve-outra-porta/repo/backend/.env" '^CP_PUBLIC_URL='
+expect_line "serve-outra-porta: pendência diz a porta" "$ROOT/serve-outra-porta/out" '^##HANGAR-PENDENCIA## outro .*não aponta para a porta 8765'
+expect_line "serve-outra-porta: HTTPS pendente" "$ROOT/serve-outra-porta/out" '^##HANGAR-ITEM## tailscale-https pendente '
+
+# --- Caso: tailscale status sem resposta: tailscale-prazo uma vez, sem tentar o login ---
+new_sandbox ts-status-parado
+fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+fake tailscale 'case "$1" in status) exec sleep 300 ;; esac; exit 0'
+TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+expect_eq "ts-status-parado: tailscale-prazo uma vez só" "$(grep -ac '^##HANGAR-PENDENCIA## tailscale-prazo ' "$S/out")" 1
+expect_no "ts-status-parado: não vira falta de login" "$S/out" '^##HANGAR-PENDENCIA## tailscale-login '
+expect_no "ts-status-parado: não tenta o tailscale up" "$S/log/calls" '^(sudo -n timeout 300 )?tailscale up'
+expect_no "ts-status-parado: publicar não espera o status de novo" "$S/log/calls" '^tailscale status --json'
+expect_line "ts-status-parado: item tailscale pendente" "$S/out" '^##HANGAR-ITEM## tailscale pendente Tailscale$'
+expect_eq "ts-status-parado: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
+expect_no "ts-status-parado: não roda o set --operator" "$S/log/calls" 'tailscale set '
+
+# --- Caso: tailscale set --operator que não volta: prazo de 15 s e tailscale-prazo ---
+new_sandbox ts-operador-parado
+fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+fake tailscale 'case "$1 $2" in "status --json") echo "{\"Self\":{\"DNSName\":\"pc.tail1.ts.net.\"}}" ;; "serve status") echo "{\"Web\":{\"pc.tail1.ts.net:443\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:8765\"}}}}}" ;; "set "*) exec sleep 300 ;; esac; exit 0'
+inicio=$SECONDS
+TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+dur=$((SECONDS - inicio))
+expect_line "ts-operador-parado: set --operator com prazo de 15 s" "$S/log/calls" '^sudo -n timeout 15 (.*/)?tailscale set --operator='
+expect_line "ts-operador-parado: pendência tailscale-prazo" "$S/out" '^##HANGAR-PENDENCIA## tailscale-prazo .*set --operator'
+expect_line "ts-operador-parado: etapa pendente" "$S/out" '^##HANGAR-PASSO## tailscale pendente$'
+expect_eq "ts-operador-parado: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
+if [ "$dur" -lt 100 ]; then pass "ts-operador-parado: a etapa sai no prazo ($dur s)"; else flunk "ts-operador-parado: a etapa sai no prazo ($dur s)" "$S/out"; fi
+
+# --- Caso: login que não conclui: a pendência tailscale-login sai uma vez, não de novo ao publicar ---
+new_sandbox ts-login-uma-vez
+fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+fake tailscale 'case "$1" in status|up) exit 1 ;; esac; exit 0'
+: > "$S/server-fails-tailscale-dns-name"
+TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+expect_line "ts-login-uma-vez: tentou o login" "$S/log/calls" '^tailscale up'
+expect_eq "ts-login-uma-vez: tailscale-login uma vez só" "$(grep -ac '^##HANGAR-PENDENCIA## tailscale-login ' "$S/out")" 1
+expect_eq "ts-login-uma-vez: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
+
+# --- Caso: serve calado que estoura os 60 s: tailscale-https, como no Windows ---
+new_sandbox serve-calado
+fake sudo "$SUDO_APP"; askpass_says 'echo s3nha-certa'
+fake tailscale 'case "$1 $2" in "status --json") echo "{\"Self\":{\"DNSName\":\"pc.tail1.ts.net.\"}}" ;; "serve --bg") exec sleep 300 ;; "serve status") exit 1 ;; esac; exit 0'
+TEST_ASKPASS="$B/askpass" run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+expect_line "serve-calado: pendência tailscale-https" "$S/out" '^##HANGAR-PENDENCIA## tailscale-https .*foi parado em 60 s'
+expect_no "serve-calado: sem tailscale-prazo" "$S/out" '^##HANGAR-PENDENCIA## tailscale-prazo '
+expect_line "serve-calado: HTTPS pendente" "$S/out" '^##HANGAR-ITEM## tailscale-https pendente '
+
+# --- Caso: falha essencial com a etapa tailscale aberta: ela fecha, não fica em "fazendo" ---
+new_sandbox ts-etapa-aberta
+rm -f "$B/tmux"; fake tailscale 'exit 0'
+run_install "$S/out" --app --tailscale=sim --sem-nativo --no-frontend
+expect_line "ts-etapa-aberta: preparar falhou" "$S/out" '^##HANGAR-PASSO## preparar falhou$'
+expect_eq "ts-etapa-aberta: tailscale termina pendente" "$(grep -a '^##HANGAR-PASSO## tailscale ' "$S/out" | tail -1)" '##HANGAR-PASSO## tailscale pendente'
+expect_eq "ts-etapa-aberta: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
+
+# --- Caso: saída pelo set -e, fora de um fail: código inesperado com o comando e a linha ---
+new_sandbox inesperado
+: > "$S/home/.hangar"
+run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
+expect_eq "inesperado: falha" "$rc" 1
+if before "$S/out" '^##HANGAR-ERRO## inesperado$' '^##HANGAR-FALHA## erro inesperado: mkdir -p .* falhou na linha [0-9]+'; then pass "inesperado: ERRO antes da FALHA com o comando"; else flunk "inesperado: ERRO antes da FALHA com o comando" "$S/out"; fi
+expect_eq "inesperado: FIM falhou" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
+
+# --- Caso: sem terminal e sem --tailscale, o acesso de fora fica pelo Connect, sem instalar nada ---
+new_sandbox acesso-padrao
+run_install "$S/out" --sem-nativo --no-frontend
+expect_line "acesso-padrão: assume o Connect" "$S/out" 'fora de casa: o Hangar Connect se liga no app'
+expect_line "acesso-padrão: o fim diz onde ligar o Connect" "$S/out" 'Configurações > Máquinas e acesso > Connect'
+expect_no "acesso-padrão: a Tailscale não é chamada" "$S/log/calls" '^(tailscale|sudo) '
+# O --yes sem terminal também fica no Connect (com terminal ele pergunta, como o -Sim do Windows).
+new_sandbox acesso-yes
+run_install "$S/out" --yes --sem-nativo --no-frontend
+expect_line "acesso-yes: sem terminal assume o Connect" "$S/out" 'fora de casa: o Hangar Connect se liga no app'
+expect_no "acesso-yes: a Tailscale não é chamada" "$S/log/calls" '^(tailscale|sudo) '
 
 # --- Caso: --help lista as flags do parser e não instala nada ---
 new_sandbox ajuda

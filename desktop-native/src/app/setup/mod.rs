@@ -1,5 +1,5 @@
 //! Assistente de instalação (spec `2026-10-06-instalador-grafico-design.md`): a entrada que acha o Hangar deste computador e
-//! as seis telas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
+//! as cinco etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
 //! de endereço + token.
 use super::*;
 

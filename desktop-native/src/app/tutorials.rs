@@ -78,6 +78,21 @@ thread_local! {
 pub(super) fn install() -> Button { INSTALL.shortcut() }
 pub(super) fn connect() -> Button { CONNECT.shortcut() }
 
+/// O carrossel da instalação, na ordem do desenho: primeira conversa, Connect, instalação.
+const SETUP_VIDEOS: [&Tutorial; 3] = [&CHAT, &CONNECT, &INSTALL];
+
+/// A capa do `n`-ésimo vídeo do carrossel da instalação, que abre o vídeo.
+pub(super) fn setup_video(n: usize) -> Button {
+    let tutorial = SETUP_VIDEOS[n % SETUP_VIDEOS.len()];
+    let title = tutorial.label();
+    Button::new(SharedString::from(format!("setup-{}", tutorial.anchor))).ghost().w_full().min_w_0().h_auto().p_0()
+        .accessibility_label(format!("{title} · {}", tutorial.duration)).child(tutorial.tile(false))
+        .on_click(move |_, window, cx| tutorial.play(window, cx))
+}
+
+/// O "Veja em 36 segundos" de "Tudo pronto": a primeira conversa direto no player.
+pub(super) fn play_first_chat(window: &mut Window, cx: &mut App) { CHAT.play(window, cx) }
+
 impl Hangar {
     pub(super) fn first_chat_tutorial(&self) -> Option<Div> {
         (self.session_count() == 0).then(|| {

@@ -1,6 +1,6 @@
 //! O que o assistente pede ao sistema: o PATH refeito antes de cada chamada (spec "PATH"), achar programa nele e rodar sem
 //! janela. O PATH do próprio app nunca muda: cada `Command` recebe o seu.
-use std::{path::{Path, PathBuf}, process::Command};
+use std::{path::{Path, PathBuf}, process::{Command, Output, Stdio}, sync::{Arc, Mutex, mpsc}, time::{Duration, Instant}};
 
 /// Agentes que o instalador conhece (`TODOS_AGENTES` do `install.sh`, `$todosAgentes` do `install.ps1`): id e nome.
 pub(crate) const AGENTS: [(&str, &str); 6] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"),
@@ -80,19 +80,121 @@ pub(crate) fn powershell_exe() -> PathBuf {
     root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
+/// Prazo de uma linha de PowerShell: o 5.1 recém-aberto pode passar de 5 s só para subir (`windows.md`).
+#[cfg(windows)]
+const POWERSHELL_LIMIT: Duration = Duration::from_secs(30);
+
 /// Uma linha de PowerShell sem janela; a saída sai em UTF-8 (caminho com acento no nome do usuário).
 #[cfg(windows)]
-pub(crate) fn powershell(script: &str) -> Result<String, String> {
+pub(crate) fn powershell(script: &str) -> Result<String, String> { powershell_within(script, POWERSHELL_LIMIT) }
+
+#[cfg(windows)]
+pub(crate) fn powershell_within(script: &str, limit: Duration) -> Result<String, String> {
     let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}");
-    let out = hidden(&mut Command::new(powershell_exe())).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output().map_err(|e| e.to_string())?;
+    let out = output_within(hidden(&mut Command::new(powershell_exe()))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]), limit)?;
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()); }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A saída do comando, com prazo. Passou dele, a árvore inteira morre (no Windows o filho de um lançador seguraria o cano,
+/// `windows.md`; no Linux vai o grupo do filho) e volta erro. A leitura dos canos também tem prazo: um neto que os herdou
+/// não prende quem chamou.
+pub(crate) fn output_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    let ran = bounded_output(command, limit)?;
+    let status = ran.status.ok_or_else(|| crate::i18n::tr("setup_command_timeout").replace("{s}", &limit.as_secs().to_string()))?;
+    Ok(Output { status, stdout: ran.stdout, stderr: ran.stderr })
+}
+
+/// O que `bounded_output` colheu. `status` `None`: o prazo estourou e a árvore morreu; a saída é a de até ali. `cut`: um neto
+/// segurou um cano depois do fim e a leitura parou no prazo dela.
+pub(crate) struct Bounded { pub status: Option<std::process::ExitStatus>, pub stdout: Vec<u8>, pub stderr: Vec<u8>, pub cut: bool }
+
+/// O `output_within` que também devolve a saída de quem estourou o prazo: o relatório mostra até onde o doctor chegou.
+pub(crate) fn bounded_output(command: &mut Command, limit: Duration) -> Result<Bounded, String> {
+    #[cfg(target_os = "linux")]
+    { use std::os::unix::process::CommandExt; command.process_group(0); }
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => { kill_tree(&mut child); break None; }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let ((stdout, out_cut), (stderr, err_cut)) = (collect(out), collect(err));
+    Ok(Bounded { status, stdout, stderr, cut: out_cut || err_cut })
+}
+
+type Drained = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+
+/// Um fio por cano: encher um deles sem ninguém ler travaria o filho antes do prazo.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> Drained {
+    let (buf, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
+    let shared = Arc::clone(&buf);
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 { break; }
+                shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+            }
+        }
+        let _ = tx.send(());
+    });
+    (buf, rx)
+}
+
+/// O que o cano deu; `true` quando a leitura não terminou no prazo (um neto ainda o segura).
+fn collect((buf, done): Drained) -> (Vec<u8>, bool) {
+    let cut = done.recv_timeout(Duration::from_secs(2)).is_err();
+    (std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner())), cut)
+}
+
+/// Fora do Linux e do Windows só o filho direto morre.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    { let _ = hidden(&mut Command::new("taskkill")).args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+    // O filho lidera o próprio grupo (`process_group(0)`). O SIGTERM vem antes: o `sudo` o repassa ao comando que roda como
+    // root, que o SIGKILL do usuário não alcança; o SIGKILL depois leva o que ficou do usuário.
+    #[cfg(target_os = "linux")]
+    if let Ok(pgid) = i32::try_from(child.id()) && pgid > 1 {
+        unsafe { libc::kill(-pgid, libc::SIGTERM); }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(50)); }
+        unsafe { libc::kill(-pgid, libc::SIGKILL); }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_command_leads_its_own_group_so_the_limit_reaches_the_grandchildren() {
+        // Sem o grupo próprio, o sinal ao grupo do prazo não teria a quem chegar além do filho.
+        let out = output_within(Command::new("sh").args(["-c", "echo $$; cat /proc/$$/stat"]), Duration::from_secs(120)).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (pid, stat) = text.split_once('\n').unwrap();
+        let group = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(2)).unwrap();
+        assert_eq!(group, pid.trim());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_past_its_limit_is_stopped_and_one_in_time_keeps_its_output() {
+        assert!(output_within(Command::new("sh").args(["-c", "sleep 600"]), Duration::from_millis(300)).is_err());
+        let out = output_within(Command::new("sh").args(["-c", "echo ok; echo erro >&2"]), Duration::from_secs(120)).unwrap();
+        assert!(out.status.success());
+        assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"ok\n"[..], &b"erro\n"[..]));
+    }
 
     #[test]
     fn merge_appends_without_repeating() {

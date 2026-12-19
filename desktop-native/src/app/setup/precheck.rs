@@ -1,12 +1,14 @@
 //! Conferência prévia no app, antes do clone e sem mexer em nada (spec "Conferência prévia", etapa 1): git, curl (Linux),
 //! internet até o GitHub, espaço livre no destino, winget (Windows), gerenciador de pacotes e sudo (Linux).
-use std::{path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
-use super::system::{find_program, hidden, refreshed_path};
+use std::{path::{Path, PathBuf}, process::{Command, Output, Stdio}, time::Duration};
+use super::system::{find_program, hidden, output_within, refreshed_path};
 
 pub(crate) const GB: u64 = 1024 * 1024 * 1024;
 /// Clone, venv, node_modules e agentes. ponytail: número de folga, subir quando a instalação crescer.
 pub(crate) const MIN_FREE: u64 = 2 * GB;
 const HOSTS: [&str; 2] = ["https://github.com", "https://raw.githubusercontent.com"];
+/// O winget e o gerenciador de pacotes podem esperar uma trava ou uma rede parada sem fim; o assistente não.
+const GIT_INSTALL_LIMIT: Duration = Duration::from_secs(600);
 /// Mesma ordem do `sugere_git` do `bootstrap.sh`, sem o brew (macOS fica fora).
 const PKG_MANAGERS: [(&str, &[&str]); 5] = [
     ("pacman", &["pacman", "-S", "--needed", "--noconfirm", "git"]),
@@ -137,45 +139,43 @@ fn free_space(dest: &Path) -> Result<u64, String> {
 fn free_space(_: &Path) -> Result<u64, String> { Err("unsupported".into()) }
 
 /// Linux: a senha da janela autentica o sudo à parte (`-v`, stdin), e o comando roda com `sudo -n` e stdin nulo: com regra
-/// NOPASSWD a senha nunca viraria entrada do comando. Os dois são filhos do app, então o cache do sudo vale. Windows: winget.
-pub(crate) fn install_git(pkg: Option<&'static str>, password: Option<&str>) -> Result<(), String> {
+/// NOPASSWD a senha nunca viraria entrada do comando. Os dois são filhos do app, então o cache do sudo vale. Sem senha, só o
+/// `sudo -n`. O prazo mata a árvore.
+fn sudo_run(password: Option<&str>, args: &[&str], limit: Duration) -> Result<Output, String> {
     use std::io::Write;
     let path = refreshed_path();
+    let sudo = find_program("sudo", &path).ok_or("sudo")?;
+    if let Some(password) = password {
+        let mut child = hidden(&mut Command::new(&sudo)).args(["-S", "-p", "", "-v"]).env("PATH", &path)
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() { let _ = writeln!(stdin, "{password}"); }
+        let auth = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !auth.status.success() { return Err(String::from_utf8_lossy(&auth.stderr).trim().to_owned()); }
+    }
+    output_within(hidden(&mut Command::new(&sudo)).arg("-n").args(args).env("PATH", &path), limit)
+}
+
+/// Linux pelo `sudo_run`; Windows: winget.
+pub(crate) fn install_git(pkg: Option<&'static str>, password: Option<&str>) -> Result<(), String> {
     let output = if cfg!(windows) {
+        let path = refreshed_path();
         let winget = find_program("winget", &path).ok_or("winget")?;
-        hidden(&mut Command::new(winget)).args(["install", "--id", "Git.Git", "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"])
-            .env("PATH", &path).stdin(Stdio::null()).output().map_err(|e| e.to_string())?
+        output_within(hidden(&mut Command::new(winget))
+            .args(["install", "--id", "Git.Git", "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"])
+            .env("PATH", &path), GIT_INSTALL_LIMIT)?
     } else {
         let command = pkg.and_then(git_command).ok_or("pkg")?;
-        let sudo = find_program("sudo", &path).ok_or("sudo")?;
-        if let Some(password) = password {
-            let mut child = hidden(&mut Command::new(&sudo)).args(["-S", "-p", "", "-v"]).env("PATH", &path)
-                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-            if let Some(mut stdin) = child.stdin.take() { let _ = writeln!(stdin, "{password}"); }
-            let auth = child.wait_with_output().map_err(|e| e.to_string())?;
-            if !auth.status.success() { return Err(String::from_utf8_lossy(&auth.stderr).trim().to_owned()); }
-        }
-        hidden(&mut Command::new(&sudo)).arg("-n").args(command).env("PATH", &path)
-            .stdin(Stdio::null()).output().map_err(|e| e.to_string())?
+        sudo_run(password, command, GIT_INSTALL_LIMIT)?
     };
     if find_program("git", &refreshed_path()).is_some() { return Ok(()); }
     let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     Err(if text.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { text })
 }
 
-/// `pacotes-desatualizados`: o script só dá esse código no apt (`Unable to locate package`), então só o apt é atualizado.
-/// Mesmo jeito do `install_git`: a senha autentica o sudo à parte e o comando roda com `sudo -n` e stdin nulo.
+/// `pacotes-desatualizados`: o script só dá esse código no apt (`Unable to locate package`), então só o apt é atualizado,
+/// pelo mesmo `sudo_run` e prazo do `install_git`.
 pub(crate) fn refresh_package_list(password: &str) -> Result<(), String> {
-    use std::io::Write;
-    let path = refreshed_path();
-    let sudo = find_program("sudo", &path).ok_or("sudo")?;
-    let mut child = hidden(&mut Command::new(&sudo)).args(["-S", "-p", "", "-v"]).env("PATH", &path)
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() { let _ = writeln!(stdin, "{password}"); }
-    let auth = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !auth.status.success() { return Err(String::from_utf8_lossy(&auth.stderr).trim().to_owned()); }
-    let out = hidden(&mut Command::new(&sudo)).args(["-n", "apt-get", "update"]).env("PATH", &path)
-        .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let out = sudo_run(Some(password), &["apt-get", "update"], GIT_INSTALL_LIMIT)?;
     if out.status.success() { return Ok(()); }
     let text = String::from_utf8_lossy(&out.stderr).trim().to_owned();
     Err(if text.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { text })

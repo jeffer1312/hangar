@@ -62,17 +62,21 @@ unset HANGAR_FRESH_PACKAGE
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32mok\033[0m  %s\n' "$*"; }
 nota() { printf '      \033[2m%s\033[0m\n' "$*"; }
-fail() {
+FAIL_SHOWN=0
+# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
+# Sem código sai `inesperado`: sem código a tela não tem frase nem botão.
+fail_with() { # fail_with <código ou vazio> <mensagem>
+  echo "##HANGAR-ERRO## ${1:-inesperado}"
+  shift
   printf '  \033[31mX\033[0m   %s\n' "$*" >&2
+  # A frase vai para a tela do assistente e do Atualizar, que só leem as marcas.
+  echo "##HANGAR-FALHA## $*"
+  FAIL_SHOWN=1
   # No --app a última linha diz ao assistente que parou aqui, antes do install.sh.
   [ "$APP" = 1 ] && echo "##HANGAR-FIM## falhou"
   exit 1
 }
-# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
-fail_with() { # fail_with <código ou vazio> <mensagem>
-  [ -n "$1" ] && echo "##HANGAR-ERRO## $1"
-  shift; fail "$*"
-}
+fail() { fail_with "" "$@"; }
 # Vazio quando a internet responde: aí a falha é de outra coisa.
 net_code() {
   command -v curl >/dev/null || return 0
@@ -144,9 +148,19 @@ mesma_origem() {
   return 1
 }
 
+# git sem esperar teclado nem senha (o repositório é público) e sem ficar parado numa conexão que não
+# anda: menos de 1 KB/s por 60 s desiste. Pelo ambiente, como o bootstrap.ps1, só nesta chamada.
+git_net() {
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 \
+    GIT_CONFIG_KEY_0=http.lowSpeedLimit GIT_CONFIG_VALUE_0=1000 \
+    GIT_CONFIG_KEY_1=http.lowSpeedTime GIT_CONFIG_VALUE_1=60 \
+    GIT_CONFIG_KEY_2=credential.interactive GIT_CONFIG_VALUE_2=never \
+    git "$@"
+}
+
 clona() {
   say "Clonando em $DEST"
-  git clone --branch "$RAMO" "$REPO_URL" "$DEST" || fail_with "$(net_code)" "git clone falhou"
+  git_net clone --branch "$RAMO" "$REPO_URL" "$DEST" || fail_with "$(net_code)" "git clone falhou"
   ok "clonado"
 }
 
@@ -174,7 +188,7 @@ pelo_git() {
     # ##HANGAR-PROTOCOLO##; o install.sh --app logo abaixo já faz o mesmo trabalho.
     sem_hooks=''; [ "$APP" = 1 ] && sem_hooks='-c core.hooksPath=/dev/null'
     # shellcheck disable=SC2086  # de propósito: vazio some, cheio vira dois argumentos
-    if ! git $sem_hooks -C "$DEST" pull --ff-only origin "$RAMO"; then
+    if ! git_net $sem_hooks -C "$DEST" pull --ff-only origin "$RAMO"; then
       # Mudança local é o caso comum, e tem frase e botão próprios no app.
       if [ -n "$(git -C "$DEST" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
         fail_with checkout-sujo "git pull falhou em $DEST: há mudança local — resolva na mão e rode de novo"
@@ -217,6 +231,24 @@ JA_INSTALADO="já há uma instalação do Hangar nesta máquina: para atualizar,
 
 TMP=''
 limpa_tmp() { [ -z "$TMP" ] || rm -rf "$TMP"; TMP=''; }
+# Saída pelo `set -e` não passa pelo fail: o ERR anota o comando e a saída o explica. O `exec` do
+# install.sh troca o processo e não passa por aqui.
+ERR_LINE=''; ERR_CMD=''
+set -E
+trap 'ERR_LINE=$LINENO; ERR_CMD=$BASH_COMMAND' ERR
+on_exit() {
+  local rc=$?
+  limpa_tmp
+  [ "$rc" != 0 ] && [ "$FAIL_SHOWN" = 0 ] || return 0
+  echo "##HANGAR-ERRO## inesperado"
+  if [ -n "$ERR_LINE" ]; then
+    echo "##HANGAR-FALHA## erro inesperado: $(printf '%s' "$ERR_CMD" | tr '\n' ' ' | cut -c1-200) falhou na linha $ERR_LINE do bootstrap (código $rc)"
+  else
+    echo "##HANGAR-FALHA## erro inesperado: o bootstrap parou sem dizer o motivo (código $rc)"
+  fi
+  [ "$APP" = 1 ] && echo "##HANGAR-FIM## falhou"
+}
+trap on_exit EXIT
 
 # O caminho pelo pacote. Não volta.
 pelo_pacote() {
@@ -267,7 +299,6 @@ pelo_pacote() {
   # Em ~/.hangar e não no /tmp: o /tmp montado com noexec não roda o binário.
   mkdir -p "$HOME/.hangar/cache"
   TMP=$(mktemp -d "$HOME/.hangar/cache/bootstrap.XXXXXX")
-  trap limpa_tmp EXIT
   # shellcheck disable=SC2086
   curl $PROTO -fsSL --max-time 600 -o "$TMP/hangar-server" "$url/$nome" || fail_with "$(net_code)" "o download de $nome falhou"
   recebido=$(sha256_de "$TMP/hangar-server")

@@ -15,13 +15,45 @@ pub(crate) enum Kind { Check, Install }
 
 impl Kind { fn name(self) -> &'static str { match self { Kind::Check => "check", Kind::Install => "install" } } }
 
+/// Como a pessoa chega ao Hangar fora do Wi-Fi de casa. O Connect é ligado pelo app depois da instalação; o script só
+/// mexe na Tailscale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Access { Home, #[default] Connect, Tailscale }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredOptions", into = "StoredOptions")]
 pub(crate) struct Options {
     pub agents: Vec<String>,
-    pub outside: bool,
+    pub access: Access,
     /// `-ConsertarRoda` (Windows, só a instalação): reinicia o psmux e fecha as sessões; só depois de a pessoa confirmar.
-    #[serde(default)]
     pub fix_mouse_wheel: bool,
+}
+
+/// Forma gravada no `state.json`: o `outside` continua indo para o app de antes do `access` retomar depois de voltar de
+/// versão, e um `state.json` que só tem ele vira Tailscale ou Wi-Fi de casa.
+#[derive(Serialize, Deserialize)]
+struct StoredOptions {
+    agents: Vec<String>,
+    #[serde(default)]
+    access: Option<Access>,
+    #[serde(default)]
+    outside: bool,
+    #[serde(default)]
+    fix_mouse_wheel: bool,
+}
+
+impl From<StoredOptions> for Options {
+    fn from(s: StoredOptions) -> Self {
+        let access = s.access.unwrap_or(if s.outside { Access::Tailscale } else { Access::Home });
+        Options { agents: s.agents, access, fix_mouse_wheel: s.fix_mouse_wheel }
+    }
+}
+
+impl From<Options> for StoredOptions {
+    fn from(o: Options) -> Self {
+        StoredOptions { agents: o.agents, access: Some(o.access), outside: o.access != Access::Home, fix_mouse_wheel: o.fix_mouse_wheel }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,10 +101,10 @@ pub(crate) fn bootstrap_url(commit: &str, windows: bool) -> String {
 pub(crate) fn is_beta(built: Option<&str>) -> bool { built == Some("beta") }
 
 /// Spec "Opções novas". A conferência leva as mesmas escolhas: ela lista os agentes escolhidos na tela 2.
-/// Pasta no bootstrap = clone: o pacote não leva pasta nenhuma.
+/// Pasta no bootstrap = clone: o pacote não leva pasta nenhuma. Só a Tailscale liga o `tailscale serve` no script.
 pub(crate) fn script_args(kind: Kind, options: &Options, mode: Mode, dest: &Path, windows: bool, beta: bool) -> Vec<String> {
     let agents = options.agents.join(",");
-    let tailscale = if options.outside { "sim" } else { "nao" };
+    let tailscale = if options.access == Access::Tailscale { "sim" } else { "nao" };
     let mut args = if windows {
         vec!["-App".to_owned(), "-Agentes".into(), agents, "-Tailscale".into(), tailscale.into(), "-SemNativo".into()]
     } else {
@@ -259,7 +291,81 @@ fn same_process(pid: u32, started: &str) -> bool {
     pid != 0 && pid <= i32::MAX as u32 && !started.is_empty() && identity(pid).as_deref() == Some(started)
 }
 
-pub(crate) fn alive(pid: u32, started: &str) -> bool { same_process(pid, started) }
+/// Só a prova conta como morto: o pid sumiu ou já é de outro processo. Leitura que falhou (`Unknown`) não é morte, e
+/// registro sem hora de início nunca é adotado.
+pub(crate) fn is_gone(started: &str, now: &Identity) -> bool {
+    match now {
+        _ if started.is_empty() => true,
+        Identity::Gone => true,
+        Identity::Known(id) => id != started,
+        Identity::Unknown => false,
+    }
+}
+
+pub(crate) fn gone(pid: u32, started: &str) -> bool { is_gone(started, &read_identity(pid)) }
+
+/// O `Eleva-E-Roda` do `install.ps1` grava aqui o pid do processo elevado enquanto ele roda e o apaga ao terminar: o
+/// `taskkill /T` sem administrador não alcança esse processo.
+pub(crate) fn elevated_pid_file() -> PathBuf { crate::log_dir().join("setup").join("elevado.pid") }
+
+/// A conferência do elevado imprime o pid vivo ou `none`.
+#[cfg(any(windows, test))]
+fn parse_elevated(out: &str) -> Option<u32> { out.trim().parse().ok().filter(|pid| *pid != 0) }
+
+/// O pid elevado ainda vivo desta execução. Vale só arquivo gravado depois do início do script (`since`, a hora de
+/// início dele) e processo que não nasceu depois do arquivo: um pid reaproveitado nunca recebe o UAC de encerrar. O que
+/// não vale é apagado.
+#[cfg(windows)]
+pub(crate) fn elevated_alive(since: &str) -> Option<u32> {
+    let file = elevated_pid_file().to_string_lossy().replace('\'', "''");
+    let since: u64 = since.parse().unwrap_or(0);
+    let script = format!(concat!(
+        "$f = '{file}'; if (-not (Test-Path -LiteralPath $f)) {{ 'none'; exit }}; $i = Get-Item -LiteralPath $f; ",
+        "$t = \"$(Get-Content -LiteralPath $f -TotalCount 1)\".Trim(); $id = 0; $p = $null; ",
+        "if ([int]::TryParse($t, [ref]$id) -and $id -gt 0 -and $i.LastWriteTime.ToFileTimeUtc() -ge {since}) ",
+        "{{ $p = Get-Process -Id $id -ErrorAction SilentlyContinue }}; ",
+        // Processo elevado pode negar a hora de início a quem não é administrador: sem ela, vale o arquivo.
+        "$s = $null; if ($p) {{ try {{ $s = $p.StartTime }} catch {{}} }}; ",
+        "if ($p -and -not ($s -and $s -gt $i.LastWriteTime.AddSeconds(5))) {{ $id }} ",
+        "else {{ Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; 'none' }}"), file = file, since = since);
+    match super::system::powershell(&script) {
+        Ok(out) => parse_elevated(&out),
+        Err(why) => { crate::log_line(&format!("assistente: elevado não conferido: {why}")); None }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn elevated_alive(_: &str) -> Option<u32> { None }
+
+/// "Encerrar com permissão de administrador": um UAC para um PowerShell elevado que confere o processo e só então roda o
+/// `taskkill` da árvore, com prazo (UAC sem resposta não pode prender a tela).
+#[cfg(windows)]
+pub(crate) fn stop_elevated(pid: u32) -> Result<(), String> {
+    let file = elevated_pid_file().to_string_lossy().replace('\'', "''");
+    // Como administrador a hora de início é legível: processo nascido depois da gravação do arquivo é outro com o mesmo
+    // número e não morre. A folga de 5 s é a mesma de `elevated_alive`.
+    let elevated = format!(concat!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if (-not $p) {{ exit 0 }}; ",
+        "if ($p.StartTime.ToFileTimeUtc() -gt (WRITTEN + 50000000)) {{ exit 3 }}; ",
+        "& \"$env:SystemRoot\\System32\\taskkill.exe\" /PID {pid} /T /F | Out-Null; exit $LASTEXITCODE"), pid = pid);
+    let script = format!(concat!(
+        "$f = '{file}'; if (-not (Test-Path -LiteralPath $f)) {{ 'gone'; exit }}; ",
+        "$w = (Get-Item -LiteralPath $f).LastWriteTime.ToFileTimeUtc(); ",
+        "$c = '{elevated}' -replace 'WRITTEN', $w; ",
+        "$e = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($c)); ",
+        "try {{ $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe') ",
+        "-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$e -Verb RunAs -WindowStyle Hidden -PassThru; ",
+        // Sem guardar o handle, o PowerShell 5.1 devolve o ExitCode vazio.
+        "$null = $p.Handle; if ($p.WaitForExit(120000)) {{ \"exit $($p.ExitCode)\" }} else {{ 'timeout' }} }} catch {{ 'cancelled' }}"),
+        file = file, elevated = elevated.replace('\'', "''"));
+    match super::system::powershell_within(&script, Duration::from_secs(150))?.trim() {
+        "exit 0" | "gone" => Ok(()),
+        other => Err(other.to_owned()),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn stop_elevated(_: u32) -> Result<(), String> { Ok(()) }
 
 /// Pára a execução inteira: no Linux o `setsid` fez do script o líder do grupo; no Windows vai a árvore.
 pub(crate) fn stop(pid: u32, started: &str) { signal(pid, started, false) }
@@ -303,7 +409,7 @@ fn signal(pid: u32, started: &str, force: bool) {
 mod tests {
     use super::*;
 
-    fn options() -> Options { Options { agents: vec!["claude".into(), "codex".into()], outside: true, fix_mouse_wheel: false } }
+    fn options() -> Options { Options { agents: vec!["claude".into(), "codex".into()], access: Access::Tailscale, fix_mouse_wheel: false } }
 
     #[test]
     fn mouse_wheel_fix_only_on_the_windows_install() {
@@ -329,8 +435,8 @@ mod tests {
         let dest = Path::new("/home/dev/Projetos/hangar");
         assert_eq!(script_args(Kind::Install, &options(), Mode::Git, dest, false, false),
             vec!["/home/dev/Projetos/hangar", "--app", "--agentes=claude,codex", "--tailscale=sim", "--sem-nativo"]);
-        assert_eq!(script_args(Kind::Check, &Options { outside: false, ..options() }, Mode::Git, dest, false, false).last().map(String::as_str), Some("--check"));
-        assert!(script_args(Kind::Check, &Options { outside: false, ..options() }, Mode::Git, dest, false, false).contains(&"--tailscale=nao".to_owned()));
+        assert_eq!(script_args(Kind::Check, &Options { access: Access::Home, ..options() }, Mode::Git, dest, false, false).last().map(String::as_str), Some("--check"));
+        assert!(script_args(Kind::Check, &Options { access: Access::Home, ..options() }, Mode::Git, dest, false, false).contains(&"--tailscale=nao".to_owned()));
         // O clone fica como hoje: o canal não entra.
         assert_eq!(script_args(Kind::Install, &options(), Mode::Git, dest, false, true), script_args(Kind::Install, &options(), Mode::Git, dest, false, false));
     }
@@ -356,6 +462,48 @@ mod tests {
         assert_eq!(script_args(Kind::Install, &options(), Mode::Package, dest, true, true), win);
         assert_eq!(script_args(Kind::Install, &on, Mode::Package, dest, true, false), [&win[..], &["-ConsertarRoda"]].concat());
         assert_eq!(script_args(Kind::Check, &on, Mode::Package, dest, true, true), [&win[..], &["-SoChecar"]].concat());
+    }
+
+    #[test]
+    fn only_tailscale_access_turns_tailscale_on_in_the_script() {
+        let dest = Path::new("/home/dev/hangar");
+        for (access, answer) in [(Access::Home, "nao"), (Access::Connect, "nao"), (Access::Tailscale, "sim")] {
+            let chosen = Options { access, ..options() };
+            assert!(script_args(Kind::Install, &chosen, Mode::Git, dest, false, false).contains(&format!("--tailscale={answer}")), "{access:?}");
+            let windows = script_args(Kind::Install, &chosen, Mode::Package, dest, true, false);
+            let at = windows.iter().position(|a| a == "-Tailscale").unwrap();
+            assert_eq!(windows[at + 1], answer, "{access:?}");
+        }
+    }
+
+    #[test]
+    fn new_install_defaults_to_connect() {
+        assert_eq!(Access::default(), Access::Connect);
+        assert_eq!(Options::default().access, Access::Connect);
+    }
+
+    #[test]
+    fn old_state_with_only_outside_reads_as_tailscale_or_home() {
+        let read = |json: &str| serde_json::from_str::<Options>(json).unwrap().access;
+        assert_eq!(read(r#"{"agents":["claude"],"outside":true}"#), Access::Tailscale);
+        assert_eq!(read(r#"{"agents":["claude"],"outside":false}"#), Access::Home);
+        // Com os dois, vale o `access`.
+        assert_eq!(read(r#"{"agents":["claude"],"access":"connect","outside":true}"#), Access::Connect);
+    }
+
+    #[test]
+    fn state_writes_access_and_outside_for_the_older_app() {
+        // O app de antes do `access` só conhece estes campos e ignora o resto.
+        #[derive(Deserialize)]
+        struct OlderOptions { outside: bool }
+        for (access, name, outside) in [(Access::Home, "home", false), (Access::Connect, "connect", true), (Access::Tailscale, "tailscale", true)] {
+            let chosen = Options { access, ..options() };
+            let json = serde_json::to_value(&chosen).unwrap();
+            assert_eq!(json["access"], name, "{access:?}");
+            assert_eq!(json["outside"], outside, "{access:?}");
+            assert_eq!(serde_json::from_value::<Options>(json.clone()).unwrap(), chosen);
+            assert_eq!(serde_json::from_value::<OlderOptions>(json).unwrap().outside, outside);
+        }
     }
 
     #[test]
@@ -426,7 +574,7 @@ mod tests {
     fn state_from_before_the_package_resumes_as_the_clone() {
         let old: SetupState = serde_json::from_str(r#"{"dest":"/home/dev/hangar","options":{"agents":["claude"],"outside":false},
             "askpass_code":"c","check":null,"install":null}"#).unwrap();
-        assert_eq!((old.mode, old.dest), (Mode::Git, PathBuf::from("/home/dev/hangar")));
+        assert_eq!((old.mode, old.dest, old.options.access), (Mode::Git, PathBuf::from("/home/dev/hangar"), Access::Home));
     }
 
     #[test]
@@ -446,15 +594,39 @@ mod tests {
     }
 
     #[test]
-    fn a_pid_is_alive_only_with_the_same_identity() {
-        assert!(!alive(0, "1"));
-        assert!(!alive(u32::MAX, "1"));
-        assert!(!alive(std::process::id(), ""));
-        assert!(!alive(std::process::id(), "not-the-start-time"));
+    fn a_pid_is_the_same_process_only_with_the_same_identity() {
+        assert!(!same_process(0, "1"));
+        assert!(!same_process(u32::MAX, "1"));
+        assert!(!same_process(std::process::id(), ""));
+        assert!(!same_process(std::process::id(), "not-the-start-time"));
         #[cfg(any(target_os = "linux", windows))] {
             let own = identity(std::process::id()).unwrap();
-            assert!(alive(std::process::id(), &own));
+            assert!(same_process(std::process::id(), &own));
+            assert!(!gone(std::process::id(), &own));
         }
+    }
+
+    #[test]
+    fn only_proof_counts_as_gone() {
+        let known = |id: &str| Identity::Known(id.to_owned());
+        assert!(!is_gone("100", &known("100")));
+        // A leitura falhou (PowerShell lento, /proc ilegível): o script segue vivo para a tela.
+        assert!(!is_gone("100", &Identity::Unknown));
+        assert!(is_gone("100", &Identity::Gone));
+        // O número já é de outro processo: o do script acabou.
+        assert!(is_gone("100", &known("200")));
+        // Sem hora de início gravada o pid nunca é adotado.
+        assert!(is_gone("", &known("100")));
+        assert!(is_gone("", &Identity::Unknown));
+    }
+
+    #[test]
+    fn elevated_check_reads_only_a_pid() {
+        assert_eq!(parse_elevated("4321\r\n"), Some(4321));
+        assert_eq!(parse_elevated("none"), None);
+        assert_eq!(parse_elevated("0"), None);
+        assert_eq!(parse_elevated(""), None);
+        assert!(elevated_pid_file().ends_with("setup/elevado.pid"));
     }
 
     #[test]

@@ -67,7 +67,8 @@ case "$PACOTE" in *linux*) ./scripts/install-chromium.sh || true ;; esac
 ./scripts/install-libmpv.sh || true
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-baixa() { curl -fsSL --retry 2 --connect-timeout 15 -o "$2" "$1"; }
+# Transferência parada por um minuto desiste: sem isto um download preso segurava a instalação inteira.
+baixa() { curl -fsSL --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 60 -o "$2" "$1"; }
 
 baixa "$RELEASE/native-latest.json" "$TMP/manifesto.json" \
   || { echo "app nativo: não consegui ler a release em $RELEASE" >&2; exit 1; }
