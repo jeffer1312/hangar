@@ -194,6 +194,8 @@ pub enum Opens {
     Vault { server_id: String, request_id: String },
     WhatsAppDraft { server_id: String, draft_id: String },
     Assistant { server_id: String, message_id: String },
+    /// O fim de uma rodada da bancada: o app abre a página da bancada da máquina.
+    Bench { server_id: String, run_id: String },
 }
 
 impl Opens {
@@ -203,18 +205,25 @@ impl Opens {
             Self::Vault { .. } => "request_id",
             Self::WhatsAppDraft { .. } => "whatsapp_draft_id",
             Self::Assistant { .. } => "assistant_message_id",
+            Self::Bench { .. } => "bench_run_id",
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Vault { request_id: id, .. } | Self::WhatsAppDraft { draft_id: id, .. } | Self::Assistant { message_id: id, .. } => id,
+            Self::Vault { request_id: id, .. }
+            | Self::WhatsAppDraft { draft_id: id, .. }
+            | Self::Assistant { message_id: id, .. }
+            | Self::Bench { run_id: id, .. } => id,
         }
     }
 
     fn server_id(&self) -> &str {
         match self {
-            Self::Vault { server_id, .. } | Self::WhatsAppDraft { server_id, .. } | Self::Assistant { server_id, .. } => server_id,
+            Self::Vault { server_id, .. }
+            | Self::WhatsAppDraft { server_id, .. }
+            | Self::Assistant { server_id, .. }
+            | Self::Bench { server_id, .. } => server_id,
         }
     }
 }
@@ -264,11 +273,11 @@ impl Outgoing {
             opens: Some(Opens::Assistant { server_id, message_id }) }
     }
 
-    /// Fim da rodada da bancada: a frase pronta do servidor, sem sessão; abre a lista.
-    pub fn bench(text: &str) -> Self {
+    /// Fim da rodada da bancada: a frase pronta do servidor, sem sessão; o app abre a página da bancada pelo `bench_run_id`.
+    pub fn bench(server_id: String, run_id: String, text: &str) -> Self {
         let text = clip(text);
         Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |_: &str| text.clone()), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
-            tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: None }
+            tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: Some(Opens::Bench { server_id, run_id }) }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -500,8 +509,8 @@ impl Sender {
     }
 
     /// Fim da rodada da bancada.
-    pub fn bench(self: &Arc<Self>, text: &str) {
-        self.urgent(BENCH_SESSION, Outgoing::bench(text), "preferências incompatíveis; aviso da bancada segurado");
+    pub fn bench(self: &Arc<Self>, server_id: &str, run_id: &str, text: &str) {
+        self.urgent(BENCH_SESSION, Outgoing::bench(server_id.to_owned(), run_id.to_owned(), text), "preferências incompatíveis; aviso da bancada segurado");
     }
 
     /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.

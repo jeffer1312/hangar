@@ -49,7 +49,7 @@ pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness
             told.clone_from(&finished);
             let Some(end) = finished.filter(|end| matches!(end.state, hangar_bench::Phase::Done | hangar_bench::Phase::Interrupted)) else { continue };
             match crate::push::send::Sender::from_state(state.clone()) {
-                Ok(sender) => sender.bench(&end.text),
+                Ok(sender) => sender.bench(&state.current_server_id(), &end.run_id, &end.text),
                 Err(code) => tracing::warn!(code, "aviso do fim da bancada sem push"),
             }
         }

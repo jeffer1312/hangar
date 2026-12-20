@@ -104,6 +104,7 @@ export * from './loginExpiring';
 export * from './plugins';
 
 export * from './scheduledTasks';
+export * from './bench';
 export * from './dream';
 export * from './dreamProjects';
 export * from './assistant';

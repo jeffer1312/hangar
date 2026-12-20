@@ -133,6 +133,14 @@ fn the_assistant_push_opens_the_message_with_the_subscription_server() {
     assert_eq!(long["body"], json!(format!("{}…", "a".repeat(159))));
 }
 
+/// O fim da rodada da bancada leva o id da rodada: o app abre a página da bancada da máquina pelo aviso.
+#[test]
+fn the_bench_push_names_the_run_for_the_app() {
+    let p = Outgoing::bench("casa".into(), "r-1".into(), "Empate entre A e B").payload(&json!({"serverId": "notebook", "locale": "pt"})).unwrap();
+    assert_eq!((&p["title"], &p["body"], &p["url"], &p["tag"]), (&json!("claude · Bancada"), &json!("Empate entre A e B"), &json!("/"), &json!("cp-bench")));
+    assert_eq!((&p["server_id"], &p["bench_run_id"]), (&json!("notebook"), &json!("r-1")));
+}
+
 #[test]
 fn assistant_push_shows_plain_text() {
     let text = "**Bom dia!**\n\n- [Revisar o PR 12](assistant-card:abc) pede **você**\n* Ler o Slack\n2. Responder o Bob";
