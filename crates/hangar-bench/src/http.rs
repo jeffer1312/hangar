@@ -105,6 +105,21 @@ async fn body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, Res
         .map_err(|failure| detail(StatusCode::BAD_REQUEST, "bench_invalid_request", &format!("corpo inválido: {failure}"), json!({})))
 }
 
+/// Corpo do `POST runs/{id}/continue`: vazio continua com o mesmo teto.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContinueRequest {
+    #[serde(default)]
+    max_usd: Option<f64>,
+}
+
+fn continue_body(bytes: &[u8]) -> Result<ContinueRequest, String> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(ContinueRequest::default());
+    }
+    serde_json::from_slice(bytes).map_err(|failure| format!("corpo inválido: {failure}"))
+}
+
 /// Um parâmetro da query, decodificado.
 fn query_param(query: Option<&str>, name: &str) -> Option<String> {
     query?.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| {
@@ -251,10 +266,19 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
             Err(failure) => error(&failure),
         },
-        (Method::POST, ["api", "bench", "runs", run_id, "continue"]) => match service.resume(run_id).await {
-            Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
-            Err(failure) => error(&failure),
-        },
+        (Method::POST, ["api", "bench", "runs", run_id, "continue"]) => {
+            let Ok(bytes) = to_bytes(request.into_body(), MAX_BODY).await else {
+                return detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "corpo acima de 64 KiB", json!({}));
+            };
+            let body = match continue_body(&bytes) {
+                Ok(body) => body,
+                Err(message) => return detail(StatusCode::BAD_REQUEST, "bench_invalid_request", &message, json!({})),
+            };
+            match service.resume(run_id, body.max_usd).await {
+                Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
+                Err(failure) => error(&failure),
+            }
+        }
         (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
         | (_, ["api", "bench", "runs", _, "stop" | "continue"] | ["api", "bench", "competitors", _])
         | (_, ["api", "bench", "suites", "cases" | "case"] | ["api", "bench", "suites", "cases", "keep" | "drop-test"])
@@ -262,5 +286,18 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))
         }
         _ => detail(StatusCode::NOT_FOUND, "not_found", "rota desconhecida", json!({})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContinueRequest, continue_body};
+
+    #[test]
+    fn continue_takes_an_empty_body_or_a_new_cap() {
+        assert_eq!(continue_body(b""), Ok(ContinueRequest::default()));
+        assert_eq!(continue_body(b"{}"), Ok(ContinueRequest::default()));
+        assert_eq!(continue_body(br#"{"max_usd": 12.5}"#), Ok(ContinueRequest { max_usd: Some(12.5) }));
+        assert!(continue_body(br#"{"teto": 1}"#).is_err());
     }
 }

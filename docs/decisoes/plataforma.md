@@ -58,7 +58,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   compartilhado. A resposta traz `isolation`. O que o agente vê em cada sistema: [formato da bancada](../bench/formato.md#isolamento-das-execuções).
   [Medição](#envelope-de-leitura-da-bancada-17122026).
 - **A rodada da bancada é do servidor: uma por vez, `request_id` idempotente, retomada automática no boot uma
-  vez sem progresso e teto somando o gasto de antes da queda.** A rodada roda numa tarefa do `hangar-server`
+  vez sem progresso e teto somando o gasto de antes da queda, conferido também antes de cada execução nova.** A rodada roda numa tarefa do `hangar-server`
   (`crates/hangar-bench/src/service.rs`) com o estado em disco: trocar de tela, fechar o app ou abrir noutro aparelho
   não a para, só o Parar com confirmação. O mesmo `request_id` (do rascunho do servidor, trocado quando a rodada
   começa) devolve a mesma rodada; com outra ativa, 409 `bench_run_active` com o id dela. Na subida, a rodada marcada
@@ -66,6 +66,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   registrada, fica `interrupted` com Continuar, sem laço (Continuar zera a conta). Antes de retomar, o gasto das
   execuções cortadas no meio (pelo transcript ou, sem ele, pela estimativa) entra no teto em US$: passou, ou passaria
   com o que falta, a rodada não continua; gasto ou previsão sem valor também barra, salvo a rodada aceita sem estimativa.
+  Durante a rodada, o gasto registrado (mais o cortado) que chega ao teto para a fila: as que rodam terminam e ela fica
+  `interrupted` pelo teto, e o Continuar do desktop pede um teto novo (`max_usd` no `continue`). A interrompida não é
+  ativa: sem pílula, o `overview` a traz em `interrupted` e o Resultado mostra o motivo e o Continuar; o celular a
+  lista em "Última rodada". O transcript que aparece depois da abertura vai para `events.jsonl` (`transcript_found`).
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
@@ -1282,6 +1286,14 @@ de `service.rs` cobrem os dois começos simultâneos, a queda no meio, a segunda
 com a execução cortada. Gasto sem preço não conta como zero: um modelo fora da tabela gastaria sem nunca chegar ao
 teto. O Começar roda numa tarefa solta, porque o cliente que cai no meio largava a reserva gravada sem a tarefa da
 rodada.
+
+A revisão de código achou três furos. O teto só era conferido na partida e na retomada: com a estimativa abaixo do
+gasto real, a rodada seguia abrindo execuções muito além dele até o fim. Agora o runner pergunta antes de cada
+execução nova, e a que já roda termina, para não jogar fora o gasto dela. A rodada interrompida era tratada como ativa
+pelos clientes, mas o servidor só põe em `active` a que anda ou para: ela sumia de todas as telas, sem o Continuar.
+E a retomada contava o gasto da execução cortada pelo transcript gravado na abertura, que o Codex sem terminal só
+mostra depois: sem o evento `transcript_found`, o gasto real virava estimativa. Os testes de `service.rs` cobrem o
+teto atingido no meio com Continuar sem e com teto novo, e o transcript que aparece depois da abertura.
 
 ## Pasta de planos sem o nome do Superpowers (18/12/2026)
 

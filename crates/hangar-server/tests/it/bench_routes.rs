@@ -283,3 +283,16 @@ async fn the_cases_routes_list_review_check_and_save_a_written_case() {
 fn percent(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
+
+/// O Continuar aceita o teto novo; campo desconhecido é recusado antes de procurar a rodada, e sem corpo segue valendo.
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_takes_an_optional_new_cap() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let (status, body) = f.call(Method::POST, "/api/bench/runs/nada/continue", true, Some(&json!({"teto": 1}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("bench_invalid_request")), "{body}");
+    let (status, body) = f.call(Method::POST, "/api/bench/runs/nada/continue", true, Some(&json!({"max_usd": 10.0}))).await;
+    assert_eq!((status, code(&body)), (404, &json!("bench_run_not_found")), "{body}");
+    let (status, body) = f.call(Method::POST, "/api/bench/runs/nada/continue", true, None).await;
+    assert_eq!((status, code(&body)), (404, &json!("bench_run_not_found")), "{body}");
+}

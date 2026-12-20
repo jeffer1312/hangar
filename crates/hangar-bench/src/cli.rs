@@ -550,7 +550,8 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             Err(message) => return fail(&message),
         };
         eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", plan.cases.len() * plan.competitors.len() * plan.repeat as usize);
-        finish_run(&plan, runner::run(driver, plan.clone(), &BTreeSet::new(), runner::interrupted()).await)
+        let cap = cap_of(&plan);
+        finish_run(&plan, runner::run_capped(driver, plan.clone(), &BTreeSet::new(), runner::interrupted(), cap).await)
     })
 }
 
@@ -578,7 +579,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         }
         let missing = runner::plan_execs(&plan).iter().filter(|exec| !skip.contains(&exec.id)).count();
         eprintln!("hangar-server bench: retomando {run_id}: {} com registro, {} a refazer, {} presas", events.recorded.len(), missing, leftovers.blocked.len());
-        let outcome = runner::run(driver, plan.clone(), &skip, runner::interrupted()).await;
+        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan)).await;
         warn_lost_events(leftovers.events_lost, &plan.paths.run_id);
         let code = finish_run(&plan, outcome);
         if leftovers.still_open.is_empty() && leftovers.events_lost == 0 { code } else { ExitCode::from(1) }
@@ -608,7 +609,16 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     if summary.interrupted {
         eprintln!("hangar-server bench: interrompido; continue com: hangar-server bench run --resume {}", plan.paths.run_id);
     }
+    if let Some(reason) = &summary.capped {
+        eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior");
+    }
     summary.exit_code()
+}
+
+/// O teto da rodada conferido antes de cada execução, como no servidor.
+fn cap_of(plan: &Plan) -> crate::service::Cap {
+    let (root, run_id, pricing) = (plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone());
+    Box::new(move || crate::service::cap_reached(&root, &run_id, &pricing))
 }
 
 /// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que

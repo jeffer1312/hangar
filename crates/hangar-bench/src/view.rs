@@ -50,6 +50,10 @@ pub(crate) struct RunSummary {
     pub cases: Vec<String>,
     pub env: String,
     pub error: Option<String>,
+    /// O teto em US$ da rodada; nulo sem teto.
+    pub max_usd: Option<f64>,
+    /// Interrompida pelo teto: o Continuar pede um maior.
+    pub capped: bool,
 }
 
 /// O que o servidor sabe da rodada além do disco.
@@ -105,7 +109,7 @@ pub(crate) struct ExecEvents {
     /// A tarefa caiu (pânico): sem registro, a retomada refaz.
     pub crashed: bool,
     pub last_error: Option<String>,
-    /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`.
+    /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`; o transcript é o último que a tentativa mostrou.
     pub opened: Vec<(f64, String, Option<String>)>,
 }
 
@@ -132,6 +136,12 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
             Some("session_opened") => {
                 let session = event["session"].as_str().unwrap_or_default().to_owned();
                 entry.opened.push((ts, session, event["transcript"].as_str().map(str::to_owned)));
+            }
+            // O transcript que apareceu depois da abertura é da tentativa aberta por último.
+            Some("transcript_found") => {
+                if let (Some(last), Some(path)) = (entry.opened.last_mut(), event["transcript"].as_str()) {
+                    last.2 = Some(path.to_owned());
+                }
             }
             Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
             _ => {}
@@ -256,6 +266,8 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         env: run["env"].as_str().unwrap_or_default().to_owned(),
         error,
+        max_usd: run["estimate"]["max_usd"].as_f64(),
+        capped: state == Phase::Interrupted && saved.is_some_and(|saved| saved.capped),
     };
     Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
 }

@@ -301,7 +301,8 @@ Sem repetição, a saída do placar não muda.
 
 Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`, `agent_done`,
 `session_closed`, `graded`, `recorded`, `failed`, cada um com `exec_id` e `ts` e campos da fase (`session`, `result`,
-`phase`, `error`, `outcome`, `score`; o `session_opened` leva também o `transcript` que a abertura devolveu). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
+`phase`, `error`, `outcome`, `score`; o `session_opened` leva também o `transcript` que a abertura devolveu, e o
+`transcript_found`, o que a lista mostrou depois dela, que vale para a tentativa aberta por último). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
 só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
 termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
 `session_closed` pode deixar de fechar a sessão.
@@ -332,13 +333,19 @@ de teste já existia nela; o arquivo de teste que a tarefa cria entra vazio. O t
 
 O servidor roda uma rodada por vez, numa tarefa própria: a tela só começa, acompanha e pede para parar. O
 `service.json` da rodada guarda `state` (`running`, `stopping`, `interrupted`, `stopped`, `done`), `error`,
-`request_id` (o mesmo pedido devolve a mesma rodada), `auto_resumes` e `recorded_at_resume` e `lost` (o gasto de
-cada tentativa que abriu sessão e não chegou ao registro: lido do transcript dela ou, sem ele, o previsto).
+`request_id` (o mesmo pedido devolve a mesma rodada), `auto_resumes` e `recorded_at_resume`, `lost` (o gasto de
+cada tentativa que abriu sessão e não chegou ao registro: lido do transcript dela ou, sem ele, o previsto) e
+`capped` (parou pelo teto).
 
 - Na subida, a rodada do `active.json` volta pelo caminho do `--resume`. Não volta, e fica `interrupted` com o
   motivo, quando a retomada falha, quando o servidor caiu de novo depois de uma retomada automática sem nenhuma
   execução nova registrada, ou quando o gasto até aqui (registros mais `lost`) já chegou ao `max_usd` do `run.json`
   ou passaria dele com o previsto para o que falta. Continuar passa pela mesma conta do teto.
+- Durante a rodada, antes de abrir cada execução, o mesmo gasto (registros mais `lost`) que chegou ao `max_usd`
+  para a fila: as que já rodam terminam e a rodada fica `interrupted` com "teto de US$ X atingido" e `capped`.
+  O `POST runs/{id}/continue` aceita `{max_usd}`, gravado no `run.json` antes da conta; sem corpo, o teto fica.
+- `GET overview` traz `interrupted`: a rodada mais nova, quando está interrompida (nenhuma outra a seguiu). Ela não é
+  `active`: a tela a mostra no Resultado com o Continuar. O `RunSummary` traz `max_usd` e `capped`.
 - Rodada sem `service.json` (a do terminal) aparece como `done` com tudo registrado e `interrupted` faltando
   execução; com a trava de outro processo vivo, `running`.
 - `draft.json` (na pasta da bancada): o rascunho único da Nova rodada e do Escrever caso, com `revision` (o `PUT`
