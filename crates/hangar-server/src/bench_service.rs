@@ -43,6 +43,9 @@ pub(crate) async fn available(state: &AppState) -> bool {
 /// Depois do restauro das sessões (a retomada fecha pelo nome as que sobraram da queda), a rodada marcada ativa volta;
 /// cada fim que não é o Parar do dono vira aviso. O uso da bancada é relido de tempos em tempos.
 pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness) -> tokio::task::JoinHandle<()> {
+    // Antes de as rotas abrirem: a rodada que começa e termina enquanto o restauro corre ainda vira aviso.
+    let mut feed = state.bench.subscribe();
+    let mut told = feed.borrow_and_update().finished.clone();
     tokio::spawn(async move {
         let ready = async {
             state.startup.wait().await;
@@ -51,8 +54,6 @@ pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness
         if tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_err() {
             tracing::warn!(code = "bench_restoration_timeout", "restauro das sessões sem fim; a bancada retoma sem ele");
         }
-        let mut feed = state.bench.subscribe();
-        let mut told = feed.borrow_and_update().finished.clone();
         state.bench.boot().await;
         let mut reread = tokio::time::interval(AVAILABLE_EVERY);
         reread.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
