@@ -5,16 +5,22 @@
 //! O evento do zap só acorda o Hangar: o que atender vem sempre de `/agente/pendentes`, relido
 //! desde o começo a cada evento e a cada conexão nova.
 
+mod call;
 mod client;
 mod events;
 mod listener;
 mod transport;
 mod types;
+mod voice;
 
+pub use call::{CallBridgeOptions, FRAME_DURATION, FrameClock, ZapCallBridge, real_time_clock};
 pub use client::{EventStream, ZapClient, ZapError};
 pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway};
 pub use transport::Endpoint;
 pub use types::{
     AgentAccount, AgentRequest, ChatMessage, Connection, Outcome, PairingCode, PairingState, Profile, Reaction,
     SentMessage, Status, Vote, ZapEvent,
+};
+pub use voice::{
+    CallDirection, CallEnd, CallLine, CallMode, CallStart, FRAME_SAMPLES, MAX_QUEUED_FRAMES, SAMPLE_RATE, Speech, VoiceEngine,
 };
