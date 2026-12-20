@@ -29,6 +29,7 @@ fn round(trigger: RoundTrigger, started: &str, finished: &str) -> Round {
         cost_usd: None,
         last_owner_message: None,
         steps: Vec::new(),
+        origin: None,
     }
 }
 

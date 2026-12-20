@@ -481,7 +481,7 @@ mod tests {
 
     use chrono::{DateTime, TimeZone, Utc};
     use chrono_tz::Tz;
-    use hangar_api::assistant::{MessageKind, Round, RoundStatus, RoundTrigger, Settings};
+    use hangar_api::assistant::{AgentMessage, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
     use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store};
     use tokio::sync::mpsc;
 
@@ -505,12 +505,16 @@ mod tests {
             chrono_tz::UTC
         }
 
-        fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
+        fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, _origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
             Box::pin(async move {
                 let round = self.store.start_round(trigger, since, self.now)?;
                 self.calls.send((trigger, since)).unwrap();
                 self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
             })
+        }
+
+        fn refuse_messages(&self, _messages: Vec<AgentMessage>) {
+            unreachable!("o teste não enfileira mensagens");
         }
     }
 

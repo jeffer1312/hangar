@@ -465,6 +465,28 @@ pub struct Round {
     /// Rodada antiga: vazio, e o app mostra só as chamadas cruas.
     #[serde(default)]
     pub steps: Vec<RoundStep>,
+    /// O lote que a rodada atende além do gatilho; ausente na rodada sem lote e na gravada antes dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RoundOrigin>,
+}
+
+/// De onde veio o lote da rodada. O gatilho continua um de `RoundTrigger`: variante nova ali quebraria quem lê a
+/// rodada gravada.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RoundOrigin {
+    Whatsapp { messages: Vec<AgentMessage> },
+    /// Origem que esta versão não conhece: a rodada ainda se lê.
+    #[serde(other)]
+    Other,
+}
+
+/// Uma mensagem que chegou ao número de agente do WhatsApp; `seq` é o da fila do zap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub seq: i64,
+    pub contact: String,
+    pub text: String,
 }
 
 /// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.

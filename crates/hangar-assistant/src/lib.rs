@@ -14,7 +14,7 @@ mod tools;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
-pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture};
+pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture, InboxFull, MESSAGES_MAX};
 pub use done::{done_action, done_text, opened_without_link, proposal_preview};
 pub use error::Error;
 pub use schedule::{Next, next_round};

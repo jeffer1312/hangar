@@ -584,3 +584,17 @@ fn owner_message_persists_deduped_session_mentions_and_rejects_invalid_ones() {
     };
     assert!(store.add_owner_message_with_mentions("oi", Vec::new(), vec![bad], now).is_err());
 }
+
+/// A rodada gravada sem lote é a mesma de antes, e a origem que esta versão não conhece ainda se lê.
+#[test]
+fn round_origin_is_optional_both_ways() {
+    let old = serde_json::json!({"id": "r1", "trigger": "manual", "started_at": "2026-12-15T12:00:00Z", "status": "done"});
+    let round: hangar_api::assistant::Round = serde_json::from_value(old).unwrap();
+    assert_eq!(round.origin, None);
+    assert!(serde_json::to_value(&round).unwrap().get("origin").is_none(), "versão antiga não vê o campo");
+
+    let newer = serde_json::json!({"id": "r2", "trigger": "manual", "started_at": "2026-12-15T12:00:00Z", "status": "done",
+        "origin": {"kind": "telegram", "messages": []}});
+    let round: hangar_api::assistant::Round = serde_json::from_value(newer).unwrap();
+    assert_eq!(round.origin, Some(hangar_api::assistant::RoundOrigin::Other));
+}

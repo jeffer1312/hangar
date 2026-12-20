@@ -1,4 +1,5 @@
 //! O laço das rodadas: uma por vez, nos horários, no `catchup` e quando o dono pede.
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -6,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{Round, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundTrigger, Settings};
 use tokio::sync::Notify;
 
 use crate::schedule::{Next, next_round, round_end};
@@ -26,13 +27,62 @@ pub trait Host: Send + Sync {
     fn timezone(&self) -> Tz;
     /// Abre, roda e fecha a rodada no store. `Err` só quando nem o registro dela foi possível; a
     /// rodada que falhou ou bateu no limite volta `Ok` com esse estado.
-    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>>;
+    fn run_round(
+        &self,
+        trigger: RoundTrigger,
+        since: Option<DateTime<Utc>>,
+        origin: Option<RoundOrigin>,
+    ) -> HostFuture<'_, Result<Round, Error>>;
+    /// O Assistente está desligado: estas mensagens não viram rodada e quem mandou precisa saber. Não bloqueia.
+    fn refuse_messages(&self, messages: Vec<AgentMessage>);
 }
+
+/// A fila de mensagens recusa a mais nova acima disso.
+pub const MESSAGES_MAX: usize = 50;
+
+/// A fila de mensagens está cheia: a mensagem não entrou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InboxFull;
 
 struct Shared {
     wake: Notify,
     /// Pedido do dono ou do `POST /run` à espera; vários viram um.
     pending: Mutex<Option<RoundTrigger>>,
+    inbox: Mutex<Inbox>,
+}
+
+/// As mensagens do WhatsApp do agente: as que esperam e as que já estão na rodada em curso.
+#[derive(Default)]
+struct Inbox {
+    waiting: VecDeque<AgentMessage>,
+    /// Os `seq` tirados para a rodada em curso: a releitura das pendentes do zap não os repete.
+    taken: Vec<i64>,
+}
+
+fn inbox(shared: &Shared) -> std::sync::MutexGuard<'_, Inbox> {
+    shared.inbox.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tira o lote inteiro para a próxima rodada.
+fn take_messages(shared: &Shared) -> Vec<AgentMessage> {
+    let mut inbox = inbox(shared);
+    let messages: Vec<AgentMessage> = inbox.waiting.drain(..).collect();
+    inbox.taken.extend(messages.iter().map(|message| message.seq));
+    messages
+}
+
+/// O lote não rodou: volta à frente da fila, na mesma ordem.
+fn put_back(shared: &Shared, messages: Vec<AgentMessage>) {
+    let mut inbox = inbox(shared);
+    inbox.taken.retain(|seq| !messages.iter().any(|message| message.seq == *seq));
+    for message in messages.into_iter().rev() {
+        inbox.waiting.push_front(message);
+    }
+}
+
+/// O lote saiu do despachante (rodou ou foi recusado).
+fn release_messages(shared: &Shared) {
+    inbox(shared).taken.clear();
 }
 
 #[derive(Clone)]
@@ -51,6 +101,27 @@ impl DispatchHandle {
     pub fn request(&self, trigger: RoundTrigger) {
         keep_request(&self.shared, trigger);
         self.shared.wake.notify_one();
+    }
+
+    /// Enfileira uma mensagem do WhatsApp do agente para a próxima rodada.
+    ///
+    /// # Errors
+    ///
+    /// `InboxFull` com `MESSAGES_MAX` à espera.
+    pub fn enqueue_message(&self, message: AgentMessage) -> Result<(), InboxFull> {
+        {
+            let mut inbox = inbox(&self.shared);
+            let known = inbox.taken.contains(&message.seq) || inbox.waiting.iter().any(|item| item.seq == message.seq);
+            if !known {
+                // Recusar a mais nova deixa o pedido pendente no zap, que a entrega de novo depois.
+                if inbox.waiting.len() >= MESSAGES_MAX {
+                    return Err(InboxFull);
+                }
+                inbox.waiting.push_back(message);
+            }
+        }
+        self.shared.wake.notify_one();
+        Ok(())
     }
 }
 
@@ -88,11 +159,13 @@ pub struct Dispatcher {
 enum Step {
     Run(RoundTrigger, Option<DateTime<Utc>>),
     Sleep(Duration),
+    /// Desligado ou fora do Beta.
+    Off,
 }
 
 impl Dispatcher {
     pub fn new(store: Arc<Store>, host: Arc<dyn Host>) -> (DispatchHandle, Self) {
-        let shared = Arc::new(Shared { wake: Notify::new(), pending: Mutex::new(None) });
+        let shared = Arc::new(Shared { wake: Notify::new(), pending: Mutex::new(None), inbox: Mutex::default() });
         (DispatchHandle { shared: shared.clone() }, Self { store, host, shared })
     }
 
@@ -103,38 +176,60 @@ impl Dispatcher {
             // O pedido sai antes da leitura: assim o descarte por "desligado" só usa configuração lida
             // depois dele, e o "liga e pede" do dono não se perde.
             let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let mut messages = take_messages(&self.shared);
             let step = match self.read().await {
                 Ok((settings, last, last_scheduled)) => {
                     let missed = std::mem::take(&mut boot) && first_round_missing(&settings, last.as_ref());
                     let requested = requested.or(missed.then_some(RoundTrigger::Manual));
-                    self.step(&settings, last.as_ref(), last_scheduled.as_ref(), requested)
+                    self.step(&settings, last.as_ref(), last_scheduled.as_ref(), requested, !messages.is_empty())
                 }
                 Err(error) => {
                     if let Some(trigger) = requested {
                         keep_request(&self.shared, trigger);
                     }
+                    put_back(&self.shared, std::mem::take(&mut messages));
                     tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; o despachante tenta de novo");
                     Step::Sleep(MAX_SLEEP)
                 }
             };
             match step {
                 Step::Run(trigger, since) => {
+                    // A rodada do dono age direto pela ordem dele: texto de terceiros fica para a seguinte.
+                    if trigger == RoundTrigger::Owner {
+                        put_back(&self.shared, std::mem::take(&mut messages));
+                    }
+                    let origin = (!messages.is_empty()).then(|| RoundOrigin::Whatsapp { messages: messages.clone() });
                     let host = self.host.clone();
                     // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
-                    let result = match tokio::spawn(async move { host.run_round(trigger, since).await }).await {
+                    let result = match tokio::spawn(async move { host.run_round(trigger, since, origin).await }).await {
                         Ok(result) => result,
                         Err(_) => {
                             tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
                             Err(Error::unavailable())
                         }
                     };
-                    if let Err(error) = result {
-                        tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
-                        self.fail_running().await;
-                        self.sleep(RETRY_AFTER_FAILURE).await;
+                    match result {
+                        Ok(_) => release_messages(&self.shared),
+                        Err(error) => {
+                            tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
+                            // Sem registro, nada garante que a rodada viu o lote: ele volta para a próxima tentativa.
+                            put_back(&self.shared, messages);
+                            self.fail_running().await;
+                            self.sleep(RETRY_AFTER_FAILURE).await;
+                        }
                     }
                 }
-                Step::Sleep(wait) => self.sleep(wait).await,
+                Step::Off => {
+                    release_messages(&self.shared);
+                    if !messages.is_empty() {
+                        self.host.refuse_messages(messages);
+                    }
+                    self.sleep(MAX_SLEEP).await;
+                }
+                Step::Sleep(wait) => {
+                    put_back(&self.shared, messages);
+                    self.sleep(wait).await;
+                }
             }
         }
     }
@@ -145,17 +240,20 @@ impl Dispatcher {
         last: Option<&Round>,
         last_scheduled: Option<&Round>,
         requested: Option<RoundTrigger>,
+        has_messages: bool,
     ) -> Step {
         if !settings.active() {
             // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
-            return Step::Sleep(MAX_SLEEP);
+            return Step::Off;
         }
         if let Some(trigger) = requested {
             return Step::Run(trigger, since_floor(settings, last.and_then(round_end)));
         }
         let now = self.host.now();
         match next_round(settings, last_scheduled, now, &self.host.timezone()) {
+            // O horário vencido leva o lote junto: mensagens seguidas não adiam a rodada agendada.
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
+            _ if has_messages => Step::Run(RoundTrigger::Manual, since_floor(settings, last.and_then(round_end))),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }

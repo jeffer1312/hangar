@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use hangar_api::assistant::{
     CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, DoneAction, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
-    MAX_INSTRUCTIONS, MAX_MENTIONS, MENTION_LABEL_MAX, Message, MessageKind, Note, OpenCardItem, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger,
+    MAX_INSTRUCTIONS, MAX_MENTIONS, MENTION_LABEL_MAX, Message, MessageKind, Note, OpenCardItem, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger,
     SessionMention, Settings, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
 };
 
@@ -886,6 +886,21 @@ impl Store {
         since: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Result<Round, Error> {
+        self.start_round_from(trigger, since, None, now)
+    }
+
+    /// `start_round` gravando o lote que a rodada atende.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de `start_round`.
+    pub fn start_round_from(
+        &self,
+        trigger: RoundTrigger,
+        since: Option<DateTime<Utc>>,
+        origin: Option<RoundOrigin>,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
         let round = Round {
             id: hangar_core::ids::random_hex(16),
             trigger,
@@ -899,6 +914,7 @@ impl Store {
             cost_usd: None,
             last_owner_message: None,
             steps: Vec::new(),
+            origin,
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;

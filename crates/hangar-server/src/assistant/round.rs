@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{EngineProvider, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, EngineProvider, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use serde_json::{Value, json};
@@ -339,13 +339,33 @@ pub async fn run_round(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Round, Error> {
+    run_round_from(st, executor, trigger, since, None, now).await
+}
+
+/// `run_round` atendendo também o lote de `origin`, que vai gravado na rodada e entra no pedido.
+///
+/// # Errors
+///
+/// Os mesmos de `run_round`.
+pub async fn run_round_from(
+    st: &Arc<AppState>,
+    executor: &dyn Executor,
+    trigger: RoundTrigger,
+    since: Option<DateTime<Utc>>,
+    origin: Option<RoundOrigin>,
+    now: DateTime<Utc>,
+) -> Result<Round, Error> {
     let clock = Instant::now();
     // O relógio pode ter voltado depois da última rodada.
     let since = since.map(|since| since.min(now));
     // Antes de abrir: um `stop_round` daqui em diante já para esta rodada.
     let stop = st.assistant.stop_signal();
-    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round(trigger, since, now)?))).await?;
+    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round_from(trigger, since, origin, now)?))).await?;
     let token = st.assistant.begin_round(&round.id, trigger);
+    // O lote vai no pedido: a rodada já começa tendo lido texto de terceiros.
+    if matches!(&round.origin, Some(RoundOrigin::Whatsapp { messages }) if !messages.is_empty()) {
+        st.assistant.mark_third_party_read(&round.id);
+    }
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
@@ -541,6 +561,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         later_suggest: &later_suggest,
         slack: &slack,
         journal: &journal,
+        origin: round.origin.as_ref(),
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -790,8 +811,13 @@ impl Host for ServerHost {
         local_zone()
     }
 
-    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
-        Box::pin(async move { run_round(&self.st, &self.executor, trigger, since, self.now()).await })
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move { run_round_from(&self.st, &self.executor, trigger, since, origin, self.now()).await })
+    }
+
+    fn refuse_messages(&self, messages: Vec<AgentMessage>) {
+        let seqs: Vec<i64> = messages.iter().map(|message| message.seq).collect();
+        tracing::warn!(code = "assistant_messages_refused", ?seqs, "Assistente desligado: mensagens do WhatsApp do agente sem rodada");
     }
 }
 
