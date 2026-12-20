@@ -14,6 +14,7 @@ hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-peer-store.workspace = true
 hangar-telemetry.workspace = true
+hangar-webrtc.workspace = true
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 ring.workspace = true
