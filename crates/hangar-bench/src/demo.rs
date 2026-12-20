@@ -279,6 +279,6 @@ mod tests {
         assert_eq!(failed, ["DEMO-6__demo-b"]);
         assert!(detail["summary"]["cost_usd"].as_f64().unwrap() > 0.0);
         assert_eq!(detail["cases"][3]["title"], "Mostrar o estoque na vitrine");
-        assert!(feed.finished.unwrap().text.starts_with("Bancada terminou. Empate entre"));
+        assert!(matches!(feed.finished.unwrap().headline, Some(crate::Headline::Tie { .. })));
     }
 }

@@ -410,7 +410,7 @@ mod tests {
 
         let case_dir = suite.join("cases").join("DEMO-5");
         let before = std::fs::read_to_string(case_dir.join("case.toml")).unwrap();
-        let dropped = service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t4"), now()).unwrap();
+        let dropped = service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t4"), now()).await.unwrap();
         assert_eq!((&dropped["removed"], &dropped["list"]), (&json!(["loja.demo_5::t4"]), &json!("new")));
         let (_, case) = crate::suite::load_case(&case_dir).unwrap();
         assert_eq!(case.tests.new, ["loja.demo_5::t1", "loja.demo_5::t2", "loja.demo_5::t3"]);
@@ -419,7 +419,7 @@ mod tests {
         assert!(log.starts_with("2027-01-15T08:00:00Z\ttirado loja.demo_5::t4 de tests.new") && log.contains(&format!("rodada {run_id}")), "{log}");
         assert!(dropped["backup"].as_str().unwrap().ends_with("case.toml.20270115T080000Z.bak"));
         assert_eq!(tests_of(&service.suite_cases(&suite).unwrap()), [pair("DEMO-3", "loja.demo_3::t4")], "o tirado sai da revisão");
-        assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t4"), now()), Err(ServiceError::Missing(_))));
+        assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t4"), now()).await, Err(ServiceError::Missing(_))));
         // Registro que não grava: a edição volta e repetir depois tira o teste.
         let toml_before = std::fs::read_to_string(case_dir.join("case.toml")).unwrap();
         let log_path = case_dir.join("review.log");
@@ -428,15 +428,15 @@ mod tests {
         std::fs::create_dir(&log_path).unwrap();
         let backups = || std::fs::read_dir(&case_dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".bak")).count();
         let backups_before = backups();
-        assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t1"), now()), Err(ServiceError::Io(_))));
+        assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t1"), now()).await, Err(ServiceError::Io(_))));
         assert_eq!(std::fs::read_to_string(case_dir.join("case.toml")).unwrap(), toml_before, "o case.toml voltou");
         assert_eq!(backups(), backups_before, "a cópia da tentativa que voltou sai");
         std::fs::remove_dir(&log_path).unwrap();
         std::fs::rename(&kept_log, &log_path).unwrap();
         for test in ["t1", "t2"] {
-            service.drop_test(&review(&suite, "DEMO-5", &format!("loja.demo_5::{test}")), now()).unwrap();
+            service.drop_test(&review(&suite, "DEMO-5", &format!("loja.demo_5::{test}")), now()).await.unwrap();
         }
-        assert_eq!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t3"), now()), Err(ServiceError::LastTest));
+        assert_eq!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t3"), now()).await, Err(ServiceError::LastTest));
         let detail = service.suite_case(&suite, "DEMO-3").unwrap();
         assert!(detail["prompt"].as_str().unwrap().starts_with("# Guardar o histórico de preços"));
         assert_eq!(detail["hidden"][0]["path"], "tests/check.sh");
@@ -472,12 +472,12 @@ mod tests {
             service.drop_test(&request, now())
         };
         for phase in ["running", "stopping"] {
-            assert_eq!(refused(phase), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase}");
+            assert_eq!(refused(phase).await, Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase}");
         }
         // Repetir duas vezes planeja execuções que nenhum registro cobre.
         rewrite("run.json", &|run: &mut Value| run["repeat"] = json!(2));
         for phase in ["interrupted", "stopped"] {
-            assert_eq!(refused(phase), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase} com execução sem registro");
+            assert_eq!(refused(phase).await, Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase} com execução sem registro");
         }
         assert_eq!(std::fs::read_to_string(&case_file).unwrap(), before, "a recusa não mexe no caso");
         // Uma rodada mais nova terminada não libera a de antes, que o Continuar ainda refaz.
@@ -492,10 +492,10 @@ mod tests {
         let mut newer_state: Value = serde_json::from_str(&std::fs::read_to_string(newer.join("service.json")).unwrap()).unwrap();
         newer_state["state"] = json!("done");
         std::fs::write(newer.join("service.json"), newer_state.to_string()).unwrap();
-        assert_eq!(refused("stopped"), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "a rodada antiga parada no meio segura o caso");
+        assert_eq!(refused("stopped").await, Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "a rodada antiga parada no meio segura o caso");
         std::fs::remove_dir_all(&newer).unwrap();
         rewrite("run.json", &|run: &mut Value| run["repeat"] = json!(1));
-        let dropped = refused("interrupted").unwrap();
+        let dropped = refused("interrupted").await.unwrap();
         assert_eq!(dropped["removed"], json!(["loja.demo_5::t4"]), "interrompida com tudo registrado não segura o caso");
     }
 

@@ -65,3 +65,4 @@ pub use newrun::EstimateRequest;
 pub use roster::NewCompetitor;
 pub use service::{Feed, Finished, Phase, Service, ServiceError, StartRequest};
 pub use suite::Harness;
+pub use verdict::Headline;

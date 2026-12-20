@@ -113,8 +113,42 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "whatsapp_draft" => if en { "WhatsApp draft awaiting approval" } else { "Rascunho de WhatsApp aguardando aprovação" },
         "assistente" => if en { "Assistant" } else { "Assistente" },
         "bancada" => if en { "Agent bench" } else { "Bancada" },
+        "bancada_terminou" => if en { "Bench finished." } else { "Bancada terminou." },
+        "bancada_parada" => if en { "Bench stopped." } else { "Bancada parada." },
+        "bancada_interrompida" => if en { "Bench interrupted" } else { "Bancada interrompida" },
+        "bancada_sem_motivo" => if en { "unknown reason" } else { "motivo desconhecido" },
+        "bancada_venceu" => if en { "{a} beat {b} by {points} points in {n} cases" } else { "{a} venceu {b} por {points} pontos em {n} casos" },
+        "bancada_empate_exato" => if en { "Exact tie between {a} and {b} in the {n} cases" } else { "Empate exato entre {a} e {b} nos {n} casos" },
+        "bancada_empate" => if en { "Tie between {a} and {b}: the {points}-point difference is within the {margin} margin" } else { "Empate entre {a} e {b}: a diferença de {points} pontos cabe na margem de {margin}" },
+        "bancada_empate_um_caso" => if en { "Tie between {a} and {b}: a single case does not decide" } else { "Empate entre {a} e {b}: um caso só não decide" },
+        "bancada_sem_comparacao" => if en { "No comparison: no case has a score from two competitors" } else { "Sem comparação: falta nota de dois competidores no mesmo caso" },
         "tarefa_aviso" => if en { "Scheduled task needs your attention" } else { "Tarefa agendada precisa da sua atenção" },
         _ => "",
+    }
+}
+
+/// O fim da bancada no idioma da inscrição; nomes e motivo vêm do servidor como estão.
+fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
+    use hangar_bench::{Headline, Phase};
+    let fill = |key: &str, a: &str, b: &str| msg(locale, key).replace("{a}", a).replace("{b}", b);
+    match end.state {
+        Phase::Done => {
+            let Some(headline) = &end.headline else { return msg(locale, "bancada_terminou").to_owned() };
+            let sentence = match headline {
+                Headline::Win { winner, loser, points, cases } => {
+                    fill("bancada_venceu", winner, loser).replace("{points}", &format!("{points:.1}")).replace("{n}", &cases.to_string())
+                }
+                Headline::Exact { a, b, cases } => fill("bancada_empate_exato", a, b).replace("{n}", &cases.to_string()),
+                Headline::Tie { a, b, points, margin: Some(margin) } => {
+                    fill("bancada_empate", a, b).replace("{points}", &format!("{points:.1}")).replace("{margin}", &format!("{margin:.1}"))
+                }
+                Headline::Tie { a, b, margin: None, .. } => fill("bancada_empate_um_caso", a, b),
+                Headline::NoComparison => msg(locale, "bancada_sem_comparacao").to_owned(),
+            };
+            format!("{} {sentence}", msg(locale, "bancada_terminou"))
+        }
+        Phase::Stopped => msg(locale, "bancada_parada").to_owned(),
+        _ => format!("{}: {}", msg(locale, "bancada_interrompida"), end.error.as_deref().unwrap_or_else(|| msg(locale, "bancada_sem_motivo"))),
     }
 }
 
@@ -278,10 +312,10 @@ impl Outgoing {
             opens: Some(Opens::Assistant { server_id, message_id }) }
     }
 
-    /// Fim da rodada da bancada: a frase pronta do servidor, sem sessão; o app abre a página da bancada pelo `bench_run_id`.
-    pub fn bench(server_id: String, run_id: String, text: &str) -> Self {
-        let text = clip(text);
-        Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |_: &str| text.clone()), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
+    /// Fim da rodada da bancada, sem sessão; o app abre a página da bancada pelo `bench_run_id`.
+    pub fn bench(server_id: String, end: hangar_bench::Finished) -> Self {
+        let run_id = end.run_id.clone();
+        Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |l| clip(&bench_body(l, &end))), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
             tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: Some(Opens::Bench { server_id, run_id }) }
     }
 
@@ -521,8 +555,8 @@ impl Sender {
     }
 
     /// Fim da rodada da bancada.
-    pub fn bench(self: &Arc<Self>, server_id: &str, run_id: &str, text: &str) {
-        self.urgent(BENCH_SESSION, Outgoing::bench(server_id.to_owned(), run_id.to_owned(), text), "preferências incompatíveis; aviso da bancada segurado");
+    pub fn bench(self: &Arc<Self>, server_id: &str, end: hangar_bench::Finished) {
+        self.urgent(BENCH_SESSION, Outgoing::bench(server_id.to_owned(), end), "preferências incompatíveis; aviso da bancada segurado");
     }
 
     /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.

@@ -304,8 +304,8 @@ mod tests {
             "janelas": [{"rotulo": "7d", "pct": pct, "reset_ts": 900.0}]}]))
     }
 
-    /// Uma rodada antiga de `demo-a` no DEMO-1: US$ 4, 300 s de agente, 100 s de preparo e nota, e a semana da conta
-    /// subindo de 10% para 12%.
+    /// Uma rodada antiga de `demo-a` no DEMO-1, com custo, tempo de agente, preparo e a semana da conta subindo, para o
+    /// histórico pesar na estimativa.
     #[cfg(unix)]
     fn history(root: &Path, suite: &Path) {
         let run = root.join("runs").join("antiga");
@@ -341,7 +341,7 @@ mod tests {
     }
 
     /// Com a rodada antiga: US$ e tempo do competidor que já rodou, o preparo medido nos eventos, e a semana estimada
-    /// pelos pontos por US$ daquela conta (2 pontos por US$ 4 → US$ 4 de agora somam 2 pontos).
+    /// pelos pontos por US$ daquela conta.
     #[cfg(unix)]
     #[test]
     fn with_history_the_estimate_has_cost_time_and_the_week_of_each_account() {

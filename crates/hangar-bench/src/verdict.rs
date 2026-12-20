@@ -178,17 +178,26 @@ fn fill_b(mut out: Verdict, id: &str, mean_b: f64, (graded, cost, time): (usize,
 
 /// A frase curta do aviso de fim, em pt-BR, com os nomes dos competidores.
 #[must_use]
-pub(crate) fn sentence(verdict: &Verdict, name: impl Fn(&str) -> String) -> String {
+/// O placar do aviso do fim, com os nomes; a frase sai no idioma de quem recebe.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Headline {
+    /// `points`: a diferença nos casos comparados, não a das médias gerais, que contam casos sem par.
+    Win { winner: String, loser: String, points: f64, cases: usize },
+    Exact { a: String, b: String, cases: usize },
+    /// Sem `margin`: um caso só não decide.
+    Tie { a: String, b: String, points: f64, margin: Option<f64> },
+    /// Falta nota de dois competidores no mesmo caso.
+    NoComparison,
+}
+
+pub(crate) fn headline(verdict: &Verdict, name: impl Fn(&str) -> String) -> Headline {
     let (a, b) = (verdict.a.as_deref().map(&name).unwrap_or_default(), verdict.b.as_deref().map(&name).unwrap_or_default());
+    let points = verdict.diff.unwrap_or(0.0);
     match verdict.kind {
-        // As médias gerais contam casos sem par: a frase fala só da diferença nos casos comparados.
-        Kind::Win => format!("{a} venceu {b} por {:.1} pontos em {} casos", verdict.diff.unwrap_or(0.0), verdict.n_paired),
-        Kind::Exact => format!("Empate exato entre {a} e {b} nos {} casos", verdict.n_paired),
-        Kind::Tie => match verdict.margin {
-            Some(margin) => format!("Empate entre {a} e {b}: a diferença de {:.1} pontos cabe na margem de {margin:.1}", verdict.diff.unwrap_or(0.0).abs()),
-            None => format!("Empate entre {a} e {b}: um caso só não decide"),
-        },
-        Kind::None => "Sem comparação: falta nota de dois competidores no mesmo caso".to_owned(),
+        Kind::Win => Headline::Win { winner: a, loser: b, points, cases: verdict.n_paired },
+        Kind::Exact => Headline::Exact { a, b, cases: verdict.n_paired },
+        Kind::Tie => Headline::Tie { a, b, points: points.abs(), margin: verdict.margin },
+        Kind::None => Headline::NoComparison,
     }
 }
 
@@ -269,8 +278,7 @@ mod tests {
         let won = verdict(&report(&[("1", "back", Some(90.0), Some(40.0)), ("2", "back", Some(80.0), Some(30.0)), ("3", "back", Some(70.0), Some(25.0))]), None);
         assert_eq!((won.kind, won.a.as_deref(), won.n_paired, won.differ), (Kind::Win, Some("a"), 3, 3));
         assert_eq!((won.diff, won.mean_a, won.mean_b), (Some(48.3), Some(80.0), Some(31.7)));
-        // dp das diferenças (50, 50, 45) = 2,89; margem = 1,96 · 2,89 / √3.
-        assert_eq!(won.margin, Some(3.3));
+        assert_eq!(won.margin, Some(3.3), "1,96 desvios-padrão da média das diferenças");
         assert_eq!(won.repeat_cost_usd, 12.0, "2 × (3 casos × 2 competidores × US$ 1)");
 
         let tied = verdict(&report(&[("1", "back", Some(100.0), Some(0.0)), ("2", "back", Some(0.0), Some(100.0)), ("3", "back", Some(50.0), Some(40.0))]), None);
@@ -309,8 +317,8 @@ mod tests {
         let flipped = verdict(&report(&[("1", "back", Some(60.0), Some(50.0)), ("2", "back", Some(60.0), Some(50.0)), ("3", "back", Some(61.0), Some(51.0)), ("4", "back", None, Some(100.0))]), None);
         assert_eq!((flipped.kind, flipped.a.as_deref(), flipped.b.as_deref()), (Kind::Win, Some("a"), Some("b")));
         assert!(flipped.diff.unwrap() > 0.0);
-        assert_eq!(sentence(&flipped, str::to_uppercase), "A venceu B por 10.0 pontos em 3 casos", "a média geral de B (com o caso sem par) não entra");
-        let text = sentence(&all.front, str::to_uppercase);
-        assert_eq!(text, "A venceu B por 50.0 pontos em 2 casos");
+        let win = |points: f64, cases: usize| Headline::Win { winner: "A".into(), loser: "B".into(), points, cases };
+        assert_eq!(headline(&flipped, str::to_uppercase), win(10.0, 3), "a média geral de B (com o caso sem par) não entra");
+        assert_eq!(headline(&all.front, str::to_uppercase), win(50.0, 2));
     }
 }

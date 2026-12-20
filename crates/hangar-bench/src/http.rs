@@ -220,7 +220,13 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
                 Err(response) => return response,
             };
             let now = chrono::Utc::now();
-            read(service, move |service| if keep { service.keep_test(&body, now) } else { service.drop_test(&body, now) }).await
+            if keep {
+                return read(service, move |service| service.keep_test(&body, now)).await;
+            }
+            match service.drop_test(&body, now).await {
+                Ok(value) => json_response(StatusCode::OK, value),
+                Err(failure) => error(&failure),
+            }
         }
         (Method::POST, ["api", "bench", "cases", "check"]) => {
             let body: CaseRequest = match body(request).await {
