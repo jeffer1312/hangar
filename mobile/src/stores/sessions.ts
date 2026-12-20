@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -7,6 +7,7 @@ import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
+import { clearBenchFeed, setBenchFeed } from '../features/bench/benchFeed';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import { applyAssistantEvent } from '../features/assistant/model';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -65,6 +66,7 @@ const integrationApprovalsRaw = new Map<string, string>();
 const whatsappOutboxRaw = new Map<string, string>();
 const loginExpiringRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
+const benchRaw = new Map<string, string>();
 // Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
 const connectHosts = new Map<string, string | null>();
 // Última leitura do Connect pedida por máquina: a que voltar depois de outra mais nova não grava, não reabre nem esquece o host.
@@ -1117,6 +1119,17 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       workReviewsRaw.set(s.id, data);
       setWorkReviewSummaries(s.id, event.reviews);
     });
+    // Bancada de agentes: a rodada ativa e o último fim, a cada mudança. Repetido ou torto mantém o último.
+    es.addEventListener('bench', (e) => {
+      if (!active()) return;
+      answered();
+      const data: string = e.data;
+      if (benchRaw.get(s.id) === data) return;
+      const event = parseBenchEvent(data);
+      if (!event) return;
+      benchRaw.set(s.id, data);
+      setBenchFeed(s.id, event);
+    });
     // Assistente da máquina: cartões abertos e aviso de conversa nova.
     es.addEventListener('assistant', (e) => {
       if (!active()) return;
@@ -1276,7 +1289,9 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   whatsappOutboxRaw.clear();
   loginExpiringRaw.clear();
   workReviewsRaw.clear();
+  benchRaw.clear();
   clearWorkReviewSummaries();
+  clearBenchFeed();
   clearKeptRowSummaries();
   set({ vault: {}, integrationApprovals: {}, whatsappOutbox: {}, loginExpiring: {} });
   for (const [id, status] of refused) slots.set(id, { sessions: null, error: refusedError(status) });
@@ -1421,9 +1436,11 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   whatsappOutboxRaw.clear();
   loginExpiringRaw.clear();
   workReviewsRaw.clear();
+  benchRaw.clear();
   connectHosts.clear();
   connectReads.clear();
   clearWorkReviewSummaries();
+  clearBenchFeed();
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
   serversCache = [];

@@ -93,6 +93,7 @@ const SERVER: Page[] = [
   { route: '/config/harnesses', page: 'harnesses', title: m.native_settings_page_harnesses, rows: [] },
   { route: '/config/voice', page: 'voice', title: m.native_settings_page_voice, rows: [] },
   { route: '/config/jev', page: 'jev', title: m.jev_title, rows: [] },
+  { route: '/config/bench', page: 'bench', title: m.native_settings_page_bench, rows: [m.native_bench_run_now, m.bench_mobile_last_run, m.native_bench_cases_review_title] },
   { route: '/config/notifications', page: 'notifications', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', title: m.native_settings_page_attachments, rows: [] },
