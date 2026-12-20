@@ -3,11 +3,13 @@
 //!
 //! - Do zap: texto `{"tipo":"chamada","id","com","direcao","motivo"}` e `{"tipo":"fim","id","motivo"}`,
 //!   e quadros binários de PCM s16le mono 16 kHz.
-//! - Ao zap: a fala do motor em quadros de 1920 bytes, um a cada 60 ms. O zap guarda só 300 ms do
-//!   agente, então a fala sai no ritmo real e o excesso fica na fila com teto da [`Speech`].
-//!   Desligar é o texto `{"tipo":"desligar","id"}`.
+//! - Ao zap: a fala do motor em quadros de 1920 bytes, um a cada 60 ms, mais dois de folga no
+//!   começo de cada fala. O zap guarda só 300 ms do agente, então a fala sai no ritmo real e o
+//!   excesso fica na fila com teto da [`Speech`]. Desligar é o texto `{"tipo":"desligar","id"}`,
+//!   mandado depois que a fala na fila tocou.
 //! - O contexto vem do `com` do texto `chamada` contra o `dono` de `/conta`, relido a cada ligação.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,15 +18,15 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::client::ZapClient;
 use crate::listener::{Backoff, Pause};
 use crate::transport::Stream;
-use crate::voice::{CallDirection, CallEnd, CallLine, CallMode, CallStart, Speech, VoiceEngine};
+use crate::voice::{CallDirection, CallEnd, CallLine, CallMode, CallStart, SAMPLE_RATE, Speech, VoiceEngine};
 
 /// O endereço do WebSocket no socket da conta; o host não importa.
 const CALL_URL: &str = "ws://localhost/agente/chamada";
@@ -37,18 +39,20 @@ const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Quadros do WhatsApp esperando o motor ler; cheio, o novo se perde.
 const HEARD_BUFFER: usize = 16;
 
-/// O compasso da fala de uma ligação: cada item libera um quadro. Chamado no começo de cada
-/// ligação; o teste troca pelo relógio dele.
-pub type FrameClock = Arc<dyn Fn() -> BoxStream<'static, ()> + Send + Sync>;
+/// O compasso da fala de uma ligação: cada item diz quantos períodos de [`FRAME_DURATION`] passaram
+/// desde o anterior. Chamado no começo de cada ligação; o teste troca pelo relógio dele.
+pub type FrameClock = Arc<dyn Fn() -> BoxStream<'static, u32> + Send + Sync>;
 
-/// Um quadro a cada [`FRAME_DURATION`]; o atraso de um quadro empurra os seguintes, sem rajada.
+/// Um tique a cada [`FRAME_DURATION`] contado do começo da ligação: o tique atrasado conta os
+/// períodos que passaram e não empurra os seguintes, que o zap consome no mesmo compasso.
 pub fn real_time_clock() -> FrameClock {
     Arc::new(|| {
-        let mut interval = tokio::time::interval(FRAME_DURATION);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        futures_util::stream::unfold(interval, |mut interval| async move {
-            interval.tick().await;
-            Some(((), interval))
+        let start = tokio::time::Instant::now();
+        futures_util::stream::unfold(0_u32, move |emitted| async move {
+            tokio::time::sleep_until(start + FRAME_DURATION * emitted.saturating_add(1)).await;
+            let due = start.elapsed().as_nanos() / FRAME_DURATION.as_nanos();
+            let due = u32::try_from(due).unwrap_or(u32::MAX).max(emitted.saturating_add(1));
+            Some((due - emitted, due))
         })
         .boxed()
     })
@@ -58,6 +62,8 @@ pub struct CallBridgeOptions {
     pub backoff: Backoff,
     pub pause: Pause,
     pub clock: FrameClock,
+    /// A espera que desiste de `/conta` no começo da ligação.
+    pub account_wait: Pause,
 }
 
 impl Default for CallBridgeOptions {
@@ -66,6 +72,7 @@ impl Default for CallBridgeOptions {
             backoff: Backoff::default(),
             pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
             clock: real_time_clock(),
+            account_wait: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
         }
     }
 }
@@ -113,7 +120,7 @@ async fn run(client: ZapClient, engine: Arc<dyn VoiceEngine>, options: CallBridg
             Ok(socket) => {
                 delay = backoff.initial;
                 failing = false;
-                Session::new(&client, &engine, &options.clock).run(socket).await;
+                Session::new(&client, &engine, &options).run(socket).await;
                 tracing::info!("ponte de áudio do zap fechada; religando");
             }
             Err(error) if failing => tracing::debug!("ponte de áudio do zap ainda indisponível: {error}"),
@@ -164,16 +171,30 @@ struct Active {
     id: String,
     heard: Option<mpsc::Sender<Vec<i16>>>,
     speech: Speech,
-    ticks: BoxStream<'static, ()>,
+    ticks: BoxStream<'static, u32>,
     end: CallEnd,
     engine: Arc<dyn VoiceEngine>,
+    /// Quadros do WhatsApp que o motor não leu a tempo.
+    heard_dropped: usize,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        self.speech.close();
+        let speech_dropped = self.speech.close();
         self.heard.take();
-        self.engine.ended(&self.id, self.end);
+        // Um aviso por ligação, com o total: por quadro inundaria o log.
+        if self.heard_dropped > 0 || speech_dropped > 0 {
+            let speech_ms = speech_dropped / usize::try_from(SAMPLE_RATE / 1000).unwrap_or(1);
+            tracing::warn!(
+                "ligação {}: {} quadros do WhatsApp perdidos com o motor lento e {speech_ms} ms da fala perdidos no teto da fila",
+                self.id,
+                self.heard_dropped,
+            );
+        }
+        let (engine, id, end) = (&self.engine, self.id.as_str(), self.end);
+        if std::panic::catch_unwind(AssertUnwindSafe(|| engine.ended(id, end))).is_err() {
+            tracing::error!("ligação {id}: o motor de voz quebrou no fim");
+        }
     }
 }
 
@@ -181,16 +202,13 @@ impl Drop for Active {
 struct Session<'a> {
     client: &'a ZapClient,
     engine: &'a Arc<dyn VoiceEngine>,
-    clock: &'a FrameClock,
-    hang_up: mpsc::UnboundedSender<String>,
-    hang_ups: mpsc::UnboundedReceiver<String>,
+    options: &'a CallBridgeOptions,
     active: Option<Active>,
 }
 
 impl<'a> Session<'a> {
-    fn new(client: &'a ZapClient, engine: &'a Arc<dyn VoiceEngine>, clock: &'a FrameClock) -> Self {
-        let (hang_up, hang_ups) = mpsc::unbounded_channel();
-        Self { client, engine, clock, hang_up, hang_ups, active: None }
+    fn new(client: &'a ZapClient, engine: &'a Arc<dyn VoiceEngine>, options: &'a CallBridgeOptions) -> Self {
+        Self { client, engine, options, active: None }
     }
 
     async fn run(mut self, mut socket: Socket) {
@@ -205,36 +223,42 @@ impl<'a> Session<'a> {
                 received = socket.next() => match received {
                     Some(Ok(Message::Text(text))) => {
                         self.on_text(text.as_str()).await;
-                        None
+                        Vec::new()
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         self.on_audio(&bytes);
-                        None
+                        Vec::new()
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(error)) => {
                         tracing::warn!("ponte de áudio do zap interrompida: {error}");
                         break;
                     }
-                    Some(Ok(_)) => None,
+                    Some(Ok(_)) => Vec::new(),
                 },
-                Some(id) = self.hang_ups.recv() => self
-                    .active
-                    .as_ref()
-                    .filter(|active| active.id == id)
-                    .map(|_| Message::text(json!({"tipo": "desligar", "id": id}).to_string())),
-                Some(()) = tick => self.active.as_ref().and_then(|active| active.speech.next_frame()).map(|frame| {
-                    let bytes: Vec<u8> = frame.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-                    Message::Binary(bytes.into())
-                }),
+                Some(periods) = tick => self.on_tick(periods),
             };
-            if let Some(message) = outgoing
-                && let Err(error) = socket.send(message).await
-            {
+            if let Err(error) = send_all(&mut socket, outgoing).await {
                 tracing::warn!("ponte de áudio do zap: envio falhou: {error}");
                 break;
             }
         }
+    }
+
+    fn on_tick(&self, periods: u32) -> Vec<Message> {
+        let Some(active) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        let tick = active.speech.on_tick(periods);
+        let mut messages: Vec<Message> = tick
+            .frames
+            .iter()
+            .map(|frame| Message::Binary(frame.iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<u8>>().into()))
+            .collect();
+        if tick.hang_up {
+            messages.push(Message::text(json!({"tipo": "desligar", "id": active.id}).to_string()));
+        }
+        messages
     }
 
     async fn on_text(&mut self, text: &str) {
@@ -263,24 +287,33 @@ impl<'a> Session<'a> {
             tracing::warn!("ligação {} substituída pela {id} sem o fim", previous.id);
             previous.end = CallEnd::Dropped;
         }
-        let mode = mode(self.client, &with).await;
+        let mode = mode(self.client, &with, &self.options.account_wait).await;
         let direction = if direction == "saida" { CallDirection::Outgoing } else { CallDirection::Incoming };
         let (heard, heard_rx) = mpsc::channel(HEARD_BUFFER);
-        let speech = Speech::new(id.clone(), self.hang_up.clone());
+        let speech = Speech::new();
         self.active = Some(Active {
             id: id.clone(),
             heard: Some(heard),
             speech: speech.clone(),
-            ticks: (self.clock)(),
+            ticks: (self.options.clock)(),
             end: CallEnd::Disconnected,
             engine: Arc::clone(self.engine),
+            heard_dropped: 0,
         });
-        let call = CallStart { id, with, direction, reason: reason.filter(|r| !r.is_empty()), mode };
-        self.engine.started(call, CallLine { heard: heard_rx, speech });
+        let call = CallStart { id: id.clone(), with, direction, reason: reason.filter(|r| !r.is_empty()), mode };
+        let line = CallLine { heard: heard_rx, speech: speech.clone() };
+        // O motor que quebra não derruba a ponte: a ligação sem ninguém do lado de cá se desliga.
+        if std::panic::catch_unwind(AssertUnwindSafe(|| self.engine.started(call, line))).is_err() {
+            tracing::error!("ligação {id}: o motor de voz quebrou no começo; desligando");
+            speech.hang_up();
+        }
     }
 
-    fn on_audio(&self, bytes: &[u8]) {
-        let Some(heard) = self.active.as_ref().and_then(|active| active.heard.as_ref()) else {
+    fn on_audio(&mut self, bytes: &[u8]) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let Some(heard) = active.heard.as_ref() else {
             return;
         };
         if !bytes.len().is_multiple_of(2) {
@@ -288,22 +321,35 @@ impl<'a> Session<'a> {
             return;
         }
         let samples = bytes.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
-        if heard.try_send(samples).is_err() {
-            tracing::debug!("ponte de áudio do zap: motor lento, quadro descartado");
+        if let Err(TrySendError::Full(_)) = heard.try_send(samples) {
+            active.heard_dropped += 1;
         }
     }
 }
 
+async fn send_all(socket: &mut Socket, messages: Vec<Message>) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    for message in messages {
+        socket.feed(message).await?;
+    }
+    socket.flush().await
+}
+
 /// Só o dono confirmado por `/conta` ganha o contexto dele; sem a confirmação, modo recado.
-async fn mode(client: &ZapClient, with: &str) -> CallMode {
-    match tokio::time::timeout(ACCOUNT_TIMEOUT, client.account()).await {
-        Ok(Ok(account)) if !account.owner.is_empty() && account.owner == with => CallMode::Owner,
-        Ok(Ok(_)) => CallMode::Message,
-        Ok(Err(error)) => {
-            tracing::warn!("ligação de {with} em modo recado: /conta ilegível: {error}");
-            CallMode::Message
-        }
-        Err(_) => {
+async fn mode(client: &ZapClient, with: &str, wait: &Pause) -> CallMode {
+    tokio::select! {
+        biased;
+        account = client.account() => match account {
+            Ok(account) if !account.owner.is_empty() && account.owner == with => CallMode::Owner,
+            Ok(_) => CallMode::Message,
+            Err(error) => {
+                tracing::warn!("ligação de {with} em modo recado: /conta ilegível: {error}");
+                CallMode::Message
+            }
+        },
+        () = wait(ACCOUNT_TIMEOUT) => {
             tracing::warn!("ligação de {with} em modo recado: /conta sem resposta em {} s", ACCOUNT_TIMEOUT.as_secs());
             CallMode::Message
         }
