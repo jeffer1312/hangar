@@ -13,7 +13,7 @@ mod web;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::assistant::{RoundCall, RoundTrigger};
@@ -73,6 +73,8 @@ struct RoundGuards {
     third_party_read: AtomicBool,
     /// O motor da tentativa lê terceiros sem o servidor ver: nem a ordem citada do dono age direto.
     cards_only: AtomicBool,
+    /// Quantos fatos duráveis em Conhecimento esta rodada já gravou sem ordem explícita do dono.
+    auto_memory_saves: AtomicU8,
 }
 
 impl ActiveRound {
@@ -89,6 +91,39 @@ impl ActiveRound {
     /// Toda ação vira cartão, com ou sem ordem citada.
     pub(crate) fn cards_only(&self) -> bool {
         self.guards.cards_only.load(Ordering::SeqCst)
+    }
+
+    /// Reserva uma vaga do limite de gravações autônomas em Conhecimento desta rodada (CAS sem lock).
+    pub(crate) fn try_reserve_auto_memory_save(&self, limit: u8) -> bool {
+        let mut current = self.guards.auto_memory_saves.load(Ordering::SeqCst);
+        while current < limit {
+            match self.guards.auto_memory_saves.compare_exchange(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+
+    /// Devolve a vaga reservada quando a gravação falha ou resulta em nota idêntica já salva.
+    pub(crate) fn release_auto_memory_save(&self) {
+        let mut current = self.guards.auto_memory_saves.load(Ordering::SeqCst);
+        while current > 0 {
+            match self.guards.auto_memory_saves.compare_exchange(
+                current,
+                current - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
     }
 }
 

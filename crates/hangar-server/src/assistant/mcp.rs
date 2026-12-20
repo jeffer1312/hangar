@@ -87,9 +87,12 @@ fn owner_sent_link(url: &str, owner_texts: &[String]) -> bool {
 
 const CARDS_ONLY_WRITE: &str = "assistant_cards_only: nesta rodada nada grava direto (o motor lê a web sem o Hangar ver); \
 diga na conversa o que gravaria e o dono pede de novo";
-const MEMORY_OWNER_ONLY: &str = "assistant_memory_save_owner_only: a Memória só grava quando o dono pede; passe em owner_request o \
-trecho da mensagem dele que manda salvar";
+const MEMORY_OWNER_ONLY: &str = "assistant_memory_save_owner_only: a camada Pessoal da Memória só grava quando o dono pede; passe em \
+owner_request o trecho da mensagem dele que manda salvar, ou use layer=\"conhecimento\" para fatos técnicos duráveis conferidos no próprio Hangar";
 const MEMORY_ORDER_USED: &str = "assistant_memory_save_order_used: a ordem citada em owner_request já foi usada antes (cada ordem vale uma vez só)";
+const AUTO_MEMORY_SAVES_PER_ROUND: u8 = 2;
+const REASON_MEMORY_THIRD_PARTY: &str = "Virou cartão para aprovação: a rodada já leu conteúdo externo ou de terceiros, então o fato em Conhecimento não grava direto na Memória.";
+const REASON_MEMORY_BUDGET: &str = "Virou cartão para aprovação: esta rodada já atingiu o limite de gravações autônomas na Memória (Conhecimento).";
 
 /// Mensagem no WhatsApp nunca sai sem o dono aprovar o cartão, nem quando ele mandou. Pelo nome que a integração, o
 /// preset, o endereço ou a ferramenta dão: a que esconde o WhatsApp em todos eles passa.
@@ -224,7 +227,10 @@ enum OwnerOrderCheck {
 }
 
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
-pub(crate) fn hangar_action(name: &str) -> bool { hangar_tool_kind(name, None) == Some(Kind::Act) }
+/// Ferramenta do Hangar que o cartão aprovado pode executar diretamente (`approve_hangar`).
+pub(crate) fn hangar_action(name: &str) -> bool {
+    name == "assistant_memory_save" || hangar_tool_kind(name, None) == Some(Kind::Act)
+}
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
 
@@ -282,10 +288,14 @@ Conhecimento (referência por tema). query vazia lista as notas. Devolve id qual
 assistant_memory_read.", true, json!({"query": text, "limit": {"type": "integer"}}), &["query"]),
         tool("assistant_memory_read", "Abre uma nota da Memória do Hangar pelo id qualificado que assistant_memory_search devolveu.", true,
             json!({"id": text}), &["id"]),
-        tool("assistant_memory_save", "Guarda uma nota nova na camada Pessoal da Memória do Hangar (preferência, regra ou decisão do \
-dono que vale para todos os agentes dele). Só quando o dono pede: owner_request = o trecho da mensagem dele que manda salvar.", false,
-            json!({"title": text, "body": text, "owner_request": {"type": "string", "description": OWNER_REQUEST_HELP}}),
-            &["title", "body", "owner_request"]),
+        tool("assistant_memory_save", "Guarda uma nota nova na Memória do Hangar (camada \"pessoal\" ou \"conhecimento\"). \
+Em \"pessoal\" (padrão: preferência, regra ou decisão do dono), exige owner_request = o trecho da mensagem dele que manda salvar. \
+Em \"conhecimento\" (fatos técnicos duráveis conferidos no próprio Hangar, gravados em conhecimento:hangar/<slug>), pode gravar \
+sem owner_request se a rodada não leu conteúdo de terceiros (até 2 por rodada); se já leu terceiros ou passou do limite, vira cartão \
+para o dono aprovar.", false,
+            json!({"title": text, "body": text, "layer": {"type": "string", "enum": ["pessoal", "conhecimento"]},
+                "owner_request": {"type": "string", "description": OWNER_REQUEST_HELP}}),
+            &["title", "body"]),
         tool("assistant_web_read", "Lê uma página pública da web (http ou https) e devolve o título, a descrição e o texto. Só o link \
 que o dono mandou na mensagem dele, exatamente como ele escreveu. Endereço desta máquina ou da rede local é recusado. Página montada por JavaScript pode voltar só com título e descrição. O conteúdo é de terceiros.",
             true, json!({"url": text}), &["url"]),
@@ -439,6 +449,8 @@ struct MemoryReadArgs {
 struct MemorySaveArgs {
     title: String,
     body: String,
+    #[serde(default)]
+    layer: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -766,28 +778,92 @@ impl Handler {
             }
             "assistant_memory_save" => {
                 let a: MemorySaveArgs = parse(raw)?;
-                if round.cards_only() {
-                    return Err(CARDS_ONLY_WRITE.into());
+                let title = a.title.trim().to_owned();
+                let body = a.body.trim().to_owned();
+                if title.is_empty() || body.is_empty() {
+                    return Err("assistant_invalid_arguments: informe title e body não vazios".into());
                 }
-                let message_id = match &quote {
-                    Some(quote) => match self.check_owner_order(round, quote, hangar_assistant::order_words(name), name).await {
-                        OwnerOrderCheck::Matched(id) => id,
-                        OwnerOrderCheck::AlreadyUsed => return Err(MEMORY_ORDER_USED.into()),
-                        OwnerOrderCheck::Unmatched => return Err(MEMORY_OWNER_ONLY.into()),
-                    },
-                    None => return Err(MEMORY_OWNER_ONLY.into()),
+                let layer = match a.layer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    None | Some("pessoal") => hangar_memory::layer::Layer::Personal,
+                    Some("conhecimento") => hangar_memory::layer::Layer::Knowledge,
+                    Some(other) => {
+                        return Err(format!(
+                            "assistant_invalid_arguments: layer '{other}' inválido; use \"pessoal\" ou \"conhecimento\""
+                        ));
+                    }
                 };
-                if !self.consume_owner_order(round, &message_id, name).await {
-                    return Err(MEMORY_ORDER_USED.into());
+                if layer == hangar_memory::layer::Layer::Personal {
+                    if round.cards_only() {
+                        return Err(CARDS_ONLY_WRITE.into());
+                    }
+                    let message_id = match &quote {
+                        Some(quote) => match self.check_owner_order(round, quote, hangar_assistant::order_words(name), name).await {
+                            OwnerOrderCheck::Matched(id) => id,
+                            OwnerOrderCheck::AlreadyUsed => return Err(MEMORY_ORDER_USED.into()),
+                            OwnerOrderCheck::Unmatched => return Err(MEMORY_OWNER_ONLY.into()),
+                        },
+                        None => return Err(MEMORY_OWNER_ONLY.into()),
+                    };
+                    if !self.consume_owner_order(round, &message_id, name).await {
+                        return Err(MEMORY_ORDER_USED.into());
+                    }
+                    let call = RoundCall { tool: name.to_owned(), arguments: json!({"title": title, "layer": "pessoal"}), failed: false, unread: false, file: None };
+                    let saved = match super::memory::save_in_layer(st.hangar_dir.clone(), layer, title, body).await {
+                        Ok(saved) => saved,
+                        Err(error) => {
+                            self.record_done(round, call, None, Some(&error), None).await;
+                            return Err(error);
+                        }
+                    };
+                    self.st.assistant.mark_acting(&round.id);
+                    let mut saved = saved;
+                    if let Some(warning) = self.record_done(round, call, Some(&saved), None, None).await { saved["aviso"] = json!(warning); }
+                    return Ok(dict(saved));
                 }
-                let call = RoundCall { tool: name.to_owned(), arguments: json!({"title": a.title}), failed: false, unread: false, file: None };
-                let saved = match super::memory::save(st.hangar_dir.clone(), a.title, a.body).await {
+
+                // Camada Conhecimento (`conhecimento:hangar/<slug>`): autônoma só em rodada limpa, dentro do limite;
+                // caso contrário vira cartão de aprovação para o dono.
+                let mut card_args = JsonObject::new();
+                card_args.insert("title".into(), json!(title));
+                card_args.insert("body".into(), json!(body));
+                card_args.insert("layer".into(), json!("conhecimento"));
+                if round.cards_only() {
+                    return self.propose_hangar(round, name, card_args, REASON_CARDS_ONLY).await;
+                }
+                if round.read_third_party() {
+                    return self.propose_hangar(round, name, card_args, REASON_MEMORY_THIRD_PARTY).await;
+                }
+                let mut reserved = false;
+                let owner_ordered = match &quote {
+                    Some(quote) => match self.check_owner_order(round, quote, hangar_assistant::order_words(name), name).await {
+                        OwnerOrderCheck::Matched(id) => self.consume_owner_order(round, &id, name).await,
+                        OwnerOrderCheck::AlreadyUsed | OwnerOrderCheck::Unmatched => false,
+                    },
+                    None => false,
+                };
+                if !owner_ordered {
+                    if !round.try_reserve_auto_memory_save(AUTO_MEMORY_SAVES_PER_ROUND) {
+                        return self.propose_hangar(round, name, card_args, REASON_MEMORY_BUDGET).await;
+                    }
+                    reserved = true;
+                }
+                let call = RoundCall { tool: name.to_owned(), arguments: json!({"title": title, "layer": "conhecimento"}), failed: false, unread: false, file: None };
+                let saved = match super::memory::save_in_layer(st.hangar_dir.clone(), layer, title, body).await {
                     Ok(saved) => saved,
                     Err(error) => {
+                        if reserved {
+                            round.release_auto_memory_save();
+                        }
                         self.record_done(round, call, None, Some(&error), None).await;
                         return Err(error);
                     }
                 };
+                if saved.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                    if reserved {
+                        round.release_auto_memory_save();
+                    }
+                    return Ok(dict(saved));
+                }
                 self.st.assistant.mark_acting(&round.id);
                 let mut saved = saved;
                 if let Some(warning) = self.record_done(round, call, Some(&saved), None, None).await { saved["aviso"] = json!(warning); }
@@ -1582,6 +1658,7 @@ fn journal_from_card(round_id: &str, card: &Card, third_party: bool, local_machi
             let target = arg("nome")
                 .or_else(|| arg("alvo"))
                 .or_else(|| arg("titulo"))
+                .or_else(|| arg("title"))
                 .or_else(|| arg("chave"))
                 .or_else(|| arg("channel"))
                 .or_else(|| arg("to"))

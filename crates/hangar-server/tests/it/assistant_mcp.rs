@@ -595,3 +595,85 @@ async fn assistant_mcp_journal_tools_and_third_party_isolation() {
     scene.state.assistant.end_round("r-clean");
     scene.shutdown().await;
 }
+
+/// Fatos duráveis em Conhecimento gravam sem `owner_request` apenas em rodada limpa (até 2 por rodada, sem duplicar);
+/// após ler terceiros (ou acima do limite) viram cartão que, ao ser aprovado pelo dono, grava na Memória.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_knowledge_memory_autonomous_when_clean_and_card_after_third_party() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    hangar_memory::settings::set(&scene.state.hangar_dir, true).unwrap();
+
+    // Rodada 1 (limpa): camada pessoal sem owner_request continua recusada; conhecimento grava direto até 2 vezes.
+    let t1 = scene.state.assistant.begin_round("r-mem-clean", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+
+    let personal_denied = r1.call("assistant_memory_save", json!({
+        "title": "Preferência",
+        "body": "Nunca usar emojis."
+    })).await;
+    assert!(failure(&personal_denied).starts_with("assistant_memory_save_owner_only:"), "{personal_denied}");
+
+    let k1 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1["note"]["id"], json!("conhecimento:hangar/antigravity-contas"), "{k1}");
+
+    // Duplicata exata devolve unchanged e não consome o limite de 2 por rodada.
+    let k1_dup = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1_dup["unchanged"], json!(true), "{k1_dup}");
+
+    let k2 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Desktop Windows",
+        "body": "Máquina desktop usa psmux.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k2["note"]["id"], json!("conhecimento:hangar/desktop-windows"), "{k2}");
+
+    // 3ª gravação autônoma na mesma rodada excede o limite e vira cartão de aprovação.
+    let k3_card = success(&r1.call("assistant_memory_save", json!({
+        "title": "Terceiro fato",
+        "body": "Excedeu o limite da rodada.",
+        "layer": "conhecimento"
+    })).await);
+    assert!(k3_card["card_id"].as_str().is_some(), "3ª gravação autônoma vira cartão: {k3_card}");
+    assert!(k3_card["note"].as_str().unwrap_or_default().contains("limite"), "{k3_card}");
+    scene.state.assistant.end_round("r-mem-clean");
+
+    // Rodada 2: após ler integração externa (terceiros), gravação em Conhecimento vira cartão — nunca grava direto.
+    let t2 = scene.state.assistant.begin_round("r-mem-third", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let proposed = success(&r2.call("assistant_memory_save", json!({
+        "title": "Fato após leitura externa",
+        "body": "Só entra na Memória depois de o dono aprovar.",
+        "layer": "conhecimento"
+    })).await);
+    let card_id = proposed["card_id"].as_str().expect("após terceiros vira cartão").to_owned();
+    assert!(proposed["note"].as_str().unwrap_or_default().contains("terceiros"), "{proposed}");
+    scene.state.assistant.end_round("r-mem-third");
+
+    // Aprovar o cartão grava a nota em Conhecimento e fecha o cartão como `sent`.
+    let resp = client()
+        .post(format!("http://{}/api/assistant/cards/{card_id}/approve", scene.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let approved: Value = resp.json().await.unwrap();
+    assert_eq!(approved["state"], json!("sent"), "{approved}");
+
+    // Confirma na camada Conhecimento que a nota aprovada foi realmente gravada.
+    let store = hangar_memory::layer::open(&scene.state.hangar_dir.join("memory"), hangar_memory::layer::Layer::Knowledge).unwrap();
+    let saved = store.read_hit("hangar/fato-apos-leitura-externa").unwrap();
+    assert_eq!(saved.note.body.trim(), "Só entra na Memória depois de o dono aprovar.");
+
+    scene.shutdown().await;
+}
