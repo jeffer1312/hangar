@@ -1,8 +1,8 @@
-//! O ouvinte da fila do agente: mantém `GET /eventos` aberto só para acordar e, a cada evento e a
-//! cada conexão nova, relê `/agente/pendentes` desde o começo e entrega cada pedido uma vez só.
+//! O ouvinte da fila do agente: mantém `GET /eventos` aberto só para acordar e, a cada evento que
+//! pode mudar a fila e a cada conexão nova, relê `/agente/pendentes` desde o começo e entrega cada
+//! pedido uma vez só.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,6 +22,10 @@ const IDLE_LIMIT: Duration = Duration::from_secs(90);
 const REQUEST_BUFFER: usize = 256;
 /// Eventos guardados para o assinante lento; os mais velhos se perdem, e o evento só acorda.
 const EVENT_BUFFER: usize = 256;
+
+/// Os pedidos já entregues, pelo `seq` e pelo id da mensagem: o zap dá o `seq` de mensagem apagada
+/// à seguinte, e o banco recriado recomeça a contagem.
+type Delivered = HashSet<(i64, String)>;
 
 /// A espera antes de tentar de novo; o teste troca pelo relógio dele.
 pub type Pause = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -66,8 +70,11 @@ pub struct ZapListener {
     gateway: String,
     events: broadcast::Sender<ZapEvent>,
     redeliver: mpsc::UnboundedSender<i64>,
+    queue_error: QueueError,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
+
+type QueueError = Arc<Mutex<Option<String>>>;
 
 impl ZapListener {
     /// Sobe o ouvinte do zap de `client` com o `gateway` desta vida do servidor. Os pedidos chegam
@@ -77,6 +84,7 @@ impl ZapListener {
         let (redeliver, redelivered) = mpsc::unbounded_channel();
         let (requests, received) = mpsc::channel(REQUEST_BUFFER);
         let wake = Wake::default();
+        let queue_error = QueueError::default();
         let reader = Reader {
             client: client.clone(),
             gateway: gateway.clone(),
@@ -86,14 +94,21 @@ impl ZapListener {
             requests,
             backoff: options.backoff,
             pause: Arc::clone(&options.pause),
+            error: Arc::clone(&queue_error),
         };
         let watcher = Watcher { client, wake, events: events.clone(), backoff: options.backoff, pause: options.pause };
         let tasks = vec![tokio::spawn(reader.run()), tokio::spawn(watcher.run())];
-        (Self { gateway, events, redeliver, tasks: Mutex::new(tasks) }, received)
+        (Self { gateway, events, redeliver, queue_error, tasks: Mutex::new(tasks) }, received)
     }
 
     pub fn gateway(&self) -> &str {
         &self.gateway
+    }
+
+    /// O último erro ao ler a fila do agente (a conta não é de agente, `conta.toml` inválido, zap
+    /// fora); `None` depois de uma leitura que deu certo.
+    pub fn queue_error(&self) -> Option<String> {
+        self.queue_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Os eventos brutos do zap, tipados nos que o Hangar usa.
@@ -129,23 +144,12 @@ impl Drop for ZapListener {
     }
 }
 
-/// O sinal de reler a fila. `reconnected` pede também o `/agente/iniciar`: o zap pode ter
+/// Os sinais de reler a fila. A conexão nova pede também o `/agente/iniciar`: o zap pode ter
 /// reiniciado.
 #[derive(Clone, Default)]
 struct Wake {
-    notify: Arc<Notify>,
-    reconnected: Arc<AtomicBool>,
-}
-
-impl Wake {
-    fn event(&self) {
-        self.notify.notify_one();
-    }
-
-    fn connected(&self) {
-        self.reconnected.store(true, Ordering::SeqCst);
-        self.notify.notify_one();
-    }
+    event: Arc<Notify>,
+    connected: Arc<Notify>,
 }
 
 /// As esperas seguidas de uma sequência de falhas.
@@ -189,13 +193,15 @@ impl Watcher {
                     delays.reset();
                     failing = false;
                     // O que chegou com a conexão fora só aparece relendo a fila.
-                    self.wake.connected();
+                    self.wake.connected.notify_one();
                     loop {
                         match tokio::time::timeout(IDLE_LIMIT, stream.next()).await {
                             Ok(Some(Ok(event))) => {
                                 // Sem assinante, o evento só acorda.
+                                if changes_queue(&event) {
+                                    self.wake.event.notify_one();
+                                }
                                 let _ = self.events.send(event);
-                                self.wake.event();
                             }
                             Ok(Some(Err(error))) => {
                                 tracing::warn!("eventos do zap interrompidos: {error}");
@@ -230,34 +236,23 @@ struct Reader {
     requests: mpsc::Sender<AgentRequest>,
     backoff: Backoff,
     pause: Pause,
+    error: QueueError,
 }
 
 impl Reader {
     async fn run(mut self) {
-        let mut delivered = HashSet::new();
+        let mut delivered = Delivered::new();
         let mut started = false;
         let mut delays = Delays::new(self.backoff);
         let mut retry: Option<Duration> = None;
         loop {
-            let pause = Arc::clone(&self.pause);
-            let retried = async move {
-                match retry {
-                    Some(delay) => pause(delay).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = self.wake.notify.notified() => {}
-                Some(seq) = self.redelivered.recv() => { delivered.remove(&seq); }
-                () = retried => {}
-            }
+            self.wait(retry, &mut started, &mut delivered).await;
             while let Ok(seq) = self.redelivered.try_recv() {
-                delivered.remove(&seq);
+                forget(&mut delivered, seq);
             }
-            if self.wake.reconnected.swap(false, Ordering::SeqCst) {
-                started = false;
-            }
-            match self.read(&mut started, &mut delivered).await {
+            let result = self.read(&mut started, &mut delivered).await;
+            *self.error.lock().unwrap_or_else(PoisonError::into_inner) = result.as_ref().err().map(ToString::to_string);
+            match result {
                 Ok(()) => {
                     retry = None;
                     delays.reset();
@@ -274,9 +269,35 @@ impl Reader {
         }
     }
 
+    /// Espera o motivo da próxima leitura. Com a fila falhando, só a conexão nova encurta a espera
+    /// de nova tentativa: evento e reentrega repetiriam na hora o erro que não passa sozinho (a conta
+    /// que não é de agente, o `conta.toml` inválido).
+    async fn wait(&mut self, retry: Option<Duration>, started: &mut bool, delivered: &mut Delivered) {
+        let mut retried: BoxFuture<'static, ()> = match retry {
+            Some(delay) => (self.pause)(delay),
+            None => Box::pin(std::future::pending()),
+        };
+        loop {
+            tokio::select! {
+                () = self.wake.connected.notified() => {
+                    *started = false;
+                    return;
+                }
+                () = self.wake.event.notified(), if retry.is_none() => return,
+                Some(seq) = self.redelivered.recv() => {
+                    forget(delivered, seq);
+                    if retry.is_none() {
+                        return;
+                    }
+                }
+                () = &mut retried => return,
+            }
+        }
+    }
+
     /// Uma leitura inteira da fila, página por página. O que saiu da fila (assumido, concluído ou
     /// sem autorização) sai também da lista de entregues, para não crescer sem fim.
-    async fn read(&self, started: &mut bool, delivered: &mut HashSet<i64>) -> Result<(), ZapError> {
+    async fn read(&self, started: &mut bool, delivered: &mut Delivered) -> Result<(), ZapError> {
         if !*started {
             self.client.start_agent(&self.gateway, &self.name).await?;
             *started = true;
@@ -288,8 +309,9 @@ impl Reader {
             let full = page.len() >= PAGE_SIZE;
             let last = page.last().map(|request| request.seq);
             for request in page {
-                seen.insert(request.seq);
-                if delivered.insert(request.seq) {
+                let key = (request.seq, request.id.clone());
+                seen.insert(key.clone());
+                if delivered.insert(key) {
                     // Sem quem receba, quem consome já parou.
                     let _ = self.requests.send(request).await;
                 }
@@ -299,7 +321,38 @@ impl Reader {
                 _ => break,
             }
         }
-        delivered.retain(|seq| seen.contains(seq));
+        delivered.retain(|key| seen.contains(key));
         Ok(())
+    }
+}
+
+/// Só mensagem nova, conversa limpa ou apagada e o histórico recarregado mudam a fila; presença e
+/// recibo chegam a toda hora e releriam tudo à toa.
+fn changes_queue(event: &ZapEvent) -> bool {
+    match event {
+        ZapEvent::Message(_) => true,
+        ZapEvent::Other(name) => matches!(name.as_str(), "mensagem" | "conversa" | "recarregar"),
+        ZapEvent::Pairing(_) => false,
+    }
+}
+
+fn forget(delivered: &mut Delivered, seq: i64) {
+    delivered.retain(|(delivered_seq, _)| *delivered_seq != seq);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_events_that_can_change_the_queue_wake_the_reader() {
+        let wakes = |name: &str, data: &str| changes_queue(&ZapEvent::parse(name, data));
+        assert!(wakes("mensagem", r#"{"seq":1,"conversa":"5511999990011@s.whatsapp.net"}"#));
+        assert!(wakes("mensagem", "payload que não se lê"), "a mensagem ilegível ainda acorda");
+        assert!(wakes("conversa", r#"{"jid":""}"#));
+        assert!(wakes("recarregar", "{}"));
+        for name in ["presenca", "recibo", "pareamento", "antigas", "automacao", "politica", "anonimo", "abrir", "foco", "chamada"] {
+            assert!(!wakes(name, "{}"), "{name}");
+        }
     }
 }

@@ -90,6 +90,8 @@ pub struct AgentAccount {
 #[serde(default)]
 pub struct AgentRequest {
     pub seq: i64,
+    /// O id da mensagem do pedido: o zap reaproveita o `seq` de mensagem apagada.
+    pub id: String,
     /// A conversa do pedido: a direta de quem pediu ou o grupo da menção.
     #[serde(rename = "conversa")]
     pub chat: String,

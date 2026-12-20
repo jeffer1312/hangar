@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hangar_zap::{AgentRequest, Backoff, Endpoint, ListenerOptions, ZapClient, ZapEvent, ZapListener};
@@ -90,6 +91,75 @@ async fn an_event_rereads_from_zero_and_redeliver_brings_a_request_back() {
 
     listener.redeliver(25);
     assert_eq!(next(&mut requests).await.seq, 25);
+    stop(listener, requests).await;
+}
+
+#[tokio::test]
+async fn a_reused_seq_with_another_message_is_a_new_request() {
+    let fake = FakeZap::start().await;
+    fake.set_pending(vec![request_entry(30)]);
+    let (listener, mut requests) = listen(&fake);
+    let first = next(&mut requests).await;
+    assert_eq!((first.seq, first.id.as_str()), (30, "H1"));
+    fake.wait_sse_connections(1).await;
+
+    // A conversa apagada leva o pedido 30, e a mensagem seguinte herda o seq.
+    let mut reused = request_entry(30);
+    reused["id"] = json!("H9");
+    fake.set_pending(vec![reused]);
+    fake.push_sse(message_event(30));
+
+    let second = next(&mut requests).await;
+    assert_eq!((second.seq, second.id.as_str()), (30, "H9"));
+    stop(listener, requests).await;
+}
+
+#[tokio::test]
+async fn while_the_queue_fails_only_a_reconnection_cuts_the_retry_wait() {
+    let fake = FakeZap::start().await;
+    fake.set_agent_account(false);
+    // A primeira espera (a do leitor, depois da leitura que falhou) não acaba; as outras voltam já.
+    let (waits, mut waited) = mpsc::unbounded_channel::<Duration>();
+    let held = Arc::new(AtomicBool::new(false));
+    let pause: hangar_zap::Pause = Arc::new(move |duration| {
+        let _ = waits.send(duration);
+        let first = !held.swap(true, Ordering::SeqCst);
+        Box::pin(async move {
+            if first {
+                std::future::pending::<()>().await;
+            }
+        })
+    });
+    let client = ZapClient::new(Endpoint::Unix(fake.socket.clone()));
+    let (listener, mut requests) = ZapListener::spawn(client, "gw-teste".to_owned(), ListenerOptions { pause, ..options() });
+    let mut events = listener.subscribe();
+    let first_wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("espera a tempo").expect("ouvinte vivo");
+    assert_eq!(first_wait, Duration::from_millis(10));
+    let error = listener.queue_error().expect("o erro da fila fica à vista");
+    assert!(error.contains("404"), "{error}");
+
+    for frame in [
+        "event: presenca\ndata: {\"jid\":\"5511999990011@s.whatsapp.net\",\"estado\":\"digitando\"}\n\n".to_owned(),
+        "event: recibo\ndata: {\"conversa\":\"5511999990011@s.whatsapp.net\",\"ids\":[\"A2\"],\"estado\":\"lida\"}\n\n".to_owned(),
+        message_event(7),
+    ] {
+        fake.push_sse(frame);
+    }
+    for _ in 0..3 {
+        tokio::time::timeout(CEILING, events.recv()).await.expect("evento a tempo").expect("evento");
+    }
+
+    // A conta volta a ser de agente e o zap reinicia: a reconexão relê sem esperar.
+    fake.set_agent_account(true);
+    fake.set_pending(vec![request_entry(7)]);
+    fake.close_sse();
+    assert_eq!(next(&mut requests).await.seq, 7);
+    // A reentrega pede uma leitura depois da da reconexão: quando o 7 volta, nenhuma outra está no meio.
+    listener.redeliver(7);
+    assert_eq!(next(&mut requests).await.seq, 7);
+
+    assert_eq!(fake.calls_to("/agente/iniciar").len(), 2, "os eventos na espera de erro não releram a fila");
+    assert_eq!(listener.queue_error(), None);
     stop(listener, requests).await;
 }
 

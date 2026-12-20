@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,6 +69,7 @@ struct Shared {
     calls: Mutex<Vec<Call>>,
     changed: Notify,
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
+    not_agent: AtomicBool,
 }
 
 pub struct FakeZap {
@@ -92,6 +94,11 @@ impl FakeZap {
 
     pub fn set_pending(&self, entries: Vec<Value>) {
         *self.shared.pending.lock().unwrap() = entries;
+    }
+
+    /// A conta deixa (ou volta a) ser de agente: sem a ponte, o zap não tem as rotas da fila.
+    pub fn set_agent_account(&self, agent: bool) {
+        self.shared.not_agent.store(!agent, Ordering::SeqCst);
     }
 
     pub fn add_pending(&self, entry: Value) {
@@ -164,6 +171,10 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
 }
 
 fn respond(shared: &Shared, call: &Call) -> Response {
+    let agent_route = call.path.starts_with("/agente/") || call.path == "/conta";
+    if agent_route && shared.not_agent.load(Ordering::SeqCst) {
+        return Response::builder().status(StatusCode::NOT_FOUND).body(Body::from("404 page not found")).expect("resposta");
+    }
     match (call.method.as_str(), call.path.as_str()) {
         ("GET", "/eventos") => sse(shared),
         ("GET", "/status") => json(StatusCode::OK, fixture("sock-status.json")),

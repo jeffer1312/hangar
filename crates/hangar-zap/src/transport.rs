@@ -13,6 +13,12 @@ const KEY_PREFIX: &str = "ZAP ";
 /// Maior primeira linha que o zap aceita, com o `\n`.
 const MAX_PREAMBLE: usize = 128;
 
+/// O arquivo que o zap grava na pasta da conta: o socket no unix, a porta e a chave no Windows.
+#[cfg(unix)]
+const ENDPOINT_FILE: &str = "zap.sock";
+#[cfg(not(unix))]
+const ENDPOINT_FILE: &str = "zap.endereco";
+
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {}
@@ -35,10 +41,10 @@ pub(crate) struct KeyedAddress {
 }
 
 impl Endpoint {
-    /// O endereço da conta `account` na pasta de dados do zap: `<dados>/contas/<nome>/zap.sock`,
-    /// com o transporte da plataforma.
+    /// O endereço da conta `account` na pasta de dados do zap: `<dados>/contas/<nome>/zap.sock`
+    /// (no Windows, `zap.endereco`), com o transporte da plataforma.
     pub fn for_account(data_dir: &Path, account: &str) -> Self {
-        let path = data_dir.join("contas").join(account).join("zap.sock");
+        let path = data_dir.join("contas").join(account).join(ENDPOINT_FILE);
         #[cfg(unix)]
         {
             Self::Unix(path)
@@ -113,8 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn account_socket_lives_in_the_account_folder() {
+    fn account_endpoint_lives_in_the_account_folder() {
         let endpoint = Endpoint::for_account(Path::new("/dados/zap"), "agente");
-        assert_eq!(endpoint.path(), Path::new("/dados/zap/contas/agente/zap.sock"));
+        let file = if cfg!(unix) { "zap.sock" } else { "zap.endereco" };
+        assert_eq!(endpoint.path(), Path::new("/dados/zap/contas/agente").join(file));
     }
 }
