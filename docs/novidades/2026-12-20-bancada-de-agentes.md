@@ -2,7 +2,7 @@
 titulo: Bancada de agentes: compare agentes nas suas tarefas
 tipo: novo
 onde: todos
-experimente: Abra Configurações › Bancada de agentes e monte uma rodada na aba Nova rodada.
+experimente: No desktop, abra Configurações › Bancada de agentes e monte uma rodada na aba Nova rodada; no celular, acompanhe o andamento em Configurações › Bancada de agentes.
 ancora: settings-bench
 requer: bancada
 animacao: bancada-de-agentes
