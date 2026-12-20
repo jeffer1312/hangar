@@ -3,7 +3,7 @@
 use super::*;
 use super::super::page_kit::{money, seg, seg_option};
 use super::new_run::Prefill;
-use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunSummary, Verdict, VerdictKind, Verdicts};
+use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum Category { #[default] All, Front, Back }
@@ -305,6 +305,7 @@ impl Hangar {
                 self.ensure_bench_run(&run.run_id, cx);
                 let detail = self.bench_detail_for(&run.run_id).cloned();
                 let bar = self.bench_run_bar(&run, detail.as_ref(), window, cx);
+                let stuck = (run.state == RunState::Interrupted).then(|| self.render_bench_interrupted(&run, window, cx));
                 let page = &self.settings_ui.bench;
                 let body = match (&detail, &page.run.value) {
                     (Some(detail), _) => self.render_bench_done(&run, detail, window, cx),
@@ -316,7 +317,7 @@ impl Hangar {
                     let case = self.settings_ui.bench.open_case.clone()?;
                     Some(self.render_bench_case(&run, detail, &case, window, cx))
                 });
-                (top.child(bar).child(body).into_any_element(), aside)
+                (top.child(bar).children(stuck).child(body).into_any_element(), aside)
             }
         }
     }

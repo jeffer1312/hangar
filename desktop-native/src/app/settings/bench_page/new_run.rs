@@ -659,7 +659,7 @@ mod tests {
     fn overview() -> Overview {
         let run = RunSummary { run_id: "r1".into(), suite_path: "/s/loja".into(), env: "clean".into(), state: RunState::Done,
             competitors: vec![Competitor { id: "a".into(), name: "A".into() }], ..Default::default() };
-        Overview { active: None, runs: vec![run], suites: vec![Suite { path: "/s/loja".into(), name: "loja".into(), cases: 6, front: 3, back: 3 }] }
+        Overview { active: None, runs: vec![run], suites: vec![Suite { path: "/s/loja".into(), name: "loja".into(), cases: 6, front: 3, back: 3 }], ..Default::default() }
     }
 
     fn draft(revision: u64, request_id: &str, new_run: Option<NewRunChoice>) -> Draft { Draft { revision, request_id: request_id.into(), new_run, case: None } }

@@ -107,6 +107,19 @@ it('o evento da bancada atualiza o andamento na hora e o fim relê a página', a
   expect(text()).not.toContain(m.native_bench_run_now());
 });
 
+it('a rodada interrompida não aparece como andando: vai para a última rodada com o motivo e o aviso do desktop', async () => {
+  const stuck = { ...activeRun(5), state: 'interrupted', error: 'teto de US$ 5.00 atingido (US$ 5.20 gastos até aqui)' };
+  routes['/api/bench/overview'] = json({ active: null, interrupted: stuck, runs: [stuck, lastRun], suites: [] });
+  routes['/api/bench/runs/r2'] = json({ ...runDetail, summary: stuck });
+  await render();
+  expect(text()).not.toContain(m.native_bench_run_now());
+  expect(text()).toContain(m.native_bench_interrupted_title());
+  expect(text()).toContain('teto de US$ 5.00 atingido');
+  expect(text()).toContain(m.bench_mobile_continue_desktop());
+  await press(m.native_bench_interrupted_title());
+  expect(nav.push).toHaveBeenCalledWith({ pathname: '/config/bench', params: { server: 'casa', view: 'result', run: 'r2' } });
+});
+
 it('erro mostra o motivo e tenta de novo; servidor sem bancada pede atualização; sem rodada mostra o vazio', async () => {
   routes['/api/bench/overview'] = json({ detail: 'x' }, 404);
   await render();

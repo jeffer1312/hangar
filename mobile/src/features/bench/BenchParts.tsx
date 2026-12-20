@@ -16,6 +16,11 @@ export function GroupTitle({ children }: { children: string }) {
 }
 
 export function LastRunRow({ run, detail, onPress }: { run: BenchRunSummary; detail: Load<BenchRunDetail>; onPress: () => void }) {
+  // A interrompida só continua pelo desktop: o motivo e o aviso no lugar do veredito.
+  if (run.state === 'interrupted') {
+    const why = run.error || m.native_bench_live_interrupted_note();
+    return <MachineRow title={m.native_bench_interrupted_title()} description={`${why}\n${m.bench_mobile_continue_desktop()}`} onPress={onPress} />;
+  }
   const verdict = detail.kind === 'ok' ? detail.data.verdict.all : null;
   const line = verdict ? benchVerdictLine(verdict, (id) => benchCompetitorName(detail.kind === 'ok' ? detail.data.summary : run, id)) : null;
   const description = detail.kind === 'error' ? detail.text : detail.kind === 'loading' ? m.comum_carregando() : line?.detail ?? run.suite_name;

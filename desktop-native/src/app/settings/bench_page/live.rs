@@ -1,7 +1,7 @@
 //! O andamento da rodada ativa, lido do servidor: progresso real, gasto até agora, a grade das execuções e o Parar com
-//! confirmação; interrompida, o Continuar.
+//! confirmação. A interrompida mostra no Resultado o motivo e o Continuar, também com confirmação.
 use super::*;
-use super::result::{bench_card, card_head, chip, competitor_ids, pct, usd};
+use super::result::{bench_card, card_head, chip, competitor_ids, pct, points, usd};
 use crate::api::bench::{ExecState, RunDetail, RunState, RunSummary};
 
 /// "12 min" ou "1 h 05 min".
@@ -10,6 +10,23 @@ pub(super) fn elapsed(seconds: f64) -> String {
     if minutes == 0 { tr("bench_elapsed_under_min") }
     else if minutes < 60 { tr("bench_elapsed_min").replace("{n}", &minutes.to_string()) }
     else { tr("bench_elapsed_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
+}
+
+/// O teto sugerido para continuar a rodada parada pelo teto: metade a mais que o maior entre o teto e o gasto, em
+/// múltiplos de US$ 5, sempre acima do gasto.
+pub(super) fn suggested_cap(run: &RunSummary) -> f64 {
+    let base = run.max_usd.unwrap_or(0.).max(run.cost_usd);
+    ((base * 1.5 / 5.).ceil() * 5.).max(5.)
+}
+
+/// O teto digitado (`12,5`, `12.5` ou `US$ 12`); precisa passar do gasto, senão a rodada para de novo na hora.
+pub(super) fn parse_cap(text: &str, spent: f64) -> Result<f64, String> {
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, ',' | '.')).map(|c| if c == ',' { '.' } else { c }).collect();
+    match digits.parse::<f64>() {
+        Ok(value) if value.is_finite() && value > spent => Ok(value),
+        Ok(value) if value.is_finite() => Err(tr("bench_cap_low").replace("{gasto}", &usd(spent))),
+        _ => Err(tr("bench_cap_invalid")),
+    }
 }
 
 /// O estado de uma execução na grade: o resumo da rodada diz quem está trabalhando agora, mais novo que a grade lida.
@@ -59,11 +76,7 @@ impl Hangar {
         let id = run.run_id.clone();
         let stop = Button::new("bench-stop").danger().small().icon(IconName::CircleStop).label(tr("bench_stop")).disabled(busy)
             .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), window, cx)));
-        let id = run.run_id.clone();
-        let resume = Button::new("bench-continue").primary().small().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
-            .on_click(cx.listener(move |this, _, _, cx| this.bench_action(id.clone(), "continue", cx)));
         let actions = div().flex().items_center().gap(px(8.)).map(|el| match run.state {
-            RunState::Interrupted => el.child(resume).child(stop),
             RunState::Stopping => el.child(Button::new("bench-stopping").small().disabled(true).label(tr("bench_live_stopping_button"))),
             _ => el.child(stop),
         });
@@ -84,6 +97,61 @@ impl Hangar {
             .child(actions);
         let grid = self.bench_live_grid(run, detail.as_ref(), cx);
         div().flex().flex_col().gap(px(16.)).child(top).child(grid).into_any_element()
+    }
+
+    /// O aviso da rodada interrompida no Resultado: o motivo e o Continuar; parada pelo teto, o campo do teto novo.
+    pub(super) fn render_bench_interrupted(&mut self, run: &RunSummary, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let cap = run.capped.then(|| self.bench_cap_input(run, window, cx));
+        let page = &self.settings_ui.bench;
+        let busy = page.action.loading;
+        let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
+        let cap_error = page.cap_error.clone().filter(|_| cap.is_some());
+        let (id, spent) = (run.run_id.clone(), run.cost_usd);
+        let typed = cap.clone();
+        // O teto é lido no clique: digitar no campo não redesenha a página.
+        let resume = Button::new("bench-continue").primary().small().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
+            .on_click(cx.listener(move |this, _, window, cx| match typed.as_ref().map(|input| parse_cap(&input.read(cx).value(), spent)) {
+                Some(Err(error)) => {
+                    this.settings_ui.bench.cap_error = Some(error);
+                    cx.notify();
+                }
+                max => {
+                    this.settings_ui.bench.cap_error = None;
+                    this.ask_bench_continue(id.clone(), max.and_then(Result::ok), window, cx);
+                }
+            }));
+        let reason = run.error.clone().unwrap_or_else(|| tr("bench_live_interrupted_note"));
+        let field = cap.map(|input| div().flex().flex_col().gap(px(6.))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
+                .child(tr("bench_cap_label").replace("{gasto}", &usd(run.cost_usd))))
+            .child(div().w(px(160.)).child(Input::new(&input).small().aria_label(tr("bench_cap_label_short"))))
+            .children(cap_error.map(|e| div().text_size(px(12.)).text_color(theme::danger_text()).child(e))));
+        bench_card().p(px(20.)).gap(px(12.))
+            .child(settings_alert_banner(theme::Alert::Warning, div().flex().flex_col().gap(px(4.)).whitespace_normal()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("bench_interrupted_title")))
+                .child(reason)))
+            .children(field)
+            .children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .child(div().flex().items_center().gap(px(8.)).child(resume))
+    }
+
+    /// O campo do teto novo, criado no primeiro desenho e preenchido com o sugerido a cada rodada mostrada.
+    fn bench_cap_input(&mut self, run: &RunSummary, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let page = &mut self.settings_ui.bench;
+        let input = match &page.cap_input {
+            Some(input) => input.clone(),
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                page.cap_input = Some(input.clone());
+                input
+            }
+        };
+        if page.cap_for.as_deref() != Some(run.run_id.as_str()) {
+            (page.cap_for, page.cap_error) = (Some(run.run_id.clone()), None);
+            let text = points(suggested_cap(run));
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        input
     }
 
     fn bench_live_grid(&self, run: &RunSummary, detail: Option<&RunDetail>, cx: &mut Context<Self>) -> Div {
@@ -148,7 +216,7 @@ pub(super) fn working_session<'a>(run: &'a RunSummary, case: &str, competitor: &
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, cell, elapsed, working_session};
+    use super::{Cell, cell, elapsed, parse_cap, suggested_cap, working_session};
     use crate::api::bench::{Exec, ExecState, RunDetail, RunSummary, RunningExec};
 
     #[test]
@@ -164,6 +232,19 @@ mod tests {
         assert_eq!(cell(&RunSummary::default(), None, "c1", "a"), Cell::Missing);
         run.running[0].session = Some("bench-r1-c1-a".into());
         assert_eq!((working_session(&run, "c1", "a"), working_session(&run, "c1", "b")), (Some("bench-r1-c1-a"), None));
+    }
+
+    #[test]
+    fn the_new_cap_is_suggested_above_the_spend_and_must_pass_it() {
+        crate::i18n::english_in_this_thread(false);
+        let run = |max: Option<f64>, cost: f64| RunSummary { max_usd: max, cost_usd: cost, ..Default::default() };
+        assert_eq!(suggested_cap(&run(Some(10.), 10.4)), 20.);
+        assert_eq!(suggested_cap(&run(Some(1e-6), 0.02)), 5.);
+        assert_eq!(suggested_cap(&run(None, 31.)), 50.);
+        assert_eq!(parse_cap("12,5", 10.), Ok(12.5));
+        assert_eq!(parse_cap("US$ 20", 10.), Ok(20.));
+        assert!(parse_cap("8", 10.).unwrap_err().contains("10,00"), "abaixo do gasto, o motivo cita o gasto");
+        assert!(parse_cap("", 10.).is_err() && parse_cap("abc", 10.).is_err());
     }
 
     #[test]

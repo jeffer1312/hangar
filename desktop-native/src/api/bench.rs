@@ -75,8 +75,8 @@ fn session<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 pub enum RunState { Running, Stopping, Interrupted, Stopped, Done, #[default] #[serde(other)] Unknown }
 
 impl RunState {
-    /// Ainda é a rodada ativa do servidor: andando, parando ou esperando o Continuar.
-    pub fn active(self) -> bool { matches!(self, RunState::Running | RunState::Stopping | RunState::Interrupted) }
+    /// Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o Continuar no Resultado.
+    pub fn active(self) -> bool { matches!(self, RunState::Running | RunState::Stopping) }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -115,6 +115,10 @@ pub struct RunSummary {
     #[serde(deserialize_with = "count")] pub cases: u32,
     #[serde(deserialize_with = "lenient")] pub env: String,
     #[serde(deserialize_with = "text_or_json")] pub error: Option<String>,
+    /// O teto em US$; nulo sem teto.
+    #[serde(deserialize_with = "lenient")] pub max_usd: Option<f64>,
+    /// Interrompida pelo teto: o Continuar pede um maior.
+    #[serde(deserialize_with = "truthy")] pub capped: bool,
 }
 
 impl RunSummary {
@@ -138,6 +142,8 @@ pub struct Suite {
 #[serde(default)]
 pub struct Overview {
     #[serde(deserialize_with = "lenient")] pub active: Option<RunSummary>,
+    /// A interrompida que nenhuma rodada seguiu: a página abre nela, com o Continuar.
+    #[serde(deserialize_with = "lenient")] pub interrupted: Option<RunSummary>,
     #[serde(deserialize_with = "list")] pub runs: Vec<RunSummary>,
     #[serde(deserialize_with = "list")] pub suites: Vec<Suite>,
 }
@@ -568,7 +574,17 @@ mod tests {
         assert_eq!((active.state, active.total, active.done, active.cases, active.competitors.len()), (RunState::Running, 4, 1, 2, 1));
         assert_eq!(overview.runs.len(), 1);
         assert_eq!((overview.runs[0].state, overview.runs[0].cost_usd), (RunState::Unknown, 0.));
-        assert!(overview.suites.is_empty());
+        assert!(overview.suites.is_empty() && overview.interrupted.is_none());
+    }
+
+    #[test]
+    fn the_interrupted_run_comes_apart_from_the_active_one_with_its_cap() {
+        let overview: Overview = serde_json::from_value(json!({
+            "active": null, "interrupted": {"run_id": "r1", "state": "interrupted", "error": "teto de US$ 5.00 atingido", "max_usd": 5.0, "capped": true},
+        })).unwrap();
+        let run = overview.interrupted.unwrap();
+        assert_eq!((run.state.active(), run.max_usd, run.capped, run.error.as_deref()), (false, Some(5.), true, Some("teto de US$ 5.00 atingido")));
+        assert!(RunState::Running.active() && RunState::Stopping.active());
     }
 
     #[test]

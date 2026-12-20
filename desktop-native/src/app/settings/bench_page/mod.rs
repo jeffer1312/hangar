@@ -48,6 +48,13 @@ pub(in crate::app) struct PageUi {
     notified: HashSet<String>,
     /// A rodada que o Parar pediu, esperando a confirmação do diálogo.
     pending_stop: Option<String>,
+    /// A rodada e o teto novo que o Continuar pediu, esperando a confirmação.
+    pending_continue: Option<(String, Option<f64>)>,
+    /// O campo do teto novo da rodada parada pelo teto, criado no primeiro desenho; `cap_for` é a rodada que ele preencheu.
+    cap_input: Option<Entity<InputState>>,
+    cap_for: Option<String>,
+    /// O teto digitado que não serve, com o motivo.
+    cap_error: Option<String>,
     action: Remote<()>,
     toast: Toast,
     new_run: new_run::NewRunUi,
@@ -61,7 +68,7 @@ pub(super) struct EventOutcome { pub changed: bool, pub progressed: bool, pub no
 impl PageUi {
     /// Voltar à página relê tudo do servidor; o que já estava na tela fica até a resposta chegar.
     pub(super) fn opened(&mut self) {
-        (self.run_for, self.exec_for, self.pending_stop) = (None, None, None);
+        (self.run_for, self.exec_for, self.pending_stop, self.pending_continue, self.cap_for) = (None, None, None, None, None);
         self.new_run.opened();
         self.cases.opened();
     }
@@ -132,7 +139,7 @@ impl PageUi {
         match &self.overview.value {
             None => Shown::Loading,
             Some(Err(error)) => Shown::Failed(error.clone()),
-            Some(Ok(overview)) => overview.runs.first().map_or(Shown::Empty, Shown::Done),
+            Some(Ok(overview)) => overview.interrupted.as_ref().or(overview.runs.first()).map_or(Shown::Empty, Shown::Done),
         }
     }
 
@@ -140,6 +147,11 @@ impl PageUi {
 
     /// O diálogo confirmou: devolve a rodada a parar, uma vez.
     pub(super) fn confirm_stop(&mut self) -> Option<String> { self.pending_stop.take() }
+
+    pub(super) fn ask_continue(&mut self, run_id: String, max_usd: Option<f64>) { self.pending_continue = Some((run_id, max_usd)); }
+
+    /// O diálogo confirmou: devolve a rodada a continuar e o teto novo, uma vez.
+    pub(super) fn confirm_continue(&mut self) -> Option<(String, Option<f64>)> { self.pending_continue.take() }
 }
 
 /// O texto de uma falha de leitura: servidor sem a rota diz para atualizar.
@@ -215,11 +227,11 @@ impl Hangar {
     }
 
     /// Parar ou continuar a rodada; a resposta relê o andamento.
-    fn bench_action(&mut self, run_id: String, verb: &'static str, cx: &mut Context<Self>) {
+    fn bench_action(&mut self, run_id: String, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let seq = self.settings_ui.bench.action.start();
         run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(serde_json::json!({})), TIMEOUT).await
+            api.server_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(body), TIMEOUT).await
         }, cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             let page = &mut this.settings_ui.bench;
@@ -235,7 +247,24 @@ impl Hangar {
         self.settings_ui.bench.ask_stop(run_id);
         let weak = cx.entity().downgrade();
         chrome::confirm_alert(window, cx, tr("bench_stop_title"), tr("bench_stop_body"), tr("bench_stop_ok"), ButtonVariant::Danger, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, "stop", cx) });
+            let _ = weak.update(cx, |this, cx| if let Some(id) = this.settings_ui.bench.confirm_stop() { this.bench_action(id, "stop", serde_json::json!({}), cx) });
+            true
+        });
+    }
+
+    /// Continuar a interrompida passa por confirmação; parada pelo teto, manda o teto novo.
+    pub(super) fn ask_bench_continue(&mut self, run_id: String, max_usd: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_ui.bench.ask_continue(run_id, max_usd);
+        let body = match max_usd {
+            Some(max) => tr("bench_continue_body_cap").replace("{teto}", &result::usd(max)),
+            None => tr("bench_continue_body"),
+        };
+        let weak = cx.entity().downgrade();
+        chrome::confirm_alert(window, cx, tr("bench_continue_title"), body, tr("bench_continue"), ButtonVariant::Primary, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| if let Some((id, max)) = this.settings_ui.bench.confirm_continue() {
+                let body = max.map_or_else(|| serde_json::json!({}), |max| serde_json::json!({"max_usd": max}));
+                this.bench_action(id, "continue", body, cx);
+            });
             true
         });
     }
@@ -339,13 +368,13 @@ mod tests {
     fn reopening_with_an_active_run_shows_its_progress_not_an_empty_page() {
         let mut page = PageUi::default();
         let seq = page.overview.start();
-        page.receive_overview("pc", seq, Ok(Overview { active: Some(run("r2", RunState::Running, 1)), runs: vec![run("r1", RunState::Done, 4)], suites: Vec::new() }));
+        page.receive_overview("pc", seq, Ok(Overview { active: Some(run("r2", RunState::Running, 1)), runs: vec![run("r1", RunState::Done, 4)], ..Default::default() }));
         page.opened();
         assert!(matches!(page.shown("pc"), Shown::Live(r) if r.run_id == "r2"));
         // Reaberto do zero (app reiniciado), o evento da lista já basta, antes da leitura chegar.
         let mut fresh = PageUi::default();
-        fresh.receive_event("pc", Event { active: Some(run("r2", RunState::Interrupted, 3)), finished: None });
-        assert!(matches!(fresh.shown("pc"), Shown::Live(r) if r.state == RunState::Interrupted));
+        fresh.receive_event("pc", Event { active: Some(run("r2", RunState::Stopping, 3)), finished: None });
+        assert!(matches!(fresh.shown("pc"), Shown::Live(r) if r.state == RunState::Stopping));
         // Sem rodada nem leitura: carregando, não vazio.
         assert_eq!(PageUi::default().shown("pc"), Shown::Loading);
     }
@@ -354,7 +383,7 @@ mod tests {
     fn without_an_active_run_the_newest_finished_one_is_shown_or_the_chosen_one() {
         let mut page = PageUi::default();
         let seq = page.overview.start();
-        page.receive_overview("pc", seq, Ok(Overview { active: None, runs: vec![run("old", RunState::Done, 1), run("new", RunState::Done, 4)], suites: Vec::new() }));
+        page.receive_overview("pc", seq, Ok(Overview { active: None, runs: vec![run("old", RunState::Done, 1), run("new", RunState::Done, 4)], ..Default::default() }));
         assert!(matches!(page.shown("pc"), Shown::Done(r) if r.run_id == "new"));
         page.chosen = Some("old".into());
         assert!(matches!(page.shown("pc"), Shown::Done(r) if r.run_id == "old"));
@@ -396,6 +425,29 @@ mod tests {
         page.show_live();
         assert_eq!(page.tab, super::Tab::Result);
         assert!(matches!(page.shown("pc"), Shown::Live(r) if r.run_id == "r9"));
+    }
+
+    /// A interrompida não é ativa: sem pílula nem andamento, a página abre no Resultado dela, onde fica o Continuar.
+    #[test]
+    fn an_interrupted_run_opens_in_its_result_without_the_pill() {
+        let mut page = PageUi::default();
+        let stuck = run("r2", RunState::Interrupted, 3);
+        page.receive_event("pc", Event { active: Some(stuck.clone()), finished: None });
+        assert!(page.pill("pc").is_none(), "a pílula não conta a interrompida");
+        let seq = page.overview.start();
+        page.receive_overview("pc", seq, Ok(Overview { interrupted: Some(stuck.clone()), runs: vec![run("r1", RunState::Done, 4), stuck], ..Default::default() }));
+        assert!(page.pill("pc").is_none());
+        assert!(matches!(page.shown("pc"), Shown::Done(r) if r.run_id == "r2" && r.state == RunState::Interrupted));
+    }
+
+    #[test]
+    fn continuing_needs_the_confirmation_and_carries_the_new_cap() {
+        let mut page = PageUi::default();
+        assert_eq!(page.confirm_continue(), None, "sem o Continuar, confirmar não manda nada");
+        page.ask_continue("r1".into(), Some(15.));
+        assert!(!page.action.loading, "o Continuar só abre o diálogo");
+        assert_eq!(page.confirm_continue(), Some(("r1".to_owned(), Some(15.))));
+        assert_eq!(page.confirm_continue(), None, "uma confirmação, um pedido");
     }
 
     #[test]

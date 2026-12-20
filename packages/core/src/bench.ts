@@ -61,8 +61,8 @@ const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T)
 const RUN_STATES = ['running', 'stopping', 'interrupted', 'stopped', 'done'] as const;
 const EXEC_STATES = ['queue', 'running', 'done', 'failed'] as const;
 
-/** Ainda é a rodada ativa do servidor: andando, parando ou esperando o Continuar. */
-export const benchRunActive = (state: BenchRunState) => state === 'running' || state === 'stopping' || state === 'interrupted';
+/** Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o Continuar do desktop. */
+export const benchRunActive = (state: BenchRunState) => state === 'running' || state === 'stopping';
 
 function summary(o: Obj): BenchRunSummary {
   return {

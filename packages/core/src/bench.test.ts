@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { overwriteGetLocale } from './paraglide/runtime';
 import {
-  benchCaseRows, benchCompetitorCards, benchElapsed, benchLiveText, benchPoints, benchUsd, benchVerdictLine, benchVerdictText,
+  benchCaseRows, benchCompetitorCards, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchUsd, benchVerdictLine, benchVerdictText,
   parseBenchCaseDetail, parseBenchEvent, parseBenchOverview, parseBenchRunDetail, parseBenchSuiteCases, type BenchVerdict,
 } from './bench';
 
@@ -11,6 +11,10 @@ const name = (id: string) => (id === 'a' ? 'Alfa' : 'Beta');
 const verdict = (kind: BenchVerdict['kind'], diff: number, extra: Partial<BenchVerdict> = {}): BenchVerdict => ({
   kind, a: 'a', b: 'b', mean_a: 80, mean_b: 80 - diff, diff, margin: 9, n_paired: 11, differ: 2, graded_a: 11, total_a: 12,
   graded_b: 12, total_b: 12, cost_a: 2, cost_b: 1, time_a: 300, time_b: 600, ...extra,
+});
+
+it('a interrompida não é ativa: espera o Continuar do desktop', () => {
+  expect([benchRunActive('running'), benchRunActive('stopping'), benchRunActive('interrupted'), benchRunActive('done')]).toEqual([true, true, false, false]);
 });
 
 describe('leitura tolerante', () => {
