@@ -441,7 +441,7 @@ fn result_line(result: &ExecResult) -> String {
     format!("{}: {status}{pct}{error}", result.exec_id)
 }
 
-fn closed_label(closed: &Closed) -> String {
+pub(crate) fn closed_label(closed: &Closed) -> String {
     match closed {
         Closed::Confirmed => "closed".to_owned(),
         Closed::Gone => "gone".to_owned(),

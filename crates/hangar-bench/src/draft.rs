@@ -83,6 +83,12 @@ impl Drafts {
         self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Segura o rascunho: o teste para a reserva de uma rodada antes de ela girar o `request_id`.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.guard()
+    }
+
     /// O rascunho de agora; o primeiro já nasce gravado, para todo aparelho ler o mesmo `request_id`.
     pub(crate) fn get(&self) -> Result<Draft, String> {
         let _guard = self.guard();

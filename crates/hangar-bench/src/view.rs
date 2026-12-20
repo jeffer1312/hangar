@@ -165,7 +165,7 @@ fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Ex
 }
 
 /// Outro processo (o `hangar-server bench run` do terminal) segura a rodada.
-fn foreign_lock(run_dir: &Path) -> bool {
+pub(crate) fn foreign_lock(run_dir: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(run_dir.join("lock")) else { return false };
     let Ok(pid) = text.trim().parse::<u32>() else { return false };
     pid != std::process::id() && hangar_core::terminal_process::pid_alive(pid).unwrap_or(false)

@@ -65,7 +65,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ativa volta pelo caminho do `--resume`; caiu de novo depois de uma retomada automática sem nenhuma execução nova
   registrada, fica `interrupted` com Continuar, sem laço (Continuar zera a conta). Antes de retomar, o gasto das
   execuções cortadas no meio (pelo transcript ou, sem ele, pela estimativa) entra no teto em US$: passou, ou passaria
-  com o que falta, a rodada não continua. [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
+  com o que falta, a rodada não continua; gasto ou previsão sem valor também barra, salvo a rodada aceita sem estimativa.
+  [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -1278,7 +1279,9 @@ automática porque a pessoa já pediu a rodada e o teto vale; ela acontece uma v
 repete logo na subida não virar laço que gasta a cada volta. O teto soma o gasto de antes da queda, inclusive a
 execução cortada no meio: contar só o que chegou ao registro deixaria cada reinício gastar o teto de novo. Os testes
 de `service.rs` cobrem os dois começos simultâneos, a queda no meio, a segunda queda sem progresso e o teto passado
-com a execução cortada.
+com a execução cortada. Gasto sem preço não conta como zero: um modelo fora da tabela gastaria sem nunca chegar ao
+teto. O Começar roda numa tarefa solta, porque o cliente que cai no meio largava a reserva gravada sem a tarefa da
+rodada.
 
 ## Pasta de planos sem o nome do Superpowers (18/12/2026)
 

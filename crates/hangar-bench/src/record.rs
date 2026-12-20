@@ -516,6 +516,8 @@ pub(crate) struct RunFile {
     /// A prova final escondida (`holdout::to_json`); ausente sem ela.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holdout: Option<Value>,
+    /// `false` enquanto a máquina não foi conferida (versões, envelope, commit da suíte): a retomada completa.
+    pub prepared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -553,6 +555,7 @@ pub(crate) struct SavedRun {
     /// Ausente em rodada gravada antes do campo.
     pub work_root: Option<PathBuf>,
     pub versions: BTreeMap<String, Option<String>>,
+    pub prepared: bool,
 }
 
 /// O `run.json` inteiro, como está no disco.
@@ -602,6 +605,8 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         keep_copies: raw["keep_copies"].as_bool().unwrap_or(false),
         work_root: raw["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from),
         versions,
+        // A rodada gravada antes do campo nasceu com a máquina conferida.
+        prepared: raw["prepared"].as_bool().unwrap_or(true),
     })
 }
 

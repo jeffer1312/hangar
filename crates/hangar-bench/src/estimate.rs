@@ -173,10 +173,10 @@ pub(crate) fn refusal(estimate: &Estimate, max_usd: Option<f64>, allow_unestimat
     None
 }
 
-/// A estimativa para o `run.json`.
-pub(crate) fn to_json(estimate: &Estimate, max_usd: Option<f64>) -> Value {
+/// A estimativa para o `run.json`, com o aceite de rodar sem estimativa: a retomada confere o teto com ele.
+pub(crate) fn to_json(estimate: &Estimate, max_usd: Option<f64>, allow_unestimated: bool) -> Value {
     json!({"lines": estimate.lines, "total_usd": estimate.total_usd, "unestimated": estimate.unestimated, "repeat": estimate.repeat,
-        "max_usd": max_usd})
+        "max_usd": max_usd, "allow_unestimated": allow_unestimated})
 }
 
 /// O texto que `estimate` e `run` imprimem.

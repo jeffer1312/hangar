@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hangar_costs::pricing::Pricing;
+use serde_json::json;
 
 use crate::cli::{canonical, pick_competitors};
-use crate::driver::{self, BenchEnv, Driver};
+use crate::driver::{self, BenchEnv, Closed, Driver};
 use crate::error::ExecError;
 use crate::estimate::{self, Estimate};
-use crate::record::{self, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
+use crate::record::{self, EventLog, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
 use crate::runner::{self, Leftovers, Plan, RunIsolation, Timing};
 use crate::suite::{Case, Category, Competitor, FORMAT, Suite};
 
@@ -162,10 +163,11 @@ pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &
         keep_copies: run.keep_copies,
         work_root: work_root.to_string_lossy().into_owned(),
         versions: BTreeMap::new(),
-        estimate: estimate::to_json(estimate, run.max_usd),
+        estimate: estimate::to_json(estimate, run.max_usd, run.allow_unestimated),
         isolation: "none".to_owned(),
         isolation_reason: None,
         holdout: run.holdout.then(|| crate::holdout::to_json(crate::holdout::new_seed(), &selection.cases.iter().map(|case| case.id.clone()).collect::<Vec<_>>())),
+        prepared: false,
     };
     run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
     Ok(Allocated { paths, lock, run_file })
@@ -195,6 +197,7 @@ pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Sele
     run_file.versions.clone_from(&versions);
     run_file.isolation.clone_from(&isolation.name);
     run_file.isolation_reason.clone_from(&isolation.reason);
+    run_file.prepared = true;
     run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
     let plan = Arc::new(Plan {
         paths,
@@ -247,11 +250,20 @@ pub(crate) async fn resume<D: Driver>(
     // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
     let lock = RunLock::acquire(&paths.run_dir())?;
     let events = record::read_events(&paths.events_file()).map_err(|error| format!("{}: {error}", paths.events_file().display()))?;
-    let (commit, _) = runner::suite_commit(&suite.dir).await;
-    if commit != saved.suite_commit {
+    let (commit, dirty) = runner::suite_commit(&suite.dir).await;
+    if saved.prepared && commit != saved.suite_commit {
         eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
     }
     let isolation = if setup.probe { runner::isolation(&paths, &suite.dir, &repos).await } else { unprobed() };
+    let versions = if saved.prepared {
+        saved.versions
+    } else {
+        // A queda pegou a rodada antes do `prepare`: sem completar, cada registro sairia sem as versões dos CLIs e a
+        // rodada ficaria marcada sem envelope.
+        let versions = if setup.probe { runner::cli_versions(&runner::harnesses(&saved.competitors)).await } else { BTreeMap::new() };
+        complete_run_file(&paths.run_file(), commit, dirty, &versions, &isolation)?;
+        versions
+    };
     let plan = Arc::new(Plan {
         paths,
         suite,
@@ -262,7 +274,7 @@ pub(crate) async fn resume<D: Driver>(
         parallel: parallel.unwrap_or(saved.parallel),
         repeat: saved.repeat,
         keep_copies: saved.keep_copies,
-        versions: saved.versions,
+        versions,
         timing: setup.timing,
         pricing: setup.pricing.clone(),
         isolation,
@@ -271,4 +283,50 @@ pub(crate) async fn resume<D: Driver>(
     let mut skip = events.recorded.clone();
     skip.extend(leftovers.blocked.iter().cloned());
     Ok(Resumed { plan, lock, events, leftovers, skip })
+}
+
+/// O que o `prepare` gravaria, no `run.json` de uma rodada que caiu antes dele.
+fn complete_run_file(path: &Path, commit: Option<String>, dirty: bool, versions: &BTreeMap<String, Option<String>>, isolation: &RunIsolation) -> Result<(), String> {
+    let mut run = record::read_run_value(path)?;
+    run["suite"]["commit"] = json!(commit);
+    run["suite"]["dirty"] = json!(dirty);
+    run["versions"] = json!(versions);
+    run["isolation"] = json!(isolation.name);
+    run["isolation_reason"] = json!(isolation.reason);
+    run["prepared"] = json!(true);
+    let bytes = serde_json::to_vec_pretty(&run).map_err(|error| error.to_string())?;
+    hangar_core::fs::atomic_write(path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Fecha pelo nome, sem suíte nem clone, as sessões que sobraram da tentativa anterior: a retomada que falhou e a
+/// queda repetida deixariam o agente trabalhando e gastando até alguém tocar em Continuar. Volta as que não fecharam.
+///
+/// # Errors
+///
+/// Trava de outro processo vivo (as sessões são da rodada dele) ou `events.jsonl` que não abre.
+pub(crate) async fn close_orphans<D: Driver>(driver: &D, root: &Path, run_id: &str) -> Result<Vec<String>, String> {
+    let dir = root.join("runs").join(run_id);
+    let _lock = RunLock::acquire(&dir)?;
+    let events_file = dir.join("events.jsonl");
+    let at = |error: std::io::Error| format!("{}: {error}", events_file.display());
+    let summary = record::read_events(&events_file).map_err(at)?;
+    let mut names: BTreeMap<String, String> = summary.unclosed.iter().map(|(exec, name)| (name.clone(), exec.clone())).collect();
+    names.extend(summary.sessions.iter().filter(|(exec, _)| !summary.recorded.contains(*exec)).map(|(exec, name)| (name.clone(), exec.clone())));
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed: Option<BTreeSet<String>> = driver.list().await.ok().map(|rows| rows.into_iter().map(|row| row.name).collect());
+    let events = EventLog::open(&events_file).map_err(at)?;
+    let mut open = Vec::new();
+    for (name, exec) in names {
+        let closed = if listed.as_ref().is_some_and(|listed| !listed.contains(&name)) { Closed::Gone } else { driver.close(&name).await };
+        // Sem evento na execução registrada: a retomada ainda a vê sem fechar e apaga a cópia que ela guardou.
+        if !summary.recorded.contains(&exec) {
+            events.emit("session_closed", &exec, json!({"session": name, "result": runner::closed_label(&closed), "phase": "resume"}));
+        }
+        if matches!(closed, Closed::KillUnconfirmed | Closed::Failed(_)) {
+            open.push(name);
+        }
+    }
+    Ok(open)
 }
