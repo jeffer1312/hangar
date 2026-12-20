@@ -55,7 +55,8 @@ fn task_attempts(output: &str) -> Vec<serde_json::Value> {
     })).collect()
 }
 
-/// O `windows-tasks.ps1` não conseguiu ler os processos do backend e não parou nada.
+/// O `windows-tasks.ps1` não parou nada: o WMI não leu os processos do backend ou outra instalação ou
+/// recuperação segura a trava.
 const REFUSED_BEFORE_STOPPING: &str = "hangar-reinicio: recusado antes de parar";
 
 /// A tentativa em que a porta do backend abriu.

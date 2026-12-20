@@ -704,7 +704,8 @@ pub const INTERRUPTED: &str = "update_interrupted";
 /// `codigo` do índice da release que a rede ou o servidor não entregou: nada foi baixado nem trocado.
 pub const INDEX_UNREACHABLE: &str = "update_index_unreachable";
 
-/// `codigo` do reinício que o WMI do Windows não deixou começar, com a versão anterior de volta no ar.
+/// `codigo` do reinício que o Windows não deixou começar (WMI fora do ar ou trava de instalação ou
+/// recuperação ocupada), com a versão anterior de volta no ar.
 pub const RESTART_WMI_UNAVAILABLE: &str = "update_restart_wmi_unavailable";
 
 /// Começo do erro do reinício recusado antes de parar qualquer processo (`hangar-reinicio: recusado antes
