@@ -16897,6 +16897,7 @@
   "native_bench_comp_model": "Modelo",
   "native_bench_comp_model_placeholder": "id do modelo, como o harness aceita",
   "native_bench_comp_model_free": "O servidor não listou modelos para esta conta: escreva o id do modelo.",
+  "native_bench_comp_models_failed": "Os modelos não vieram: {erro}. Escreva o id do modelo.",
   "native_bench_comp_effort": "Esforço",
   "native_bench_comp_effort_default": "Padrão",
   "native_bench_comp_name": "Nome",

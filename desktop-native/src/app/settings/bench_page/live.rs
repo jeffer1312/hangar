@@ -2,7 +2,7 @@
 //! confirmação. A interrompida mostra no Resultado o motivo e o Continuar, também com confirmação.
 use super::*;
 use super::result::{bench_card, card_head, chip, competitor_ids, pct, points, usd};
-use crate::api::bench::{ExecState, RunDetail, RunState, RunSummary};
+use crate::api::bench::{Exec, ExecState, RunDetail, RunState, RunSummary};
 
 /// "12 min" ou "1 h 05 min".
 pub(super) fn elapsed(seconds: f64) -> String {
@@ -61,16 +61,21 @@ fn cap_number(text: &str) -> Option<f64> {
 #[derive(Debug, PartialEq)]
 pub(super) enum Cell { Queue, Working(f64), Ready(Option<f64>, Option<f64>), Dropped, Missing }
 
+/// Com repetições, a célula junta todas: alguma trabalhando ou na fila vale antes do pronto, e pronta mostra a média
+/// das notas e o custo somado.
 pub(super) fn cell(run: &RunSummary, detail: Option<&RunDetail>, case: &str, competitor: &str) -> Cell {
     if let Some(r) = run.running.iter().find(|r| r.case == case && r.competitor == competitor) { return Cell::Working(r.since_ts.unwrap_or(run.created_ts)); }
-    let Some(exec) = detail.and_then(|d| d.execs.iter().find(|e| e.case == case && e.competitor == competitor)) else { return Cell::Missing };
-    match exec.state {
-        ExecState::Queue => Cell::Queue,
-        ExecState::Running => Cell::Working(exec.since_ts.unwrap_or(run.created_ts)),
-        ExecState::Done => Cell::Ready(exec.pct, exec.cost_usd),
-        ExecState::Failed => Cell::Dropped,
-        ExecState::Unknown => Cell::Missing,
+    let execs: Vec<&Exec> = detail.map(|d| d.execs.iter().filter(|e| e.case == case && e.competitor == competitor).collect()).unwrap_or_default();
+    if let Some(exec) = execs.iter().find(|e| e.state == ExecState::Running) { return Cell::Working(exec.since_ts.unwrap_or(run.created_ts)); }
+    if execs.iter().any(|e| e.state == ExecState::Queue) { return Cell::Queue; }
+    let done: Vec<&&Exec> = execs.iter().filter(|e| e.state == ExecState::Done).collect();
+    if done.is_empty() {
+        return if execs.iter().any(|e| e.state == ExecState::Failed) { Cell::Dropped } else { Cell::Missing };
     }
+    let grades: Vec<f64> = done.iter().filter_map(|e| e.pct).collect();
+    let costs: Vec<f64> = execs.iter().filter_map(|e| e.cost_usd).collect();
+    let grade = (!grades.is_empty()).then(|| grades.iter().sum::<f64>() / grades.len() as f64);
+    Cell::Ready(grade, (!costs.is_empty()).then(|| costs.iter().sum()))
 }
 
 impl Hangar {
@@ -260,6 +265,17 @@ mod tests {
         assert_eq!(cell(&RunSummary::default(), None, "c1", "a"), Cell::Missing);
         run.running[0].session = Some("bench-r1-c1-a".into());
         assert_eq!((working_session(&run, "c1", "a"), working_session(&run, "c1", "b")), (Some("bench-r1-c1-a"), None));
+    }
+
+    /// Repetições: uma pronta e outra na fila é fila; todas prontas, a média e o custo somado.
+    #[test]
+    fn the_grid_cell_counts_every_repetition() {
+        let exec = |state, pct: Option<f64>| Exec { case: "c1".into(), competitor: "a".into(), state, pct, cost_usd: Some(1.), ..Default::default() };
+        let run = RunSummary::default();
+        let waiting = RunDetail { execs: vec![exec(ExecState::Done, Some(100.)), exec(ExecState::Queue, None)], ..Default::default() };
+        assert_eq!(cell(&run, Some(&waiting), "c1", "a"), Cell::Queue);
+        let ready = RunDetail { execs: vec![exec(ExecState::Done, Some(100.)), exec(ExecState::Failed, None), exec(ExecState::Done, Some(50.))], ..Default::default() };
+        assert_eq!(cell(&run, Some(&ready), "c1", "a"), Cell::Ready(Some(75.), Some(3.)));
     }
 
     #[test]

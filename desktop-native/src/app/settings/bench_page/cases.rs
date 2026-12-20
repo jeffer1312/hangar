@@ -38,6 +38,8 @@ pub(in crate::app) struct CasesUi {
     open: Option<(String, String)>,
     detail: Remote<CaseDetail>,
     detail_for: Option<(String, String)>,
+    /// De qual (suíte, caso) é o detalhe guardado: abrir outro não mostra o anterior enquanto o novo chega.
+    detail_shown: Option<(String, String)>,
     generator_open: bool,
     /// O teste que o Tirar pediu, esperando a confirmação do diálogo: (caso, teste).
     pending_drop: Option<(String, String)>,
@@ -69,9 +71,13 @@ fn review_failure(error: &crate::api::Failure) -> String {
     if error.code.as_deref() == Some("bench_case_run_unfinished") { tr("bench_cases_run_unfinished") } else { failure(error) }
 }
 
-/// Os testes do formulário, um por linha, sem vazios.
+/// Os testes do formulário, um por linha, sem vazios, como o servidor guarda: barra normal e sem repetidos.
 fn test_lines(text: &str) -> Vec<String> {
-    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+    let mut tests: Vec<String> = Vec::new();
+    for test in text.lines().map(|line| line.trim().replace('\\', "/")).filter(|line| !line.is_empty()) {
+        if !tests.contains(&test) { tests.push(test); }
+    }
+    tests
 }
 
 fn filled(text: &str) -> Option<String> { Some(text.trim().to_owned()).filter(|text| !text.is_empty()) }
@@ -120,6 +126,7 @@ impl CasesUi {
     /// O rascunho chegou. O caso do servidor vale, salvo mudança daqui ainda não gravada: `true` = gravar de novo
     /// sobre a versão que chegou.
     pub(super) fn receive_draft(&mut self, seq: u64, result: Result<Draft, String>) -> bool {
+        if older_draft(&mut self.draft, seq, &result) { return false; }
         if !self.draft.finish(seq, result) { return false; }
         let Some(draft) = self.draft.ok() else { return false };
         if self.dirty { return true; }
@@ -129,7 +136,19 @@ impl CasesUi {
     }
 
     /// A Nova rodada gravou o mesmo rascunho: a versão nova vale aqui também, sem mexer no formulário.
-    pub(super) fn draft_moved(&mut self, draft: Draft) { self.draft.set(Ok(draft)); }
+    pub(super) fn draft_moved(&mut self, draft: Draft) { install_draft(&mut self.draft, draft); }
+
+    /// Escolher outra suíte leva junto o caso escrito noutra: o texto fica e o repositório volta ao primeiro da nova.
+    pub(super) fn pick_suite(&mut self, suite: String) -> Option<u64> {
+        (self.suite, self.open) = (Some(suite.clone()), None);
+        if self.form.as_ref().is_none_or(|form| form.suite.is_empty() || form.suite == suite) { return None; }
+        self.edit(Some(&suite), |form| { form.suite = suite.clone(); form.repo.clear(); })
+    }
+
+    /// O detalhe do caso aberto, só quando é dele.
+    pub(super) fn open_detail(&self) -> Option<&Result<CaseDetail, String>> {
+        self.detail.value.as_ref().filter(|_| self.detail_shown.is_some() && self.detail_shown == self.detail_for)
+    }
 
     /// O formulário mostrado: o da tela ou o do rascunho, na suíte de agora quando ainda não tem uma.
     pub(super) fn current(&self, suite: Option<&str>) -> CaseForm {
@@ -160,7 +179,7 @@ impl CasesUi {
     }
 
     pub(super) fn saved(&mut self, seq: u64, draft: Draft) {
-        self.draft.set(Ok(draft));
+        install_draft(&mut self.draft, draft);
         self.save_error = None;
         if seq == self.save_seq { self.dirty = false; }
     }
@@ -280,19 +299,17 @@ impl Hangar {
             let page = &mut this.settings_ui.bench.cases;
             if page.detail_for.as_ref() != Some(&key) { return; }
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<CaseDetail>(v).map_err(|_| tr("invalid_response")));
-            page.detail.finish(seq, result);
+            if page.detail.finish(seq, result) { page.detail_shown = Some(key); }
             cx.notify();
         });
     }
 
     /// Manter ou tirar o teste; a resposta relê a lista.
     fn bench_review_action(&mut self, suite: String, case: String, test: String, verb: &'static str, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let seq = self.settings_ui.bench.cases.start_action(&case, &test);
         let body = json!({"suite": suite, "case": case, "test": test});
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "suites", "cases", verb], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "suites", "cases", verb], Some(body), cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             let page = &mut this.settings_ui.bench.cases;
             if !page.action.finish(seq, result.map(|_| ()).map_err(|e| review_failure(&e))) { return; }
@@ -343,15 +360,13 @@ impl Hangar {
 
     /// Grava o caso; uma gravação por vez, e a que chega depois de outra parte da versão que ela devolveu.
     fn save_bench_case_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.cases;
         if page.saving { return; }
         let Some(body) = page.save_body() else { return };
         let seq = page.save_seq;
         page.saving = true;
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::PUT, &["bench", "draft"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::PUT, &["bench", "draft"], Some(body), cx, move |this: &mut Self, result, cx| {
             let page = &mut this.settings_ui.bench.cases;
             page.saving = false;
             match result {
@@ -375,9 +390,14 @@ impl Hangar {
     fn edit_bench_case(&mut self, change: impl FnOnce(&mut CaseForm), cx: &mut Context<Self>) {
         let suite = self.settings_ui.bench.overview.ok().and_then(|o| self.settings_ui.bench.cases.suite_for(o));
         let Some(seq) = self.settings_ui.bench.cases.edit(suite.as_deref(), change) else { return };
+        self.save_bench_case_later(seq, cx);
+    }
+
+    fn save_bench_case_later(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let connection = self.connection;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let _ = this.update(cx, |this, cx| if this.settings_ui.bench.cases.save_seq == seq { this.save_bench_case_draft(cx) });
+            let _ = this.update(cx, |this, cx| if this.connection == connection && this.settings_ui.bench.cases.save_seq == seq { this.save_bench_case_draft(cx) });
         }).detach();
         cx.notify();
     }
@@ -442,11 +462,11 @@ impl Hangar {
             if !page.check.finish(seq, result) { return; }
             if page.running() {
                 page.check_wait += 1;
-                let wait = page.check_wait;
+                let (wait, connection) = (page.check_wait, this.connection);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CHECK_POLL).await;
                     let _ = this.update(cx, |this, cx| {
-                        let open = this.bench_page_open() && this.settings_ui.bench.tab == Tab::Cases;
+                        let open = this.bench_page_open() && this.settings_ui.bench.tab == Tab::Cases && this.connection == connection;
                         if open && this.settings_ui.bench.cases.check_wait == wait { this.load_bench_check(cx) }
                     });
                 }).detach();
@@ -457,13 +477,11 @@ impl Hangar {
 
     /// Conferir: a conferência roda no servidor; já havendo uma, a tela passa a mostrar ela.
     fn start_bench_check(&mut self, body: Value, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.cases;
         if page.starting.loading || page.running() { return; }
         let seq = page.starting.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "cases", "check"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "cases", "check"], Some(body), cx, move |this: &mut Self, result, cx| {
             let active = result.as_ref().err().is_some_and(|error| error.code.as_deref() == Some("bench_case_check_active"));
             let page = &mut this.settings_ui.bench.cases;
             let ok = result.is_ok() || active;
@@ -519,13 +537,11 @@ impl Hangar {
         if ids.is_empty() { return; }
         let body = json!({"suite": form.suite, "competitors": ids, "env": env, "repeat": 1, "parallel": 1});
         if self.settings_ui.bench.cases.run_estimate_for == Some((connection, body.clone())) { return; }
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.cases;
         page.run_estimate_for = Some((connection, body.clone()));
         let seq = page.run_estimate.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "estimate"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "estimate"], Some(body), cx, move |this: &mut Self, result, cx| {
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<Estimate>(v).map_err(|_| tr("invalid_response")));
             this.settings_ui.bench.cases.run_estimate.finish(seq, result);
             cx.notify();
@@ -535,13 +551,11 @@ impl Hangar {
     /// Salvar: o caso entra na suíte. Com `then` (o "Salvar e rodar…"), a Nova rodada fica preenchida com ele, à espera
     /// do Começar.
     fn store_bench_case(&mut self, check_id: String, then: Option<Prefill>, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.cases;
         if page.storing.loading { return; }
         let seq = page.storing.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "cases"], Some(json!({"check_id": check_id})), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "cases"], Some(json!({"check_id": check_id})), cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             if !this.settings_ui.bench.cases.storing.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             if ok {
@@ -650,7 +664,7 @@ impl Hangar {
     fn bench_case_detail_panel(&self) -> Div {
         let page = &self.settings_ui.bench.cases;
         let panel = div().flex().flex_col().gap(px(6.)).pl(px(24.));
-        match &page.detail.value {
+        match page.open_detail() {
             Some(Ok(detail)) => panel
                 .child(label(tr("bench_cases_prompt")).mt(px(0.)))
                 .child(div().w_full().px(px(12.)).py(px(10.)).rounded(px(8.)).bg(theme::page_backdrop()).border_1().border_color(theme::border()).text_size(px(13.))
@@ -677,7 +691,9 @@ impl Hangar {
                     .focus_visible(|s| s.text_color(theme::accent_text()))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(suite.name.clone()))
                     .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.cases.suite = Some(pick.clone()); this.settings_ui.bench.cases.open = None; cx.notify(); })))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match this.settings_ui.bench.cases.pick_suite(pick.clone()) { Some(seq) => this.save_bench_case_later(seq, cx), None => cx.notify() }
+                    })))
                 .children(last.map(|run| div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(tr("bench_new_suite_last").replace("{quando}", &run_when(run.created_ts)))))
                 .child(Button::new(SharedString::from(format!("bench-cases-folder-{ix}"))).small().ghost().icon(IconName::Folder).tooltip(tr("bench_cases_open_folder"))
                     .accessibility_label(tr("bench_cases_open_folder"))
@@ -834,6 +850,12 @@ impl Hangar {
         } else if page.shown_check().is_some_and(|c| c.state != CheckPhase::Saved) {
             panel = panel.child(hint(tr("bench_write_check_stale")));
         }
+        // A leitura da conferência falhou (o acompanhamento para aí): o motivo e outra leitura.
+        if let Some(error) = page.check.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.check.loading) {
+            panel = panel.child(settings_alert_banner(theme::Alert::Danger, error.clone()))
+                .child(div().flex().child(press("bench-retry-check", Look::Plain).child(tr("retry"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_bench_check(cx)))));
+        }
         let start_error = page.starting.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.starting.loading).cloned();
         let store_error = page.storing.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.storing.loading).cloned();
         panel = panel.children(start_error.map(|e| settings_alert_banner(theme::Alert::Danger, e))).children(store_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)));
@@ -866,7 +888,7 @@ mod tests {
     use super::{CasesUi, per_case, review_failure, run_on, written_case};
     use super::super::PageUi;
     use super::super::new_run::Prefill;
-    use crate::api::bench::{CaseCheck, CaseForm, CheckPhase, CheckRequest, CompetitorEntry, Draft, Estimate, EstimateCompetitor, ReviewItem, SuiteCases, SuiteRef};
+    use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CheckRequest, CompetitorEntry, Draft, Estimate, EstimateCompetitor, ReviewItem, SuiteCases, SuiteRef};
     use serde_json::json;
 
     fn draft(revision: u64, case: Option<CaseForm>) -> Draft { Draft { revision, request_id: "req-1".into(), new_run: None, case } }
@@ -912,6 +934,61 @@ mod tests {
         assert!(page.receive_draft(seq, Ok(draft(9, Some(form())))));
         assert_eq!(page.current(None).prompt, "meu pedido");
         assert_eq!(page.save_body().unwrap()["expected_revision"], 9);
+    }
+
+    /// O servidor guarda `src\a.test.ts` como `src/a.test.ts` e sem repetidos: a conferência aprovada continua deste formulário.
+    #[test]
+    fn a_check_matches_the_tests_as_the_server_stores_them() {
+        let mut typed = form();
+        typed.tests = "src\\a.test.ts\nsrc/a.test.ts\n src/b.test.ts".into();
+        let request = CheckRequest { suite: typed.suite.clone(), repo: typed.repo.clone(), base_commit: "abc1234".into(), category: Some("front".into()),
+            prompt: typed.prompt.clone(), tests: vec!["src/a.test.ts".into(), "src/b.test.ts".into()], solution_commit: "def5678".into(), ..Default::default() };
+        let check = CaseCheck { state: CheckPhase::Passed, request, ..Default::default() };
+        assert!(CasesUi::check_matches(&check, &typed));
+        assert_eq!(CasesUi::check_body(&typed).unwrap()["tests"], json!(["src/a.test.ts", "src/b.test.ts"]));
+    }
+
+    /// Escolher outra suíte depois de escrever: o caso vai junto, com o texto, e o repositório volta ao da suíte nova.
+    #[test]
+    fn picking_another_suite_moves_the_written_case() {
+        let mut page = CasesUi::default();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(1, Some(form()))));
+        let saving = page.pick_suite("/s/outra".into());
+        assert!(saving.is_some(), "a troca vai para o rascunho");
+        let moved = page.current(None);
+        assert_eq!((moved.suite.as_str(), moved.repo.as_str(), moved.prompt.as_str()), ("/s/outra", "", form().prompt.as_str()));
+        assert_eq!(page.pick_suite("/s/outra".into()), None, "a mesma suíte não grava de novo");
+        assert_eq!(CasesUi::default().pick_suite("/s/x".into()), None, "sem caso escrito, só a lista muda");
+    }
+
+    /// Abrir outro caso não mostra o pedido do anterior enquanto o novo chega.
+    #[test]
+    fn opening_another_case_hides_the_previous_detail() {
+        let mut page = CasesUi::default();
+        page.detail_for = Some(("/s".into(), "A".into()));
+        let seq = page.detail.start();
+        assert!(page.detail.finish(seq, Ok(CaseDetail { id: "A".into(), ..Default::default() })));
+        page.detail_shown = page.detail_for.clone();
+        assert!(matches!(page.open_detail(), Some(Ok(d)) if d.id == "A"));
+        page.detail_for = Some(("/s".into(), "B".into()));
+        page.detail.start();
+        assert!(page.open_detail().is_none(), "o de A não aparece como de B");
+    }
+
+    /// Uma gravação que volta depois da leitura mais nova não traz a versão de antes.
+    #[test]
+    fn a_late_case_save_keeps_the_newer_draft() {
+        let mut page = CasesUi::default();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(3, None)));
+        let saving = page.edit(None, |f| f.prompt = "x".into()).unwrap();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(5, Some(form()))));
+        page.saved(saving, draft(4, None));
+        assert_eq!(page.draft.ok().map(|d| d.revision), Some(5));
+        page.draft_moved(draft(4, None));
+        assert_eq!(page.draft.ok().map(|d| d.revision), Some(5), "nem pela outra aba");
     }
 
     #[test]

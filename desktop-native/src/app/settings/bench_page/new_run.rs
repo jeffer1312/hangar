@@ -36,6 +36,8 @@ pub(in crate::app) struct NewRunUi {
     pub(super) competitors_for: Option<(u64, String)>,
     estimate: Remote<Estimate>,
     estimate_for: Option<(u64, Value)>,
+    /// O corpo da escolha que a estimativa mostrada respondeu: só com ele o Começar copia o teto.
+    estimated: Option<Value>,
     estimate_wait: u64,
     start: Remote<()>,
     pub(super) form: super::competitor_form::CompetitorForm,
@@ -97,6 +99,7 @@ impl NewRunUi {
     /// O rascunho chegou. A escolha do servidor vale, salvo mudança daqui ainda não gravada: `true` = gravar de novo
     /// sobre a versão que chegou.
     pub(super) fn receive_draft(&mut self, seq: u64, result: Result<Draft, String>) -> bool {
+        if older_draft(&mut self.draft, seq, &result) { return false; }
         if !self.draft.finish(seq, result) { return false; }
         let Some(draft) = self.draft.ok() else { return false };
         if self.dirty { return true; }
@@ -128,7 +131,7 @@ impl NewRunUi {
 
     /// A gravação `seq` voltou com o rascunho novo; mudança feita depois continua pendente.
     pub(super) fn saved(&mut self, seq: u64, draft: Draft) {
-        self.draft.set(Ok(draft));
+        install_draft(&mut self.draft, draft);
         self.save_error = None;
         if seq == self.save_seq { self.dirty = false; }
     }
@@ -150,13 +153,24 @@ impl NewRunUi {
     pub(super) fn form_busy(&self) -> bool { self.form.busy() }
 
     /// O Escrever caso gravou o mesmo rascunho: a versão nova vale aqui também, sem mexer na escolha.
-    pub(super) fn draft_moved(&mut self, draft: Draft) { self.draft.set(Ok(draft)); }
+    pub(super) fn draft_moved(&mut self, draft: Draft) { install_draft(&mut self.draft, draft); }
+
+    /// Outra escolha vai pedir a estimativa: a resposta da anterior, ainda em voo, não vale para ela.
+    pub(super) fn estimate_scheduled(&mut self) -> u64 {
+        self.estimate.start();
+        self.estimate_wait += 1;
+        self.estimate_wait
+    }
+
+    pub(super) fn receive_estimate(&mut self, seq: u64, body: Value, result: Result<Estimate, String>) {
+        if self.estimate.finish(seq, result) { self.estimated = Some(body); }
+    }
 
     /// O corpo do `POST runs`: o `request_id` é sempre o do rascunho, o mesmo a cada clique até a rodada começar.
     pub(super) fn start_body(&self, choice: &NewRunChoice) -> Option<Value> {
         let mut body = estimate_body(choice)?;
         let draft = self.draft.ok().filter(|draft| !draft.request_id.is_empty())?;
-        let estimate = self.estimate.ok()?;
+        let estimate = self.estimate.ok().filter(|_| !self.estimate.loading && self.estimated.as_ref() == Some(&body))?;
         body["request_id"] = json!(draft.request_id);
         body["max_usd"] = json!(estimate.max_usd);
         body["allow_unestimated"] = json!(estimate.unestimated > 0);
@@ -321,15 +335,13 @@ impl Hangar {
 
     /// Grava a escolha; uma gravação por vez, e a que chega depois de outra parte da versão que ela devolveu.
     fn save_bench_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.new_run;
         if page.saving { return; }
         let Some(body) = page.save_body() else { return };
         let seq = page.save_seq;
         page.saving = true;
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::PUT, &["bench", "draft"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::PUT, &["bench", "draft"], Some(body), cx, move |this: &mut Self, result, cx| {
             let page = &mut this.settings_ui.bench.new_run;
             page.saving = false;
             match result {
@@ -363,9 +375,10 @@ impl Hangar {
     }
 
     fn save_bench_choice_later(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let connection = self.connection;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let _ = this.update(cx, |this, cx| if this.settings_ui.bench.new_run.save_seq == seq { this.save_bench_draft(cx) });
+            let _ = this.update(cx, |this, cx| if this.connection == connection && this.settings_ui.bench.new_run.save_seq == seq { this.save_bench_draft(cx) });
         }).detach();
         cx.notify();
     }
@@ -384,40 +397,36 @@ impl Hangar {
 
     /// A estimativa da escolha de agora, depois de uma espera curta: várias marcações seguidas pedem uma só.
     fn schedule_bench_estimate(&mut self, body: Value, cx: &mut Context<Self>) {
+        let connection = self.connection;
         let page = &mut self.settings_ui.bench.new_run;
-        page.estimate_for = Some((self.connection, body.clone()));
-        page.estimate_wait += 1;
-        page.estimate.loading = true;
-        let wait = page.estimate_wait;
+        page.estimate_for = Some((connection, body.clone()));
+        let wait = page.estimate_scheduled();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ESTIMATE_AFTER).await;
-            let _ = this.update(cx, |this, cx| if this.settings_ui.bench.new_run.estimate_wait == wait { this.load_bench_estimate(body, cx) });
+            let _ = this.update(cx, |this, cx| if this.connection == connection && this.settings_ui.bench.new_run.estimate_wait == wait { this.load_bench_estimate(body, cx) });
         }).detach();
     }
 
     fn load_bench_estimate(&mut self, body: Value, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let seq = self.settings_ui.bench.new_run.estimate.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "estimate"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        let asked = body.clone();
+        self.bench_send(reqwest::Method::POST, &["bench", "estimate"], Some(body), cx, move |this: &mut Self, result, cx| {
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<Estimate>(v).map_err(|_| tr("invalid_response")));
-            this.settings_ui.bench.new_run.estimate.finish(seq, result);
+            this.settings_ui.bench.new_run.receive_estimate(seq, asked, result);
             cx.notify();
         });
     }
 
     /// Começar: o `request_id` do rascunho. Já há rodada (aqui ou noutro aparelho): a tela vai para ela.
     fn start_bench_run(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let overview = self.settings_ui.bench.overview.ok().cloned();
         let page = &mut self.settings_ui.bench.new_run;
         if page.start.loading { return; }
         let Some(body) = page.current(overview.as_ref()).and_then(|choice| page.start_body(&choice)) else { return };
         let seq = page.start.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "runs"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "runs"], Some(body), cx, move |this: &mut Self, result, cx| {
             let page = &mut this.settings_ui.bench;
             let code = result.as_ref().err().and_then(|error| error.code.clone());
             let ok = result.is_ok();
@@ -720,17 +729,65 @@ mod tests {
         page.receive_draft(seq, Ok(draft(2, "req-7", None)));
         let choice = page.current(Some(&overview())).unwrap();
         assert_eq!(page.start_body(&choice), None, "sem a estimativa o Começar espera");
-        page.estimate.set(Ok(estimate()));
+        answer_estimate(&mut page, &choice);
         let first = page.start_body(&choice).unwrap();
         page.edit(Some(&overview()), |c| c.repeat = 3);
-        let second = page.start_body(&page.current(Some(&overview())).unwrap()).unwrap();
+        let repeated = page.current(Some(&overview())).unwrap();
+        answer_estimate(&mut page, &repeated);
+        let second = page.start_body(&repeated).unwrap();
         assert_eq!((&first["request_id"], &second["request_id"]), (&json!("req-7"), &json!("req-7")));
         assert_eq!((&first["max_usd"], &first["allow_unestimated"], &first["parallel"]), (&json!(45.0), &json!(true), &json!(1)));
         let mut other_device = NewRunUi::default();
         let seq = other_device.draft.start();
         other_device.receive_draft(seq, Ok(draft(2, "req-7", None)));
-        other_device.estimate.set(Ok(estimate()));
+        answer_estimate(&mut other_device, &choice);
         assert_eq!(other_device.start_body(&choice).unwrap()["request_id"], "req-7");
+    }
+
+    fn answer_estimate(page: &mut NewRunUi, choice: &NewRunChoice) {
+        page.estimate_scheduled();
+        let seq = page.estimate.start();
+        page.receive_estimate(seq, estimate_body(choice).unwrap(), Ok(estimate()));
+    }
+
+    /// Trocar de três repetições para uma durante a espera: a estimativa das três, que chega depois, não habilita o
+    /// Começar com o teto delas.
+    #[test]
+    fn a_late_estimate_does_not_carry_the_cap_of_another_choice() {
+        let mut page = NewRunUi::default();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(2, "req-7", None)));
+        page.edit(Some(&overview()), |c| c.repeat = 3);
+        let three = page.current(Some(&overview())).unwrap();
+        page.estimate_scheduled();
+        let asked = page.estimate.start();
+        page.edit(Some(&overview()), |c| c.repeat = 1);
+        let one = page.current(Some(&overview())).unwrap();
+        page.estimate_scheduled();
+        page.receive_estimate(asked, estimate_body(&three).unwrap(), Ok(Estimate { max_usd: Some(90.), ..estimate() }));
+        assert_eq!(page.start_body(&one), None, "a resposta da escolha anterior não vale");
+        let seq = page.estimate.start();
+        page.receive_estimate(seq, estimate_body(&three).unwrap(), Ok(estimate()));
+        assert_eq!(page.start_body(&one), None, "estimativa de outro corpo não habilita o Começar");
+        answer_estimate(&mut page, &one);
+        assert_eq!(page.start_body(&one).unwrap()["repeat"], 1);
+    }
+
+    /// Uma gravação ainda em voo no Começar pode responder depois do rascunho girado: o `request_id` novo fica, nas duas ordens.
+    #[test]
+    fn a_late_save_does_not_bring_back_the_draft_before_the_start() {
+        for save_first in [true, false] {
+            let mut page = NewRunUi::default();
+            let seq = page.draft.start();
+            page.receive_draft(seq, Ok(draft(3, "req-1", None)));
+            let saving = page.edit(Some(&overview()), |c| c.repeat = 3).unwrap();
+            let reread = page.draft.start();
+            if save_first { page.saved(saving, draft(4, "req-1", None)); }
+            assert!(!page.receive_draft(reread, Ok(draft(5, "req-2", None))) || page.dirty);
+            if !save_first { page.saved(saving, draft(4, "req-1", None)); }
+            assert_eq!(page.draft.ok().map(|d| (d.revision, d.request_id.as_str())), Some((5, "req-2")), "gravação primeiro: {save_first}");
+            assert!(!page.dirty, "a edição gravada conta como gravada");
+        }
     }
 
     /// Rodar só parte: os casos escolhidos vão na estimativa e no Começar; sem escolha, a suíte inteira.
@@ -759,7 +816,7 @@ mod tests {
             exec("C-3", "a", Some(70.)), dropped.clone()], cases: ["C-1", "C-2", "C-3"].iter().map(|c| CaseInfo { case: (*c).into(), ..Default::default() }).collect(),
             ..Default::default() };
         let ids = vec!["a".to_owned(), "b".to_owned()];
-        let differ = differing(&run, &case_rows(&detail, &ids, Category::All), &ids).unwrap();
+        let differ = differing(&run, &case_rows(&detail, &ids, Category::All), &ids, ("a", "b")).unwrap();
         assert_eq!((differ.cases.clone(), differ.competitors.clone(), differ.env.clone()), (vec!["C-1".to_owned()], Some(ids.clone()), Some("user".to_owned())));
         let retry = retry_one(&run, &dropped);
         assert_eq!((retry.cases.clone(), retry.competitors.clone()), (vec!["C-3".to_owned()], Some(vec!["b".to_owned()])));
@@ -782,7 +839,7 @@ mod tests {
             assert!(!page.new_run.start.loading && page.new_run.start.value.is_none(), "nada começou: só o Começar manda o POST runs");
             assert_eq!(page.new_run.save_body().unwrap()["new_run"]["cases"], json!(fill.cases), "a escolha vai para o rascunho do servidor");
         }
-        assert!(differing(&run, &case_rows(&RunDetail::default(), &ids, Category::All), &ids).is_none(), "sem caso diferente, nada a repetir");
+        assert!(differing(&run, &case_rows(&RunDetail::default(), &ids, Category::All), &ids, ("a", "b")).is_none(), "sem caso diferente, nada a repetir");
     }
 
     #[test]

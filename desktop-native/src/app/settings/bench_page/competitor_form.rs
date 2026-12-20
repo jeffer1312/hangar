@@ -86,20 +86,28 @@ impl CompetitorForm {
     pub(super) fn show(&mut self) {
         self.open = true;
         if self.harness.is_empty() { self.harness = "claude".into(); }
-        self.saving.reset();
+        // Criar ainda em voo termina e entra na lista; só o erro de antes sai.
+        if !self.saving.loading { self.saving.reset(); }
     }
 
+    /// Outro harness: as contas e os modelos do anterior saem já, para nenhuma escolha cair no catálogo errado.
     pub(super) fn pick_harness(&mut self, harness: &str) {
         if self.harness == harness { return; }
         self.harness = harness.to_owned();
         (self.account, self.model, self.effort) = (None, None, None);
+        self.accounts.reset();
+        self.models.reset();
     }
 
     pub(super) fn pick_account(&mut self, account: Option<AccountChoice>) {
         if self.account == account { return; }
         self.account = account;
         (self.model, self.effort) = (None, None);
+        self.models.reset();
     }
+
+    /// A leitura dos modelos falhou: outra tentativa no próximo desenho.
+    pub(super) fn retry_models(&mut self) { self.models_for = None; }
 
     pub(super) fn pick_model(&mut self, model: ModelChoice) {
         let levels = effort_options(&self.harness, Some(&model));
@@ -111,7 +119,9 @@ impl CompetitorForm {
     fn catalog(&self) -> Option<&Vec<ModelChoice>> { self.models.ok().filter(|list| !list.is_empty()) }
 
     fn model_value(&self) -> Option<(String, String)> {
-        if self.catalog().is_some() { return self.model.as_ref().map(|m| (m.value.clone(), m.label.clone())); }
+        if let Some(catalog) = self.catalog() {
+            return self.model.as_ref().filter(|m| catalog.iter().any(|known| known.value == m.value)).map(|m| (m.value.clone(), m.label.clone()));
+        }
         let text = self.model_text.trim();
         (!text.is_empty()).then(|| (text.to_owned(), text.to_owned()))
     }
@@ -126,6 +136,8 @@ impl CompetitorForm {
 
     /// O corpo do `POST competitors`; sem modelo, nada.
     pub(super) fn body(&self) -> Option<Value> {
+        // A conta escolhida tem de estar na lista do harness de agora.
+        if let Some(account) = &self.account && !self.accounts.ok().is_some_and(|list| list.contains(account)) { return None; }
         let (model, _) = self.model_value()?;
         let name = Some(self.name_text.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.suggested_name());
         Some(json!({"harness": self.harness, "model": model, "effort": self.effort, "account": self.account.as_ref().map(|a| a.value.clone()), "name": name}))
@@ -228,14 +240,12 @@ impl Hangar {
     }
 
     fn create_competitor(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let form = self.bench_form();
         if form.saving.loading { return; }
         let Some(body) = form.body() else { return };
         let seq = form.saving.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "competitors"], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "competitors"], Some(body), cx, move |this: &mut Self, result, cx| {
             let id = result.as_ref().ok().and_then(|v| v["id"].as_str()).map(str::to_owned);
             if !this.bench_form().saving.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             if let Some(id) = id {
@@ -260,12 +270,10 @@ impl Hangar {
     }
 
     fn remove_competitor(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let seq = self.bench_form().removing.start();
         let path_id = id.clone();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::DELETE, &["bench", "competitors", &path_id], None, TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::DELETE, &["bench", "competitors", &path_id], None, cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             if !this.bench_form().removing.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             if ok {
@@ -313,15 +321,23 @@ impl Hangar {
             _ => note(tr("loading")).into_any_element(),
         };
         let catalog = form.catalog().cloned();
-        let models: AnyElement = match (&catalog, form.models.loading && form.models.value.is_none()) {
-            (_, true) => note(tr("loading")).into_any_element(),
-            (Some(list), _) => div().flex().child(seg(list.iter().enumerate().map(|(ix, model)| {
+        let models_error = form.models.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !form.models.loading).cloned();
+        let models: AnyElement = match (&catalog, form.models.loading && form.models.value.is_none(), models_error) {
+            (_, true, _) => note(tr("loading")).into_any_element(),
+            // Sem a lista, o modelo vai escrito; a falha aparece com outra tentativa.
+            (None, _, Some(error)) => div().flex().flex_col().gap(px(4.))
+                .children(form.inputs.as_ref().map(|inputs| Input::new(&inputs.model).small().aria_label(tr("bench_comp_model"))))
+                .child(note(tr("bench_comp_models_failed").replace("{erro}", &error)))
+                .child(div().flex().child(press("bench-comp-models-retry", Look::Plain).child(tr("retry"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.bench_form().retry_models(); cx.notify(); }))))
+                .into_any_element(),
+            (Some(list), _, _) => div().flex().child(seg(list.iter().enumerate().map(|(ix, model)| {
                 let chosen = model.clone();
                 seg_option(SharedString::from(format!("bench-comp-model-{ix}")), model.label.clone(), form.model.as_ref().is_some_and(|m| m.value == model.value), false, window, cx)
                     .on_click(cx.listener(move |this, _, _, cx| { this.bench_form().pick_model(chosen.clone()); cx.notify(); }))
                     .into_any_element()
             }).collect()).flex_wrap()).into_any_element(),
-            (None, _) => div().flex().flex_col().gap(px(4.))
+            (None, _, None) => div().flex().flex_col().gap(px(4.))
                 .children(form.inputs.as_ref().map(|inputs| Input::new(&inputs.model).small().aria_label(tr("bench_comp_model"))))
                 .child(note(tr("bench_comp_model_free")))
                 .into_any_element(),
@@ -396,14 +412,47 @@ mod tests {
         assert_eq!(form.body(), None, "com catálogo, o modelo sai dele");
         form.pick_model(ModelChoice { value: "modelo-x".into(), label: "Modelo X".into(), efforts: vec!["high".into()] });
         form.effort = Some("high".into());
-        form.pick_account(Some(AccountChoice { value: "conta-b".into(), label: "B".into(), query: ("codex_account", "conta-b".into()) }));
+        let account = AccountChoice { value: "conta-b".into(), label: "B".into(), query: ("codex_account", "conta-b".into()) };
+        form.accounts.set(Ok(vec![account.clone()]));
+        form.pick_account(Some(account));
         assert_eq!((form.model.clone(), form.effort.clone()), (None, None), "outra conta, outro catálogo");
+        form.models.set(Ok(vec![ModelChoice { value: "modelo-x".into(), label: "Modelo X".into(), efforts: vec!["high".into()] }]));
         form.pick_model(ModelChoice { value: "modelo-x".into(), label: "Modelo X".into(), efforts: vec!["high".into()] });
         form.name_text = "Meu nome".into();
         let body = form.body().unwrap();
         assert_eq!((&body["model"], &body["account"], &body["name"]), (&json!("modelo-x"), &json!("conta-b"), &json!("Meu nome")));
         form.created();
         assert!(!form.open && form.harness.is_empty() && form.body().is_none(), "criou: fecha limpo");
+    }
+
+    /// Trocar de harness tira as contas e os modelos do anterior: nada escolhido lá vai no competidor de agora.
+    #[test]
+    fn another_harness_drops_the_catalogs_of_the_previous() {
+        let mut form = CompetitorForm::default();
+        form.show();
+        let claude = AccountChoice { value: "/h/.claude-b".into(), label: "B".into(), query: ("config_dir", "/h/.claude-b".into()) };
+        form.accounts.set(Ok(vec![claude.clone()]));
+        form.models.set(Ok(vec![ModelChoice { value: "opus".into(), label: "Opus".into(), efforts: Vec::new() }]));
+        form.pick_harness("codex");
+        assert!(form.accounts.value.is_none() && form.models.value.is_none(), "a lista do Claude não aparece no Codex");
+        (form.account, form.model) = (Some(claude), Some(ModelChoice { value: "opus".into(), label: "Opus".into(), efforts: Vec::new() }));
+        form.accounts.set(Ok(Vec::new()));
+        form.models.set(Ok(vec![ModelChoice { value: "gpt".into(), label: "GPT".into(), efforts: Vec::new() }]));
+        assert_eq!(form.body(), None, "conta e modelo fora das listas de agora não criam");
+    }
+
+    /// Cancelar e abrir de novo com o Criar em voo: a resposta ainda vale.
+    #[test]
+    fn reopening_keeps_a_create_in_flight() {
+        let mut form = CompetitorForm::default();
+        form.show();
+        let seq = form.saving.start();
+        form.open = false;
+        form.show();
+        assert!(form.saving.finish(seq, Ok(())), "a criação em voo termina");
+        form.saving.finish(seq, Err("x".into()));
+        form.show();
+        assert!(form.saving.value.is_none(), "o erro de antes sai ao abrir");
     }
 
     #[test]

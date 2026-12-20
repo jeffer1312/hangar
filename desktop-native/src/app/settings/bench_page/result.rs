@@ -73,14 +73,15 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String, category:
     let scope = category.scope();
     let n = v.n_paired.to_string();
     let (pa, pb) = (pct(v.mean_a), pct(v.mean_b));
-    let win = v.kind == VerdictKind::Win && v.diff != 0.;
+    // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
+    let win = v.kind == VerdictKind::Win;
     let scores = |key: &str| fill(key, &[("a", &a), ("b", &b), ("nota_a", &pa), ("nota_b", &pb), ("recorte", &scope)]);
     let (pill, head, mut body, trust) = match v.kind {
         VerdictKind::None => (tr("bench_pill_none"), tr("bench_verdict_none_head"), fill("bench_verdict_none_body", &[("recorte", &scope)]), tr("bench_trust_none")),
         VerdictKind::Exact => (tr("bench_pill_tie"), tr("bench_verdict_exact_head"),
             fill("bench_verdict_exact_body", &[("a", &a), ("b", &b), ("n", &n), ("recorte", &scope), ("nota", &pa)]), fill("bench_trust_exact", &[("n", &n)])),
         _ if win => {
-            let winner = if v.diff > 0. { &a } else { &b };
+            let winner = if v.diff < 0. { &b } else { &a };
             (tr("bench_pill_win"), fill("bench_verdict_win_head", &[("nome", winner)]), scores("bench_verdict_scores"), tr("bench_trust_win"))
         }
         _ => {
@@ -133,7 +134,7 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String, category:
         let key = if missing == 1 { "bench_chip_ungraded_one" } else { "bench_chip_ungraded_many" };
         chips.push(Chip { text: fill(key, &[("nome", who), ("k", &missing.to_string()), ("n", &graded.to_string())]), warn: true });
     }
-    let tie = v.kind == VerdictKind::Tie || (v.kind == VerdictKind::Win && !win);
+    let tie = v.kind == VerdictKind::Tie;
     let repeat = v.repeat_cost_usd.filter(|cost| tie && v.differ > 0 && *cost > 0.).map(|cost| {
         if v.differ == 1 { fill("bench_repeat_one", &[("custo", &usd(cost))]) }
         else { fill("bench_repeat_many", &[("n", &v.differ.to_string()), ("custo", &usd(cost))]) }
@@ -175,11 +176,36 @@ pub(super) struct BoardRow {
     pub week: Option<(Option<f64>, Option<f64>)>,
 }
 
-/// O placar no recorte: médias por execução, refeitas aqui para o filtro Front/Back valer também nele.
+/// As repetições de um competidor num caso numa célula só, como o relatório do servidor: a nota é a média das que têm
+/// nota, as regressões a maior, o custo e os tokens a soma e o tempo a média. Uma execução só fica como veio.
+pub(super) fn merged(detail: &RunDetail, case: &str, competitor: &str) -> Option<Exec> {
+    let runs: Vec<&Exec> = detail.execs.iter().filter(|e| e.case == case && e.competitor == competitor).collect();
+    let (&first, more) = runs.split_first()?;
+    if more.is_empty() { return Some(first.clone()); }
+    let graded: Vec<&Exec> = runs.iter().copied().filter(|e| e.graded().is_some()).collect();
+    let sum = |values: Vec<f64>| (!values.is_empty()).then(|| values.iter().sum::<f64>());
+    Some(Exec {
+        pct: mean(graded.iter().filter_map(|e| e.graded())),
+        ok: None,
+        total: None,
+        regressions: graded.iter().map(|e| e.regressions).max().unwrap_or(0),
+        cost_usd: sum(runs.iter().filter_map(|e| e.cost_usd).collect()),
+        agent_s: mean(graded.iter().filter_map(|e| e.agent_s)),
+        tokens: sum(runs.iter().filter_map(|e| e.tokens).collect()),
+        leak: runs.iter().any(|e| e.leak),
+        ..graded.first().copied().unwrap_or(first).clone()
+    })
+}
+
+/// O placar no recorte: médias por caso (as repetições juntas), refeitas aqui para o filtro Front/Back valer também nele.
 pub(super) fn board(detail: &RunDetail, ids: &[String], category: Category) -> Vec<BoardRow> {
+    let mut cases: Vec<&str> = Vec::new();
+    for exec in detail.execs.iter().filter(|e| category.holds(case_category(detail, &e.case))) {
+        if !cases.contains(&exec.case.as_str()) { cases.push(&exec.case); }
+    }
     ids.iter().map(|id| {
-        let mine: Vec<&Exec> = detail.execs.iter().filter(|e| &e.competitor == id && category.holds(case_category(detail, &e.case))).collect();
-        let graded: Vec<&&Exec> = mine.iter().filter(|e| e.graded().is_some()).collect();
+        let mine: Vec<Exec> = cases.iter().filter_map(|case| merged(detail, case, id)).collect();
+        let graded: Vec<&Exec> = mine.iter().filter(|e| e.graded().is_some()).collect();
         let week = (category == Category::All).then(|| detail.report.quota.accounts.iter().find(|row| row.competitors.contains(id))
             .map(|row| (row.start.and_then(|r| r.pct), row.end.and_then(|r| r.pct)))).flatten();
         BoardRow {
@@ -217,7 +243,7 @@ pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) 
         if !cases.iter().any(|c| c.case == exec.case) { cases.push(CaseInfo { case: exec.case.clone(), ..Default::default() }); }
     }
     let mut rows: Vec<(u8, CaseRow)> = cases.into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
-        let cells: Vec<Option<Exec>> = ids.iter().map(|id| detail.execs.iter().find(|e| e.case == info.case && &e.competitor == id).cloned()).collect();
+        let cells: Vec<Option<Exec>> = ids.iter().map(|id| merged(detail, &info.case, id)).collect();
         let pair = (cells.first().cloned().flatten().and_then(|e| e.graded()), cells.get(1).cloned().flatten().and_then(|e| e.graded()));
         let gap = match pair {
             (Some(x), Some(y)) if x == y => Gap::Equal,
@@ -233,11 +259,14 @@ pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) 
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// "repetir só os casos que diferem": os casos com nota diferente entre os dois primeiros competidores no recorte,
-/// com esses dois, no ambiente da rodada. Nenhum caso diferente, nada a repetir.
-pub(super) fn differing(run: &RunSummary, rows: &[CaseRow], ids: &[String]) -> Option<Prefill> {
-    let cases: Vec<String> = rows.iter().filter(|row| matches!(row.gap, Gap::Ahead(..))).map(|row| row.info.case.clone()).collect();
-    (!cases.is_empty() && ids.len() >= 2).then(|| Prefill { suite: run.suite_path.clone(), cases, competitors: Some(ids[..2].to_vec()), env: Some(run.env.clone()) })
+/// "repetir só os casos que diferem": os casos com nota diferente entre os dois do veredito no recorte (`pair`, as duas
+/// maiores médias), com esses dois, no ambiente da rodada. Nenhum caso diferente, nada a repetir.
+pub(super) fn differing(run: &RunSummary, rows: &[CaseRow], ids: &[String], pair: (&str, &str)) -> Option<Prefill> {
+    let (ia, ib) = (ids.iter().position(|id| id == pair.0)?, ids.iter().position(|id| id == pair.1)?);
+    let grade = |row: &CaseRow, ix: usize| row.cells.get(ix).cloned().flatten().and_then(|e| e.graded());
+    let cases: Vec<String> = rows.iter().filter(|row| matches!((grade(row, ia), grade(row, ib)), (Some(x), Some(y)) if x != y))
+        .map(|row| row.info.case.clone()).collect();
+    (!cases.is_empty() && ia != ib).then(|| Prefill { suite: run.suite_path.clone(), cases, competitors: Some(vec![ids[ia].clone(), ids[ib].clone()]), env: Some(run.env.clone()) })
 }
 
 /// Casos por recorte, para os rótulos do filtro.
@@ -482,8 +511,9 @@ impl Hangar {
         let ids = competitor_ids(detail, run);
         let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
         let name = |id: &str| summary.competitor_name(id);
-        let repeat = differing(run, &case_rows(detail, &ids, category), &ids);
-        let verdict = category.verdict(&detail.verdict).map(|v| self.bench_verdict_card(verdict_text(v, &name, category), repeat, cx));
+        let verdict = category.verdict(&detail.verdict);
+        let repeat = verdict.and_then(|v| differing(run, &case_rows(detail, &ids, category), &ids, (&v.a, &v.b)));
+        let verdict = verdict.map(|v| self.bench_verdict_card(verdict_text(v, &name, category), repeat, cx));
         let board = self.bench_board_card(board(detail, &ids, category), &name, category);
         let cases = self.bench_cases_card(case_rows(detail, &ids, category), &ids, &name, cx);
         let holdout = detail.holdout.as_ref().filter(|h| h.cases > 0).map(|h| holdout_card(h, &name));
@@ -594,8 +624,8 @@ pub(super) fn short_name(full: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Category, Gap, board, case_rows, verdict_text};
-    use crate::api::bench::{CaseInfo, Exec, ExecState, Report, RunDetail, SuspectCase, Verdict, VerdictKind};
+    use super::{Category, Gap, board, case_rows, differing, verdict_text};
+    use crate::api::bench::{CaseInfo, Exec, ExecState, Report, RunDetail, RunSummary, SuspectCase, Verdict, VerdictKind};
 
     fn name(id: &str) -> String { if id == "a" { "Alfa".into() } else { "Beta".into() } }
 
@@ -670,6 +700,9 @@ mod tests {
         assert_eq!(text.repeat, None, "vitória não convida a repetir");
         // A diferença grande sem `win` do servidor continua empate.
         assert!(!verdict_text(&verdict(VerdictKind::Tie, -30.), &name, Category::All).win);
+        // Vitória por diferença menor que meio décimo chega com `diff` 0: continua vitória de quem está em `a`.
+        let small = verdict_text(&Verdict { margin: 0., ..verdict(VerdictKind::Win, 0.) }, &name, Category::All);
+        assert!(small.win && small.head == "Vitória do Alfa." && small.repeat.is_none(), "{small:?}");
     }
 
     #[test]
@@ -705,6 +738,35 @@ mod tests {
         assert_eq!((all[1].regressions, all[1].total), (3, 6.));
         let back = board(&detail(), &ids, Category::Back);
         assert_eq!((back[0].execs, back[0].graded, back[0].mean, back[0].week), (2, 1, Some(90.), None));
+    }
+
+    /// Três repetições: a célula e o placar juntam todas, como o relatório, e o caso repetido não pesa mais que os outros.
+    #[test]
+    fn repetitions_count_together_per_case() {
+        let ids = ["a".to_owned(), "b".to_owned()];
+        let mut d = detail();
+        d.execs.retain(|e| e.case != "c1");
+        d.execs.extend([exec("c1", "a", Some(100.), 0, 1.), exec("c1", "a", Some(0.), 2, 1.), exec("c1", "a", Some(0.), 1, 1.),
+            exec("c1", "b", Some(100.), 0, 1.), exec("c1", "b", Some(100.), 0, 1.), exec("c1", "b", None, 0, 1.)]);
+        let rows = case_rows(&d, &ids, Category::All);
+        let c1 = rows.iter().find(|r| r.info.case == "c1").unwrap();
+        let a = c1.cells[0].as_ref().unwrap();
+        assert_eq!((a.graded().map(|p| p.round()), a.regressions, a.cost_usd), (Some(33.), 2, Some(3.)));
+        assert_eq!(c1.gap, Gap::Ahead("b".into(), 100. - 100. / 3.), "a média das três, não a primeira");
+        let all = board(&d, &ids, Category::All);
+        assert_eq!((all[0].execs, all[0].graded, all[0].cost), (3, 2, Some(1. + 1. + 3.).map(|t| t / 3.)), "três casos, custo do repetido somado");
+        assert_eq!(all[1].mean, Some((100. + 50. + 60.) / 3.), "uma nota por caso");
+    }
+
+    /// O convite de repetir usa o par do veredito, não os dois primeiros da rodada.
+    #[test]
+    fn the_repeat_invite_takes_the_pair_of_the_verdict() {
+        let ids = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let mut d = detail();
+        d.execs.extend([exec("c1", "c", Some(60.), 0, 1.), exec("c3", "c", Some(60.), 0, 1.)]);
+        let run = RunSummary { suite_path: "/s".into(), env: "user".into(), ..Default::default() };
+        let fill = differing(&run, &case_rows(&d, &ids, Category::All), &ids, ("b", "c")).unwrap();
+        assert_eq!((fill.cases, fill.competitors), (vec!["c1".to_owned()], Some(vec!["b".to_owned(), "c".to_owned()])));
     }
 
     #[test]

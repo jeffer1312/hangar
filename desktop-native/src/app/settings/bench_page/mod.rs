@@ -13,7 +13,7 @@ pub(crate) use result::verdict_card_view;
 use super::*;
 use super::super::device::Remote;
 use super::page_kit::{Look, Toast, page_head, press};
-use crate::api::bench::{Event, ExecDetail, Overview, RunDetail, RunSummary};
+use crate::api::bench::{Draft, Event, ExecDetail, Overview, RunDetail, RunSummary};
 use gpui_kit::base::Button as Press;
 use result::Category;
 
@@ -41,6 +41,8 @@ pub(in crate::app) struct PageUi {
     open_competitor: Option<String>,
     exec: Remote<ExecDetail>,
     exec_for: Option<(String, String)>,
+    /// De qual (rodada, execução) é o detalhe guardado: outra escolhida não mostra o anterior enquanto o dela chega.
+    exec_shown: Option<(String, String)>,
     /// A rodada ativa de cada servidor: a última notícia dela, do evento ou da leitura.
     live: HashMap<String, RunSummary>,
     /// Rodadas vistas ativas neste processo; só elas avisam ao terminar, e uma vez cada.
@@ -52,6 +54,8 @@ pub(in crate::app) struct PageUi {
     pending_stop: Option<String>,
     /// A rodada e o teto novo que o Continuar pediu, esperando a confirmação.
     pending_continue: Option<(String, Option<f64>)>,
+    /// Um evento mudou a rodada ativa depois que a leitura do overview saiu: a resposta dela, mais velha, não mexe na ativa.
+    live_after_read: bool,
     /// O campo do teto novo da rodada parada pelo teto, criado no primeiro desenho; `cap_for` é a rodada que ele preencheu.
     cap_input: Option<Entity<InputState>>,
     cap_for: Option<String>,
@@ -83,12 +87,20 @@ impl PageUi {
         (self.tab, self.chosen, self.open_case, self.run_for) = (Tab::Result, None, None, None);
     }
 
+    /// A busca das Configurações escolheu uma das abas.
+    pub(super) fn search_result(&mut self, key: &str) {
+        self.tab = match key { "bench_tab_new" => Tab::NewRun, "bench_tab_cases" => Tab::Cases, _ => Tab::Result };
+    }
+
     /// Outro servidor na tela: o que era do anterior sai antes de chegar o dele.
     fn switched(&mut self) {
         (self.overview_for, self.run_for, self.exec_for, self.chosen, self.open_case) = (None, None, None, None, None);
+        (self.pending_stop, self.pending_continue) = (None, None);
         self.overview.reset();
         self.run.reset();
         self.exec.reset();
+        // Parar ou Continuar ainda em voo era do outro servidor: não prende nem avisa aqui.
+        self.action.reset();
         self.new_run = new_run::NewRunUi::default();
         // Os campos de texto ficam; o formulário se enche com o rascunho do outro servidor.
         let inputs = std::mem::take(&mut self.cases).into_inputs();
@@ -112,6 +124,12 @@ impl PageUi {
 
     pub(super) fn available(&self, server: &str) -> bool { self.available.contains(server) }
 
+    /// A leitura do overview sai daqui: o evento que chegar depois vale mais que ela para a rodada ativa.
+    fn start_overview(&mut self) -> u64 {
+        self.live_after_read = false;
+        self.overview.start()
+    }
+
     pub(super) fn receive_overview(&mut self, server: &str, seq: u64, result: Result<Overview, String>) {
         let result = result.map(|mut overview| {
             overview.runs.sort_by(|a, b| b.created_ts.total_cmp(&a.created_ts));
@@ -119,21 +137,27 @@ impl PageUi {
         });
         if !self.overview.finish(seq, result) { return; }
         let active = self.overview.ok().and_then(|o| o.active.clone()).filter(|a| a.state.active());
-        self.set_live(server, active);
+        if !self.live_after_read { self.set_live(server, active); }
         if let Some(on) = self.overview.ok().map(|o| o.available) { self.set_available(server, on); }
     }
 
     pub(super) fn receive_event(&mut self, server: &str, event: Event) -> EventOutcome {
         let available = self.set_available(server, event.available);
         let before = self.live.get(server).map(|a| (a.done, a.failed, a.running.len(), a.state));
-        let mut changed = self.set_live(server, event.active.filter(|a| a.state.active()));
+        let active = event.active.filter(|a| a.state.active());
+        let current = active.as_ref().map(|a| a.run_id.clone());
+        // Andando de novo, o próximo fim dela avisa outra vez.
+        if let Some(id) = &current { self.notified.remove(id); }
+        let mut changed = self.set_live(server, active);
         let after = self.live.get(server).map(|a| (a.done, a.failed, a.running.len(), a.state));
         let mut notify = None;
-        if let Some(finished) = event.finished {
+        // Continuar mantém o `run_id`: o fim de antes da retomada não tira a rodada que voltou a andar nem avisa de novo.
+        if let Some(finished) = event.finished.filter(|f| current.as_deref() != Some(f.run_id.as_str())) {
             if self.live.get(server).is_some_and(|a| a.run_id == finished.run_id) { changed |= self.set_live(server, None); }
             // Só a rodada que esta tela viu andar avisa: o fim de uma antiga repetido na reconexão não.
             if self.seen_active.contains(&finished.run_id) && self.notified.insert(finished.run_id.clone()) { notify = Some(finished); }
         }
+        self.live_after_read |= changed;
         EventOutcome { changed, progressed: before != after, notify, available }
     }
 
@@ -170,6 +194,20 @@ fn failure(error: &Failure) -> String {
     if error.status == Some(404) { tr("bench_old_server") } else { Hangar::fetch_failure(error) }
 }
 
+/// A leitura do rascunho que saiu antes de uma gravação pode voltar com a versão de antes dela: a mostrada fica.
+pub(super) fn older_draft(draft: &mut Remote<Draft>, seq: u64, result: &Result<Draft, String>) -> bool {
+    let older = result.as_ref().is_ok_and(|got| draft.ok().is_some_and(|shown| shown.revision > got.revision));
+    if older && seq == draft.seq { draft.loading = false; }
+    older
+}
+
+/// O rascunho que uma gravação devolveu. Versão mais velha que a mostrada não volta (a resposta atrasada de antes do
+/// Começar traria o `request_id` já usado), e a leitura em voo, que pode trazer uma mais nova, segue valendo.
+pub(super) fn install_draft(draft: &mut Remote<Draft>, got: Draft) {
+    if draft.ok().is_some_and(|shown| shown.revision > got.revision) { return; }
+    if draft.loading { draft.value = Some(Ok(got)); } else { draft.set(Ok(got)); }
+}
+
 /// A pílula da rodada ativa, sem o clique: a barra de cima e a animação da novidade desenham a mesma.
 pub(crate) fn pill_view(run: &RunSummary) -> Button {
     let interrupted = run.state == crate::api::bench::RunState::Interrupted;
@@ -200,7 +238,7 @@ impl Hangar {
         let page = &mut self.settings_ui.bench;
         if page.overview_for.is_some_and(|c| c != connection) { page.switched(); }
         page.overview_for = Some(connection);
-        let seq = page.overview.start();
+        let seq = page.start_overview();
         self.server_get(vec!["bench".into(), "overview".into()], Vec::new(), TIMEOUT, cx, move |this, result, cx| {
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<Overview>(v).map_err(|_| tr("invalid_response")));
             this.settings_ui.bench.receive_overview(&server, seq, result);
@@ -232,18 +270,28 @@ impl Hangar {
             let page = &mut this.settings_ui.bench;
             if page.exec_for.as_ref() != Some(&key) { return; }
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<ExecDetail>(v).map_err(|_| tr("invalid_response")));
-            page.exec.finish(seq, result);
+            if page.exec.finish(seq, result) { page.exec_shown = Some(key); }
             cx.notify();
         });
     }
 
+    /// Pedido que muda a bancada. A resposta que chega depois da troca de servidor é do anterior e não toca a página.
+    fn bench_send(&mut self, method: reqwest::Method, path: &[&str], body: Option<serde_json::Value>, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<serde_json::Value, Failure>, &mut Context<Self>) + 'static) {
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let path: Vec<String> = path.iter().map(|part| (*part).to_owned()).collect();
+        run_no_window(&self.runtime, async move {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            api.server_send(method, &path, body, TIMEOUT).await
+        }, cx, move |this: &mut Self, result, cx| if this.connection == connection { done(this, result, cx) });
+    }
+
     /// Parar ou continuar a rodada; a resposta relê o andamento.
     fn bench_action(&mut self, run_id: String, verb: &'static str, body: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+        if self.api.is_none() { return; }
         let seq = self.settings_ui.bench.action.start();
-        run_no_window(&self.runtime, async move {
-            api.server_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(body), TIMEOUT).await
-        }, cx, move |this: &mut Self, result, cx| {
+        self.bench_send(reqwest::Method::POST, &["bench", "runs", &run_id, verb], Some(body), cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             let page = &mut this.settings_ui.bench;
             if !page.action.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
@@ -337,7 +385,10 @@ impl Hangar {
             }
             Tab::Cases => self.render_bench_cases(window, cx),
         };
-        let page = div().relative().w_full().flex().flex_col().child(head).child(tabs).child(body)
+        // Sem o cabeçalho fixo, o selo e a troca de servidor das outras páginas de servidor moram aqui.
+        let scope = self.render_bare_server_scope(cx.entity().downgrade(), cx);
+        let page = div().relative().w_full().flex().flex_col().child(head)
+            .when_some(scope, |el, scope| el.child(div().mt(px(14.)).child(scope))).child(tabs).child(body)
             .children(self.settings_ui.bench.toast.render(window, cx));
         let page = SettingsPage::bare(page);
         match aside { Some(panel) => page.aside(panel), None => page }
@@ -487,6 +538,40 @@ mod tests {
         assert!(!page.action.loading, "o Parar só abre o diálogo");
         assert_eq!(page.confirm_stop().as_deref(), Some("r1"));
         assert_eq!(page.confirm_stop(), None, "uma confirmação, um pedido");
+    }
+
+    /// A leitura que saiu antes do evento não desfaz o que ele disse: nem tira a rodada que começou, nem devolve a que acabou.
+    #[test]
+    fn an_older_overview_does_not_undo_the_event() {
+        let mut page = PageUi::default();
+        let seq = page.start_overview();
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 0)), finished: None });
+        page.receive_overview("pc", seq, Ok(Overview { available: true, ..Default::default() }));
+        assert!(page.pill("pc").is_some(), "a rodada que começou fica");
+        let seq = page.start_overview();
+        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        page.receive_overview("pc", seq, Ok(Overview { active: Some(run("r1", RunState::Running, 3)), available: true, ..Default::default() }));
+        assert!(page.pill("pc").is_none(), "a que acabou não volta");
+        let seq = page.start_overview();
+        page.receive_overview("pc", seq, Ok(Overview { active: Some(run("r2", RunState::Running, 0)), available: true, ..Default::default() }));
+        assert!(page.pill("pc").is_some_and(|r| r.run_id == "r2"), "sem evento no meio, a leitura vale");
+    }
+
+    /// Continuar mantém o `run_id` e o evento ainda traz o fim de antes: a rodada que voltou fica, sem aviso repetido, e o
+    /// fim dela de verdade avisa.
+    #[test]
+    fn a_resumed_run_stays_despite_its_earlier_finish() {
+        let mut page = PageUi::default();
+        let stopped = || Some(Finished { run_id: "r1".into(), state: RunState::Interrupted });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: stopped() }).notify.is_some());
+        let resumed = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: stopped() });
+        assert!(page.pill("pc").is_some() && resumed.notify.is_none(), "{resumed:?}");
+        let next = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: stopped() });
+        assert!(next.progressed && page.pill("pc").is_some_and(|r| r.done == 3));
+        let end = page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        assert_eq!(end.notify.map(|f| f.state), Some(RunState::Done));
+        assert!(page.pill("pc").is_none());
     }
 
     #[test]

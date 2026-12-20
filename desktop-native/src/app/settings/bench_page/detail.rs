@@ -2,7 +2,7 @@
 //! resposta final e o caminho para a conversa.
 use super::*;
 use super::super::page_kit::{seg, seg_option};
-use super::result::{category_tag, competitor_ids, minutes, mtok, pct, usd};
+use super::result::{category_tag, competitor_ids, merged, minutes, mtok, pct, usd};
 use super::new_run::Prefill;
 use crate::api::bench::{CaseInfo, Exec, ExecDetail, ExecState, RunDetail, RunSummary};
 
@@ -43,7 +43,7 @@ impl Hangar {
             self.load_bench_exec(run.run_id.clone(), exec.exec_id.clone(), cx);
         }
         let tabs = seg(ids.iter().enumerate().map(|(ix, id)| {
-            let grade = detail.execs.iter().find(|e| e.case == case && &e.competitor == id).map(|e| e.graded().map_or_else(|| tr("bench_cell_no_grade"), pct));
+            let grade = merged(detail, case, id).map(|e| e.graded().map_or_else(|| tr("bench_cell_no_grade"), pct));
             let label = match grade { Some(grade) => format!("{} · {grade}", summary.competitor_name(id)), None => summary.competitor_name(id) };
             let id = id.clone();
             seg_option(SharedString::from(format!("bench-detail-comp-{ix}")), label, competitor.as_ref() == Some(&id), false, window, cx)
@@ -64,7 +64,7 @@ impl Hangar {
         let page = &self.settings_ui.bench;
         let body = match (&exec, &page.exec.value) {
             (None, _) => div().mt(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_detail_no_exec")).into_any_element(),
-            (Some(exec), Some(Ok(d))) if !page.exec.loading || page.exec_for.as_ref().is_some_and(|(_, e)| e == &exec.exec_id) =>
+            (Some(exec), Some(Ok(d))) if page.exec_shown.as_ref().is_some_and(|(r, e)| r == &run.run_id && e == &exec.exec_id) =>
                 self.bench_exec_body(run, exec, d, &suspects, other, cx).into_any_element(),
             (Some(_), Some(Err(error))) if !page.exec.loading => div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error.clone())).into_any_element(),
             _ => div().mt(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")).into_any_element(),

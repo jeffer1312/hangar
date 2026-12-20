@@ -834,6 +834,7 @@ impl Hangar {
             self.settings_opened(found.page, window, cx);
         }
         if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
+        if found.page == Page::Bench && let Some(row) = found.row { self.settings_ui.bench.search_result(row); }
         cx.notify();
     }
 
