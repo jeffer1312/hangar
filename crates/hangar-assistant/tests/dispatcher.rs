@@ -194,7 +194,7 @@ async fn next_call(calls: &mut mpsc::UnboundedReceiver<Call>) -> Option<Call> {
 }
 
 fn message(seq: i64, text: &str) -> AgentMessage {
-    AgentMessage { seq, contact: "5511999990012@s.whatsapp.net".into(), text: text.into() }
+    AgentMessage { seq, contact: "5511999990012@s.whatsapp.net".into(), text: text.into(), owner: false }
 }
 
 fn whatsapp(messages: Vec<AgentMessage>) -> Option<RoundOrigin> {

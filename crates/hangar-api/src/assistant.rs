@@ -487,6 +487,10 @@ pub struct AgentMessage {
     pub seq: i64,
     pub contact: String,
     pub text: String,
+    /// Quem mandou é o dono do número, conferido pelo servidor no `/conta` do zap; a rodada gravada antes do campo
+    /// lê como não sendo.
+    #[serde(default)]
+    pub owner: bool,
 }
 
 /// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.

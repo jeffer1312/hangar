@@ -901,9 +901,11 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
-        let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
-        let (handle, dispatcher) = Dispatcher::new(store, host);
-        let _ = st.assistant.dispatch.set(handle);
+        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: st.clone() }), super::zap::real_pause());
+        let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
+        let (handle, dispatcher) = Dispatcher::new(store.clone(), host);
+        let _ = st.assistant.dispatch.set(handle.clone());
+        tokio::spawn(super::zap::supervise(st.clone(), store, bridge, handle));
         dispatcher.run().await;
     })
 }

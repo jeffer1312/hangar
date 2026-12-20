@@ -1,0 +1,427 @@
+//! O número de agente do WhatsApp ligado ao despachante: o ouvinte do zap entrega cada pedido como uma mensagem
+//! na fila da próxima rodada, e cada pedido termina no zap com um desfecho, nunca em silêncio: a rodada que
+//! falhou tenta de novo e, na terceira, conclui com falha e avisa o dono; o Assistente desligado responde que
+//! está desligado; a rodada que terminou sem responder conclui o pedido.
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use hangar_api::assistant::{AgentMessage, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger};
+use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Store};
+use hangar_zap::{AgentRequest, ListenerOptions, Outcome, Pause, ZapClient, ZapError, ZapListener, new_gateway};
+use serde::Deserialize;
+use tokio::task::JoinHandle;
+
+use super::{blocking, with_store};
+use crate::routes::AppState;
+
+/// Teto do texto de uma mensagem no pedido da rodada: 50 mensagens cheias ainda cabem nele.
+pub const TEXT_MAX: usize = 4000;
+const CUT_MARK: &str = "[\u{2026}]";
+/// Rodadas `failed` ou `limited` seguidas que um pedido aguenta antes de concluir com falha.
+pub const ROUND_FAILURES_MAX: u32 = 3;
+/// Espera antes de devolver ao despachante o pedido da rodada que falhou: a cota cheia não volta na hora.
+pub const FAILED_ROUND_RETRY: Duration = Duration::from_secs(5 * 60);
+/// Espera antes de entregar de novo o pedido que achou a fila do despachante cheia.
+pub const INBOX_RETRY: Duration = Duration::from_secs(30);
+/// Espera entre as tentativas de falar com o zap que não respondeu.
+pub const ZAP_RETRY: Duration = Duration::from_secs(5);
+const ZAP_TRIES: u32 = 3;
+/// A cada quanto a tarefa reconfere a conta de agente e se esta máquina atende.
+const ACCOUNT_RECHECK: Duration = Duration::from_secs(60);
+/// A resposta a quem manda mensagem com o Assistente desligado.
+pub const OFF_TEXT: &str = "O Assistente do Hangar está desligado agora e não vai responder por aqui. Quando ele for religado, mande de novo.";
+
+/// Quem recebe o aviso ao dono (a conversa do Assistente e o push, no servidor).
+pub trait OwnerNotice: Send + Sync {
+    fn notify(&self, text: String);
+}
+
+/// A pasta de dados do zap no Hangar.
+pub fn data_dir(hangar_dir: &Path) -> PathBuf {
+    hangar_dir.join("zap")
+}
+
+/// A conta de agente da pasta de dados do zap: a primeira, em ordem alfabética, com `tipo = "agente"` no
+/// `conta.toml` dela. Lê o disco.
+pub fn agent_account(data_dir: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct AccountFile {
+        #[serde(default)]
+        tipo: String,
+    }
+    let accounts = data_dir.join("contas");
+    let mut names: Vec<String> = std::fs::read_dir(&accounts)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names.into_iter().find(|name| {
+        std::fs::read_to_string(accounts.join(name).join("conta.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<AccountFile>(&text).ok())
+            .is_some_and(|file| file.tipo == "agente")
+    })
+}
+
+/// O número de um JID de telefone, limpo como o zap limpa o dono (`normalizar_destino`), sem o aparelho
+/// (`:12`); `None` para o que não é número de telefone (grupo, `@lid`).
+fn phone(jid: &str) -> Option<String> {
+    let jid = jid.trim();
+    let user = jid.strip_suffix("@s.whatsapp.net").unwrap_or(jid);
+    let user = user.split(':').next().unwrap_or_default();
+    let cleaned: String = user.chars().filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.')).collect();
+    let digits = cleaned.strip_prefix('+').unwrap_or(&cleaned);
+    let valid = (10..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
+    valid.then(|| digits.to_owned())
+}
+
+/// Quem pediu: no grupo, o autor da menção; na conversa direta, ela mesma.
+fn requester(request: &AgentRequest) -> &str {
+    if request.requester.is_empty() { &request.sender } else { &request.requester }
+}
+
+/// Quem pediu é o dono do número (`owner`, o `dono` do `/conta`).
+pub fn is_owner(request: &AgentRequest, owner: &str) -> bool {
+    matches!((phone(requester(request)), phone(owner)), (Some(who), Some(owner)) if who == owner)
+}
+
+/// O texto com no máximo `TEXT_MAX` caracteres, cortado em limite de caractere e marcado.
+fn capped(text: &str) -> String {
+    if text.chars().count() <= TEXT_MAX {
+        return text.to_owned();
+    }
+    let keep = TEXT_MAX - CUT_MARK.chars().count();
+    let end = text.char_indices().nth(keep).map_or(text.len(), |(at, _)| at);
+    format!("{}{CUT_MARK}", &text[..end])
+}
+
+/// A mensagem que o despachante põe na rodada.
+pub fn message_for(request: &AgentRequest, owner: bool) -> AgentMessage {
+    AgentMessage { seq: request.seq, contact: requester(request).to_owned(), text: capped(&request.text), owner }
+}
+
+/// A resposta do dono que decide um cartão (código de aprovação) é atendida aqui, sem rodada. Sem código de
+/// aprovação ainda, nada é interceptado.
+fn owner_reply_decided(_request: &AgentRequest, _owner: bool) -> bool {
+    false
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// O zap de uma conta, enquanto ligado.
+struct Live {
+    client: ZapClient,
+    gateway: String,
+    listener: ZapListener,
+    /// Os pedidos entregues ao despachante que ainda esperam desfecho.
+    requests: Mutex<HashMap<i64, AgentRequest>>,
+    consumer: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// A ponte entre o zap e o despachante, uma por vida do servidor.
+pub struct ZapBridge {
+    live: Mutex<Option<Arc<Live>>>,
+    /// Rodadas `failed`/`limited` seguidas de cada pedido.
+    failures: Mutex<HashMap<i64, u32>>,
+    /// Os pedidos que a rodada em curso já concluiu no zap (a resposta dela): o fim da rodada não os conclui de novo.
+    concluded: Mutex<HashSet<i64>>,
+    notice: Arc<dyn OwnerNotice>,
+    pause: Pause,
+}
+
+impl ZapBridge {
+    pub fn new(notice: Arc<dyn OwnerNotice>, pause: Pause) -> Arc<Self> {
+        Arc::new(Self { live: Mutex::default(), failures: Mutex::default(), concluded: Mutex::default(), notice, pause })
+    }
+
+    /// Sobe o ouvinte do zap de `client` com o `gateway` desta vida do servidor e entrega cada pedido em `inbox`.
+    /// Troca o zap ligado antes, se havia.
+    pub async fn connect(self: &Arc<Self>, client: ZapClient, gateway: String, inbox: DispatchHandle, options: ListenerOptions) {
+        self.disconnect().await;
+        let (listener, mut requests) = ZapListener::spawn(client.clone(), gateway.clone(), options);
+        let live = Arc::new(Live { client, gateway, listener, requests: Mutex::default(), consumer: Mutex::default() });
+        let consumer = tokio::spawn({
+            let (bridge, live) = (self.clone(), live.clone());
+            async move {
+                while let Some(request) = requests.recv().await {
+                    bridge.receive(&live, &inbox, request).await;
+                }
+            }
+        });
+        *lock(&live.consumer) = Some(consumer);
+        *lock(&self.live) = Some(live);
+    }
+
+    /// Para o ouvinte e espera as tarefas dele.
+    pub async fn disconnect(&self) {
+        let Some(live) = lock(&self.live).take() else { return };
+        live.listener.stop().await;
+        let consumer = lock(&live.consumer).take();
+        if let Some(consumer) = consumer {
+            consumer.abort();
+            // O fim por `abort` é o pedido.
+            let _ = consumer.await;
+        }
+    }
+
+    /// A rodada já concluiu o pedido `seq` no zap (respondeu): o fim dela não o conclui de novo.
+    pub fn concluded(&self, seq: i64) {
+        lock(&self.concluded).insert(seq);
+    }
+
+    fn current(&self) -> Option<Arc<Live>> {
+        lock(&self.live).clone()
+    }
+
+    async fn receive(self: &Arc<Self>, live: &Arc<Live>, inbox: &DispatchHandle, request: AgentRequest) {
+        let owner = match live.client.account().await {
+            Ok(account) => is_owner(&request, &account.owner),
+            Err(error) => {
+                // Sem o dono lido, ninguém passa por ele.
+                tracing::warn!(code = "assistant_zap_owner_unread", seq = request.seq, %error, "dono do número de agente ilegível");
+                false
+            }
+        };
+        if owner_reply_decided(&request, owner) {
+            self.conclude(live, request.seq, Outcome::Done, "").await;
+            return;
+        }
+        let seq = request.seq;
+        let message = message_for(&request, owner);
+        lock(&live.requests).insert(seq, request);
+        if inbox.enqueue_message(message).is_err() {
+            tracing::warn!(code = "assistant_zap_inbox_full", seq, "fila do Assistente cheia; o pedido volta depois");
+            self.redeliver_later(live, seq, INBOX_RETRY);
+        }
+    }
+
+    /// O zap entrega `seq` de novo depois de `wait`, enquanto o pedido continuar pendente.
+    fn redeliver_later(&self, live: &Arc<Live>, seq: i64, wait: Duration) {
+        let (pause, live) = (self.pause.clone(), live.clone());
+        tokio::spawn(async move {
+            pause(wait).await;
+            live.listener.redeliver(seq);
+        });
+    }
+
+    /// O desfecho dos pedidos do lote de `round`.
+    pub async fn after_round(&self, round: &Round) {
+        let Some(RoundOrigin::Whatsapp { messages }) = &round.origin else { return };
+        let Some(live) = self.current() else {
+            tracing::warn!(code = "assistant_zap_gone", round = %round.id, "zap desligado antes do fim da rodada; os pedidos seguem pendentes");
+            return;
+        };
+        for message in messages {
+            let seq = message.seq;
+            match round.status {
+                RoundStatus::Done => {
+                    lock(&self.failures).remove(&seq);
+                    if lock(&self.concluded).remove(&seq) {
+                        lock(&live.requests).remove(&seq);
+                    } else {
+                        // Sem resposta da rodada: concluído, para o pedido não voltar em toda rodada.
+                        self.conclude(&live, seq, Outcome::Done, "").await;
+                    }
+                }
+                RoundStatus::Failed | RoundStatus::Limited => {
+                    let failures = {
+                        let mut failures = lock(&self.failures);
+                        let count = failures.entry(seq).or_default();
+                        *count += 1;
+                        *count
+                    };
+                    if failures < ROUND_FAILURES_MAX {
+                        self.redeliver_later(&live, seq, FAILED_ROUND_RETRY);
+                        continue;
+                    }
+                    lock(&self.failures).remove(&seq);
+                    let reason = format!("A rodada do Assistente falhou {failures} vezes seguidas.");
+                    self.conclude(&live, seq, Outcome::Failed, &reason).await;
+                    self.notice.notify(format!(
+                        "Não consegui atender a mensagem de {} no WhatsApp do agente: a rodada falhou {failures} vezes seguidas. A mensagem: \u{201c}{}\u{201d}",
+                        message.contact,
+                        excerpt(&message.text)
+                    ));
+                }
+                RoundStatus::Running => {}
+            }
+        }
+    }
+
+    /// O Assistente está desligado: quem mandou recebe `OFF_TEXT`, e o pedido é concluído.
+    pub fn refuse(self: &Arc<Self>, messages: Vec<AgentMessage>) {
+        let bridge = self.clone();
+        tokio::spawn(async move {
+            for message in messages {
+                bridge.answer_off(message.seq).await;
+            }
+        });
+    }
+
+    async fn answer_off(&self, seq: i64) {
+        let Some(live) = self.current() else { return };
+        let Some(request) = lock(&live.requests).remove(&seq) else {
+            tracing::warn!(code = "assistant_zap_unknown_request", seq, "pedido recusado que o zap não entregou nesta ligação");
+            return;
+        };
+        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+            Ok(()) => {}
+            Err(error) if error.status() == Some(409) => {
+                tracing::debug!(seq, %error, "pedido já atendido ou sem autorização; sem resposta de desligado");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_claim_failed", seq, %error, "pedido não assumido; volta depois");
+                lock(&live.requests).insert(seq, request);
+                self.redeliver_later(&live, seq, INBOX_RETRY);
+                return;
+            }
+        }
+        // A chave é a do pedido: repetir o envio não repete a mensagem.
+        let key = format!("hangar-off-{seq}");
+        let outcome = match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, OFF_TEXT)).await {
+            Ok(_) => (Outcome::Done, String::new()),
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_off_reply_failed", seq, %error, "resposta de desligado não saiu");
+                (Outcome::Failed, error.to_string())
+            }
+        };
+        self.finish(&live, seq, outcome.0, &outcome.1).await;
+    }
+
+    /// Assume e conclui `seq`. O 409 diz que outro desfecho já levou o pedido.
+    async fn conclude(&self, live: &Live, seq: i64, outcome: Outcome, error: &str) {
+        lock(&live.requests).remove(&seq);
+        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+            Ok(()) => self.finish(live, seq, outcome, error).await,
+            Err(claim) if claim.status() == Some(409) => tracing::debug!(seq, %claim, "pedido já concluído no zap"),
+            Err(claim) => tracing::warn!(code = "assistant_zap_claim_failed", seq, %claim, "pedido segue pendente no zap"),
+        }
+    }
+
+    async fn finish(&self, live: &Live, seq: i64, outcome: Outcome, error: &str) {
+        if let Err(finish) = self.with_retries(|| live.client.finish(&live.gateway, seq, outcome, error)).await {
+            tracing::warn!(code = "assistant_zap_finish_failed", seq, %finish, "pedido assumido sem conclusão no zap");
+        }
+    }
+
+    /// Tenta de novo o que o zap não atendeu (fora do ar, prazo, erro 5xx); a recusa dele volta na hora.
+    async fn with_retries<T, F: Future<Output = Result<T, ZapError>>>(&self, call: impl Fn() -> F) -> Result<T, ZapError> {
+        let mut tries = 1;
+        loop {
+            match call().await {
+                Err(error) if tries < ZAP_TRIES && error.status().is_none_or(|status| status >= 500) => {
+                    tries += 1;
+                    (self.pause)(ZAP_RETRY).await;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+/// O começo do texto, para o aviso ao dono.
+fn excerpt(text: &str) -> String {
+    const EXCERPT_MAX: usize = 200;
+    if text.chars().count() <= EXCERPT_MAX {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(EXCERPT_MAX).collect();
+    short.push('\u{2026}');
+    short
+}
+
+/// O `Host` do despachante com o zap ao lado: o fim de cada rodada dá o desfecho dos pedidos do lote dela, e as
+/// mensagens recusadas com o Assistente desligado recebem a resposta de desligado.
+pub struct WithZap<H> {
+    pub inner: H,
+    pub bridge: Arc<ZapBridge>,
+}
+
+impl<H: Host> Host for WithZap<H> {
+    fn now(&self) -> DateTime<Utc> {
+        self.inner.now()
+    }
+
+    fn timezone(&self) -> Tz {
+        self.inner.timezone()
+    }
+
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move {
+            let result = self.inner.run_round(trigger, since, origin).await;
+            // Sem registro, o despachante devolve o lote à fila sozinho.
+            if let Ok(round) = &result {
+                let (bridge, round) = (self.bridge.clone(), round.clone());
+                tokio::spawn(async move { bridge.after_round(&round).await });
+            }
+            result
+        })
+    }
+
+    fn refuse_messages(&self, messages: Vec<AgentMessage>) {
+        self.inner.refuse_messages(messages.clone());
+        self.bridge.refuse(messages);
+    }
+}
+
+/// O aviso ao dono na conversa do Assistente, com push.
+pub(crate) struct ServerNotice {
+    pub(crate) st: Arc<AppState>,
+}
+
+impl OwnerNotice for ServerNotice {
+    fn notify(&self, text: String) {
+        let st = self.st.clone();
+        tokio::spawn(async move {
+            let added = with_store(&st, move |store| store.add_message(MessageKind::System, &text, None, None, Utc::now())).await;
+            match added {
+                Ok(message) => {
+                    st.assistant.mark_changed();
+                    match crate::push::send::Sender::from_state(st.clone()) {
+                        Ok(sender) => sender.assistant(&st.current_server_id(), &message.id, &message.text),
+                        Err(code) => tracing::warn!(code, "push do aviso do WhatsApp do agente sem configuração"),
+                    }
+                }
+                Err(error) => tracing::warn!(code = error.code, detail = ?error.detail, "aviso do WhatsApp do agente ao dono não gravado"),
+            }
+        });
+    }
+}
+
+/// A espera de verdade.
+pub(crate) fn real_pause() -> Pause {
+    Arc::new(|wait| Box::pin(tokio::time::sleep(wait)))
+}
+
+/// Liga o zap da conta de agente desta máquina ao despachante e reconfere a cada `ACCOUNT_RECHECK`: sem a conta,
+/// ou fora da máquina em que o Assistente foi ligado (`Settings::beta`), o ouvinte fica parado. O gateway é um por
+/// vida do servidor.
+pub(crate) async fn supervise(st: Arc<AppState>, store: Arc<Store>, bridge: Arc<ZapBridge>, inbox: DispatchHandle) {
+    let gateway = new_gateway();
+    let data = data_dir(&st.hangar_dir);
+    let mut serving: Option<String> = None;
+    loop {
+        let (read, folder) = (store.clone(), data.clone());
+        match blocking(move || Ok(read.settings()?.beta.then(|| agent_account(&folder)).flatten())).await {
+            Ok(wanted) if wanted != serving => {
+                bridge.disconnect().await;
+                if let Some(account) = &wanted {
+                    tracing::info!(%account, "WhatsApp do agente ligado ao Assistente");
+                    bridge.connect(ZapClient::for_account(&data, account), gateway.clone(), inbox.clone(), ListenerOptions::default()).await;
+                }
+                serving = wanted;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; o zap reconfere depois"),
+        }
+        tokio::time::sleep(ACCOUNT_RECHECK).await;
+    }
+}

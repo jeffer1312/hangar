@@ -2550,6 +2550,7 @@ dependencies = [
  "hangar-work-review",
  "hangar-workflows",
  "hangar-workspace",
+ "hangar-zap",
  "http-body-util",
  "hyper",
  "hyper-util",

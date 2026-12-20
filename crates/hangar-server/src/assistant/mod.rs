@@ -10,6 +10,7 @@ pub mod engine;
 pub mod round;
 pub mod suggest;
 mod web;
+pub mod zap;
 
 use std::collections::HashMap;
 use std::path::Path;

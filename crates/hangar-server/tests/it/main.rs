@@ -28,6 +28,7 @@ mod assistant_enable;
 mod assistant_mcp;
 mod assistant_routes;
 mod assistant_round;
+mod assistant_zap;
 mod baton;
 mod browser_host;
 mod btw;

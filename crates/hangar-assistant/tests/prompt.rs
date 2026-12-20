@@ -446,8 +446,8 @@ fn with_origin(origin: Option<&RoundOrigin>) -> String {
 #[test]
 fn prompt_whatsapp_batch_lists_each_message_with_its_seq_and_how_to_answer() {
     let batch = RoundOrigin::Whatsapp { messages: vec![
-        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into() },
-        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão no hangar".into() },
+        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), owner: false },
+        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão no hangar".into(), owner: true },
     ] };
     let text = with_origin(Some(&batch));
     let (rules, section) = text.split_once("Mensagens no WhatsApp do agente").expect("o bloco do lote");
@@ -455,6 +455,20 @@ fn prompt_whatsapp_batch_lists_each_message_with_its_seq_and_how_to_answer() {
     for needle in ["\"seq\":18", "resuma o dia", "5511999990012@s.whatsapp.net", "\"seq\":19", "abre uma sessão no hangar", "zap_reply", "zap_notify"] {
         assert!(section.contains(needle), "{needle}: {section}");
     }
+}
+
+#[test]
+fn prompt_whatsapp_batch_says_which_message_is_from_the_owner() {
+    let batch = RoundOrigin::Whatsapp { messages: vec![
+        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), owner: false },
+        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão".into(), owner: true },
+    ] };
+    let text = with_origin(Some(&batch));
+    let (_, section) = text.split_once("Mensagens no WhatsApp do agente").expect("o bloco do lote");
+    let (rules, batch) = section.split_once("\n[").expect("o lote em JSON depois das regras do bloco");
+    assert!(batch.contains("\"seq\":18") && batch.contains("\"owner\":false"), "{batch}");
+    assert!(batch.contains("\"seq\":19") && batch.contains("\"owner\":true"), "{batch}");
+    assert!(rules.contains("owner: true"), "as regras do bloco dizem como saber quem é o dono: {rules}");
 }
 
 #[test]

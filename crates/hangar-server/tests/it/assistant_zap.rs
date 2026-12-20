@@ -1,0 +1,405 @@
+//! O WhatsApp do agente ligado ao despachante, com o zap falso num socket temporário: a fila cheia não perde
+//! pedido, a terceira rodada que falha conclui com falha e avisa o dono, o Assistente desligado responde com a
+//! chave do pedido e a rodada sabe quem é o dono.
+#![cfg(unix)]
+
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::Response;
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use futures_util::stream::{self, StreamExt as _};
+use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, Store};
+use hangar_server::assistant::zap::{
+    FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, TEXT_MAX, WithZap, ZapBridge, agent_account,
+};
+use hangar_zap::{Backoff, Endpoint, ListenerOptions, Pause, ZapClient};
+use serde_json::Value;
+use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::task::JoinHandle;
+
+/// Teto de qualquer espera do teste: só estoura se o código travar.
+const CEILING: Duration = Duration::from_secs(10);
+const OWNER: &str = "5511999990002@s.whatsapp.net";
+const OTHER: &str = "5511999990012@s.whatsapp.net";
+
+fn fixture(name: &str) -> Value {
+    let text = match name {
+        "agente-pendentes.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-pendentes.json"),
+        "agente-pendentes-grupo.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-pendentes-grupo.json"),
+        "agente-ok.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-ok.json"),
+        "agente-enviar.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-enviar.json"),
+        "agente-configuracao.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-configuracao.json"),
+        "agente-erro-conflito.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-erro-conflito.json"),
+        other => panic!("fixture desconhecida: {other}"),
+    };
+    serde_json::from_str(text).expect("fixture em JSON")
+}
+
+/// O pedido direto da fixture (de `OTHER`, que não é o dono) com outro `seq`.
+fn direct(seq: i64) -> Value {
+    let mut entry = fixture("agente-pendentes.json")[0].clone();
+    entry["seq"] = Value::from(seq);
+    entry
+}
+
+#[derive(Debug, Clone)]
+struct Call {
+    path: String,
+    body: Value,
+}
+
+#[derive(Default)]
+struct Shared {
+    pending: Mutex<Vec<Value>>,
+    calls: Mutex<Vec<Call>>,
+    changed: Notify,
+    sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
+    /// Quantos `/agente/enviar` seguidos respondem 503 antes do primeiro que passa.
+    failing_sends: AtomicUsize,
+}
+
+/// O `zap serve` de uma conta de agente: as fixtures do `zap-api` e as regras da fila que a ponte usa.
+struct FakeZap {
+    _dir: tempfile::TempDir,
+    socket: PathBuf,
+    shared: Arc<Shared>,
+    server: JoinHandle<()>,
+}
+
+impl FakeZap {
+    async fn start(pending: Vec<Value>) -> Self {
+        let dir = tempfile::tempdir().expect("pasta temporária");
+        let socket = dir.path().join("zap.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("socket");
+        let shared = Arc::new(Shared::default());
+        *shared.pending.lock().unwrap() = pending;
+        let router = Router::new().fallback(handle).with_state(Arc::clone(&shared));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("dublê do zap");
+        });
+        Self { _dir: dir, socket, shared, server }
+    }
+
+    fn client(&self) -> ZapClient {
+        ZapClient::new(Endpoint::Unix(self.socket.clone()))
+    }
+
+    fn calls_to(&self, path: &str) -> Vec<Call> {
+        self.shared.calls.lock().unwrap().iter().filter(|c| c.path == path).cloned().collect()
+    }
+
+    async fn wait_until(&self, what: &str, done: impl Fn(&[Call]) -> bool) {
+        let wait = async {
+            loop {
+                let changed = self.shared.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if done(&self.shared.calls.lock().unwrap()) {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        let calls = || self.shared.calls.lock().unwrap().iter().map(|c| format!("{} {}", c.path, c.body)).collect::<Vec<_>>();
+        tokio::time::timeout(CEILING, wait).await.unwrap_or_else(|_| panic!("esperando {what}: {:#?}", calls()));
+    }
+}
+
+impl Drop for FakeZap {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Os `seq` concluídos com `estado`.
+fn finished(calls: &[Call], estado: &str) -> BTreeSet<i64> {
+    calls.iter().filter(|c| c.path == "/agente/concluir" && c.body["estado"] == estado).filter_map(|c| c.body["seq"].as_i64()).collect()
+}
+
+async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, 1 << 20).await.expect("corpo");
+    let call = Call {
+        path: parts.uri.path().to_owned(),
+        body: if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).expect("corpo JSON") },
+    };
+    let response = respond(&shared, &call, parts.uri.query().unwrap_or_default(), &parts.headers);
+    shared.calls.lock().unwrap().push(call);
+    shared.changed.notify_waiters();
+    response
+}
+
+fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Response {
+    match call.path.as_str() {
+        "/eventos" => sse(shared),
+        "/conta" => json(StatusCode::OK, fixture("agente-configuracao.json")),
+        "/agente/iniciar" | "/agente/concluir" => json(StatusCode::OK, fixture("agente-ok.json")),
+        "/agente/pendentes" => {
+            let after = query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == "depois").map_or(0, |(_, v)| v.parse().unwrap());
+            let page: Vec<Value> =
+                shared.pending.lock().unwrap().iter().filter(|e| e["seq"].as_i64().unwrap() > after).take(100).cloned().collect();
+            json(StatusCode::OK, Value::Array(page))
+        }
+        "/agente/assumir" => {
+            let seq = call.body["seq"].as_i64();
+            let mut pending = shared.pending.lock().unwrap();
+            let before = pending.len();
+            pending.retain(|e| e["seq"].as_i64() != seq);
+            if pending.len() < before {
+                json(StatusCode::OK, fixture("agente-ok.json"))
+            } else {
+                json(StatusCode::CONFLICT, fixture("agente-erro-conflito.json"))
+            }
+        }
+        "/agente/enviar" => {
+            let scoped = ["x-zap-seq", "x-zap-gateway"].iter().all(|h| headers.get(*h).is_some_and(|v| !v.is_empty()));
+            assert!(scoped, "a resposta ao pedido prova a posse dele");
+            let failing = shared.failing_sends.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+            if failing {
+                json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "WhatsApp fora do ar"}))
+            } else {
+                json(StatusCode::OK, fixture("agente-enviar.json"))
+            }
+        }
+        _ => json(StatusCode::NOT_FOUND, serde_json::json!({"erro": "rota desconhecida"})),
+    }
+}
+
+fn sse(shared: &Shared) -> Response {
+    let (send, mut receive) = mpsc::unbounded_channel::<Bytes>();
+    *shared.sse.lock().unwrap() = Some(send);
+    let first = stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b": conectado\n\n")) });
+    let rest = stream::poll_fn(move |cx| receive.poll_recv(cx).map(|b| b.map(Ok::<_, Infallible>)));
+    Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(Body::from_stream(first.chain(rest))).expect("SSE")
+}
+
+fn json(status: StatusCode, body: Value) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).expect("JSON")))
+        .expect("resposta")
+}
+
+/// Cada rodada grava o lote e termina com `status`.
+struct FakeHost {
+    store: Arc<Store>,
+    now: DateTime<Utc>,
+    status: RoundStatus,
+    rounds: mpsc::UnboundedSender<Vec<AgentMessage>>,
+}
+
+impl Host for FakeHost {
+    fn now(&self) -> DateTime<Utc> {
+        self.now
+    }
+
+    fn timezone(&self) -> Tz {
+        Tz::UTC
+    }
+
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move {
+            let round = self.store.start_round_from(trigger, since, origin, self.now)?;
+            if let Some(RoundOrigin::Whatsapp { messages }) = &round.origin {
+                let _ = self.rounds.send(messages.clone());
+            }
+            self.store.finish_round(&round.id, self.status, None, Vec::new(), self.now)
+        })
+    }
+
+    fn refuse_messages(&self, _messages: Vec<AgentMessage>) {}
+}
+
+struct Notices(mpsc::UnboundedSender<String>);
+
+impl OwnerNotice for Notices {
+    fn notify(&self, text: String) {
+        let _ = self.0.send(text);
+    }
+}
+
+/// A espera do teste: conta cada pedido de espera e só solta quando `release` libera.
+fn gated_pause() -> (Pause, mpsc::UnboundedReceiver<Duration>, Arc<Semaphore>) {
+    let (waits, waited) = mpsc::unbounded_channel();
+    let release = Arc::new(Semaphore::new(0));
+    let gate = release.clone();
+    let pause: Pause = Arc::new(move |wait| {
+        let (waits, gate) = (waits.clone(), gate.clone());
+        Box::pin(async move {
+            let _ = waits.send(wait);
+            gate.acquire().await.expect("teste vivo").forget();
+        })
+    });
+    (pause, waited, release)
+}
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    bridge: Arc<ZapBridge>,
+    handle: DispatchHandle,
+    dispatcher: Option<Dispatcher>,
+    rounds: mpsc::UnboundedReceiver<Vec<AgentMessage>>,
+    notices: mpsc::UnboundedReceiver<String>,
+}
+
+fn setup(settings: Settings, status: RoundStatus, pause: Pause) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("assistant.sqlite3")).unwrap());
+    let now = DateTime::parse_from_rfc3339("2026-12-15T09:00:00-03:00").unwrap().with_timezone(&Utc);
+    store.save_settings(settings, now).unwrap();
+    let (sent, rounds) = mpsc::unbounded_channel();
+    let (notify, notices) = mpsc::unbounded_channel();
+    let bridge = ZapBridge::new(Arc::new(Notices(notify)), pause);
+    let host = Arc::new(WithZap { inner: FakeHost { store: store.clone(), now, status, rounds: sent }, bridge: bridge.clone() });
+    let (handle, dispatcher) = Dispatcher::new(store, host);
+    Setup { _dir: dir, bridge, handle, dispatcher: Some(dispatcher), rounds, notices }
+}
+
+fn on() -> Settings {
+    Settings { enabled: true, beta: true, ..Settings::default() }
+}
+
+fn options() -> ListenerOptions {
+    ListenerOptions { backoff: Backoff { initial: Duration::from_millis(10), max: Duration::from_millis(50) }, ..ListenerOptions::default() }
+}
+
+impl Setup {
+    async fn connect(&self, fake: &FakeZap) {
+        self.bridge.connect(fake.client(), "gw-teste".to_owned(), self.handle.clone(), options()).await;
+    }
+
+    fn run(&mut self) -> JoinHandle<()> {
+        tokio::spawn(self.dispatcher.take().expect("despachante").run())
+    }
+
+    async fn next_round(&mut self) -> Vec<AgentMessage> {
+        tokio::time::timeout(CEILING, self.rounds.recv()).await.expect("rodada a tempo").expect("despachante vivo")
+    }
+
+    async fn stop(self, dispatcher: JoinHandle<()>) {
+        self.bridge.disconnect().await;
+        dispatcher.abort();
+        let _ = dispatcher.await;
+    }
+}
+
+#[tokio::test]
+async fn zap_request_that_finds_the_inbox_full_comes_back_later_and_is_answered() {
+    let last = i64::try_from(MESSAGES_MAX).unwrap() + 1;
+    let fake = FakeZap::start((1..=last).map(direct).collect()).await;
+    let (pause, mut waited, release) = gated_pause();
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+
+    // Sem o despachante drenando, a fila enche e o último pedido fica de fora.
+    let wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("espera pela fila").unwrap();
+    assert_eq!(wait, INBOX_RETRY);
+    let dispatcher = s.run();
+    release.add_permits(1000);
+
+    let mut seen = BTreeSet::new();
+    while !seen.contains(&last) {
+        seen.extend(s.next_round().await.iter().map(|m| m.seq));
+    }
+    assert_eq!(seen, (1..=last).collect::<BTreeSet<_>>());
+    fake.wait_until("todos concluídos", |calls| finished(calls, "concluida").contains(&last)).await;
+    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "concluida"), (1..=last).collect::<BTreeSet<_>>(), "rodada sem resposta conclui o pedido");
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_third_failed_round_finishes_the_request_as_failed_and_tells_the_owner() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    let (pause, mut waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Failed, pause);
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    for _ in 0..2 {
+        assert_eq!(s.next_round().await.iter().map(|m| m.seq).collect::<Vec<_>>(), [18]);
+        assert_eq!(tokio::time::timeout(CEILING, waited.recv()).await.expect("espera da nova tentativa"), Some(FAILED_ROUND_RETRY));
+        assert!(finished(&fake.calls_to("/agente/concluir"), "falha").is_empty(), "antes da terceira o pedido segue pendente");
+    }
+    assert_eq!(s.next_round().await.iter().map(|m| m.seq).collect::<Vec<_>>(), [18]);
+
+    fake.wait_until("a conclusão com falha", |calls| finished(calls, "falha").contains(&18)).await;
+    assert_eq!(fake.calls_to("/agente/assumir").iter().filter(|c| c.body["seq"] == 18).count(), 1);
+    let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
+    assert!(notice.contains(OTHER), "o aviso diz quem mandou: {notice}");
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_assistant_off_answers_with_the_key_of_the_request_and_finishes_it() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    // O primeiro envio cai: o seguinte repete a mesma chave, e o zap não manda duas vezes.
+    fake.shared.failing_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(Settings { enabled: false, beta: true, ..Settings::default() }, RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    fake.wait_until("a conclusão", |calls| finished(calls, "concluida").contains(&18)).await;
+    let sends = fake.calls_to("/agente/enviar");
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    for send in &sends {
+        assert_eq!(send.body["chave"], "hangar-off-18");
+        assert_eq!(send.body["para"], OTHER);
+        assert!(!send.body["texto"].as_str().unwrap().is_empty());
+    }
+    assert!(s.rounds.try_recv().is_err(), "desligado não roda rodada");
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_round_marks_only_the_owner_and_caps_long_text() {
+    let mut long = direct(18);
+    long["texto"] = Value::from("é".repeat(TEXT_MAX + 1000));
+    let group = fixture("agente-pendentes-grupo.json");
+    let fake = FakeZap::start(vec![long, group[0].clone(), group[1].clone()]).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    let mut messages = Vec::new();
+    while messages.len() < 3 {
+        messages.extend(s.next_round().await);
+    }
+    messages.sort_by_key(|m| m.seq);
+    let owners: Vec<(i64, &str, bool)> = messages.iter().map(|m| (m.seq, m.contact.as_str(), m.owner)).collect();
+    assert_eq!(owners, [(18, OTHER, false), (21, OWNER, true), (22, OWNER, true)]);
+    let text = &messages[0].text;
+    assert_eq!(text.chars().count(), TEXT_MAX);
+    assert!(text.ends_with("[\u{2026}]") && text.starts_with("éé"), "cortado em limite de caractere");
+    s.stop(dispatcher).await;
+}
+
+#[test]
+fn zap_agent_account_is_the_one_marked_agente() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, file) in [("pessoal", None), ("outra", Some("tipo = \"outro\"\n")), ("loja", Some("tipo = \"agente\"\ndono = \"5511900000001\"\n"))] {
+        let folder = dir.path().join("contas").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        if let Some(file) = file {
+            std::fs::write(folder.join("conta.toml"), file).unwrap();
+        }
+    }
+    assert_eq!(agent_account(dir.path()).as_deref(), Some("loja"));
+    assert_eq!(agent_account(&dir.path().join("nada")), None);
+}
