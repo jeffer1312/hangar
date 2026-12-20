@@ -422,7 +422,7 @@ export function SuggestionCard({ card, serverId, handlers, why }: {
   const when = pending ? pendingWhen(pending.at) : '';
   const meta = pending ? [pending.who, handlers.sourceName(pending.source), when].filter(Boolean) : [];
   const text = why ?? pending?.why ?? card.context;
-  return <Collapse open={card.state !== 'hidden'} style={styles.fold}>
+  return <Collapse open={card.state !== 'hidden' || isAssistantCardSuperseded(card)} style={styles.fold}>
     <View style={[styles.card, { borderColor: c.border, backgroundColor: superficie(theme) }]}>
       <View style={styles.top}>
         <SourceTile pending={pending} handlers={handlers} running={card.state === 'open'} />

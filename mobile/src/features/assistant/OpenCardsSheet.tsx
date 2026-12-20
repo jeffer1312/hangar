@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  dismissAssistantCardsBatch, errorText, folderLabel, listOpenAssistantCards, newAssistantDismissalId, providerName,
+  dismissAssistantCardsBatch, errorText, folderLabel, getAssistantMessages, listOpenAssistantCards, newAssistantDismissalId, providerName,
   type AssistantCard, type OpenAssistantCard, type Provider, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
@@ -19,6 +19,7 @@ export interface BatchDismissResult {
   dismissal: string;
   ids: string[];
   cards: AssistantCard[];
+  partialError?: string;
 }
 
 function cardSummary(card: AssistantCard): { isAction: boolean; title: string; detail: string | null } {
@@ -139,23 +140,31 @@ function OpenCardsBody({
       }
     } catch (e) {
       haptic.error();
-      // Falha incerta (rede/timeout): relê abertos para recuperar o Desfazer dos cartões que já gravaram.
+      // Falha incerta (rede/timeout): confirma pelo `dismissal` gravado nas mensagens
+      // (nunca pela simples ausência na lista de abertos, que pode vir de outro aparelho).
       if (!errorStatus(e)) {
         try {
+          const wanted = new Set(ids);
+          const page = await getAssistantMessages(server, { limit: 100 });
+          for (const msg of page.messages) {
+            const c = msg.card;
+            if (c && wanted.has(c.id) && c.state === 'hidden' && c.dismissal === dismissal && !dismissedIds.has(c.id)) {
+              dismissedIds.add(c.id);
+              dismissedCards.push(c);
+            }
+          }
           const check = await listOpenAssistantCards(server);
           setItems(check.cards);
           setAssistantCounts(server.id, check.open_cards, check.unseen_cards);
           const stillOpen = new Set(check.cards.map((x) => x.card.id));
-          for (const id of ids) {
-            if (!stillOpen.has(id)) dismissedIds.add(id);
-          }
           setSelected((prev) => new Set([...prev].filter((id) => stillOpen.has(id))));
         } catch { /* mantém erro original */ }
       }
+      const msg = errorText(e);
       if (dismissedIds.size > 0) {
-        onBatchDismissed({ dismissal, ids: [...dismissedIds], cards: dismissedCards });
+        onBatchDismissed({ dismissal, ids: [...dismissedIds], cards: dismissedCards, partialError: msg });
       }
-      setError(errorText(e));
+      setError(msg);
     } finally {
       setBusy(false);
     }

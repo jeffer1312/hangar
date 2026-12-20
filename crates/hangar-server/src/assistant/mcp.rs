@@ -796,14 +796,23 @@ impl Handler {
                 if failed.is_none() && unsure.is_none() {
                     let mut keys = Vec::new();
                     if name == "new_session" {
-                        // Fecha apenas o destino efetivo (e cartões `auto` do mesmo nome), nunca `local` quando abriu noutro peer.
+                        // Fecha apenas o destino efetivo (e cartões `auto`/omitidos do mesmo nome).
+                        // Quando local, inclui também `local` e o `current_server_id`; quando remoto, nunca fecha local.
                         if let Some(target) = value.as_ref().and_then(|v| v.get("target")).and_then(Value::as_str) {
                             let (machine, sess) = match target.split_once("::") {
                                 Some((m, n)) => (Some(m), n),
                                 None => (None, target),
                             };
-                            keys.push(hangar_assistant::session_open_topic_key(machine, sess));
                             keys.push(hangar_assistant::session_open_topic_key(Some("auto"), sess));
+                            if let Some(peer) = machine {
+                                keys.push(hangar_assistant::session_open_topic_key(Some(peer), sess));
+                            } else {
+                                keys.push(hangar_assistant::session_open_topic_key(Some("local"), sess));
+                                let local_id = self.st.current_server_id();
+                                if !local_id.is_empty() {
+                                    keys.push(hangar_assistant::session_open_topic_key(Some(&local_id), sess));
+                                }
+                            }
                         } else if let Some(key) = hangar_assistant::hangar_action_topic_key(name, &call.arguments) {
                             keys.push(key);
                         }

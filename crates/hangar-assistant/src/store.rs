@@ -236,11 +236,11 @@ impl Store {
             if quiet {
                 message.open_pendings = Some(u32::try_from(pending::open_count(tx)?).unwrap_or(u32::MAX));
             }
-            // Cartão novo do mesmo assunto substitui o anterior ainda aberto (`Superseded`).
+            // Cartão novo do mesmo assunto substitui o anterior ainda aberto.
             if let Some(card) = &message.card
                 && let Some(key) = card.topic_key.as_deref()
             {
-                supersede_open_tx(tx, &[key.to_owned()], Some(card.id.as_str()), now)?;
+                supersede_open_tx(tx, &[key.to_owned()], Some(card.id.as_str()), None, now)?;
             }
             insert_row(tx, &message)?;
             Ok(message)
@@ -394,7 +394,7 @@ impl Store {
         if topic_keys.is_empty() {
             return Ok(0);
         }
-        self.transaction(|tx| supersede_open_tx(tx, topic_keys, by, now))
+        self.transaction(|tx| supersede_open_tx(tx, topic_keys, by, None, now))
     }
 
     /// Os cartões ainda `open`, do mais velho para o mais novo.
@@ -490,19 +490,24 @@ impl Store {
                 card.session = None;
             }
             let updated = card.clone();
+            let msg_seq = message_seq(tx, &message.id)?;
             write_message(tx, &message)?;
             pending::card_changed(tx, &updated, now)?;
-            // Quando um envio (ação ou tarefa) conclui em `sent`, fecha outros cartões abertos do mesmo assunto.
+            // Quando um envio conclui em `sent`, fecha apenas propostas anteriores (`seq < msg_seq`) do mesmo assunto
+            // e só quando o destino efetivo bate com a proposta (trocar a sessão no clique não fecha a antiga).
             if next == CardState::Sent {
-                let mut keys = Vec::new();
-                if let Some(key) = updated.topic_key.clone() {
-                    keys.push(key);
-                }
-                if let Some(session) = updated.session.as_deref().filter(|s| !s.is_empty()) {
-                    keys.push(format!("hangar:send:{}", session.trim().to_lowercase()));
-                }
-                if !keys.is_empty() {
-                    supersede_open_tx(tx, &keys, Some(&updated.id), now)?;
+                let target_matches_proposal = match &updated.body {
+                    CardBody::Task { send_to: Some(proposed), .. } => updated
+                        .session
+                        .as_deref()
+                        .is_some_and(|sent_to| sent_to.trim().eq_ignore_ascii_case(proposed.trim())),
+                    CardBody::Task { send_to: None, .. } => false,
+                    CardBody::Action { .. } => true,
+                };
+                if target_matches_proposal
+                    && let Some(key) = updated.topic_key.clone()
+                {
+                    supersede_open_tx(tx, &[key], Some(&updated.id), Some(msg_seq), now)?;
                 }
             }
             Ok(Ok(updated))
@@ -562,6 +567,7 @@ impl Store {
             }
             card.opened = opened;
             let updated = card.clone();
+            let msg_seq = message_seq(tx, &message.id)?;
             write_message(tx, &message)?;
             pending::card_changed(tx, &updated, now)?;
             let mut keys = Vec::new();
@@ -574,9 +580,12 @@ impl Store {
                     None => (None, sess),
                 };
                 keys.push(session_open_topic_key(machine, name));
+                if machine.is_none() {
+                    keys.push(session_open_topic_key(Some("local"), name));
+                }
             }
             if !keys.is_empty() {
-                supersede_open_tx(tx, &keys, Some(&updated.id), now)?;
+                supersede_open_tx(tx, &keys, Some(&updated.id), Some(msg_seq), now)?;
             }
             Ok(updated)
         })
@@ -1363,13 +1372,13 @@ pub fn store_path(hangar_dir: &Path) -> PathBuf {
 }
 
 /// Chave estável de assunto para abertura de sessão (`new_session` ou `start_task`).
-/// Distingue `"auto"` de `"local"` para que posicionamento automático noutra máquina não feche cartão local.
+/// Máquina omitida usa `"auto"` (posicionamento automático na frota), distinto de um destino explícito (`"local"` ou id).
 #[must_use]
 pub fn session_open_topic_key(machine: Option<&str>, name: &str) -> String {
     let clean_machine = machine
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .map_or_else(|| "local".to_owned(), str::to_lowercase);
+        .map_or_else(|| "auto".to_owned(), str::to_lowercase);
     format!("hangar:new_session:{clean_machine}:{}", name.trim().to_lowercase())
 }
 
@@ -1386,7 +1395,13 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
             };
             Some(session_open_topic_key(machine, name))
         }
-        "send" => field("alvo").map(|a| format!("hangar:send:{}", a.to_lowercase())),
+        // Envios exigem conteúdo além do destino para que recados diferentes à mesma sessão não se substituam.
+        "send" => {
+            let target = field("alvo")?;
+            let text = field("texto").or_else(|| field("mensagem")).or_else(|| field("text"))?;
+            let summary: String = normalize_topic(text).chars().take(80).collect();
+            (!summary.is_empty()).then(|| format!("hangar:send:{}:{summary}", target.to_lowercase()))
+        }
         "close_session" => field("alvo").map(|a| format!("hangar:close_session:{}", a.to_lowercase())),
         "help_create" => field("titulo").map(|t| format!("hangar:help_create:{}", normalize_topic(t))),
         "help_comment" => field("chave").map(|k| format!("hangar:help_comment:{}", k.to_lowercase())),
@@ -1424,12 +1439,15 @@ pub fn card_topic_key(body: &CardBody) -> Option<String> {
             integration_action_topic_key(integration, tool, arguments)
         }
         CardBody::Task { title, machine, send_to, .. } => {
+            let clean = normalize_topic(title);
+            if clean.is_empty() {
+                return None;
+            }
             if let Some(target) = send_to.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(format!("hangar:send:{}", target.to_lowercase()));
+                return Some(format!("task:send:{}:{clean}", target.to_lowercase()));
             }
             let place = machine.as_deref().map(str::trim).filter(|m| !m.is_empty()).map_or("local", |m| m).to_lowercase();
-            let clean = normalize_topic(title);
-            (!clean.is_empty()).then(|| format!("task:{place}:{clean}"))
+            Some(format!("task:{place}:{clean}"))
         }
     }
 }
@@ -1492,14 +1510,22 @@ fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize
     Ok(expired)
 }
 
-fn supersede_open_tx(tx: &Transaction<'_>, topic_keys: &[String], by: Option<&str>, now: DateTime<Utc>) -> Result<usize, Error> {
+fn supersede_open_tx(
+    tx: &Transaction<'_>,
+    topic_keys: &[String],
+    by: Option<&str>,
+    max_seq: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<usize, Error> {
     // Além dos abertos, trava o Desfazer de cartões ocultos do mesmo assunto que ainda tenham `dismissal`,
-    // preservando `dismissed` (`Never`/`Later`) para o histórico.
+    // preservando `dismissed` (`Never`/`Later`) para o histórico. Quando `max_seq` vem preenchido, nunca
+    // fecha cartões nascidos depois do cartão que concluiu.
+    let limit = max_seq.unwrap_or(i64::MAX);
     let messages: Vec<Message> = read_bodies(
         tx,
-        "SELECT body FROM messages WHERE card_id IS NOT NULL AND (json_extract(body, '$.card.state') = 'open' \
+        "SELECT body FROM messages WHERE card_id IS NOT NULL AND seq < ?1 AND (json_extract(body, '$.card.state') = 'open' \
          OR (json_extract(body, '$.card.state') = 'hidden' AND json_extract(body, '$.card.dismissal') IS NOT NULL))",
-        [],
+        params![limit],
     )?;
     let mut count = 0;
     let marker = by.unwrap_or("direct");

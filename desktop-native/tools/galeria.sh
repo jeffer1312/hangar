@@ -595,7 +595,7 @@ compile_gallery_video() {
     local states=("$@")
     if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
         local dest="$OUT_DIR/${SCREEN}-galeria.mp4"
-        python3 - "$OUT_DIR" "$dest" "${states[@]}" <<'PY'
+        python3 - "$OUT_DIR" "$dest" "${states[@]}" <<'PY' || return $?
 import sys, pathlib, subprocess
 out_dir = pathlib.Path(sys.argv[1])
 dest = pathlib.Path(sys.argv[2])

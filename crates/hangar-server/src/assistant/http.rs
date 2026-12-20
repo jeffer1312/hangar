@@ -257,9 +257,19 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             let Restore { dismissal } = body(req).await?;
             let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await?;
-            st.assistant.mark_changed();
-            Ok(json!(card))
+            let result = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await;
+            match result {
+                Ok(card) => {
+                    st.assistant.mark_changed();
+                    Ok(json!(card))
+                }
+                Err(err) => {
+                    if err.code == "assistant_card_expired" {
+                        st.assistant.mark_changed();
+                    }
+                    Err(err)
+                }
+            }
         }
         ("POST", ["cards", id, "send"]) => {
             #[derive(Deserialize)]
@@ -606,7 +616,6 @@ fn open_cards_list(store: &Store, tasks: Option<&[hangar_scheduled_tasks::Task]>
 }
 
 fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<(Value, usize), Error> {
-    let expired = store.expire_due_cards(Utc::now())?;
     let (mut before, mut after, mut limit) = (None, None, PAGE);
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
@@ -616,10 +625,14 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
             _ => {}
         }
     }
+    if before.is_some() && after.is_some() {
+        return Err(Error::invalid("use before ou after, não os dois"));
+    }
+    let expired = store.expire_due_cards(Utc::now())?;
     let mut messages = match (before, after) {
-        (Some(_), Some(_)) => return Err(Error::invalid("use before ou after, não os dois")),
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
+        (Some(_), Some(_)) => unreachable!(),
     };
     // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura. Só o
     // aberto: o já resolvido guarda a prévia que o dono viu, e a tarefa dele pode nem existir mais.
@@ -823,7 +836,15 @@ async fn send_card(routes: &Routes, id: &str, session: &str) -> Result<Value, Er
 
 /// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
 async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
-    let card = with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await?;
+    let card = match with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await {
+        Ok(card) => card,
+        Err(err) => {
+            if err.code == "assistant_card_expired" {
+                routes.st.assistant.mark_changed();
+            }
+            return Err(err);
+        }
+    };
     routes.st.assistant.mark_changed();
     let Value::Object(raw) = arguments else {
         let card = finish_card(&routes.st, &card, CardState::Failed, Some("argumentos inválidos".into())).await;

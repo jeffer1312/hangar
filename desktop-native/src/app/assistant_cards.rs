@@ -129,6 +129,7 @@ impl Hangar {
             return;
         }
         let seq = self.assistant.cards_inbox.items.start();
+        let event_gen = self.assistant.cards_event_gen;
         run_no_window(
             &self.runtime,
             async move { api.server_send(reqwest::Method::GET, &["assistant", "cards"], None, TIMEOUT).await },
@@ -145,13 +146,15 @@ impl Hangar {
                             .and_then(|v| serde_json::from_value::<Vec<OpenCardItem>>(v).ok());
                         match parsed {
                             Some(items) => {
-                                // Só aplica as contagens se esta resposta for a do último pedido.
+                                // Aceita a lista se for do último GET, mas só aplica as contagens se nenhum evento SSE passou na frente.
                                 if this.assistant.cards_inbox.items.finish(seq, Ok(items)) {
-                                    if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
-                                        this.assistant.open_cards.insert(owner.clone(), open as usize);
-                                    }
-                                    if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
-                                        this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
+                                    if this.assistant.cards_event_gen == event_gen {
+                                        if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                                            this.assistant.open_cards.insert(owner.clone(), open as usize);
+                                        }
+                                        if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                                            this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
+                                        }
                                     }
                                     this.assistant.cards_inbox.prune_selected();
                                 }
@@ -223,6 +226,7 @@ impl Hangar {
         // Identidade gerada antes do envio: permite reconciliar e oferecer Desfazer mesmo se a resposta se perder.
         let dismissal = super::suggestion::new_dismissal();
         let requested_count = ids.len();
+        let event_gen = self.assistant.cards_event_gen;
         run_no_window(
             &self.runtime,
             async move {
@@ -247,22 +251,21 @@ impl Hangar {
                             }
                         }
                         Err(error) => {
-                            // Falha sem confirmação HTTP (rede/timeout): relê abertos para descobrir se o lote gravou.
+                            // Falha sem confirmação HTTP (rede/timeout): confirma pelo `dismissal` gravado nas mensagens
+                            // (nunca pela simples ausência na lista de abertos, que pode vir de outro aparelho).
                             if error.uncertain || error.status.is_none() {
-                                if let Ok(check) = api.server_send(reqwest::Method::GET, &["assistant", "cards"], None, TIMEOUT).await
-                                    && let Some(items) = check.get("cards").cloned().and_then(|v| serde_json::from_value::<Vec<OpenCardItem>>(v).ok())
+                                if let Ok(check) = api.server_send_query(reqwest::Method::GET, &["assistant", "messages"], &[("limit", "100")], None, TIMEOUT).await
+                                    && let Some(msgs) = check.get("messages").cloned().and_then(|v| serde_json::from_value::<Vec<hangar_api::assistant::Message>>(v).ok())
                                 {
-                                    let still_open: HashSet<&str> = items.iter().map(|i| i.card.id.as_str()).collect();
-                                    for id in chunk {
-                                        if !still_open.contains(id.as_str()) {
-                                            reconciled_ids.push(id.clone());
+                                    let wanted: HashSet<&str> = chunk.iter().map(String::as_str).collect();
+                                    for card in msgs.into_iter().filter_map(|m| m.card) {
+                                        if wanted.contains(card.id.as_str())
+                                            && card.state == CardState::Hidden
+                                            && card.dismissal.as_deref() == Some(dismissal.as_str())
+                                        {
+                                            reconciled_ids.push(card.id.clone());
+                                            updated.push(card);
                                         }
-                                    }
-                                    if let Some(open) = check.get("open_cards").and_then(Value::as_u64) {
-                                        open_cards = Some(open as usize);
-                                    }
-                                    if let Some(unseen) = check.get("unseen_cards").and_then(Value::as_u64) {
-                                        unseen_cards = Some(unseen as usize);
                                     }
                                 }
                             }
@@ -291,11 +294,13 @@ impl Hangar {
                         undo_ids.push(id);
                     }
                 }
-                if let Some(open) = open_cards {
-                    this.assistant.open_cards.insert(owner.clone(), open);
-                }
-                if let Some(unseen) = unseen_cards {
-                    this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                if this.assistant.cards_event_gen == event_gen {
+                    if let Some(open) = open_cards {
+                        this.assistant.open_cards.insert(owner.clone(), open);
+                    }
+                    if let Some(unseen) = unseen_cards {
+                        this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                    }
                 }
                 if let Some(Ok(list)) = this.assistant.cards_inbox.items.value.as_mut() {
                     let drop: HashSet<&str> = undo_ids.iter().map(String::as_str).collect();
@@ -337,6 +342,7 @@ impl Hangar {
         }
         cx.notify();
 
+        let event_gen = self.assistant.cards_event_gen;
         run_no_window(
             &self.runtime,
             async move {
@@ -381,11 +387,13 @@ impl Hangar {
                 for card in restored {
                     this.assistant_replace_card(card);
                 }
-                if let Some(open) = open_cards {
-                    this.assistant.open_cards.insert(owner.clone(), open);
-                }
-                if let Some(unseen) = unseen_cards {
-                    this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                if this.assistant.cards_event_gen == event_gen {
+                    if let Some(open) = open_cards {
+                        this.assistant.open_cards.insert(owner.clone(), open);
+                    }
+                    if let Some(unseen) = unseen_cards {
+                        this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                    }
                 }
                 match failed {
                     None => {

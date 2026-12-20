@@ -230,6 +230,24 @@ fn topic_keys_require_thread_identity_for_external_channels_and_separate_auto_fr
     assert_eq!(card_topic_key(&bare_email), None);
     assert_ne!(
         session_open_topic_key(Some("auto"), "sess"),
-        session_open_topic_key(None, "sess"),
+        session_open_topic_key(Some("local"), "sess"),
     );
+    assert_eq!(
+        session_open_topic_key(None, "sess"),
+        session_open_topic_key(Some("auto"), "sess"),
+    );
+    // Dois pedidos distintos para a mesma sessão não colidem.
+    assert_ne!(
+        hangar_action_topic_key("send", &json!({"alvo": "work", "texto": "Rodar testes"})),
+        hangar_action_topic_key("send", &json!({"alvo": "work", "texto": "Abrir PR"})),
+    );
+    let t1 = CardBody::Task {
+        title: "Rodar testes".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new(),
+        machine: None, model: None, effort: None, account: None, send_to: Some("work".into()), reasons: Default::default(),
+    };
+    let t2 = CardBody::Task {
+        title: "Abrir PR".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new(),
+        machine: None, model: None, effort: None, account: None, send_to: Some("work".into()), reasons: Default::default(),
+    };
+    assert_ne!(card_topic_key(&t1), card_topic_key(&t2));
 }
