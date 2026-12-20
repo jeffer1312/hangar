@@ -23,7 +23,9 @@ export function LastRunRow({ run, detail, onPress }: { run: BenchRunSummary; det
   }
   const verdict = detail.kind === 'ok' ? detail.data.verdict.all : null;
   const line = verdict ? benchVerdictLine(verdict, (id) => benchCompetitorName(detail.kind === 'ok' ? detail.data.summary : run, id)) : null;
-  const description = detail.kind === 'error' ? detail.text : detail.kind === 'loading' ? m.comum_carregando() : line?.detail ?? run.suite_name;
+  // Sem veredito, o título já é o nome da suíte: a descrição diz que não há comparação.
+  const description = detail.kind === 'error' ? detail.text : detail.kind === 'loading' ? m.comum_carregando()
+    : line ? line.detail ?? run.suite_name : m.bench_mobile_line_none();
   return <MachineRow title={line?.title ?? run.suite_name} description={description || undefined} onPress={onPress} />;
 }
 

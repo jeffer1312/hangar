@@ -30,7 +30,7 @@ describe('leitura tolerante', () => {
     expect(overview.active!.competitors).toEqual([{ id: 'a', name: 'Alfa' }]);
     expect(overview.runs.map((r) => [r.run_id, r.state])).toEqual([['r1', 'unknown']]);
     expect(overview.suites).toEqual([]);
-    expect(parseBenchOverview(null)).toEqual({ active: null, runs: [], suites: [] });
+    expect(parseBenchOverview(null)).toEqual({ active: null, interrupted: null, runs: [], suites: [] });
   });
 
   it('a rodada traz os casos suspeitos só com teste, e o veredito ausente fica nulo', () => {
@@ -47,6 +47,11 @@ describe('leitura tolerante', () => {
 
   it('o evento da lista, os casos para revisar e o caso aberto', () => {
     expect(parseBenchEvent('not json')).toBeNull();
+    // Como o desktop: a ativa do evento só anda ou para; a interrompida vem do overview.
+    expect(parseBenchEvent(JSON.stringify({ active: { run_id: 'r3', state: 'interrupted' }, finished: null }))).toEqual({ active: null, finished: null });
+    expect(parseBenchEvent(JSON.stringify({ active: { run_id: 'r3', state: 'stopping' }, finished: null }))?.active?.state).toBe('stopping');
+    const stuck = parseBenchOverview({ active: { run_id: 'r3', state: 'interrupted' }, interrupted: { run_id: 'r3', state: 'interrupted', error: 'teto' }, runs: [] });
+    expect([stuck.active, stuck.interrupted?.run_id, stuck.interrupted?.error]).toEqual([null, 'r3', 'teto']);
     expect(parseBenchEvent('[]')).toBeNull();
     expect(parseBenchEvent(JSON.stringify({ active: null, finished: { run_id: 'r1', state: 'done' } })))
       .toEqual({ active: null, finished: { run_id: 'r1', state: 'done' } });

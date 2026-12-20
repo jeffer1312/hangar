@@ -130,6 +130,35 @@ it('erro mostra o motivo e tenta de novo; servidor sem bancada pede atualizaçã
   expect(text()).toContain(m.bench_mobile_desktop_only());
 });
 
+it('rodada sem veredito na última rodada não repete o nome da suíte na descrição', async () => {
+  routes['/api/bench/runs/r1'] = json({ ...runDetail, verdict: { all: null, front: null, back: null } });
+  await render();
+  const row = container.querySelector('[aria-label="Loja de brinquedo"]');
+  expect(row?.textContent).toContain(m.bench_mobile_line_none());
+  expect(row?.textContent?.split('Loja de brinquedo')).toHaveLength(2);
+});
+
+it('o aviso de servidor antigo é só da página inicial: rodada que não existe mostra o erro dela', async () => {
+  nav.params = { view: 'result', run: 'nada' };
+  await render();
+  expect(text()).not.toContain(m.native_bench_old_server());
+  expect(text()).toContain(m.orq_panel_retry());
+});
+
+it('outra rodada na mesma tela mostra carregando, não o resultado da anterior', async () => {
+  nav.params = { view: 'result', run: 'r1' };
+  await render();
+  expect(text()).toContain('Desconto no carrinho');
+  let release: (response: Response) => void = () => {};
+  routes['/api/bench/runs/r2'] = () => new Promise<Response>((resolve) => { release = resolve; }) as unknown as Response;
+  nav.params = { view: 'result', run: 'r2' };
+  await render();
+  expect(text()).not.toContain('Desconto no carrinho');
+  expect(text()).toContain(m.comum_carregando());
+  await act(async () => release(json({ ...runDetail, cases: [{ case: 'c1', title: 'Outro caso', category: 'front' }] })()));
+  expect(text()).toContain('Outro caso');
+});
+
 it('o resultado traz a frase, um cartão por competidor e só os casos que diferem; o resto abre num toque', async () => {
   nav.params = { view: 'result', run: 'r1' };
   await render();

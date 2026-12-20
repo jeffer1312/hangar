@@ -23,28 +23,34 @@ import { GroupTitle, LastRunRow, LiveCard, type Load } from './BenchParts';
 type Params = { server?: string; view?: string; run?: string; suite?: string; case?: string };
 
 const owned = (s: Server | null | undefined) => (s && !s.invite && !s.disabled && !s.removed && !s.ephemeral ? s : null);
-// Servidor de antes da bancada não tem a rota: o texto diz para atualizar, não "falhou".
-const failure = (e: unknown) => ((e as { status?: number } | null)?.status === 404 ? m.native_bench_old_server() : errorText(e));
+// Servidor de antes da bancada não tem a rota do overview: o texto diz para atualizar, não "falhou". Nas outras leituras
+// o 404 é da rodada ou do caso que não existe.
+const overviewFailure = (e: unknown) => ((e as { status?: number } | null)?.status === 404 ? m.native_bench_old_server() : errorText(e));
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || undefined;
 
-/** Lê ao focar a tela e quando `key` muda; a resposta de uma leitura que já não é a última não entra. */
-function useLoad<T>(read: (() => Promise<T>) | null, key: string): [Load<T>, () => void] {
-  const [state, setState] = useState<Load<T>>({ kind: 'loading' });
+type LoadOptions = { refresh?: string; failure?: (e: unknown) => string };
+
+/** Lê ao focar a tela e quando `key` (o que se lê) ou `refresh` (só reler) mudam; a resposta de uma leitura que já não é
+ * a última não entra. */
+function useLoad<T>(read: (() => Promise<T>) | null, key: string, { refresh = '', failure = errorText }: LoadOptions = {}): [Load<T>, () => void] {
+  const [state, setState] = useState<{ key: string; load: Load<T> }>({ key, load: { kind: 'loading' } });
   const seq = useRef(0);
-  const readRef = useRef(read);
-  readRef.current = read;
+  const latest = useRef({ read, key, failure });
+  latest.current = { read, key, failure };
   const run = useCallback(() => {
     const id = ++seq.current;
-    const current = readRef.current;
-    if (!current) return;
-    // A releitura mantém o que já aparece: voltar à tela não pisca "carregando".
-    setState((prev) => (prev.kind === 'ok' ? prev : { kind: 'loading' }));
-    current().then((data) => { if (id === seq.current) setState({ kind: 'ok', data }); },
-      (e: unknown) => { if (id === seq.current) setState({ kind: 'error', text: failure(e) }); });
+    const { read: current, key: at, failure: fail } = latest.current;
+    // Sem leitura, o que era de outra chave sai.
+    if (!current) { setState({ key: at, load: { kind: 'loading' } }); return; }
+    // Reler a mesma chave mantém o que já aparece (voltar à tela não pisca "carregando"); outra chave não herda o dado.
+    setState((prev) => (prev.key === at && prev.load.kind === 'ok' ? prev : { key: at, load: { kind: 'loading' } }));
+    current().then((data) => { if (id === seq.current) setState({ key: at, load: { kind: 'ok', data } }); },
+      (e: unknown) => { if (id === seq.current) setState({ key: at, load: { kind: 'error', text: fail(e) } }); });
   }, []);
-  // Ao focar e a cada `key` nova: voltar à tela mostra o andamento na hora.
-  useFocusEffect(useCallback(() => { run(); }, [key, run]));
-  return [state, run];
+  // Ao focar e a cada `key` ou `refresh` novo: voltar à tela mostra o andamento na hora.
+  useFocusEffect(useCallback(() => { run(); }, [key, refresh, run]));
+  // Entre a troca da chave e a leitura nova, o dado da anterior não aparece.
+  return [state.key === key ? state.load : { kind: 'loading' }, run];
 }
 
 export function BenchRoute() {
@@ -83,15 +89,17 @@ export function BenchHome({ server }: { server: Server }) {
   const feed = useBenchFeed(server.id);
   // O fim de uma rodada troca a última rodada e os casos para revisar: relê tudo.
   const finishedKey = feed?.finished ? `${feed.finished.run_id}:${feed.finished.state}` : '';
-  const key = `${server.id}|${server.baseUrl}|${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}`;
-  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key);
+  const key = `${server.id}|${server.baseUrl}`;
+  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}`;
+  const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh, failure: overviewFailure });
   const data = overview.kind === 'ok' ? overview.data : null;
   // O evento é mais novo que a leitura: quando chegou, é ele quem diz a rodada ativa.
   const active = feed ? feed.active : data?.active ?? null;
-  const last = data?.runs.find((r) => !benchRunActive(r.state) && r.run_id !== active?.run_id) ?? null;
+  // A interrompida vem à parte no overview; sem ela, a última que não anda.
+  const last = [data?.interrupted, ...(data?.runs ?? [])].find((r) => r && !benchRunActive(r.state) && r.run_id !== active?.run_id) ?? null;
   const suitePath = (active ?? last ?? data?.runs[0])?.suite_path ?? '';
-  const [detail] = useLoad<BenchRunDetail>(last ? () => getBenchRun(server, last.run_id) : null, `${key}|${last?.run_id ?? ''}`);
-  const [cases] = useLoad<BenchSuiteCases>(suitePath ? () => getBenchSuiteCases(server, suitePath) : null, `${key}|${suitePath}`);
+  const [detail] = useLoad<BenchRunDetail>(last ? () => getBenchRun(server, last.run_id) : null, `${key}|${last?.run_id ?? ''}`, { refresh });
+  const [cases] = useLoad<BenchSuiteCases>(suitePath ? () => getBenchSuiteCases(server, suitePath) : null, `${key}|${suitePath}`, { refresh });
   const suite = data?.suites.find((s) => s.path === suitePath);
   const open = (params: Record<string, string>) => router.push({ pathname: '/config/bench', params: { server: server.id, ...params } } as never);
   return <Status load={overview} retry={reload}>{(o) => {

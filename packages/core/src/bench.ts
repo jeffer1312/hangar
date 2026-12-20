@@ -18,7 +18,12 @@ export interface BenchRunSummary {
   competitors: BenchCompetitor[]; cases: number; env: string; error: string | null;
 }
 export interface BenchSuite { path: string; name: string; cases: number; front: number; back: number }
-export interface BenchOverview { active: BenchRunSummary | null; runs: BenchRunSummary[]; suites: BenchSuite[] }
+export interface BenchOverview {
+  active: BenchRunSummary | null;
+  /** A interrompida que nenhuma rodada seguiu, com o motivo; o Continuar é do desktop. */
+  interrupted: BenchRunSummary | null;
+  runs: BenchRunSummary[]; suites: BenchSuite[];
+}
 export interface BenchVerdict {
   kind: BenchVerdictKind; a: string; b: string; mean_a: number; mean_b: number; diff: number; margin: number;
   n_paired: number; differ: number; graded_a: number; total_a: number; graded_b: number; total_b: number;
@@ -75,6 +80,8 @@ function summary(o: Obj): BenchRunSummary {
   };
 }
 const optionalSummary = (v: unknown) => (isObj(v) ? summary(v) : null);
+/** A rodada ativa, como no desktop: só a que anda ou para. */
+const activeSummary = (v: unknown) => { const run = optionalSummary(v); return run && benchRunActive(run.state) ? run : null; };
 
 function verdict(v: unknown): BenchVerdict | null {
   if (!isObj(v)) return null;
@@ -89,7 +96,7 @@ function verdict(v: unknown): BenchVerdict | null {
 export function parseBenchOverview(raw: unknown): BenchOverview {
   const o = obj(raw);
   return {
-    active: optionalSummary(o.active), runs: list(o.runs, summary),
+    active: activeSummary(o.active), interrupted: optionalSummary(o.interrupted), runs: list(o.runs, summary),
     suites: list(o.suites, (s) => ({ path: str(s.path), name: str(s.name), cases: count(s.cases), front: count(s.front), back: count(s.back) })),
   };
 }
@@ -141,7 +148,7 @@ export function parseBenchEvent(data: string): BenchEvent | null {
   if (!isObj(raw)) return null;
   const finished = isObj(raw.finished) && str(raw.finished.run_id)
     ? { run_id: str(raw.finished.run_id), state: oneOf(raw.finished.state, RUN_STATES, 'unknown') } : null;
-  return { active: optionalSummary(raw.active), finished };
+  return { active: activeSummary(raw.active), finished };
 }
 
 const BASE = '/api/bench';
