@@ -16748,6 +16748,7 @@
   "native_bench_cases_drop_ok": "Remove the test",
   "native_bench_cases_kept": "Test kept; it leaves the review.",
   "native_bench_cases_dropped": "Test removed from the case; a copy of the original stayed next to it.",
+  "native_bench_cases_run_unfinished": "The latest run of this suite hasn't finished: it is running or has executions without a record. Finish it with Continue before removing a test, or it would grade with the changed case.",
   "native_bench_cases_prompt": "Request the agent receives",
   "native_bench_cases_interface": "Expected interface",
   "native_bench_cases_hidden_file": "Hidden test · {arquivo}",

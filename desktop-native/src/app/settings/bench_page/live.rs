@@ -19,14 +19,42 @@ pub(super) fn suggested_cap(run: &RunSummary) -> f64 {
     ((base * 1.5 / 5.).ceil() * 5.).max(5.)
 }
 
-/// O teto digitado (`12,5`, `12.5` ou `US$ 12`); precisa passar do gasto, senão a rodada para de novo na hora.
+/// O teto digitado (`12,5`, `12.5`, `1.000` ou `US$ 12`); precisa passar do gasto, senão a rodada para de novo na hora.
 pub(super) fn parse_cap(text: &str, spent: f64) -> Result<f64, String> {
-    let digits: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, ',' | '.')).map(|c| if c == ',' { '.' } else { c }).collect();
-    match digits.parse::<f64>() {
-        Ok(value) if value.is_finite() && value > spent => Ok(value),
-        Ok(value) if value.is_finite() => Err(tr("bench_cap_low").replace("{gasto}", &usd(spent))),
-        _ => Err(tr("bench_cap_invalid")),
+    match cap_number(text) {
+        Some(value) if value > spent => Ok(value),
+        Some(_) => Err(tr("bench_cap_low").replace("{gasto}", &usd(spent))),
+        None => Err(tr("bench_cap_invalid")),
     }
+}
+
+/// O valor em dólares, ou `None` quando ele não sai com certeza: letra, sinal, espaço no meio ou separador ambíguo.
+/// Ponto seguido de três dígitos e de vírgula ou do fim separa milhar (`1.000`, `1.234,5`); a vírgula é decimal.
+fn cap_number(text: &str) -> Option<f64> {
+    let text = text.replace("US$", "");
+    let text = text.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',')) { return None; }
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = match text.split_once(',') {
+        Some((whole, fraction)) if digits(fraction) => (whole, Some(fraction)),
+        Some(_) => return None,
+        None => (text, None),
+    };
+    let groups: Vec<&str> = whole.split('.').collect();
+    let integer = if groups.len() == 1 {
+        // "1,000" é mil em inglês e um em português.
+        if fraction.is_some_and(|f| f.len() == 3) { return None; }
+        groups[0].to_owned()
+    } else if (1..=3).contains(&groups[0].len()) && groups.iter().all(|g| digits(g)) && groups[1..].iter().all(|g| g.len() == 3) {
+        groups.concat()
+    } else if groups.len() == 2 && fraction.is_none() && groups[1].len() != 3 && digits(groups[0]) && digits(groups[1]) {
+        return format!("{}.{}", groups[0], groups[1]).parse().ok();
+    } else {
+        return None;
+    };
+    if !digits(&integer) { return None; }
+    let number = match fraction { Some(fraction) => format!("{integer}.{fraction}"), None => integer };
+    number.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
 /// O estado de uma execução na grade: o resumo da rodada diz quem está trabalhando agora, mais novo que a grade lida.
@@ -245,6 +273,23 @@ mod tests {
         assert_eq!(parse_cap("US$ 20", 10.), Ok(20.));
         assert!(parse_cap("8", 10.).unwrap_err().contains("10,00"), "abaixo do gasto, o motivo cita o gasto");
         assert!(parse_cap("", 10.).is_err() && parse_cap("abc", 10.).is_err());
+    }
+
+    /// Só dígitos, separadores, espaço e `US$`; ponto com três dígitos e depois vírgula ou fim separa milhar, e o que
+    /// pode ser lido de dois jeitos é recusado, sem virar outro teto.
+    #[test]
+    fn the_typed_cap_refuses_letters_signs_and_ambiguous_separators() {
+        crate::i18n::english_in_this_thread(false);
+        let invalid = Err(crate::i18n::tr("bench_cap_invalid"));
+        assert_eq!(parse_cap("1.000", 10.), Ok(1000.));
+        assert_eq!(parse_cap("1.234,5", 10.), Ok(1234.5));
+        assert_eq!(parse_cap("1.234.567,25", 10.), Ok(1_234_567.25));
+        assert_eq!(parse_cap("12.5", 10.), Ok(12.5));
+        assert_eq!(parse_cap("12.50", 10.), Ok(12.5));
+        assert_eq!(parse_cap(" 20 US$ ", 10.), Ok(20.));
+        for typed in ["abc12", "12abc", "1e3", "-20", "+20", "€20", "1 000", "1,000", "1.5,3", "12,5,1", "1.2.3", "1234.567", ".5", "5.", "US$"] {
+            assert_eq!(parse_cap(typed, 10.), invalid, "{typed}");
+        }
     }
 
     #[test]

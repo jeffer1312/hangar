@@ -16748,6 +16748,7 @@
   "native_bench_cases_drop_ok": "Tirar o teste",
   "native_bench_cases_kept": "Teste mantido; ele sai da revisão.",
   "native_bench_cases_dropped": "Teste tirado do caso; a cópia do original ficou ao lado.",
+  "native_bench_cases_run_unfinished": "A última rodada desta suíte ainda não terminou: ela está rodando ou tem execução sem registro. Termine-a pelo Continuar antes de tirar um teste, senão ela daria nota com o caso mudado.",
   "native_bench_cases_prompt": "Pedido que o agente recebe",
   "native_bench_cases_interface": "Interface esperada",
   "native_bench_cases_hidden_file": "Teste escondido · {arquivo}",

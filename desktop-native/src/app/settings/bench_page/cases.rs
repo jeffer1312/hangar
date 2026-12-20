@@ -42,6 +42,8 @@ pub(in crate::app) struct CasesUi {
     /// O teste que o Tirar pediu, esperando a confirmação do diálogo: (caso, teste).
     pending_drop: Option<(String, String)>,
     action: Remote<()>,
+    /// O item do último Manter ou Tirar: o erro aparece nele.
+    action_for: Option<(String, String)>,
     draft: Remote<Draft>,
     draft_for: Option<u64>,
     form: Option<CaseForm>,
@@ -60,6 +62,11 @@ pub(in crate::app) struct CasesUi {
     /// A estimativa por caso de cada competidor na suíte do caso escrito, para o "Rodar este caso em".
     run_estimate: Remote<Estimate>,
     run_estimate_for: Option<(u64, Value)>,
+}
+
+/// A recusa do Manter ou Tirar: a rodada da suíte por terminar tem a frase do app.
+fn review_failure(error: &crate::api::Failure) -> String {
+    if error.code.as_deref() == Some("bench_case_run_unfinished") { tr("bench_cases_run_unfinished") } else { failure(error) }
 }
 
 /// Os testes do formulário, um por linha, sem vazios.
@@ -97,6 +104,18 @@ impl CasesUi {
 
     /// O diálogo confirmou: devolve o teste a tirar, uma vez.
     pub(super) fn confirm_drop(&mut self) -> Option<(String, String)> { self.pending_drop.take() }
+
+    /// Manter ou Tirar começou neste item.
+    fn start_action(&mut self, case: &str, test: &str) -> u64 {
+        self.action_for = Some((case.to_owned(), test.to_owned()));
+        self.action.start()
+    }
+
+    /// O erro do último Manter ou Tirar, só no item em que foi pedido.
+    pub(super) fn action_error(&self, case: &str, test: &str) -> Option<String> {
+        if self.action.loading || self.action_for.as_ref().is_none_or(|(c, t)| c != case || t != test) { return None; }
+        self.action.value.as_ref().and_then(|v| v.as_ref().err()).cloned()
+    }
 
     /// O rascunho chegou. O caso do servidor vale, salvo mudança daqui ainda não gravada: `true` = gravar de novo
     /// sobre a versão que chegou.
@@ -269,14 +288,14 @@ impl Hangar {
     /// Manter ou tirar o teste; a resposta relê a lista.
     fn bench_review_action(&mut self, suite: String, case: String, test: String, verb: &'static str, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        let seq = self.settings_ui.bench.cases.action.start();
+        let seq = self.settings_ui.bench.cases.start_action(&case, &test);
         let body = json!({"suite": suite, "case": case, "test": test});
         run_no_window(&self.runtime, async move {
             api.server_send(reqwest::Method::POST, &["bench", "suites", "cases", verb], Some(body), TIMEOUT).await
         }, cx, move |this: &mut Self, result, cx| {
             let ok = result.is_ok();
             let page = &mut this.settings_ui.bench.cases;
-            if !page.action.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
+            if !page.action.finish(seq, result.map(|_| ()).map_err(|e| review_failure(&e))) { return; }
             if ok {
                 page.open = None;
                 this.settings_ui.bench.toast.show(tr(if verb == "keep" { "bench_cases_kept" } else { "bench_cases_dropped" }), cx);
@@ -543,7 +562,7 @@ impl Hangar {
         self.bench_cases_ensure_list(cx);
         self.ensure_bench_case_inputs(window, cx);
         self.ensure_bench_run_written(cx);
-        let top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
+        let mut top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
         let Some(overview) = self.bench_overview().cloned() else {
             return top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))).into_any_element();
         };
@@ -559,8 +578,6 @@ impl Hangar {
             }
             _ => None,
         };
-        let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.action.loading).cloned();
-        let mut top = top.children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)));
         match &list {
             Some(list) => top = top.child(self.bench_review_card(list, cx)),
             None => top = top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))),
@@ -608,6 +625,7 @@ impl Hangar {
                             .on_click(cx.listener(move |this, _, _, cx| this.bench_review_action(s2.clone(), c2.clone(), t2.clone(), "keep", cx))))
                         .child(Button::new(SharedString::from(format!("bench-review-drop-{ix}"))).small().label(tr("bench_cases_drop")).disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_drop(s3.clone(), c3.clone(), t3.clone(), window, cx))))));
+            if let Some(error) = page.action_error(&item.case, &item.test) { row = row.child(settings_alert_banner(theme::Alert::Danger, error)); }
             if open { row = row.child(self.bench_case_detail_panel()); }
             body = body.child(row);
         }
@@ -845,7 +863,7 @@ pub(super) fn badge(count: usize) -> Div {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{CasesUi, per_case, run_on, written_case};
+    use super::{CasesUi, per_case, review_failure, run_on, written_case};
     use super::super::PageUi;
     use super::super::new_run::Prefill;
     use crate::api::bench::{CaseCheck, CaseForm, CheckPhase, CheckRequest, CompetitorEntry, Draft, Estimate, EstimateCompetitor, ReviewItem, SuiteCases, SuiteRef};
@@ -904,6 +922,21 @@ mod tests {
         assert!(!page.action.loading, "o Tirar só abre o diálogo");
         assert_eq!(page.confirm_drop(), Some(("C-1".to_owned(), "t::a".to_owned())));
         assert_eq!(page.confirm_drop(), None, "uma confirmação, um pedido");
+    }
+
+    /// A recusa do Manter ou Tirar aparece no item pedido, não nos outros; a rodada da suíte por terminar tem a frase do app.
+    #[test]
+    fn a_refused_review_action_shows_on_its_item() {
+        crate::i18n::english_in_this_thread(false);
+        let mut page = CasesUi::default();
+        let seq = page.start_action("C-1", "t::a");
+        assert_eq!(page.action_error("C-1", "t::a"), None, "esperando a resposta");
+        let mut refused = crate::api::Failure::local("a última rodada desta suíte ainda não terminou");
+        (refused.status, refused.code) = (Some(409), Some("bench_case_run_unfinished".into()));
+        assert!(page.action.finish(seq, Err(review_failure(&refused))));
+        assert_eq!(page.action_error("C-1", "t::a"), Some(crate::i18n::tr("bench_cases_run_unfinished")));
+        assert_ne!(crate::i18n::tr("bench_cases_run_unfinished"), "bench_cases_run_unfinished", "a frase existe");
+        assert_eq!((page.action_error("C-1", "t::b"), page.action_error("C-2", "t::a")), (None, None), "os outros itens ficam sem o erro");
     }
 
     /// A aba Casos mostra quantos testes esperam revisão; vazio ou sem leitura, nenhum.
