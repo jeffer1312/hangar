@@ -503,22 +503,21 @@ try {
         Assert ('start' -notin $script:events) "Duplicou processo: $scenario"
         Assert ($script:task.Settings.RestartCount -eq 3) "Perdeu recuperacao automatica: $scenario"
     }
-    # Trava ocupada por outro processo recusa antes de parar algo, com a linha fixa para a volta nao reiniciar.
+    # Trava ocupada por outro dono recusa antes de parar algo, com a linha fixa para a volta nao reiniciar.
+    # O dono e outra thread: o Mutex e da thread, e evento com nome nao existe no PowerShell do Linux.
     foreach ($trava in @('HangarInstall', 'HangarRestart-hangar-backend')) {
-        $sinal = [guid]::NewGuid().ToString('N')
-        $travou = New-Object Threading.EventWaitHandle($false, 'ManualReset', "Local\HangarTeste-travou-$sinal")
-        $solta = New-Object Threading.EventWaitHandle($false, 'ManualReset', "Local\HangarTeste-solta-$sinal")
-        $lockJob = Start-Job -ArgumentList $trava, $sinal -ScriptBlock {
-            param($trava, $sinal)
+        $travou = New-Object Threading.ManualResetEventSlim($false)
+        $solta = New-Object Threading.ManualResetEventSlim($false)
+        $dono = [powershell]::Create().AddScript({
+            param($trava, $travou, $solta)
             $mutex = New-Object Threading.Mutex($false, "Local\$trava")
-            $travou = [Threading.EventWaitHandle]::OpenExisting("Local\HangarTeste-travou-$sinal")
-            $solta = [Threading.EventWaitHandle]::OpenExisting("Local\HangarTeste-solta-$sinal")
             [void]$mutex.WaitOne()
-            try { [void]$travou.Set(); [void]$solta.WaitOne(60000) }
+            try { $travou.Set(); [void]$solta.Wait(60000) }
             finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
-        }
+        }).AddArgument($trava).AddArgument($travou).AddArgument($solta)
+        $donoRodando = $dono.BeginInvoke()
         try {
-            Assert ($travou.WaitOne(30000)) "Processo de teste nao adquiriu a exclusao $trava"
+            Assert ($travou.Wait(30000)) "Dono de teste nao adquiriu a exclusao $trava"
             Reset-State
             $failed = $null
             $linhas = @()
@@ -526,10 +525,10 @@ try {
             Assert ($failed -match 'em andamento' -and -not $script:events.Count) "Reinicio do atualizador interferiu com $trava em outro processo: $failed"
             Assert ('hangar-reinicio: recusado antes de parar' -in $linhas) "Trava $trava ocupada sem a linha fixa da recusa"
         } finally {
-            [void]$solta.Set()
-            [void](Wait-Job $lockJob -Timeout 30)
-            Remove-Job $lockJob -Force
-            $travou.Dispose(); $solta.Dispose()
+            $solta.Set()
+            $soltou = $donoRodando.AsyncWaitHandle.WaitOne(30000)
+            $dono.Dispose(); $travou.Dispose(); $solta.Dispose()
+            Assert $soltou "Dono de teste nao soltou a exclusao $trava"
         }
     }
     # Com -Retry (antes da parada) a leitura que estoura o prazo tenta de novo uma vez; sem ele, nao.
