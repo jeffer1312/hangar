@@ -273,6 +273,11 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
 }
 
 /// As rodadas em disco, a mais nova primeiro.
+/// Alguma rodada gravada, sem ler os registros: para no primeiro `run.json`.
+pub(crate) fn has_run(root: &Path) -> bool {
+    std::fs::read_dir(root.join("runs")).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().join("run.json").is_file()))
+}
+
 pub(crate) fn run_ids(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.join("runs")) else { return Vec::new() };
     let mut ids: Vec<(f64, String)> = entries

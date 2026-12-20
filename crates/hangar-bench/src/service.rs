@@ -364,7 +364,7 @@ impl Service {
     }
 
     pub(crate) fn build(root: PathBuf, work_root: Option<PathBuf>, timing: Timing, probe: bool, pricing_dir: Option<PathBuf>, progress_every: Duration) -> Self {
-        Self {
+        let service = Self {
             drafts: Drafts::new(&root),
             quotas: Mutex::new(None),
             reviews: Reviews::new(&root),
@@ -383,8 +383,10 @@ impl Service {
             active: Mutex::new(None),
             booted: AtomicBool::new(false),
             ends: AtomicU64::new(0),
-            feed: watch::channel(Feed { event: json!({"active": null, "finished": null}), finished: None }).0,
-        }
+            feed: watch::channel(Feed { event: json!({"active": null, "finished": null, "available": false}), finished: None }).0,
+        };
+        service.note_available();
+        service
     }
 
     /// As sessões abrem no próprio servidor, pelo endereço e senha do dono.
@@ -409,6 +411,26 @@ impl Service {
 
     pub(crate) fn bind<D: Driver>(&self, driver: Arc<D>) {
         let _ = self.launcher.set(Arc::new(Launcher(driver)));
+    }
+
+    /// Quem já usa a bancada: alguma rodada, o arquivo de competidores ou o rascunho com uma suíte. Só olha o disco,
+    /// sem montar placar; a página, a busca, a dica e a novidade da bancada seguem este campo.
+    #[must_use]
+    pub fn available(&self) -> bool {
+        view::has_run(&self.root) || newrun::competitors_file(&self.root, None).is_file() || self.drafts.names_suite()
+    }
+
+    /// Republica o `available` do evento quando ele muda: o rascunho e os competidores mudam fora de uma rodada.
+    fn note_available(&self) -> bool {
+        let available = self.available();
+        self.feed.send_if_modified(|feed| {
+            if feed.event["available"] == available {
+                return false;
+            }
+            feed.event["available"] = available.into();
+            true
+        });
+        available
     }
 
     #[must_use]
@@ -450,6 +472,7 @@ impl Service {
             Some(id) => self.summary(id).await,
             None => None,
         };
+        let available = self.available();
         self.feed.send_if_modified(|feed| {
             let changed_finish = finished.is_some();
             if let Some(finished) = finished {
@@ -458,6 +481,7 @@ impl Service {
             let event = json!({
                 "active": active,
                 "finished": feed.finished.as_ref().map(|finished| json!({"run_id": finished.run_id, "state": finished.state})),
+                "available": available,
             });
             if feed.event == event && !changed_finish {
                 return false;
@@ -911,7 +935,7 @@ impl Service {
         let active = active_id.and_then(|id| runs.iter().find(|run| run.run_id == id && run.state.is_active()).cloned());
         // A interrompida que nenhuma rodada seguiu: a tela abre nela, com o Continuar.
         let interrupted = runs.first().filter(|run| active.is_none() && run.state == Phase::Interrupted).cloned();
-        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": view::suites(&files)})
+        json!({"active": active, "interrupted": interrupted, "runs": runs, "suites": view::suites(&files), "available": self.note_available()})
     }
 
     /// `GET runs/{id}`.
@@ -959,8 +983,12 @@ impl Service {
     /// Campo inválido, nome ou combinação repetida, arquivo que não lê ou não grava.
     pub fn add_competitor(&self, request: &NewCompetitor) -> Result<Value, ServiceError> {
         let file = newrun::competitors_file(&self.root, request.file.as_deref());
-        let _guard = locked(&self.roster);
-        roster::add(&file, request).map_err(ServiceError::from)
+        let added = {
+            let _guard = locked(&self.roster);
+            roster::add(&file, request).map_err(ServiceError::from)?
+        };
+        self.note_available();
+        Ok(added)
     }
 
     /// `DELETE competitors/{id}`: só o competidor que nunca entrou numa rodada.
@@ -1020,7 +1048,10 @@ impl Service {
     pub fn put_draft(&self, update: DraftUpdate) -> Result<Value, ServiceError> {
         let as_value = |draft: draft::Draft| serde_json::to_value(draft).unwrap_or_default();
         match self.drafts.put(update) {
-            Ok(draft) => Ok(as_value(draft)),
+            Ok(draft) => {
+                self.note_available();
+                Ok(as_value(draft))
+            }
             Err(PutError::Conflict(now)) => Err(ServiceError::Conflict(as_value(now))),
             Err(PutError::TooLarge) => Err(ServiceError::TooLarge),
             Err(PutError::Io(message)) => Err(ServiceError::Io(message)),
@@ -1903,5 +1934,41 @@ mod tests {
         std::fs::write(&run_file, run.to_string()).unwrap();
         next.resume(&run_id, None).await.unwrap();
         finished(&next, &run_id, Phase::Done).await;
+    }
+    /// A bancada aparece só para quem já usa: sem nada, não; o rascunho com uma suíte, o arquivo de competidores ou uma
+    /// rodada ligam o `available` do evento e do overview.
+    #[test]
+    fn available_follows_a_draft_with_a_suite_the_competitors_file_and_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bench");
+        let fresh = || Service::build(root.clone(), None, FAST, false, Some(dir.path().join("pricing")), Duration::from_millis(20));
+        let service = fresh();
+        let mut feed = service.subscribe();
+        assert!(!service.available());
+        assert_eq!(feed.borrow_and_update().event["available"], false);
+        assert_eq!(service.overview()["available"], false);
+
+        let draft = service.draft().unwrap();
+        assert!(!service.available(), "abrir a Nova rodada grava o rascunho, mas ainda não é uso");
+        let revision = draft["revision"].as_u64().unwrap();
+        service.put_draft(DraftUpdate { expected_revision: revision, new_run: Some(json!({"suite": ""})), case: None }).unwrap();
+        assert!(!feed.has_changed().unwrap(), "suíte vazia não conta");
+        service.put_draft(DraftUpdate { expected_revision: revision + 1, new_run: None, case: Some(json!({"suite": "/suites/demo"})) }).unwrap();
+        assert!(feed.has_changed().unwrap(), "o rascunho com suíte republica o evento");
+        assert_eq!(feed.borrow_and_update().event["available"], true);
+        assert_eq!(fresh().overview()["available"], true, "outro servidor na mesma pasta lê o mesmo");
+        std::fs::remove_file(root.join("draft.json")).unwrap();
+        assert!(!fresh().available());
+
+        std::fs::write(root.join("competitors.toml"), "").unwrap();
+        assert!(fresh().available(), "o arquivo de competidores conta mesmo vazio");
+        std::fs::remove_file(root.join("competitors.toml")).unwrap();
+
+        std::fs::create_dir_all(root.join("runs").join("sem-registro")).unwrap();
+        assert!(!fresh().available(), "pasta de rodada sem run.json não é rodada");
+        std::fs::create_dir_all(root.join("runs").join("r1")).unwrap();
+        std::fs::write(root.join("runs").join("r1").join("run.json"), "{}").unwrap();
+        let service = fresh();
+        assert_eq!(service.subscribe().borrow().event["available"], true, "a primeira notícia já diz");
     }
 }

@@ -89,6 +89,11 @@ impl Drafts {
         self.guard()
     }
 
+    /// A Nova rodada ou o Escrever caso já apontam uma suíte; sem rascunho gravado, não. Nunca cria o arquivo.
+    pub(crate) fn names_suite(&self) -> bool {
+        self.read().is_some_and(|draft| [&draft.new_run, &draft.case].into_iter().any(|part| part["suite"].as_str().is_some_and(|suite| !suite.trim().is_empty())))
+    }
+
     /// O rascunho de agora; o primeiro já nasce gravado, para todo aparelho ler o mesmo `request_id`.
     pub(crate) fn get(&self) -> Result<Draft, String> {
         let _guard = self.guard();

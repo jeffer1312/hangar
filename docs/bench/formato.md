@@ -346,6 +346,9 @@ cada tentativa que abriu sessão e não chegou ao registro: lido do transcript d
   O `POST runs/{id}/continue` aceita `{max_usd}`, gravado no `run.json` antes da conta; sem corpo, o teto fica.
 - `GET overview` traz `interrupted`: a rodada mais nova, quando está interrompida (nenhuma outra a seguiu). Ela não é
   `active`: a tela a mostra no Resultado com o Continuar. O `RunSummary` traz `max_usd` e `capped`.
+- `available` no `GET overview` e no evento `bench` da lista ao vivo: a bancada já tem uso no servidor (alguma
+  rodada com `run.json`, o `competitors.toml` da pasta da bancada ou o `draft.json` com `suite` na Nova rodada ou
+  no Escrever caso). Só olha o disco, sem montar placar; sem ele, os apps escondem a página e a novidade sai da lista.
 - Rodada sem `service.json` (a do terminal) aparece como `done` com tudo registrado e `interrupted` faltando
   execução; com a trava de outro processo vivo, `running`.
 - `draft.json` (na pasta da bancada): o rascunho único da Nova rodada e do Escrever caso, com `revision` (o `PUT`
