@@ -71,6 +71,8 @@ pub(crate) struct Planned {
     pub id: String,
     pub case: String,
     pub competitor: String,
+    /// O nome que a fila dá à sessão dela.
+    pub session: String,
 }
 
 pub(crate) fn run_dir(root: &Path, run_id: &str) -> PathBuf {
@@ -88,12 +90,18 @@ pub(crate) fn planned(run: &Value) -> Vec<Planned> {
     let cases = strings(&run["cases"]);
     let competitors: Vec<String> = run["competitors"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()).map(str::to_owned).collect();
     let repeat = run["repeat"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1).max(1);
+    let run_id = run["run_id"].as_str().unwrap_or_default();
     let mut out = Vec::new();
     for case in &cases {
         for k in 1..=repeat {
             let suffix = (repeat > 1).then_some(k);
             for competitor in &competitors {
-                out.push(Planned { id: record::exec_id(case, competitor, suffix), case: case.clone(), competitor: competitor.clone() });
+                out.push(Planned {
+                    id: record::exec_id(case, competitor, suffix),
+                    case: case.clone(),
+                    competitor: competitor.clone(),
+                    session: record::session_name(run_id, case, competitor, suffix),
+                });
             }
         }
     }
@@ -237,9 +245,10 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         None => (Phase::Interrupted, None),
     };
     let active = state.is_active();
+    // A prova final escondida não aparece caso a caso, nem enquanto roda.
     let running = planned
         .iter()
-        .filter(|exec| active && !recorded(&exec.id))
+        .filter(|exec| active && !recorded(&exec.id) && !hidden.contains(&exec.case))
         .filter_map(|exec| {
             let events = events.get(&exec.id)?;
             let since_ts = events.since_ts?;
@@ -263,7 +272,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         cost_usd: cost,
         estimate_usd: run["estimate"]["total_usd"].as_f64(),
         competitors: board.competitors.iter().map(|row| CompetitorBrief { id: row.info.id.clone(), name: row.info.name.clone() }).collect(),
-        cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|case| !hidden.contains(*case)).map(str::to_owned).collect(),
         env: run["env"].as_str().unwrap_or_default().to_owned(),
         error,
         max_usd: run["estimate"]["max_usd"].as_f64(),

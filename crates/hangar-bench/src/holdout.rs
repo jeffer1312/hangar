@@ -130,5 +130,8 @@ mod tests {
         let board_cost: f64 = detail["report"]["competitors"].as_array().unwrap().iter().map(|row| row["cost"]["total_usd"].as_f64().unwrap()).sum();
         assert!(detail["summary"]["cost_usd"].as_f64().unwrap() > board_cost + 1e-9, "o custo da prova escondida entra na rodada");
         assert_eq!(detail["summary"]["total"], 12);
+        let listed: Vec<&str> = detail["summary"]["cases"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(listed.len(), 4, "o resumo só lista os casos à vista: {listed:?}");
+        assert!(listed.iter().all(|case| !secret.iter().any(|hidden| hidden == case)));
     }
 }

@@ -139,12 +139,14 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
 /// Antes de abrir cada execução: com um motivo, a fila para.
 pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<String>> + Send>;
 
-/// O [`cap_reached`] de cada pergunta, lido fora do laço do servidor.
-pub(crate) fn cap_of(root: PathBuf, run_id: String, pricing: Arc<Pricing>) -> Cap {
+/// O [`cap_reached`] de cada pergunta, lido fora do laço do servidor. `extra`: tentativas cortadas que o
+/// `service.json` ainda não tem (a retomada pelo terminal não o grava).
+pub(crate) fn cap_of(root: PathBuf, run_id: String, pricing: Arc<Pricing>, extra: Vec<LostCost>) -> Cap {
+    let extra = Arc::new(extra);
     Box::new(move || {
-        let (root, run_id, pricing) = (root.clone(), run_id.clone(), pricing.clone());
+        let (root, run_id, pricing, extra) = (root.clone(), run_id.clone(), pricing.clone(), extra.clone());
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || cap_reached(&root, &run_id, &pricing))
+            tokio::task::spawn_blocking(move || cap_reached(&root, &run_id, &pricing, &extra))
                 .await
                 .unwrap_or_else(|error| Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")))
         })
@@ -567,7 +569,7 @@ impl Service {
         let request_id = request.request_id.clone();
         let _gate = self.gate.lock().await;
         if let Some(run_id) = self.find_request(&request_id) {
-            self.drafts.rotate(&request_id);
+            self.rotate_draft(&request_id);
             return Ok(run_id);
         }
         if let Some(run_id) = self.active_id().or_else(|| read_active(&self.root)) {
@@ -598,7 +600,7 @@ impl Service {
                 }
                 return Err(ServiceError::Io(error));
             }
-            me.drafts.rotate(&request_id);
+            me.rotate_draft(&request_id);
             Ok((allocated, selection, run))
         })
         .await
@@ -813,7 +815,7 @@ impl Service {
                 std::future::pending::<()>().await;
             }
         });
-        let run = launcher.run(plan.clone(), skip, cancel, cap_of(self.root.clone(), run_id.clone(), self.pricing()));
+        let run = launcher.run(plan.clone(), skip, cancel, cap_of(self.root.clone(), run_id.clone(), self.pricing(), Vec::new()));
         tokio::pin!(run);
         let mut tick = tokio::time::interval(self.progress_every);
         let outcome = loop {
@@ -823,6 +825,10 @@ impl Service {
             }
         };
         drop(lock);
+        // O Parar e o teto cortam execuções sem registro: o gasto delas entra no custo já no fim, não só no Continuar.
+        if let Err(error) = self.account_lost(&run_id, plan.clone()).await {
+            eprintln!("hangar-server bench: {run_id}: o gasto das execuções cortadas não gravou: {error}");
+        }
         let stopped = *stop.borrow();
         let (phase, error, capped) = match outcome {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), false),
@@ -850,21 +856,7 @@ impl Service {
     /// O erro volta com `true` quando é o teto que barra: Continuar pede um maior.
     async fn budget(&self, run_id: &str, resumed: Resumed) -> Result<(Arc<Plan>, RunLock, BTreeSet<String>), (String, bool)> {
         let Resumed { plan, lock, skip, .. } = resumed;
-        let (root, id, accounted) = (self.root.clone(), run_id.to_owned(), plan.clone());
-        let known = read_state(&root, run_id).map(|state| state.lost).unwrap_or_default();
-        let found = tokio::task::spawn_blocking(move || lost_attempts(&root, &id, &accounted, &known)).await.map_err(|error| (error.to_string(), false))?;
-        // Sob a trava e relendo o estado: o Parar que chegou durante a conta continua gravado.
-        let state = {
-            let _gate = self.gate.lock().await;
-            let mut state = read_state(&self.root, run_id).unwrap_or_default();
-            for lost in found {
-                if !state.lost.iter().any(|seen| seen.exec_id == lost.exec_id && seen.opened_ts.total_cmp(&lost.opened_ts).is_eq()) {
-                    state.lost.push(lost);
-                }
-            }
-            write_state(&self.root, run_id, &state).map_err(|error| (error, false))?;
-            state
-        };
+        let state = self.account_lost(run_id, plan.clone()).await.map_err(|error| (error, false))?;
         let (root, id, checked, pricing) = (self.root.clone(), run_id.to_owned(), plan.clone(), self.pricing());
         let (refusal, skip) = tokio::task::spawn_blocking(move || (over_budget(&root, &id, &checked, &state, &skip, &pricing), skip))
             .await
@@ -873,6 +865,18 @@ impl Service {
             return Err(refusal);
         }
         Ok((plan, lock, skip))
+    }
+
+    /// Grava no `service.json` o gasto das tentativas cortadas que ele ainda não tem.
+    async fn account_lost(&self, run_id: &str, plan: Arc<Plan>) -> Result<RunState, String> {
+        let (root, id) = (self.root.clone(), run_id.to_owned());
+        let found = tokio::task::spawn_blocking(move || unaccounted_lost(&root, &id, &plan)).await.map_err(|error| error.to_string())?;
+        // Sob a trava e relendo o estado: o Parar que chegou durante a conta continua gravado.
+        let _gate = self.gate.lock().await;
+        let mut state = read_state(&self.root, run_id).unwrap_or_default();
+        merge_lost(&mut state.lost, found);
+        write_state(&self.root, run_id, &state)?;
+        Ok(state)
     }
 
     async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: bool) {
@@ -1037,8 +1041,25 @@ impl Service {
     ///
     /// Rascunho que não grava.
     pub fn draft(&self) -> Result<Value, ServiceError> {
-        let draft = self.drafts.get().map_err(ServiceError::Io)?;
+        let draft = self.fresh_draft()?;
         serde_json::to_value(draft).map_err(|error| ServiceError::Io(error.to_string()))
+    }
+
+    /// A rodada começou e o rascunho não girou: o próximo Começar devolveria a mesma rodada.
+    fn rotate_draft(&self, used: &str) {
+        if let Err(error) = self.drafts.rotate(used) {
+            eprintln!("hangar-server bench: {error}; o request_id gira na próxima leitura do rascunho");
+        }
+    }
+
+    /// O rascunho com um `request_id` que nenhuma rodada usou: o giro que não gravou é refeito aqui.
+    fn fresh_draft(&self) -> Result<draft::Draft, ServiceError> {
+        let draft = self.drafts.get().map_err(ServiceError::Io)?;
+        if self.find_request(&draft.request_id).is_none() {
+            return Ok(draft);
+        }
+        self.drafts.rotate(&draft.request_id).map_err(ServiceError::Io)?;
+        self.drafts.get().map_err(ServiceError::Io)
     }
 
     /// `PUT draft`: grava só sobre a versão que quem pede leu.
@@ -1048,6 +1069,7 @@ impl Service {
     /// Versão velha (com o rascunho de agora), parte grande demais ou rascunho que não grava.
     pub fn put_draft(&self, update: DraftUpdate) -> Result<Value, ServiceError> {
         let as_value = |draft: draft::Draft| serde_json::to_value(draft).unwrap_or_default();
+        self.fresh_draft()?;
         match self.drafts.put(update) {
             Ok(draft) => {
                 self.note_available();
@@ -1067,12 +1089,21 @@ impl Service {
 
     /// A rodada mais nova da suíte, lida como a tela a vê.
     fn latest_of(&self, suite: &crate::suite::Suite) -> Option<view::Loaded> {
-        let wanted = suite.dir.to_string_lossy();
-        let run_id = view::run_ids(&self.root).into_iter().find(|run_id| {
+        let run_id = self.run_ids_of(suite).next()?;
+        self.loaded(&run_id)
+    }
+
+    /// As rodadas da suíte, a mais nova primeiro.
+    fn run_ids_of<'a>(&'a self, suite: &crate::suite::Suite) -> impl Iterator<Item = String> + 'a {
+        let wanted = suite.dir.to_string_lossy().into_owned();
+        view::run_ids(&self.root).into_iter().filter(move |run_id| {
             view::read_run(&self.root, run_id).is_ok_and(|run| run["suite"]["path"].as_str().is_some_and(|path| start_canonical(Path::new(path)).is_some_and(|path| path.to_string_lossy() == wanted)))
-        })?;
-        let saved = read_state(&self.root, &run_id);
-        view::load(&self.root, &run_id, saved.as_ref(), self.live(&run_id), &self.pricing()).ok()
+        })
+    }
+
+    fn loaded(&self, run_id: &str) -> Option<view::Loaded> {
+        let saved = read_state(&self.root, run_id);
+        view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()).ok()
     }
 
     /// `GET suites/cases`.
@@ -1113,10 +1144,11 @@ impl Service {
     /// Caso ou teste que não existe, último teste novo do caso, rodada da suíte por terminar ou arquivo que não grava.
     pub fn drop_test(&self, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
         let suite = Self::suite_at(&request.suite)?;
-        let latest = self.latest_of(&suite);
-        if let Some(loaded) = latest.as_ref().filter(|loaded| cases::unfinished(&loaded.summary)) {
+        // Qualquer rodada da suíte que o Continuar ainda refaz, não só a mais nova.
+        if let Some(loaded) = self.run_ids_of(&suite).filter_map(|run_id| self.loaded(&run_id)).find(|loaded| cases::unfinished(&loaded.summary)) {
             return Err(ServiceError::RunUnfinished { run_id: loaded.summary.run_id.clone() });
         }
+        let latest = self.latest_of(&suite);
         let reason = match request.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
             Some(reason) => reason.to_owned(),
             None => match latest {
@@ -1214,6 +1246,25 @@ fn start_canonical(path: &Path) -> Option<PathBuf> {
     crate::cli::canonical(path).ok()
 }
 
+fn same_attempt(a: &LostCost, b: &LostCost) -> bool {
+    a.exec_id == b.exec_id && a.opened_ts.total_cmp(&b.opened_ts).is_eq()
+}
+
+/// Acrescenta as tentativas que `into` ainda não tem.
+fn merge_lost(into: &mut Vec<LostCost>, found: impl IntoIterator<Item = LostCost>) {
+    for lost in found {
+        if !into.iter().any(|seen| same_attempt(seen, &lost)) {
+            into.push(lost);
+        }
+    }
+}
+
+/// As tentativas cortadas que o `service.json` ainda não conta, enquanto os arquivos delas existem.
+pub(crate) fn unaccounted_lost(root: &Path, run_id: &str, plan: &Plan) -> Vec<LostCost> {
+    let known = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
+    lost_attempts(root, run_id, plan, &known)
+}
+
 /// Uma entrada por tentativa que abriu sessão e não virou registro (a que virou é a última da execução registrada),
 /// fora as de `known`.
 fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> Vec<LostCost> {
@@ -1260,13 +1311,14 @@ fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Res
 }
 
 /// Durante a rodada, antes de abrir cada execução: o motivo de parar a fila quando o gasto já chegou ao teto.
-pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing) -> Option<String> {
+pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &[LostCost]) -> Option<String> {
     let run = match view::read_run(root, run_id) {
         Ok(run) => run,
         Err(error) => return Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")),
     };
     let max = run["estimate"]["max_usd"].as_f64()?;
-    let lost = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
+    let mut lost = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
+    merge_lost(&mut lost, extra.iter().cloned());
     match spent(root, run_id, &lost, pricing) {
         Ok((spent, _)) if spent >= max => Some(format!("teto de {} atingido ({} gastos até aqui)", report::usd(max), report::usd(spent))),
         Ok(_) => None,
@@ -1499,6 +1551,8 @@ mod tests {
         assert_eq!(service.stop(&run_id).await, Err(ServiceError::NotActive));
         let overview = service.overview();
         assert_eq!((&overview["active"], &overview["runs"][0]["state"], &overview["runs"][0]["done"]), (&Value::Null, &json!("stopped"), &json!(1)));
+        let lost = read_state(&bed.root(), &run_id).unwrap().lost;
+        assert_eq!(lost.iter().map(|lost| lost.exec_id.as_str()).collect::<Vec<_>>(), ["TOY-1__b"], "a execução cortada pelo Parar já conta no custo");
     }
 
     /// R3: dois começos ao mesmo tempo dão uma rodada só; o mesmo `request_id` devolve a mesma, até depois de ela parar.
@@ -1550,6 +1604,40 @@ mod tests {
         bed.hang_opened().await;
         service.stop(&run_id).await.unwrap();
         finished(&service, &run_id, Phase::Stopped).await;
+    }
+
+    /// A retomada pelo terminal não grava o `service.json`: as tentativas cortadas que ele ainda não tem entram no
+    /// teto pelo `extra`, e a mesma tentativa nos dois conta uma vez.
+    #[test]
+    fn the_cap_counts_cut_attempts_the_state_does_not_have_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_dir = view::run_dir(root, "r");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("run.json"), json!({"run_id": "r", "created_ts": 1.0, "cases": [], "competitors": [], "estimate": {"max_usd": 1.0}}).to_string()).unwrap();
+        let pricing = Pricing::load(&root.join("pricing"));
+        assert_eq!(cap_reached(root, "r", &pricing, &[]), None);
+        let cut = LostCost { exec_id: "A__c".into(), opened_ts: 5.0, usd: Some(1.5), source: "transcript".into() };
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut)).is_some_and(|reason| reason.contains("teto")));
+        set_max_usd(root, "r", 2.0).unwrap();
+        write_state(root, "r", &RunState { lost: vec![cut.clone()], ..RunState::default() }).unwrap();
+        assert_eq!(cap_reached(root, "r", &pricing, &[cut]), None, "a tentativa que o service.json já tem não conta de novo");
+    }
+
+    /// O giro do rascunho que não gravou depois de a rodada começar: a próxima leitura dá outro `request_id`, para o
+    /// Começar seguinte não devolver a rodada que já foi.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_whose_request_id_a_run_already_used_rotates_on_the_next_read() {
+        let bed = bed(&[("a", "hang")]);
+        let service = bed.service();
+        let used = service.draft().unwrap()["request_id"].as_str().unwrap().to_owned();
+        let run_dir = view::run_dir(&bed.root(), "rodada-feita");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("run.json"), json!({"run_id": "rodada-feita", "created_ts": 1.0}).to_string()).unwrap();
+        write_state(&bed.root(), "rodada-feita", &RunState { request_id: Some(used.clone()), state: Phase::Done, ..RunState::default() }).unwrap();
+        let next = service.draft().unwrap();
+        assert_ne!(next["request_id"], used.as_str());
+        assert_eq!(service.draft().unwrap(), next, "o id novo fica");
     }
 
     /// R5: o servidor cai no meio; o próximo retoma na subida pelo caminho do `--resume`, termina, e o gasto da

@@ -80,6 +80,10 @@ pub(crate) fn by_category(cases: Vec<Case>, category: Option<Category>) -> Resul
     Ok(chosen)
 }
 
+fn repeated(ids: &[String]) -> Option<&String> {
+    ids.iter().enumerate().find(|(at, id)| ids[..*at].contains(id)).map(|(_, id)| id)
+}
+
 /// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; o competidor cujo harness
 /// não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
 pub(crate) fn load_selection(
@@ -92,6 +96,12 @@ pub(crate) fn load_selection(
     env: Option<BenchEnv>,
 ) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
     let suite_dir = suite_dir.ok_or("falta --suite <dir>")?;
+    // O mesmo id duas vezes vira a mesma execução, e a segunda apagaria a primeira; repetir é com `repeat`.
+    for (field, wanted) in [("caso", wanted_cases), ("competidor", wanted_competitors)] {
+        if let Some(twice) = repeated(wanted) {
+            return Err(format!("{field} {twice:?} escolhido duas vezes; para repetir, use repeat"));
+        }
+    }
     let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
     let cases = by_category(load_cases(&suite, wanted_cases)?, category)?;
     let file = competitors_file.map_or_else(|| root.join("competitors.toml"), Path::to_owned);
@@ -312,6 +322,11 @@ pub(crate) async fn close_orphans<D: Driver>(driver: &D, root: &Path, run_id: &s
     let summary = record::read_events(&events_file).map_err(at)?;
     let mut names: BTreeMap<String, String> = summary.unclosed.iter().map(|(exec, name)| (name.clone(), exec.clone())).collect();
     names.extend(summary.sessions.iter().filter(|(exec, _)| !summary.recorded.contains(*exec)).map(|(exec, name)| (name.clone(), exec.clone())));
+    // A queda entre abrir a sessão e gravar `session_opened` deixa só o nome planejado.
+    let planned = record::read_run_value(&dir.join("run.json")).map(|run| crate::view::planned(&run)).unwrap_or_default();
+    for exec in planned.into_iter().filter(|exec| !summary.recorded.contains(&exec.id)) {
+        names.entry(exec.session).or_insert(exec.id);
+    }
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -329,4 +344,39 @@ pub(crate) async fn close_orphans<D: Driver>(driver: &D, root: &Path, run_id: &s
         }
     }
     Ok(open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_id_twice_is_refused_before_loading_anything() {
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(repeated(&ids(&["A", "B", "A"])).map(String::as_str), Some("A"));
+        assert_eq!(repeated(&ids(&["A", "B"])), None);
+        let dir = tempfile::tempdir().unwrap();
+        let refused = load_selection(dir.path(), Some(dir.path()), &ids(&["A", "A"]), None, &ids(&["c"]), None, None).unwrap_err();
+        assert!(refused.contains("duas vezes"), "{refused}");
+        let refused = load_selection(dir.path(), Some(dir.path()), &[], None, &ids(&["c", "c"]), None, None).unwrap_err();
+        assert!(refused.contains("competidor"), "{refused}");
+    }
+
+    /// A queda entre abrir a sessão e gravar `session_opened`: só o `run.json` sabe o nome, e a sessão fecha.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn orphans_without_session_opened_close_by_the_planned_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("runs").join("r1abcdef");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let run = json!({"run_id": "r1abcdef", "cases": ["A", "B"], "competitors": [{"id": "c"}], "repeat": 1});
+        std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
+        std::fs::write(run_dir.join("events.jsonl"), format!("{}\n", json!({"event": "recorded", "exec_id": "B__c", "ts": 1.0}))).unwrap();
+        let driver = crate::runner::tests::FakeDriver::new(dir.path().join("transcripts"));
+        let name = record::session_name("r1abcdef", "A", "c", None);
+        driver.open(json!({"name": name, "model": "stalled", "cwd": dir.path()})).await.unwrap();
+        assert_eq!(close_orphans(&driver, dir.path(), "r1abcdef").await, Ok(Vec::new()));
+        assert_eq!(driver.closed(), [name], "a execução registrada não é sobra");
+        assert_eq!(driver.live(), 0);
+    }
 }

@@ -550,7 +550,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             Err(message) => return fail(&message),
         };
         eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", plan.cases.len() * plan.competitors.len() * plan.repeat as usize);
-        let cap = cap_of(&plan);
+        let cap = cap_of(&plan, Vec::new());
         finish_run(&plan, runner::run_capped(driver, plan.clone(), &BTreeSet::new(), runner::interrupted(), cap).await)
     })
 }
@@ -579,7 +579,9 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         }
         let missing = runner::plan_execs(&plan).iter().filter(|exec| !skip.contains(&exec.id)).count();
         eprintln!("hangar-server bench: retomando {run_id}: {} com registro, {} a refazer, {} presas", events.recorded.len(), missing, leftovers.blocked.len());
-        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan)).await;
+        // Antes da nova tentativa: o gasto da que caiu sem registro também conta no teto.
+        let lost = crate::service::unaccounted_lost(&plan.paths.root, run_id, &plan);
+        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan, lost)).await;
         warn_lost_events(leftovers.events_lost, &plan.paths.run_id);
         let code = finish_run(&plan, outcome);
         if leftovers.still_open.is_empty() && leftovers.events_lost == 0 { code } else { ExitCode::from(1) }
@@ -615,9 +617,9 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     summary.exit_code()
 }
 
-/// O teto da rodada conferido antes de cada execução, como no servidor.
-fn cap_of(plan: &Plan) -> crate::service::Cap {
-    crate::service::cap_of(plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone())
+/// O teto da rodada conferido antes de cada execução, como no servidor; `lost`, as tentativas cortadas de antes.
+fn cap_of(plan: &Plan, lost: Vec<crate::service::LostCost>) -> crate::service::Cap {
+    crate::service::cap_of(plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone(), lost)
 }
 
 /// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que

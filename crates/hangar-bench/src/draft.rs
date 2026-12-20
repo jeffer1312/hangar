@@ -127,17 +127,19 @@ impl Drafts {
     }
 
     /// A rodada pedida com o `request_id` do rascunho começou: a próxima ganha outro.
-    pub(crate) fn rotate(&self, used: &str) {
+    ///
+    /// # Errors
+    ///
+    /// Rascunho que não grava: ele fica com o id usado, e quem o lê antes repara (ver `Service::draft`).
+    pub(crate) fn rotate(&self, used: &str) -> Result<(), String> {
         let _guard = self.guard();
-        let Some(mut draft) = self.read() else { return };
+        let Some(mut draft) = self.read() else { return Ok(()) };
         if draft.request_id != used {
-            return;
+            return Ok(());
         }
         draft.request_id = new_request_id();
         draft.revision += 1;
-        if let Err(error) = self.write(&draft) {
-            eprintln!("hangar-server bench: {error}");
-        }
+        self.write(&draft)
     }
 }
 
@@ -175,13 +177,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let drafts = Drafts::new(dir.path());
         let first = drafts.get().unwrap();
-        drafts.rotate("outro-pedido");
+        drafts.rotate("outro-pedido").unwrap();
         assert_eq!(drafts.get().unwrap(), first);
-        drafts.rotate(&first.request_id);
+        drafts.rotate(&first.request_id).unwrap();
         let next = drafts.get().unwrap();
         assert_ne!(next.request_id, first.request_id);
         assert_eq!(next.revision, first.revision + 1, "quem tinha a versão anterior recebe conflito e relê");
-        drafts.rotate(&first.request_id);
+        drafts.rotate(&first.request_id).unwrap();
         assert_eq!(drafts.get().unwrap(), next, "o segundo clique com o id velho não gira de novo");
     }
 }
