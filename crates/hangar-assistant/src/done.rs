@@ -76,6 +76,9 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
         "assistant_memory_save" => {
             done.kind = DoneKind::Memory;
             done.target = text(args, "title");
+            if text(args, "layer").is_some_and(|layer| layer.eq_ignore_ascii_case("conhecimento")) {
+                done.note = Some("Conhecimento".to_owned());
+            }
         }
         // A chave nova e o endereço vêm do `ppc help-pm`; o título, do pedido.
         "help_create" => {
@@ -154,7 +157,14 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
         DoneKind::TaskRun => (task("Executar agora"), &["action", "id", "revision", "task", "request_id"], &[]),
         DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "task", "request_id"], &[]),
         DoneKind::TaskDisable => (task("Pausar"), &["action", "id", "task", "request_id"], &[]),
-        DoneKind::Memory => (format!("Guardar na Memória: {target}"), &["title"], &[]),
+        DoneKind::Memory => {
+            let line = if text(args, "layer").is_some_and(|layer| layer.eq_ignore_ascii_case("conhecimento")) {
+                format!("Guardar na Memória (Conhecimento): {target}")
+            } else {
+                format!("Guardar na Memória: {target}")
+            };
+            (line, &["title", "layer", "body"], &["body"])
+        }
         DoneKind::HelpCreate => (format!("Criar PM no Help: {}", text(args, "titulo").unwrap_or_default()), &["titulo", "body"], &["body"]),
         DoneKind::HelpComment => (format!("Comentar na {target} do Help"), &["chave", "text"], &["text"]),
         DoneKind::Message | DoneKind::Integration | DoneKind::Other => return None,
@@ -330,7 +340,17 @@ mod tests {
             Some(&json!({"task": {"next_run_at": "2026-12-18T11:00:00Z"}})), None).unwrap();
         assert_eq!((task.kind, task.target.as_deref(), task.when.as_deref()), (DoneKind::TaskCreate, Some("Resumo do Slack"), Some("2026-12-18T11:00:00Z")));
         let memory = done_action(&call("assistant_memory_save", json!({"title": "Prefiro respostas curtas"})), None, None).unwrap();
-        assert_eq!((memory.kind, memory.target.as_deref()), (DoneKind::Memory, Some("Prefiro respostas curtas")));
+        assert_eq!((memory.kind, memory.target.as_deref(), memory.note.as_deref()), (DoneKind::Memory, Some("Prefiro respostas curtas"), None));
+        let knowledge = done_action(&call("assistant_memory_save", json!({"title": "Antigravity contas", "layer": "conhecimento"})), None, None).unwrap();
+        assert_eq!((knowledge.kind, knowledge.target.as_deref(), knowledge.note.as_deref()),
+            (DoneKind::Memory, Some("Antigravity contas"), Some("Conhecimento")));
+        assert_eq!(done_text(&knowledge), "Guardado na Memória: Antigravity contas (Conhecimento)");
+        let preview = proposal_preview("assistant_memory_save", &json!({
+            "title": "Antigravity contas",
+            "body": "Secundária só abre sem terminal.",
+            "layer": "conhecimento"
+        }), None).unwrap();
+        assert_eq!(preview, "Guardar na Memória (Conhecimento): Antigravity contas:\n\nSecundária só abre sem terminal.");
         assert!(done_action(&call("sessions", json!({})), None, None).is_none(), "leitura não vira registro");
     }
 

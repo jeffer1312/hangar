@@ -1417,6 +1417,12 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
             let target = field("id").or_else(|| field("name"))?;
             Some(format!("hangar:scheduled_tasks:{}:{}", action.to_lowercase(), normalize_topic(target)))
         }
+        "assistant_memory_save" => {
+            let title = field("title")?;
+            let layer = field("layer").unwrap_or("pessoal").to_lowercase();
+            let slug = normalize_topic(title);
+            (!slug.is_empty()).then(|| format!("hangar:memory:{layer}:{slug}"))
+        }
         _ => None,
     }
 }

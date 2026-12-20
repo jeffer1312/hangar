@@ -135,7 +135,7 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
         (count("assistant_propose_action").saturating_sub(actions.iter().filter(|a| a.tool == "integration_send").count()) + proposed_hangar,
             "Propôs", "ação", "ações"),
         (count("assistant_remember"), "Guardou", "nota", "notas"),
-        (count("assistant_memory_save"), "Guardou na Memória", "nota", "notas"),
+        (actions.iter().filter(|a| a.tool == "assistant_memory_save").count(), "Guardou na Memória", "nota", "notas"),
         (count("assistant_journal_update"), "Atualizou no diário", "item", "itens"),
     ];
     for (n, verb, one, many) in results {

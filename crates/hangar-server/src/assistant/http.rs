@@ -853,6 +853,9 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     if super::help::is_help(&tool) {
         return Ok(json!(run_help(routes, card, tool, raw).await));
     }
+    if tool == "assistant_memory_save" {
+        return Ok(json!(run_memory_save(routes, card, raw).await));
+    }
     let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
     Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
 }
@@ -894,6 +897,61 @@ async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json
         Err(error) => {
             tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão do Help caiu no meio");
             let reason = "O pedido ao Help caiu no meio. Confira no Help antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }
+}
+
+/// Grava na Memória do Hangar a nota aprovada em cartão (`assistant_memory_save`) e registra a linha na conversa.
+async fn run_memory_save(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let title = raw.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let body = raw.get("body").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let layer_str = raw.get("layer").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let layer = match layer_str {
+            None | Some("pessoal") => Ok(hangar_memory::layer::Layer::Personal),
+            Some("conhecimento") => Ok(hangar_memory::layer::Layer::Knowledge),
+            Some(other) => Err(format!("camada '{other}' inválida")),
+        };
+        let (Some(title), Some(body), Ok(which)) = (title, body, layer) else {
+            return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos para salvar na Memória".into())).await;
+        };
+        let layer_name = if which == hangar_memory::layer::Layer::Knowledge { "conhecimento" } else { "pessoal" };
+        let call = hangar_api::assistant::RoundCall {
+            tool: "assistant_memory_save".to_owned(),
+            arguments: json!({"title": title, "layer": layer_name}),
+            failed: false,
+            unread: false,
+            file: None,
+        };
+        match super::memory::save_in_layer(st.hangar_dir.clone(), which, title, body).await {
+            Ok(saved) => {
+                if saved.get("unchanged").and_then(Value::as_bool) != Some(true)
+                    && let Some(done) = hangar_assistant::done_action(&call, Some(&saved), None)
+                {
+                    if let Err(error) = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await {
+                        tracing::warn!(code = "assistant_action_note_unsaved", card = %card.id, %error, "a nota salva na Memória ficou sem linha na conversa");
+                    }
+                    st.assistant.mark_changed();
+                }
+                finish_card(&st, &card, CardState::Sent, None).await
+            }
+            Err(error) => {
+                if let Some(done) = hangar_assistant::done_action(&call, None, Some(&error)) {
+                    let _ = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await;
+                    st.assistant.mark_changed();
+                }
+                finish_card(&st, &card, CardState::Failed, Some(error)).await
+            }
+        }
+    })
+    .await;
+    match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão de Memória caiu no meio");
+            let reason = "A gravação na Memória caiu no meio. Confira na Memória antes de repetir.".to_owned();
             finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
         }
     }
