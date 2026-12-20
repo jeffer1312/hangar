@@ -13,9 +13,10 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 const SILENT: [&str; 3] = ["integrations_list", "integration_tools", "hangar_help"];
 
 /// Leituras cuja falha vira linha: o dono vê a fonte que ficou sem conferir. O `integration_call` do Assistente só lê.
-const READS: [&str; 14] = [
+const READS: [&str; 16] = [
     "integration_call", "whatsapp_chats", "whatsapp_read", "whatsapp_search", "session_read", "fleet_search", "remote_read",
-    "remote_list", "remote_status", "assistant_web_read", "assistant_memory_search", "assistant_memory_read", "help_search", "help_get",
+    "remote_list", "remote_status", "assistant_web_read", "assistant_memory_search", "assistant_memory_read",
+    "assistant_journal_search", "assistant_journal_read", "help_search", "help_get",
 ];
 
 /// Quantos itens a leitura traz: a tentativa com outro tamanho lê o mesmo que a que falhou.
@@ -135,6 +136,7 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
             "Propôs", "ação", "ações"),
         (count("assistant_remember"), "Guardou", "nota", "notas"),
         (count("assistant_memory_save"), "Guardou na Memória", "nota", "notas"),
+        (count("assistant_journal_update"), "Atualizou no diário", "item", "itens"),
     ];
     for (n, verb, one, many) in results {
         if n > 0 {
@@ -164,6 +166,7 @@ pub fn reading_source(call: &RoundCall, names: &HashMap<String, String>) -> Opti
         "scheduled_tasks" if !acts("scheduled_tasks", args) => "suas tarefas agendadas".to_owned(),
         "machines" | "remote_read" | "remote_list" | "remote_status" => "suas máquinas".to_owned(),
         "assistant_memory_search" | "assistant_memory_read" => "sua memória".to_owned(),
+        "assistant_journal_search" | "assistant_journal_read" => "seu diário".to_owned(),
         "assistant_web_read" => text(args, "url").and_then(domain).unwrap_or_else(|| "uma página".to_owned()),
         _ => return None,
     })
@@ -222,6 +225,7 @@ fn read_call(seen: &mut Seen, call: &RoundCall, proposed_hangar: &mut usize, zon
             seen.slot(Slot::Remote);
         }
         "assistant_memory_search" | "assistant_memory_read" => seen.slot(Slot::Other(step(RoundStepApp::Hangar, "Memória do Hangar".into(), None))),
+        "assistant_journal_search" | "assistant_journal_read" => seen.slot(Slot::Other(step(RoundStepApp::Hangar, "Diário do Assistente".into(), None))),
         "help_search" | "help_get" => seen.slot(Slot::Other(step(RoundStepApp::Other, "PMs no Help".into(), None))),
         "assistant_web_read" => {
             let title = text(args, "url").and_then(domain).map_or_else(|| "Página na web".to_owned(), |host| format!("Página {host}"));

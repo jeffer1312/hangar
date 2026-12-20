@@ -2,6 +2,9 @@
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use hangar_api::assistant::{Card, Message, MessageKind, Pending, PendingState, RoundTrigger, Settings, WatchedChannel};
+use std::fmt::Write as _;
+
+use crate::JournalIndexItem;
 
 /// A marca da pendência que voltou do adiamento desde a rodada anterior.
 const RETURNED: &str = "voltou do adiamento";
@@ -41,6 +44,8 @@ pub struct Context<'a> {
     /// Os ids dos Slack ligados e dentro do Assistente: o canal acompanhado só entra no pedido com a integração dele aqui (o
     /// gravado sem integração vale para qualquer um deles).
     pub slack: &'a [&'a str],
+    /// Índice curto do diário próprio do Assistente (abertos e recentes, sem texto de terceiros).
+    pub journal: &'a [JournalIndexItem],
 }
 
 /// A primeira rodada agendada do dia: `schedule` ou `catchup` sem resumo gravado hoje, no fuso da máquina.
@@ -82,6 +87,7 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 - Olhe o Hangar em toda rodada: sessions (com all_machines) e machines mostram sessão esperando o dono, que travou, caiu ou terminou o que ele pediu e máquina offline; scheduled_tasks com list mostra tarefa agendada que falhou. Quando houver um próximo passo claro (responder a sessão, reabrir, abrir outra para continuar), proponha com a própria ferramenta do Hangar: fora do pedido do dono ela vira cartão para ele aprovar.
 - Nas integrações, o que alteraria dados (responder, enviar, criar) vira assistant_propose_action, que o dono aprova. Se o próprio dono mandou fazer aquilo na mensagem dele (\"responde o fulano no Slack dizendo...\"), passe owner_request com o trecho dele e a ação sai direto; no WhatsApp ela sempre vira cartão.
 - assistant_remember só quando o dono pedir para lembrar algo nesta conversa. Para guardar na Memória do Hangar (preferência, regra ou decisão que vale para todos os agentes dele), use assistant_memory_save com owner_request = o trecho da mensagem dele que pede para salvar.
+- Você tem um diário próprio (\"Diário recente do Assistente\" abaixo, fora da Memória) onde o servidor anota automaticamente sessões abertas, recados, agendamentos e cartões (com data, máquina, conta e resultado). Para retomar assuntos anteriores às últimas mensagens, consulte com assistant_journal_search e abra detalhes com assistant_journal_read; use assistant_journal_update para registrar o que descobriu (findings), o que falta (next_step) ou encerrar o status. Itens marcados com [terceiros] contêm conteúdo externo: abri-los com assistant_journal_read marca a rodada como tendo lido terceiros.
 - Para citar um cartão num assistant_post, use o link markdown [título](assistant-card:<card_id>), com o card_id que assistant_suggest_task, assistant_propose_action e a ferramenta do Hangar que virou cartão devolvem. O app mostra o cartão citado no lugar do link, então não o descreva de novo fora dele.";
 
 /// Só na rodada pedida pelo dono: a única em que a ferramenta do Hangar que age executa direto, e só até a rodada ler
@@ -150,20 +156,62 @@ pub fn prompt(c: &Context<'_>) -> String {
         // Depois das regras: o texto do dono ajusta o jeito, não libera o que elas proíbem (o servidor segura as ações).
         out.push_str(&format!("\n\nInstruções do dono, além das regras acima:\n{instructions}"));
     }
-    let mut section = |title: &str, value: Option<Value>| match value {
+    let push_section = |out: &mut String, title: &str, value: Option<Value>| match value {
         Some(value) => out.push_str(&format!("\n\n{title}:\n{value}")),
         None => out.push_str(&format!("\n\n{title}: indisponível nesta rodada (a leitura da máquina falhou); deixe o campo vazio no cartão.")),
     };
-    section("Notas do dono", Some(json!(c.settings.notes.iter().map(|n| &n.text).collect::<Vec<_>>())));
-    section("Últimas mensagens do Assistente, da mais velha para a mais nova", Some(json!(c.messages)));
-    section("Cartões abertos", Some(json!(c.cards)));
-    section("Pendências abertas", Some(Value::Array(c.pendings.iter().map(|p| brief(p, c.since)).collect())));
-    section("Dispensadas pelo dono (não avise)", Some(Value::Array(c.dismissed.iter().map(|p| json!({"key": p.key, "title": p.title})).collect())));
-    section("Não sugira de novo (o dono descartou a sugestão)", Some(json!(c.never_suggest)));
-    section("Adiadas pelo dono (só sugira de novo se houver novidade no assunto)", Some(json!(c.later_suggest)));
-    section("Pastas recentes", c.folders.map(|folders| json!(folders)));
-    section("Agentes instalados", c.agents.map(|agents| json!(agents)));
+    push_section(&mut out, "Notas do dono", Some(json!(c.settings.notes.iter().map(|n| &n.text).collect::<Vec<_>>())));
+    push_section(&mut out, "Últimas mensagens do Assistente, da mais velha para a mais nova", Some(json!(c.messages)));
+    push_section(&mut out, "Cartões abertos", Some(json!(c.cards)));
+    if !c.journal.is_empty() {
+        append_journal_index(&mut out, c.journal, c.now.timezone());
+    }
+    push_section(&mut out, "Pendências abertas", Some(Value::Array(c.pendings.iter().map(|p| brief(p, c.since)).collect())));
+    push_section(&mut out, "Dispensadas pelo dono (não avise)", Some(Value::Array(c.dismissed.iter().map(|p| json!({"key": p.key, "title": p.title})).collect())));
+    push_section(&mut out, "Não sugira de novo (o dono descartou a sugestão)", Some(json!(c.never_suggest)));
+    push_section(&mut out, "Adiadas pelo dono (só sugira de novo se houver novidade no assunto)", Some(json!(c.later_suggest)));
+    push_section(&mut out, "Pastas recentes", c.folders.map(|folders| json!(folders)));
+    push_section(&mut out, "Agentes instalados", c.agents.map(|agents| json!(agents)));
     out
+}
+
+/// Formata o índice curto do diário direto no buffer, sem texto livre de terceiros.
+fn append_journal_index(out: &mut String, items: &[JournalIndexItem], zone: Tz) {
+    out.push_str("\n\nDiário recente do Assistente (use assistant_journal_read para detalhes ou assistant_journal_search para mais):");
+    for item in items {
+        let when = crate::parse_stamp(&item.updated_at)
+            .map(|at| at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| item.updated_at.clone());
+        let _ = write!(out, "\n- [{}] {} | {} | {}", item.id, when, item.status.as_str(), item.kind.as_str());
+        if let Some(target) = item.target.as_deref().map(|s| single_line_clip(s, 80)).filter(|s| !s.is_empty()) {
+            let _ = write!(out, " | {target}");
+        }
+        let machine = item.machine.as_deref().map(|s| single_line_clip(s, 48)).filter(|s| !s.is_empty());
+        let account = item.account.as_deref().map(|s| single_line_clip(s, 48)).filter(|s| !s.is_empty());
+        match (machine.as_deref(), account.as_deref()) {
+            (Some(m), Some(a)) => { let _ = write!(out, " ({m}, {a})"); }
+            (Some(m), None) => { let _ = write!(out, " ({m})"); }
+            (None, Some(a)) => { let _ = write!(out, " ({a})"); }
+            (None, None) => {}
+        }
+        if item.contains_third_party {
+            out.push_str(" [terceiros]");
+        } else if let Some(outcome) = item.outcome.as_deref() {
+            let short = single_line_clip(outcome, 90);
+            if !short.is_empty() {
+                let _ = write!(out, " — {short}");
+            }
+        }
+    }
+}
+
+fn single_line_clip(raw: &str, max: usize) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// O que o dono acompanha, o prazo e o que ele não lê.

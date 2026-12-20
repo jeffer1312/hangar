@@ -474,10 +474,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
             store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
-            store.later_suggest_titles(DISMISSED_IN_PROMPT)?))
+            store.later_suggest_titles(DISMISSED_IN_PROMPT)?, store.journal_index(hangar_assistant::JOURNAL_INDEX_MAX)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest, journal) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -540,6 +540,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         never_suggest: &never_suggest,
         later_suggest: &later_suggest,
         slack: &slack,
+        journal: &journal,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,

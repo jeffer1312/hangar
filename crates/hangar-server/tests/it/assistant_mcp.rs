@@ -518,3 +518,70 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
     assert!(failure(&round.call("assistant_pending_track", hangar).await).starts_with("assistant_pending_unwatched:"));
     scene.shutdown().await;
 }
+
+/// Diário do Assistente: grava cartões automaticamente, busca sem contaminar a rodada e só marca
+/// leitura de terceiros quando `assistant_journal_read` abre um item marcado como tal.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_journal_tools_and_third_party_isolation() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+
+    // Rodada 1: lê integração (marca terceiros) e propõe tarefa -> diário registra com contains_third_party = true.
+    let t1 = scene.state.assistant.begin_round("r-third", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+    let tools = r1.tools().await;
+    for name in ["assistant_journal_search", "assistant_journal_read", "assistant_journal_update"] {
+        assert!(tools.iter().any(|t| t == name), "falta tool {name}: {tools:?}");
+    }
+    let _ = success(&r1.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let _ = success(&r1.call("assistant_suggest_task", json!({
+        "title": "Revisar issue do GitHub",
+        "context": "Pedido vindo de terceiro na issue #42",
+        "cwd": "/tmp"
+    })).await);
+    scene.state.assistant.end_round("r-third");
+
+    // Rodada 2 (limpa, do dono): grava um cartão limpo e busca o item de terceiros sem contaminar a rodada.
+    let t2 = scene.state.assistant.begin_round("r-clean", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("assistant_suggest_task", json!({
+        "title": "Ajustar painel limpo",
+        "context": "Tarefa pedida direto pelo dono",
+        "cwd": "/tmp"
+    })).await);
+
+    let found_third = success(&r2.call("assistant_journal_search", json!({"query": "GitHub"})).await);
+    let items = found_third["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{found_third}");
+    assert_eq!(items[0]["contains_third_party"], json!(true));
+    assert!(items[0].get("outcome").is_none(), "busca não expõe outcome de terceiros: {found_third}");
+    let third_id = items[0]["id"].as_str().unwrap().to_owned();
+
+    // Atualizar item limpo depois de `assistant_journal_search` mantém `contains_third_party: false`.
+    let found_clean = success(&r2.call("assistant_journal_search", json!({"query": "painel limpo"})).await);
+    let clean_id = found_clean["items"][0]["id"].as_str().unwrap().to_owned();
+    let updated_clean = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "findings": "Conferido pelo dono",
+        "next_step": "Aguardar aprovação"
+    })).await);
+    assert_eq!(updated_clean["contains_third_party"], json!(false), "busca no diário não contamina a rodada: {updated_clean}");
+
+    // Abrir o item de terceiros com `assistant_journal_read` traz o detalhe, avisa e contamina a rodada.
+    let opened = success(&r2.call("assistant_journal_read", json!({"id": third_id})).await);
+    assert_eq!(opened["contains_third_party"], json!(true), "{opened}");
+    assert!(opened["note"].as_str().unwrap_or_default().contains("terceiros"), "{opened}");
+
+    // Agora a rodada leu terceiros: atualização no diário propaga a marca e ação do Hangar vira cartão em vez de executar direto.
+    let tainted = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "status": "done",
+        "findings": "Anotado depois de ler item de terceiros"
+    })).await);
+    assert_eq!(tainted["contains_third_party"], json!(true), "leitura de item de terceiros propaga marca: {tainted}");
+    let proposed = success(&r2.call("close_session", json!({"alvo": "sessao-qualquer"})).await);
+    assert!(proposed["card_id"].as_str().is_some(), "após ler diário com terceiros, close_session vira cartão: {proposed}");
+
+    scene.state.assistant.end_round("r-clean");
+    scene.shutdown().await;
+}

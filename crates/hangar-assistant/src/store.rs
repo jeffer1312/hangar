@@ -12,8 +12,13 @@ use hangar_api::assistant::{
     SessionMention, Settings, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
 };
 
+mod journal;
 mod pending;
 
+pub use journal::{
+    JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry, JournalIndexItem, JournalKind, JournalPatch, JournalRecord,
+    JournalStatus,
+};
 pub use pending::{Change, Track};
 
 /// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
@@ -108,6 +113,7 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';
                 CREATE INDEX IF NOT EXISTS messages_later ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'later';",
             )?;
+        journal::init(&connection)?;
         // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
         #[cfg(unix)]
         for suffix in ["-wal", "-shm"] {
@@ -478,7 +484,7 @@ impl Store {
                 mark_expired(card, at);
                 let expired = card.clone();
                 write_message(tx, &message)?;
-                pending::card_changed(tx, &expired, at)?;
+                notify_card_changed(tx, &expired, at)?;
                 return Ok(Err(card_expired_error()));
             }
             if let Err(err) = check_transition(card, next) {
@@ -492,7 +498,7 @@ impl Store {
             let updated = card.clone();
             let msg_seq = message_seq(tx, &message.id)?;
             write_message(tx, &message)?;
-            pending::card_changed(tx, &updated, now)?;
+            notify_card_changed(tx, &updated, now)?;
             // Quando um envio conclui em `sent`, fecha apenas propostas anteriores (`seq < msg_seq`) do mesmo assunto
             // e só quando o destino efetivo bate com a proposta (trocar a sessão no clique não fecha a antiga).
             if next == CardState::Sent {
@@ -528,7 +534,7 @@ impl Store {
                 mark_expired(card, now);
                 let expired = card.clone();
                 write_message(tx, &message)?;
-                pending::card_changed(tx, &expired, now)?;
+                notify_card_changed(tx, &expired, now)?;
                 return Ok(Err(card_expired_error()));
             }
             if let Err(err) = check_transition(card, CardState::Hidden) {
@@ -539,7 +545,7 @@ impl Store {
             card.dismissal = dismissal.map(str::to_owned);
             let updated = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &updated, now)?;
+            notify_card_changed(tx, &updated, now)?;
             Ok(Ok(updated))
         })?
     }
@@ -569,7 +575,7 @@ impl Store {
             let updated = card.clone();
             let msg_seq = message_seq(tx, &message.id)?;
             write_message(tx, &message)?;
-            pending::card_changed(tx, &updated, now)?;
+            notify_card_changed(tx, &updated, now)?;
             let mut keys = Vec::new();
             if let Some(key) = updated.topic_key.clone() {
                 keys.push(key);
@@ -648,7 +654,7 @@ impl Store {
                     mark_expired(card, now);
                     let expired = card.clone();
                     write_message(tx, &message)?;
-                    pending::card_changed(tx, &expired, now)?;
+                    notify_card_changed(tx, &expired, now)?;
                     continue;
                 }
                 card.state = CardState::Hidden;
@@ -659,7 +665,7 @@ impl Store {
                 card.dismissal = Some(dismissal.clone());
                 let saved = card.clone();
                 write_message(tx, &message)?;
-                pending::card_changed(tx, &saved, now)?;
+                notify_card_changed(tx, &saved, now)?;
                 out.push(saved);
             }
             Ok(out)
@@ -694,7 +700,7 @@ impl Store {
                     mark_expired(card, now);
                     let expired = card.clone();
                     write_message(tx, &message)?;
-                    pending::card_changed(tx, &expired, now)?;
+                    notify_card_changed(tx, &expired, now)?;
                     continue;
                 }
                 card.state = CardState::Open;
@@ -702,7 +708,7 @@ impl Store {
                 card.dismissal = None;
                 let saved = card.clone();
                 write_message(tx, &message)?;
-                pending::card_changed(tx, &saved, now)?;
+                notify_card_changed(tx, &saved, now)?;
                 out.push(saved);
             }
             Ok(out)
@@ -727,7 +733,7 @@ impl Store {
                 mark_expired(card, now);
                 let expired = card.clone();
                 write_message(tx, &message)?;
-                pending::card_changed(tx, &expired, now)?;
+                notify_card_changed(tx, &expired, now)?;
                 return Ok(Err(card_expired_error()));
             }
             if let Err(err) = check_transition(card, CardState::Open) {
@@ -738,7 +744,7 @@ impl Store {
             card.dismissal = None;
             let saved = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &saved, now)?;
+            notify_card_changed(tx, &saved, now)?;
             Ok(Ok(saved))
         })?
     }
@@ -817,7 +823,7 @@ impl Store {
             change(card)?;
             let card = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &card, now)?;
+            notify_card_changed(tx, &card, now)?;
             Ok(card)
         })
     }
@@ -896,6 +902,7 @@ impl Store {
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
+            journal::purge(tx, now)?;
             let body = round_body(&round)?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
@@ -1490,6 +1497,12 @@ fn mark_superseded(card: &mut Card, by: &str) {
     card.dismissal = None;
 }
 
+fn notify_card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
+    pending::card_changed(tx, card, now)?;
+    journal::card_changed(tx, card, now)?;
+    Ok(())
+}
+
 fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
     let messages: Vec<Message> = read_bodies(
         tx,
@@ -1503,7 +1516,7 @@ fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize
             mark_expired(card, now);
             let saved = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &saved, now)?;
+            notify_card_changed(tx, &saved, now)?;
             expired += 1;
         }
     }
@@ -1541,7 +1554,7 @@ fn supersede_open_tx(
             let saved = card.clone();
             write_message(tx, &message)?;
             if was_open {
-                pending::card_changed(tx, &saved, now)?;
+                notify_card_changed(tx, &saved, now)?;
                 count += 1;
             }
         }
