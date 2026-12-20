@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::grade::{self, Lists};
 use crate::record;
+use crate::service::Phase;
 use crate::suite::Suite;
 use crate::view::{self, Loaded};
 
@@ -142,6 +143,12 @@ impl Reviews {
         appended.map_err(|error| io(&log, &error))?;
         Ok(json!({"case": case, "removed": entries, "list": list, "backup": backup, "log": log}))
     }
+}
+
+/// A rodada ainda pode dar nota com as listas de agora: anda, para, ou parou com execução sem registro que o Continuar
+/// refaria. Tirar um teste no meio deixaria a mesma rodada com notas de listas diferentes.
+pub(crate) fn unfinished(run: &view::RunSummary) -> bool {
+    run.state.is_active() || (matches!(run.state, Phase::Interrupted | Phase::Stopped) && run.done < run.total)
 }
 
 /// Um caso da suíte, aprovado (`cases/`) ou rascunho do gerador (`drafts/`), lido sem as conferências do formato:
@@ -414,6 +421,48 @@ mod tests {
         assert!(detail["prompt"].as_str().unwrap().starts_with("# Guardar o histórico de preços"));
         assert_eq!(detail["hidden"][0]["path"], "tests/check.sh");
         assert!(matches!(service.suite_case(&suite, "../x"), Err(ServiceError::Missing(_))));
+    }
+
+    /// Tirar um teste enquanto a última rodada da suíte ainda pode dar nota com ele deixaria a mesma rodada com notas
+    /// de listas diferentes: andando, parando, ou interrompida e parada com execução sem registro, o Tirar recusa sem
+    /// mexer no caso; com tudo registrado, tira.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_a_test_waits_for_the_latest_run_of_the_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = crate::demo::write_suite(&dir.path().join("demo")).unwrap();
+        let suite = std::path::PathBuf::from(body["suite"].as_str().unwrap());
+        let service = service(dir.path());
+        let run_id = service.start(serde_json::from_value::<StartRequest>(body).unwrap()).await.unwrap();
+        let mut feed = service.subscribe();
+        let done = |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == Phase::Done);
+        tokio::time::timeout(Duration::from_secs(120), feed.wait_for(done)).await.expect("a demonstração terminou").unwrap();
+
+        let run_dir = dir.path().join("bench").join("runs").join(&run_id);
+        let rewrite = |file: &str, change: &dyn Fn(&mut Value)| {
+            let path = run_dir.join(file);
+            let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            change(&mut value);
+            std::fs::write(&path, value.to_string()).unwrap();
+        };
+        let case_file = suite.join("cases").join("DEMO-5").join("case.toml");
+        let before = std::fs::read_to_string(&case_file).unwrap();
+        let request = review(&suite, "DEMO-5", "loja.demo_5::t4");
+        let refused = |phase: &str| {
+            rewrite("service.json", &|state: &mut Value| state["state"] = json!(phase));
+            service.drop_test(&request, now())
+        };
+        for phase in ["running", "stopping"] {
+            assert_eq!(refused(phase), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase}");
+        }
+        // Repetir duas vezes planeja execuções que nenhum registro cobre.
+        rewrite("run.json", &|run: &mut Value| run["repeat"] = json!(2));
+        for phase in ["interrupted", "stopped"] {
+            assert_eq!(refused(phase), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase} com execução sem registro");
+        }
+        assert_eq!(std::fs::read_to_string(&case_file).unwrap(), before, "a recusa não mexe no caso");
+        rewrite("run.json", &|run: &mut Value| run["repeat"] = json!(1));
+        let dropped = refused("interrupted").unwrap();
+        assert_eq!(dropped["removed"], json!(["loja.demo_5::t4"]), "interrompida com tudo registrado não segura o caso");
     }
 
     const CHECK: &str = r#"{

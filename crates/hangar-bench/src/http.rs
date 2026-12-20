@@ -75,6 +75,12 @@ fn error(failure: &ServiceError) -> Response {
         ServiceError::LastTest => {
             detail(StatusCode::CONFLICT, "bench_case_last_test", "é o último teste que dá nota no caso; sem ele o caso não tem nota", json!({}))
         }
+        ServiceError::RunUnfinished { run_id } => detail(
+            StatusCode::CONFLICT,
+            "bench_case_run_unfinished",
+            "a última rodada desta suíte ainda não terminou (anda, para ou tem execução sem registro); termine-a pelo Continuar antes de tirar um teste, senão ela daria nota com o caso mudado",
+            json!({"run_id": run_id}),
+        ),
         ServiceError::CompetitorExists(message) => detail(StatusCode::CONFLICT, "bench_competitor_exists", message, json!({})),
         ServiceError::CompetitorRan => detail(
             StatusCode::CONFLICT,

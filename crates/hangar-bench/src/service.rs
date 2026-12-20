@@ -137,7 +137,19 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
 
 /// O que a rodada precisa do servidor, sem o tipo do driver: a tarefa roda com o HTTP, o de demonstração ou o dos testes.
 /// Antes de abrir cada execução: com um motivo, a fila para.
-pub(crate) type Cap = Box<dyn FnMut() -> Option<String> + Send>;
+pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<String>> + Send>;
+
+/// O [`cap_reached`] de cada pergunta, lido fora do laço do servidor.
+pub(crate) fn cap_of(root: PathBuf, run_id: String, pricing: Arc<Pricing>) -> Cap {
+    Box::new(move || {
+        let (root, run_id, pricing) = (root.clone(), run_id.clone(), pricing.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || cap_reached(&root, &run_id, &pricing))
+                .await
+                .unwrap_or_else(|error| Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")))
+        })
+    })
+}
 
 pub(crate) trait Launch: Send + Sync + 'static {
     fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>, cap: Cap) -> Fut<std::io::Result<Summary>>;
@@ -251,6 +263,8 @@ pub enum ServiceError {
     Missing(String),
     /// Tirar o teste deixaria o caso sem nota.
     LastTest,
+    /// Tirar um teste enquanto a última rodada da suíte ainda pode dar nota com ele.
+    RunUnfinished { run_id: String },
     /// Novo competidor com o nome ou a combinação de outro.
     CompetitorExists(String),
     /// Tirar um competidor que já entrou numa rodada.
@@ -418,14 +432,24 @@ impl Service {
         Live { running_here: self.active_id().as_deref() == Some(run_id), booted: self.booted.load(Ordering::Acquire) }
     }
 
-    fn summary(&self, run_id: &str) -> Option<view::RunSummary> {
-        let saved = read_state(&self.root, run_id);
-        view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()).ok().map(|loaded| loaded.summary)
+    /// O resumo como a tela o vê; os registros são lidos fora do laço do servidor.
+    async fn summary(&self, run_id: String) -> Option<view::RunSummary> {
+        let (root, live, pricing) = (self.root.clone(), self.live(&run_id), self.pricing());
+        tokio::task::spawn_blocking(move || {
+            let saved = read_state(&root, &run_id);
+            view::load(&root, &run_id, saved.as_ref(), live, &pricing).ok().map(|loaded| loaded.summary)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Publica o andamento; `finished` troca o último fim avisado.
-    fn publish(&self, finished: Option<Finished>) {
-        let active = self.active_id().and_then(|id| self.summary(&id));
+    async fn publish(&self, finished: Option<Finished>) {
+        let active = match self.active_id() {
+            Some(id) => self.summary(id).await,
+            None => None,
+        };
         self.feed.send_if_modified(|feed| {
             let changed_finish = finished.is_some();
             if let Some(finished) = finished {
@@ -557,7 +581,7 @@ impl Service {
         let run_id = reserved.0.paths.run_id.clone();
         let (allocated, selection, run) = reserved;
         self.launch(run_id.clone(), Kind::New { allocated, selection, run });
-        self.publish(None);
+        self.publish(None).await;
         Ok(run_id)
     }
 
@@ -583,7 +607,7 @@ impl Service {
         let mut state = read_state(&self.root, run_id).unwrap_or_default();
         state.state = Phase::Stopping;
         write_state(&self.root, run_id, &state).map_err(ServiceError::Io)?;
-        self.publish(None);
+        self.publish(None).await;
         Ok(())
     }
 
@@ -632,7 +656,7 @@ impl Service {
         write_state(&self.root, run_id, &state).map_err(ServiceError::Io)?;
         write_active(&self.root, run_id).map_err(ServiceError::Io)?;
         self.launch(run_id.to_owned(), Kind::Resume);
-        self.publish(None);
+        self.publish(None).await;
         Ok(())
     }
 
@@ -677,7 +701,7 @@ impl Service {
             }
         }
         self.booted.store(true, Ordering::Release);
-        self.publish(None);
+        self.publish(None).await;
     }
 
     /// Interrompe sem tarefa: as sobras fecham pelo nome, `active.json` sai e o fim vira aviso.
@@ -689,7 +713,8 @@ impl Service {
             eprintln!("hangar-server bench: {error}");
         }
         clear_active(&self.root);
-        self.publish(Some(self.ended(run_id, Phase::Interrupted, state.error.as_deref())));
+        let end = self.ended(run_id, Phase::Interrupted, state.error.as_deref()).await;
+        self.publish(Some(end)).await;
     }
 
     /// Fecha as sobras sem retomar; as que não fecharam entram no motivo.
@@ -705,8 +730,8 @@ impl Service {
         }
     }
 
-    fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
-        let text = self.finish_text(run_id, phase, error);
+    async fn ended(&self, run_id: &str, phase: Phase, error: Option<&str>) -> Finished {
+        let text = self.finish_text(run_id, phase, error).await;
         Finished { run_id: run_id.to_owned(), state: phase, text, serial: self.ends.fetch_add(1, Ordering::Relaxed) + 1 }
     }
 
@@ -763,14 +788,13 @@ impl Service {
                 std::future::pending::<()>().await;
             }
         });
-        let (root, id, pricing) = (self.root.clone(), run_id.clone(), self.pricing());
-        let run = launcher.run(plan.clone(), skip, cancel, Box::new(move || cap_reached(&root, &id, &pricing)));
+        let run = launcher.run(plan.clone(), skip, cancel, cap_of(self.root.clone(), run_id.clone(), self.pricing()));
         tokio::pin!(run);
         let mut tick = tokio::time::interval(self.progress_every);
         let outcome = loop {
             tokio::select! {
                 outcome = &mut run => break outcome,
-                _ = tick.tick() => self.publish(None),
+                _ = tick.tick() => self.publish(None).await,
             }
         };
         drop(lock);
@@ -816,7 +840,11 @@ impl Service {
             write_state(&self.root, run_id, &state).map_err(|error| (error, false))?;
             state
         };
-        if let Some(refusal) = over_budget(&self.root, run_id, &plan, &state, &skip, &self.pricing()) {
+        let (root, id, checked, pricing) = (self.root.clone(), run_id.to_owned(), plan.clone(), self.pricing());
+        let (refusal, skip) = tokio::task::spawn_blocking(move || (over_budget(&root, &id, &checked, &state, &skip, &pricing), skip))
+            .await
+            .map_err(|error| (error.to_string(), false))?;
+        if let Some(refusal) = refusal {
             return Err(refusal);
         }
         Ok((plan, lock, skip))
@@ -840,21 +868,25 @@ impl Service {
                 *slot = None;
             }
         }
-        self.publish(Some(self.ended(run_id, phase, state.error.as_deref())));
+        let end = self.ended(run_id, phase, state.error.as_deref()).await;
+        self.publish(Some(end)).await;
     }
 
-    fn finish_text(&self, run_id: &str, phase: Phase, error: Option<&str>) -> String {
+    async fn finish_text(&self, run_id: &str, phase: Phase, error: Option<&str>) -> String {
         match phase {
             Phase::Done => {
-                let saved = read_state(&self.root, run_id);
-                match view::load(&self.root, run_id, saved.as_ref(), self.live(run_id), &self.pricing()) {
-                    Ok(loaded) => {
-                        let names: BTreeMap<String, String> = loaded.summary.competitors.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
-                        let verdict = verdict::verdict(&loaded.report, None);
-                        format!("Bancada terminou. {}", verdict::sentence(&verdict, |id| names.get(id).cloned().unwrap_or_else(|| id.to_owned())))
-                    }
-                    Err(_) => "Bancada terminou.".to_owned(),
-                }
+                let (root, id, live, pricing) = (self.root.clone(), run_id.to_owned(), self.live(run_id), self.pricing());
+                let sentence = tokio::task::spawn_blocking(move || {
+                    let saved = read_state(&root, &id);
+                    let loaded = view::load(&root, &id, saved.as_ref(), live, &pricing).ok()?;
+                    let names: BTreeMap<String, String> = loaded.summary.competitors.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+                    let verdict = verdict::verdict(&loaded.report, None);
+                    Some(verdict::sentence(&verdict, |id| names.get(id).cloned().unwrap_or_else(|| id.to_owned())))
+                })
+                .await
+                .ok()
+                .flatten();
+                sentence.map_or_else(|| "Bancada terminou.".to_owned(), |sentence| format!("Bancada terminou. {sentence}"))
             }
             Phase::Stopped => "Bancada parada.".to_owned(),
             _ => format!("Bancada interrompida: {}", error.unwrap_or("motivo desconhecido")),
@@ -1046,12 +1078,16 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// Caso ou teste que não existe, último teste novo do caso ou arquivo que não grava.
+    /// Caso ou teste que não existe, último teste novo do caso, rodada da suíte por terminar ou arquivo que não grava.
     pub fn drop_test(&self, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
         let suite = Self::suite_at(&request.suite)?;
+        let latest = self.latest_of(&suite);
+        if let Some(loaded) = latest.as_ref().filter(|loaded| cases::unfinished(&loaded.summary)) {
+            return Err(ServiceError::RunUnfinished { run_id: loaded.summary.run_id.clone() });
+        }
         let reason = match request.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
             Some(reason) => reason.to_owned(),
-            None => match self.latest_of(&suite) {
+            None => match latest {
                 Some(loaded) => format!("todos os competidores erraram este teste na rodada {}", loaded.summary.run_id),
                 None => "tirado na revisão dos casos".to_owned(),
             },
@@ -1637,6 +1673,27 @@ mod tests {
         let state = read_state(&bed.root(), &run_id).unwrap();
         assert_eq!(state.lost.len(), 1, "{:?}", state.lost);
         assert_eq!((state.lost[0].source.as_str(), state.lost[0].usd.is_some_and(|usd| usd > 0.0)), ("transcript", true));
+    }
+
+    /// O andamento, o teto, a retomada e o fim leem os registros fora do laço do servidor: num runtime de uma thread só,
+    /// nenhuma leitura da rodada roda nela, do Começar ao Parar e do Continuar ao fim.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_run_reads_its_records_off_the_server_loop() {
+        let bed = bed(&[("a", "solve"), ("b", "hang")]);
+        let service = bed.service();
+        crate::on_loop::watch();
+        let request = StartRequest { max_usd: Some(1000.0), allow_unestimated: true, ..bed.request("r", &["a", "b"]) };
+        let run_id = service.start(request).await.unwrap();
+        bed.hang_opened().await;
+        service.stop(&run_id).await.unwrap();
+        finished(&service, &run_id, Phase::Stopped).await;
+        *bed.driver.override_model.lock().unwrap() = Some("solve".into());
+        service.resume(&run_id, None).await.unwrap();
+        let end = finished(&service, &run_id, Phase::Done).await;
+        assert!(end.text.starts_with("Bancada terminou. "), "{}", end.text);
+        assert_eq!(crate::on_loop::reads(), 0, "leitura dos registros no laço do servidor");
+        let _ = service.overview();
+        assert!(crate::on_loop::reads() > 0, "a conta vê a leitura feita nesta thread");
     }
 
     /// Rodar só parte: os casos escolhidos são os da rodada; caso que não existe é recusado sem rodada nenhuma.

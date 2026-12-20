@@ -617,8 +617,7 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
 
 /// O teto da rodada conferido antes de cada execução, como no servidor.
 fn cap_of(plan: &Plan) -> crate::service::Cap {
-    let (root, run_id, pricing) = (plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone());
-    Box::new(move || crate::service::cap_reached(&root, &run_id, &pricing))
+    crate::service::cap_of(plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone())
 }
 
 /// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que

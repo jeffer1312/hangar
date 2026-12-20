@@ -344,7 +344,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 /// `events.jsonl` que não abre.
 #[cfg(test)]
 pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTreeSet<String>, interrupt: impl Future<Output = ()>) -> std::io::Result<Summary> {
-    run_capped(driver, plan, skip, interrupt, || None).await
+    run_capped(driver, plan, skip, interrupt, || std::future::ready(None)).await
 }
 
 /// O [`run`] que pergunta ao `cap` antes de abrir cada execução: com um motivo, a fila para, as que já rodam
@@ -353,13 +353,16 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
 /// # Errors
 ///
 /// `events.jsonl` que não abre.
-pub(crate) async fn run_capped<D: Driver>(
+pub(crate) async fn run_capped<D: Driver, F>(
     driver: Arc<D>,
     plan: Arc<Plan>,
     skip: &BTreeSet<String>,
     interrupt: impl Future<Output = ()>,
-    mut cap: impl FnMut() -> Option<String>,
-) -> std::io::Result<Summary> {
+    mut cap: impl FnMut() -> F,
+) -> std::io::Result<Summary>
+where
+    F: Future<Output = Option<String>>,
+{
     let events = EventLog::open(&plan.paths.events_file())?;
     let shared = Arc::new(Shared {
         driver,
@@ -380,7 +383,7 @@ pub(crate) async fn run_capped<D: Driver>(
     loop {
         while summary.capped.is_none() && set.len() < plan.parallel.max(1) && !queue.is_empty() {
             // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
-            if let Some(reason) = cap() {
+            if let Some(reason) = cap().await {
                 eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
                 summary.capped = Some(reason);
                 break;

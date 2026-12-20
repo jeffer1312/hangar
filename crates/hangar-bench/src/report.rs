@@ -483,6 +483,8 @@ pub(crate) type Loaded = (Value, Vec<Exec>, Vec<String>);
 ///
 /// `run.json` ausente ou ilegível, ou a pasta `exec` que não abre.
 pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
+    #[cfg(test)]
+    crate::on_loop::note();
     let run_file = run_dir.join("run.json");
     let text = std::fs::read_to_string(&run_file).map_err(|error| format!("{}: {error}", run_file.display()))?;
     let run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;

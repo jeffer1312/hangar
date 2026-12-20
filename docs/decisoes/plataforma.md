@@ -70,6 +70,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `interrupted` pelo teto, e o Continuar do desktop pede um teto novo (`max_usd` no `continue`). A interrompida não é
   ativa: sem pílula, o `overview` a traz em `interrupted` e o Resultado mostra o motivo e o Continuar; o celular a
   lista em "Última rodada". O transcript que aparece depois da abertura vai para `events.jsonl` (`transcript_found`).
+  Tirar teste com a última rodada da suíte por terminar (anda, para, ou interrompida ou parada com execução sem
+  registro) é 409 `bench_case_run_unfinished`. Os registros da rodada são lidos fora do laço do servidor.
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
@@ -1294,6 +1296,12 @@ pelos clientes, mas o servidor só põe em `active` a que anda ou para: ela sumi
 E a retomada contava o gasto da execução cortada pelo transcript gravado na abertura, que o Codex sem terminal só
 mostra depois: sem o evento `transcript_found`, o gasto real virava estimativa. Os testes de `service.rs` cobrem o
 teto atingido no meio com Continuar sem e com teto novo, e o transcript que aparece depois da abertura.
+
+A segunda revisão achou mais dois no servidor. Tirar um teste enquanto a rodada da suíte ainda pode dar nota (andando,
+ou com execuções que o Continuar refaria) deixava a mesma rodada com notas de listas diferentes: o Tirar recusa, e o
+desktop mostra o motivo no item. O andamento publicado a cada volta, o fim e o teto liam os registros no laço do
+servidor, que trava com uma rodada grande; a leitura foi para `spawn_blocking`, e o teste roda a rodada num runtime de
+uma thread contando as leituras feitas nela.
 
 ## Pasta de planos sem o nome do Superpowers (18/12/2026)
 

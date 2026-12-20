@@ -280,6 +280,28 @@ async fn the_cases_routes_list_review_check_and_save_a_written_case() {
     assert_eq!((status, code(&invalid)), (400, &json!("bench_invalid_request")));
 }
 
+/// Tirar um teste com a rodada da suíte por terminar: 409 com o id dela, andando e depois de parada com execução sem
+/// registro, e o caso fica como estava.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_test_is_refused_while_the_suite_run_is_unfinished() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let suite = std::path::PathBuf::from(f.body["suite"].as_str().unwrap());
+    let case_file = suite.join("cases").join("DEMO-1").join("case.toml");
+    let before = std::fs::read_to_string(&case_file).unwrap();
+    let (status, started) = f.call(Method::POST, "/api/bench/runs", true, Some(&f.body)).await;
+    assert_eq!(status, 202, "{started}");
+    let run_id = started["run_id"].as_str().unwrap().to_owned();
+    let item = json!({"suite": suite, "case": "DEMO-1", "test": "loja.demo_1::t2"});
+    let (status, refused) = f.call(Method::POST, "/api/bench/suites/cases/drop-test", true, Some(&item)).await;
+    assert_eq!((status, code(&refused), &refused["detail"]["params"]["run_id"]), (409, &json!("bench_case_run_unfinished"), &json!(run_id)), "{refused}");
+    assert_eq!(f.call(Method::POST, &format!("/api/bench/runs/{run_id}/stop"), true, None).await.0, 202);
+    f.stopped(&run_id).await;
+    let (status, refused) = f.call(Method::POST, "/api/bench/suites/cases/drop-test", true, Some(&item)).await;
+    assert_eq!((status, code(&refused)), (409, &json!("bench_case_run_unfinished")), "parada com execução sem registro: {refused}");
+    assert_eq!(std::fs::read_to_string(&case_file).unwrap(), before);
+}
+
 fn percent(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
