@@ -6,6 +6,7 @@ import { ownUpdatableServers } from './updateAll';
 
 export type AssistantMessageKind = 'assistant' | 'owner' | 'quiet' | 'system';
 export type AssistantCardState = 'open' | 'started' | 'approved' | 'sent' | 'uncertain' | 'failed' | 'hidden';
+export const ASSISTANT_BATCH_CARD_MAX = 200;
 /** Por que o Assistente escolheu cada parte da frase de abertura (cada uma até 200 caracteres); vazio = sem motivo dito. */
 export interface AssistantTaskReasons { machine?: string | null; cwd?: string | null; agent?: string | null; account?: string | null }
 /** O cartão de tarefa. Campos novos ausentes em servidor antigo. `machine`: id da máquina onde abrir, `null` = a dona do
@@ -35,7 +36,36 @@ export type AssistantCard = {
   dismissed?: AssistantDismissReason | null;
   /** O id do descarte atual (`hidden`), que o Desfazer cita; servidor antigo não manda. */
   dismissal?: string | null;
+  /** Chave estável de assunto do cartão (`CARDS_INBOX_API`). */
+  topic_key?: string | null;
+  /** Prazo de vencimento UTC RFC 3339 para cartões de ação novos (`CARDS_INBOX_API`). */
+  expires_at?: string | null;
+  /** Instante em que o cartão venceu sem aprovação (`state` continua `hidden` por compatibilidade). */
+  expired_at?: string | null;
+  /** Id do cartão que substituiu este, ou `"direct"` quando concluído por outro caminho. */
+  superseded_by?: string | null;
 } & AssistantCardBody;
+
+export const isAssistantCardExpired = (card: Pick<AssistantCard, 'expired_at'>): boolean => Boolean(card.expired_at);
+export const isAssistantCardSuperseded = (card: Pick<AssistantCard, 'superseded_by'>): boolean => Boolean(card.superseded_by);
+
+/** Gera um id estável de descarte no cliente antes do envio, para reconciliar Desfazer se a resposta se perder. */
+export function newAssistantDismissalId(): string {
+  const bytes = new Uint8Array(8);
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj?.getRandomValues) {
+    cryptoObj.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Um cartão aberto retornado por `GET /api/assistant/cards?state=open`. */
+export interface OpenAssistantCard {
+  message_id: string;
+  at: string;
+  card: AssistantCard;
+}
 /** Uma sessão mencionada com `@` numa mensagem do dono (`hangar_api::assistant::SessionMention`). */
 export interface AssistantSessionMention {
   token: string;
@@ -150,6 +180,9 @@ export interface AssistantSettings {
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** A API em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
+ * substituição por assunto e vencimento de cartões de ação (`hangar_api::assistant::CARDS_INBOX_API`). */
+export const ASSISTANT_CARDS_INBOX_API = 59;
 /** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */
 export const ASSISTANT_MENTIONS_API = 58;
 /** Teto de menções por mensagem (`hangar_api::assistant::MAX_MENTIONS`). */
@@ -198,7 +231,10 @@ export interface AssistantStatus {
 /** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. `reading`: o que a rodada
  * em curso lê agora, texto pronto do servidor ("Slack", "suas sessões"). */
 export interface AssistantListEvent {
-  messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
+  messages_changed: boolean; open_cards: number;
+  /** Cartões abertos criados depois da última abertura do Assistente; ausente em servidor anterior a `ASSISTANT_CARDS_INBOX_API`. */
+  unseen_cards?: number;
+  running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
 }
 
 const root = '/api/assistant';
@@ -261,8 +297,84 @@ export const uploadAssistantFile = (server: Server, file: { name: string; type: 
   postUpload<{ file: string }>(server, `${root}/uploads`, file, body, send);
 /** URL de um anexo do dono; o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. `width` pede miniatura. */
 export const assistantUploadUrlNative = (server: Server, file: string, width?: number): string => uploadUrlNativeAt(root, file, server, width);
+/** Marca o Assistente como visto até o momento atual (limpa `unseen_cards` em todos os aparelhos). Servidor antigo: 404. */
+export const markAssistantSeen = (server: Server, upToSeq?: number) =>
+  apiFetchForServer<{ seen_seq: number; open_cards: number; unseen_cards: number }>(
+    server,
+    `${root}/seen`,
+    upToSeq === undefined ? { method: 'POST' } : json('POST', { up_to_seq: upToSeq }),
+  );
+/** Lista todos os cartões abertos (do mais novo ao mais velho). Servidor antigo: 404. */
+export const listOpenAssistantCards = (server: Server) =>
+  apiFetchForServer<{ cards: OpenAssistantCard[]; open_cards: number; unseen_cards: number }>(server, `${root}/cards?state=open`);
+export interface AssistantBatchDismissResponse {
+  dismissal: string;
+  cards: AssistantCard[];
+  open_cards: number;
+  unseen_cards: number;
+}
+export interface AssistantBatchRestoreResponse {
+  cards: AssistantCard[];
+  open_cards: number;
+  unseen_cards: number;
+}
+/** Ignora vários cartões abertos (ação e/ou tarefa) sob o mesmo `dismissal`, dividindo no teto por pedido. */
+export async function dismissAssistantCardsBatch(
+  server: Server,
+  ids: readonly string[],
+  opts: {
+    reason?: AssistantDismissReason;
+    dismissal?: string;
+    onChunk?: (res: AssistantBatchDismissResponse) => void;
+  } = {},
+): Promise<AssistantBatchDismissResponse> {
+  const dismissal = opts.dismissal ?? newAssistantDismissalId();
+  const cards: AssistantCard[] = [];
+  let open_cards = 0;
+  let unseen_cards = 0;
+  for (let i = 0; i < ids.length; i += ASSISTANT_BATCH_CARD_MAX) {
+    const chunk = ids.slice(i, i + ASSISTANT_BATCH_CARD_MAX);
+    const body: Record<string, unknown> = { ids: chunk, dismissal };
+    if (opts.reason) body.reason = opts.reason;
+    const res = await apiFetchForServer<AssistantBatchDismissResponse>(
+      server,
+      `${root}/cards/dismiss-batch`,
+      json('POST', body),
+    );
+    cards.push(...res.cards);
+    open_cards = res.open_cards;
+    unseen_cards = res.unseen_cards;
+    opts.onChunk?.({ dismissal: res.dismissal || dismissal, cards: [...cards], open_cards, unseen_cards });
+  }
+  return { dismissal, cards, open_cards, unseen_cards };
+}
+/** Desfaz um descarte em lote (`dismissal`), dividindo no teto por pedido. */
+export async function restoreAssistantCardsBatch(
+  server: Server,
+  ids: readonly string[],
+  dismissal: string,
+  opts: { onChunk?: (res: AssistantBatchRestoreResponse) => void } = {},
+): Promise<AssistantBatchRestoreResponse> {
+  const cards: AssistantCard[] = [];
+  let open_cards = 0;
+  let unseen_cards = 0;
+  for (let i = 0; i < ids.length; i += ASSISTANT_BATCH_CARD_MAX) {
+    const chunk = ids.slice(i, i + ASSISTANT_BATCH_CARD_MAX);
+    const res = await apiFetchForServer<AssistantBatchRestoreResponse>(
+      server,
+      `${root}/cards/restore-batch`,
+      json('POST', { ids: chunk, dismissal }),
+    );
+    cards.push(...res.cards);
+    open_cards = res.open_cards;
+    unseen_cards = res.unseen_cards;
+    opts.onChunk?.({ cards: [...cards], open_cards, unseen_cards });
+  }
+  return { cards, open_cards, unseen_cards };
+}
 /** Cartão que não está aberto: 409 `assistant_card_not_open`, a tela trata como já feito. */
-export const hideAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), { method: 'POST' });
+export const hideAssistantCard = (server: Server, id: string, dismissal?: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), dismissal ? json('POST', { dismissal }) : { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
 export const approveAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'approve'), { method: 'POST' });
 /** Só depois que a sessão nasceu: cancelar o diálogo não marca o cartão. `session` grava no cartão a sessão aberta e `opened`

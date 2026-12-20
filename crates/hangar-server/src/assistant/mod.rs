@@ -188,6 +188,11 @@ impl Assistant {
         self.pendings.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// As contagens (`unseen_cards` / `open_cards`) mudaram sem mensagem nova (ex.: `POST /api/assistant/seen`).
+    pub fn mark_counts_changed(&self) {
+        self.pendings.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// O que a rodada em curso lê agora ("Slack", "suas sessões"); `None` fora dela ou antes da primeira leitura.
     pub fn reading(&self) -> Option<String> {
         lock(&self.reading).clone()

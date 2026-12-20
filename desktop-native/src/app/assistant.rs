@@ -5,6 +5,8 @@
 //! `assistant` da lista de cada máquina.
 use super::*;
 use super::costs::page_frame;
+#[path = "assistant_cards.rs"]
+mod cards;
 #[path = "assistant_done.rs"]
 mod done;
 #[path = "assistant_feed.rs"]
@@ -32,7 +34,7 @@ use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
+use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -99,6 +101,14 @@ pub(super) struct Assistant {
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
+    /// Cartões abertos ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
+    unseen_cards: HashMap<String, Option<usize>>,
+    /// Revisão monotônica dos eventos `assistant`: resposta atrasada de `/seen` não sobrescreve evento mais novo.
+    cards_event_gen: u64,
+    /// Evita empilhar várias tentativas silenciosas paralelas de `/seen` após erro recuperável.
+    seen_retry_armed: bool,
+    /// Painel lateral de cartões abertos (lista, seleção, ignorar em lote e Desfazer).
+    pub(super) cards_inbox: cards::CardsInbox,
     /// O estado da página Configurações › Assistente.
     page: page::PageUi,
     /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
@@ -298,6 +308,19 @@ fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) ->
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
 }
 
+/// Os cartões novos (não vistos) da dona para o badge do topo; servidor antigo sem `unseen_cards` cai em `open_cards`.
+fn owner_unseen_cards(
+    unseen_cards: &HashMap<String, Option<usize>>,
+    open_cards: &HashMap<String, usize>,
+    owner: Option<&str>,
+) -> usize {
+    let Some(key) = owner else { return 0 };
+    match unseen_cards.get(key).copied().flatten() {
+        Some(unseen) => unseen,
+        None => open_cards.get(key).copied().unwrap_or(0),
+    }
+}
+
 /// A máquina que a página mostra sem dona nem escolha: só entre as que já responderam, sem esperar as outras; a ligada,
 /// pela ordem da dona, depois a ativa, depois a primeira.
 fn page_fallback<'a>(machines: &'a [Machine], active: &str) -> Option<&'a Machine> {
@@ -345,6 +368,17 @@ fn beta_body(on: bool) -> Value { json!({ "beta": on }) }
 fn card_open(card: &Card) -> bool { card.state == CardState::Open }
 
 fn state_text(card: &Card) -> Option<String> {
+    if card.is_expired() {
+        return Some(tr("assistant_card_expired"));
+    }
+    if card.is_superseded() {
+        let key = if card.superseded_by.as_deref() == Some("direct") {
+            "assistant_card_superseded_direct"
+        } else {
+            "assistant_card_superseded"
+        };
+        return Some(tr(key));
+    }
     let key = match card.state {
         CardState::Open | CardState::Hidden => return None,
         CardState::Started => "assistant_card_started",
@@ -365,13 +399,90 @@ pub(super) fn known_provider(provider: &str) -> Option<&'static str> {
 impl Hangar {
     pub(super) fn assistant_open_cards(&self) -> usize { owner_open_cards(&self.assistant.open_cards, self.assistant.owner.as_deref()) }
 
+    pub(super) fn assistant_unseen_cards(&self) -> usize {
+        owner_unseen_cards(&self.assistant.unseen_cards, &self.assistant.open_cards, self.assistant.owner.as_deref())
+    }
+
+    pub(super) fn assistant_supports_cards_inbox(&self) -> bool {
+        if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() {
+            return true;
+        }
+        self.assistant_owner()
+            .and_then(|m| m.api_level)
+            .is_some_and(|level| level >= CARDS_INBOX_API)
+    }
+
+    /// Marca os cartões do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
+    fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.assistant.owner.clone() else { return };
+        let Some(machine) = self.assistant_owner() else { return };
+        if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
+        if !self.assistant_supports_cards_inbox() { return; }
+        let api = machine.api.clone();
+        let event_gen = self.assistant.cards_event_gen;
+        let prev_unseen = self.assistant.unseen_cards.get(&owner).copied().flatten();
+        self.assistant.unseen_cards.insert(owner.clone(), Some(0));
+        run_no_window(
+            &self.runtime,
+            async move { api.server_send(reqwest::Method::POST, &["assistant", "seen"], None, TIMEOUT).await },
+            cx,
+            move |this: &mut Self, result, cx| {
+                if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
+                match result {
+                    Ok(value) => {
+                        this.assistant.seen_retry_armed = false;
+                        // Resposta atrasada não sobrescreve evento SSE mais novo.
+                        if this.assistant.cards_event_gen != event_gen { return; }
+                        if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                            this.assistant.open_cards.insert(owner.clone(), open as usize);
+                        }
+                        if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                            this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        if this.assistant.cards_event_gen == event_gen {
+                            this.assistant.unseen_cards.insert(owner.clone(), prev_unseen);
+                            cx.notify();
+                        }
+                        let recoverable = error.status.is_none_or(|status| status >= 500 || status == 408 || status == 429);
+                        if recoverable && this.assistant.open && !this.assistant.seen_retry_armed {
+                            this.assistant.seen_retry_armed = true;
+                            run_no_window(
+                                &this.runtime,
+                                async move {
+                                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                                    Ok(())
+                                },
+                                cx,
+                                move |this: &mut Self, _result, cx| {
+                                    this.assistant.seen_retry_armed = false;
+                                    if this.assistant.open && this.assistant.owner.as_deref() == Some(owner.as_str())
+                                        && this.assistant_unseen_cards() > 0
+                                    {
+                                        this.mark_assistant_seen(cx);
+                                    }
+                                },
+                            );
+                        }
+                    }
+                }
+            },
+        );
+    }
+
     /// Evento `assistant` da lista da máquina `server`; `None` é corpo inválido.
     pub(super) fn assistant_event(&mut self, server: &str, data: &Value, cx: &mut Context<Self>) -> Option<bool> {
         let event = ListEvent::deserialize(data).ok()?;
-        let total = self.assistant_open_cards();
-        let before = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
-        let changed = before != Some(event.open_cards);
-        if self.assistant_open_cards() > total {
+        let unseen_before = self.assistant_unseen_cards();
+        let before_open = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
+        let before_unseen = self.assistant.unseen_cards.insert(server.to_owned(), event.unseen_cards);
+        let changed = before_open != Some(event.open_cards) || before_unseen != Some(event.unseen_cards);
+        if self.assistant.owner.as_deref() == Some(server) {
+            self.assistant.cards_event_gen = self.assistant.cards_event_gen.wrapping_add(1);
+        }
+        if self.assistant_unseen_cards() > unseen_before && !self.assistant.open {
             let seq = self.assistant.ping.map_or(1, |(n, _)| n + 1);
             self.assistant.ping = Some((seq, Instant::now()));
         }
@@ -393,8 +504,14 @@ impl Hangar {
             running_changed = true;
         }
         self.sync_assistant_pendings(cx);
+        if is_owner && self.assistant.open && event.unseen_cards.is_some_and(|n| n > 0) {
+            self.mark_assistant_seen(cx);
+        }
         if event.messages_changed && watching && is_owner {
-            if self.assistant.open { self.load_assistant_news(cx); }
+            if self.assistant.open {
+                self.load_assistant_news(cx);
+                if self.assistant.cards_inbox.open { self.load_assistant_open_cards(true, cx); }
+            }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
         }
@@ -436,7 +553,13 @@ impl Hangar {
         }
         self.discover_assistant(cx);
         // A conversa já lida aparece na hora; o que chegou com a página fechada vem por trás.
-        if self.assistant.owner.is_some() { self.load_assistant_news(cx); }
+        if self.assistant.owner.is_some() {
+            self.load_assistant_news(cx);
+            self.mark_assistant_seen(cx);
+            if self.assistant.cards_inbox.open {
+                self.load_assistant_open_cards(true, cx);
+            }
+        }
         self.sync_assistant_pendings(cx);
         cx.notify();
     }
@@ -513,6 +636,7 @@ impl Hangar {
             a.messages.reset();
             a.cursor = None;
             a.rounds.clear();
+            a.cards_inbox.reset();
             a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
@@ -528,7 +652,10 @@ impl Hangar {
         self.assistant.beta = beta;
         // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
         if !beta { self.assistant.open = false; }
-        if read && self.assistant.owner.is_some() && self.assistant.open { self.load_assistant_messages(cx); }
+        if self.assistant.owner.is_some() && self.assistant.open {
+            if read { self.load_assistant_messages(cx); }
+            self.mark_assistant_seen(cx);
+        }
         cx.notify();
     }
 
@@ -865,6 +992,8 @@ impl Hangar {
         match error.code.as_deref() {
             Some("assistant_disabled") => tr("assistant_err_disabled"),
             Some("assistant_card_stale") => tr("assistant_err_stale"),
+            Some("assistant_card_expired") => crate::i18n::tr_shared("assistant_error_card_expired", &[]),
+            Some("assistant_card_superseded") => crate::i18n::tr_shared("assistant_error_card_superseded", &[]),
             Some("assistant_unavailable") => tr("assistant_err_unavailable"),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),
@@ -908,7 +1037,10 @@ impl Hangar {
                         Ok(updated) => this.assistant_replace_card(updated),
                         Err(_) => this.load_assistant_messages(cx),
                     },
-                    Err(error) if error.code.as_deref() == Some("assistant_card_not_open") => this.load_assistant_messages(cx),
+                    Err(error) if matches!(
+                        error.code.as_deref(),
+                        Some("assistant_card_not_open" | "assistant_card_expired" | "assistant_card_superseded")
+                    ) => this.load_assistant_messages(cx),
                     Err(error) => {
                         this.assistant.card_errors.insert(card, Self::assistant_failure(&error));
                         // O Aprovar sem resposta pode ter saído, e o recusado por configuração mudou o cartão: o servidor diz.
@@ -1003,10 +1135,10 @@ fn assistant_error(error: String, retry: impl Fn(&ClickEvent, &mut Window, &mut 
 fn faint_line(text: String) -> Div { div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
 impl Hangar {
-    /// O botão da barra de cima: ✦ Assistente e os cartões abertos.
+    /// O botão da barra de cima: ✦ Assistente e os cartões novos (não vistos).
     pub(super) fn render_assistant_button(&self, online: bool, cx: &mut Context<Self>) -> AnyElement {
         let running = self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running) || self.assistant.busy.contains("run");
-        topbar_button(self.assistant.open, self.assistant_open_cards(), running, self.assistant.ping, online, cx)
+        topbar_button(self.assistant.open, self.assistant_unseen_cards(), running, self.assistant.ping, online, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)))
             .into_any_element()
     }
@@ -1064,14 +1196,17 @@ impl Hangar {
                 (None, Some((self.render_assistant_apps(status, cx), typing, self.render_assistant_composer(status, window, cx))))
             }
         };
+        let view_ready = matches!(view, View::Ready(..));
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
             (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
             (None, None) => (div().into_any_element(), None),
         };
-        page_frame(div().size_full().flex().flex_col().child(header)
+        let drawer = view_ready.then(|| self.render_assistant_cards_drawer(cx)).flatten();
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .children(bottom))
+            .children(bottom);
+        page_frame(div().size_full().flex().flex_row().child(main).children(drawer))
     }
 
     /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
@@ -1081,8 +1216,8 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        // Parada sem respirar; o radar quando ele trabalha ou há cartão esperando o dono.
-        let busy = running || self.assistant_open_cards() > 0;
+        // Parada sem respirar; o radar quando ele trabalha ou há cartão novo esperando o dono.
+        let busy = running || self.assistant_unseen_cards() > 0;
         let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));
         let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
@@ -1099,6 +1234,17 @@ impl Hangar {
             .text_xs().text_color(if stale { theme::warning() } else { theme::muted() }).child(div().min_w_0().truncate().child(description));
         let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
             else { chrome::state_chip(state, tr(&format!("chip_{state}")), true) });
+        let open_count = self.assistant_open_cards();
+        let inbox_open = self.assistant.cards_inbox.open;
+        let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (open_count > 0 || inbox_open)).then(|| {
+            let label = if open_count == 1 { tr("assistant_open_cards_1") }
+                else if open_count > 1 { tr("assistant_open_cards").replace("{n}", &open_count.to_string()) }
+                else { crate::i18n::tr_shared("assistant_cards_inbox_title", &[]) };
+            Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open)
+                .icon(IconName::Lightbulb).label(label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
+                .into_any_element()
+        });
         let actions = ready.map(|_| [
             Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
@@ -1114,6 +1260,7 @@ impl Hangar {
                     .children(place))
                 .child(description))
             .children(chip)
+            .children(inbox_btn)
             .children(actions.into_iter().flatten())
     }
 
@@ -1184,11 +1331,13 @@ impl Hangar {
         rows.extend(typing);
         let news = self.render_assistant_news(cx);
         let undo = self.render_suggestion_undo(cx);
+        let batch_undo = (!self.assistant.cards_inbox.open).then(|| self.render_cards_inbox_undo(cx)).flatten();
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
                 .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))
             .children(news)
             .children(undo)
+            .children(batch_undo)
             .into_any_element()
     }
 
@@ -1254,7 +1403,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) {
+        if let Some(card) = m.card.as_ref().filter(|c| (c.state != CardState::Hidden || c.is_expired() || c.is_superseded()) && !feed.cited.contains(&c.id)) {
             let view = self.render_assistant_card(card, feed, window, cx);
             // O cartão de ação já vem na coluna da conversa; o de sugestão solto (o da rodada que ainda escreve, antes do
             // resumo citá-lo) entra nela também, com a largura que terá depois.
@@ -1452,12 +1601,12 @@ impl Hangar {
                 .children(self.render_assistant_notice())
                 .children(problems)
                 .child(panel)
-                .child(self.render_assistant_footer(status)))
+                .child(self.render_assistant_footer(status, cx)))
             .into_any_element()
     }
 
     /// O rodapé do compositor com a agenda: próxima rodada, dias, teto por rodada e cartões abertos.
-    fn render_assistant_footer(&self, status: &Status) -> Div {
+    fn render_assistant_footer(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let beta = appearance::conversation_beta();
         let ink = if beta { theme::muted() } else { theme::faint() };
         let item = |icon: IconName, text: String| div().min_w_0().flex().items_center().gap(px(6.))
@@ -1475,13 +1624,27 @@ impl Hangar {
         let quota = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API)
             .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
-        let cards = suggestion::footer_count_text(self.suggestion_open_count(), event);
+        let cards = match event {
+            Some(1) => Some(tr("assistant_open_cards_1")),
+            Some(n) if n > 1 => Some(tr("assistant_open_cards").replace("{n}", &n.to_string())),
+            _ => suggestion::footer_count_text(self.suggestion_open_count(), event),
+        };
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
             .children(quota.map(|quota| item(IconName::Gauge, quota)))
             .child(div().flex_1())
-            .children(cards.map(|cards| item(IconName::Lightbulb, cards)))
+            .children(cards.map(|cards| {
+                if self.assistant_supports_cards_inbox() {
+                    div().id("assistant-footer-cards").cursor_pointer().rounded(px(6.)).px(px(6.)).py(px(2.))
+                        .hover(|el| el.bg(theme::hover()))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
+                        .child(item(IconName::Lightbulb, cards))
+                        .into_any_element()
+                } else {
+                    item(IconName::Lightbulb, cards).into_any_element()
+                }
+            }))
     }
 }
 
@@ -1870,14 +2033,21 @@ mod tests {
 
     #[test]
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
-        let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
+        let card = |state, expired: bool, superseded: bool| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None, dismissal: None };
-        assert!(card_open(&card(CardState::Open)));
-        assert!(!card_open(&card(CardState::Uncertain)));
-        assert!(state_text(&card(CardState::Open)).is_none());
-        assert_eq!(state_text(&card(CardState::Uncertain)), Some(tr("assistant_card_uncertain")));
-        assert!(state_text(&card(CardState::Failed)).unwrap().ends_with("timeout"));
+                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None, dismissal: None,
+            topic_key: None, expires_at: None,
+            expired_at: expired.then(|| "2026-12-19T10:00:00Z".into()),
+            superseded_by: superseded.then(|| "c2".into()) };
+        assert!(card_open(&card(CardState::Open, false, false)));
+        assert!(!card_open(&card(CardState::Uncertain, false, false)));
+        assert!(!card_open(&card(CardState::Hidden, true, false)));
+        assert!(!card_open(&card(CardState::Hidden, false, true)));
+        assert!(state_text(&card(CardState::Open, false, false)).is_none());
+        assert_eq!(state_text(&card(CardState::Uncertain, false, false)), Some(tr("assistant_card_uncertain")));
+        assert_eq!(state_text(&card(CardState::Hidden, true, false)), Some(tr("assistant_card_expired")));
+        assert_eq!(state_text(&card(CardState::Hidden, false, true)), Some(tr("assistant_card_superseded")));
+        assert!(state_text(&card(CardState::Failed, false, false)).unwrap().ends_with("timeout"));
     }
 
     #[test]

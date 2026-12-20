@@ -273,6 +273,43 @@ pub struct Card {
     /// reabre um descarte posterior do mesmo cartão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissal: Option<String>,
+    /// Chave estável de assunto do cartão: um cartão novo com a mesma chave substitui o anterior, e concluir o
+    /// assunto por outro caminho fecha o cartão aberto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    /// Prazo de vencimento (UTC, RFC 3339) para cartões de ação novos; `None` em tarefas e cartões criados antes da regra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Instante em que o cartão venceu sem aprovação (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_at: Option<String>,
+    /// Id do cartão mais novo (ou `"direct"` quando concluído por outro caminho) que substituiu este cartão
+    /// (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+impl Card {
+    /// O cartão venceu sem aprovação.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.expired_at.is_some()
+    }
+
+    /// O cartão foi substituído por outro mais recente ou concluído por outro caminho.
+    #[must_use]
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by.is_some()
+    }
+}
+
+/// Um cartão aberto na lista centralizada (`GET /api/assistant/cards?state=open`), com a mensagem e a data dele.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpenCardItem {
+    pub message_id: String,
+    /// UTC, RFC 3339.
+    pub at: String,
+    pub card: Card,
 }
 
 /// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
@@ -565,6 +602,9 @@ impl EngineProvider {
     }
 }
 
+/// A API do servidor em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
+/// substituição por assunto e vencimento de cartões de ação.
+pub const CARDS_INBOX_API: u32 = 59;
 /// A API do servidor em que `POST /api/assistant/messages` ganhou `mentions`.
 pub const MENTIONS_API: u32 = 58;
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
@@ -764,6 +804,10 @@ pub struct ListEvent {
     /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
     pub messages_changed: bool,
     pub open_cards: usize,
+    /// Cartões abertos ainda não vistos pelo dono desde a última abertura do Assistente (`POST /api/assistant/seen`).
+    /// `None` em servidores anteriores a `CARDS_INBOX_API` (clientes usam `open_cards`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen_cards: Option<usize>,
     /// Há rodada em curso; o evento sai também quando ela começa.
     pub running: bool,
     /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.

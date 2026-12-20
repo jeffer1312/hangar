@@ -1891,6 +1891,7 @@ impl Hangar {
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
+                        n if n.starts_with("assistant-cards") => this.assistant_cards_preview(n, window, cx),
                         "assistant-done" => this.assistant_done_preview(window, cx),
                         "assistant-mention-popup" => this.assistant_mention_preview(false, window, cx),
                         "assistant-mention-chips" => this.assistant_mention_preview(true, window, cx),

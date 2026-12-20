@@ -824,6 +824,34 @@ async fn wake_snoozed(st: Arc<AppState>, store: Arc<Store>) {
     }
 }
 
+/// Cartões de ação vencem no prazo mesmo sem nova interação ou rodada: acorda no próximo `expires_at` e avisa as telas.
+async fn wake_due_cards(st: Arc<AppState>, store: Arc<Store>) {
+    let mut changed = st.assistant.changed();
+    loop {
+        let read = store.clone();
+        let wait = match blocking(move || read.next_card_expiry()).await {
+            Ok(next) => next.map_or(SNOOZE_WAIT_MAX, |at| (at - Utc::now()).to_std().unwrap_or_default().min(SNOOZE_WAIT_MAX)),
+            Err(error) => {
+                tracing::warn!(code = "assistant_card_expiry_wake_failed", detail = ?error.detail, "próximo vencimento de cartão ilegível; tenta de novo depois");
+                SNOOZE_RETRY
+            }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = changed.changed() => continue,
+        }
+        let expire = store.clone();
+        match blocking(move || expire.expire_due_cards(Utc::now())).await {
+            Ok(expired) if expired > 0 => st.assistant.mark_changed(),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(code = "assistant_card_expiry_wake_failed", detail = ?error.detail, "cartões vencidos não foram encerrados");
+                tokio::time::sleep(SNOOZE_RETRY).await;
+            }
+        }
+    }
+}
+
 /// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
 const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -845,6 +873,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             }
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
+        tokio::spawn(wake_due_cards(st.clone(), store.clone()));
         let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
         let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant.dispatch.set(handle);

@@ -793,6 +793,52 @@ impl Handler {
                     }
                 }
                 let mut result = result;
+                if failed.is_none() && unsure.is_none() {
+                    let mut keys = Vec::new();
+                    if name == "new_session" {
+                        // Fecha apenas o destino efetivo (e cartões `auto`/omitidos do mesmo nome).
+                        // Quando local, inclui também `local` e o `current_server_id`; quando remoto, nunca fecha local.
+                        if let Some(target) = value.as_ref().and_then(|v| v.get("target")).and_then(Value::as_str) {
+                            let (machine, sess) = match target.split_once("::") {
+                                Some((m, n)) => (Some(m), n),
+                                None => (None, target),
+                            };
+                            keys.push(hangar_assistant::session_open_topic_key(Some("auto"), sess));
+                            if let Some(peer) = machine {
+                                keys.push(hangar_assistant::session_open_topic_key(Some(peer), sess));
+                            } else {
+                                keys.push(hangar_assistant::session_open_topic_key(Some("local"), sess));
+                                let local_id = self.st.current_server_id();
+                                if !local_id.is_empty() {
+                                    keys.push(hangar_assistant::session_open_topic_key(Some(&local_id), sess));
+                                }
+                            }
+                        } else if let Some(key) = hangar_assistant::hangar_action_topic_key(name, &call.arguments) {
+                            keys.push(key);
+                        }
+                    } else if let Some(key) = hangar_assistant::hangar_action_topic_key(name, &call.arguments) {
+                        keys.push(key);
+                    }
+                    if !keys.is_empty() {
+                        let st = self.st.clone();
+                        match off_thread(move || {
+                            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+                            store.supersede_open_by_topic(&keys, None, Utc::now()).map_err(store_error)
+                        })
+                        .await
+                        {
+                            Ok(closed) if closed > 0 => self.st.assistant.mark_changed(),
+                            Ok(_) => {}
+                            Err(err) => tracing::warn!(
+                                code = "assistant_supersede_failed",
+                                round = %round.id,
+                                tool = name,
+                                %err,
+                                "ação direta concluída, mas o fechamento de cartões do mesmo assunto falhou"
+                            ),
+                        }
+                    }
+                }
                 if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| (done.note, done.uncertain) = (note, unsure)).await {
                     result.content.push(ContentBlock::text(warning));
                 }
@@ -933,9 +979,30 @@ impl Handler {
         self.st.assistant.mark_acting(&round.id);
         let started = Arc::new(AtomicBool::new(false));
         let fingerprint = config_fingerprint(&config);
-        let sent = checked::admit_and_send(&self.st, &self.api, None, config, &tool, Value::Object(arguments), fingerprint, true, false, started.clone()).await;
+        let args_value = Value::Object(arguments);
+        let direct_topic = hangar_assistant::integration_action_topic_key(&config.id, &tool.name, &args_value);
+        let sent = checked::admit_and_send(&self.st, &self.api, None, config, &tool, args_value, fingerprint, true, false, started.clone()).await;
         match sent {
             Ok(output) if !output.is_error => {
+                if let Some(key) = direct_topic {
+                    let st = self.st.clone();
+                    match off_thread(move || {
+                        let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+                        store.supersede_open_by_topic(&[key], None, Utc::now()).map_err(store_error)
+                    })
+                    .await
+                    {
+                        Ok(closed) if closed > 0 => self.st.assistant.mark_changed(),
+                        Ok(_) => {}
+                        Err(err) => tracing::warn!(
+                            code = "assistant_supersede_failed",
+                            round = %round.id,
+                            tool = %tool.name,
+                            %err,
+                            "envio direto concluído, mas o fechamento de propostas do mesmo assunto falhou"
+                        ),
+                    }
+                }
                 let mut reply = json!({"sent": true, "result": output.text});
                 if let Some(warning) = self.record_done(round, call, None, None, logo).await { reply["aviso"] = json!(warning); }
                 Ok(dict(reply))
