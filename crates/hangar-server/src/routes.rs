@@ -1213,6 +1213,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/code-mode", get(crate::claude_defaults::code_mode).fallback(pass_registered))
         .route("/api/session-defaults", axum::routing::get(crate::session_defaults::handle).put(crate::session_defaults::handle))
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
+        // Navegador Ardia (Beta): detecção, preferência e instalação automática (só do dono).
+        .route("/api/ardia", axum::routing::get(crate::ardia::routes::handle).put(crate::ardia::routes::handle))
+        .route("/api/ardia/install", axum::routing::post(crate::ardia::routes::handle_install))
         // Regras do balanceamento: só o dono, nunca repassadas (o Python não tem a rota).
         .route("/api/placement/config", axum::routing::get(crate::placement::routes::config).put(crate::placement::routes::config))
         // Configuração da troca automática por limite: só o dono, nunca na porta 8766.

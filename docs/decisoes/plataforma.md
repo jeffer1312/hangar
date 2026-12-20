@@ -2143,11 +2143,19 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   - esquema fora de `http`/`https` no `open`/`goto`.
 
   Pessoa e agente nunca dividem a página: o agente não lê nem dirige a que a pessoa abriu, e abrir a
-  dele troca o motor. O `login` (a pessoa aprova no app) traz os cookies daquele site para o
-  contexto do agente. Limite conhecido: WebRTC e outros UDP não passam por SOCKS e podem sair pela
-  rede do notebook. Windows e macOS seguem com a conferência antiga: só o URL do `open`/`goto` e um
-  DNS antes, e o que ela não pega (redirect, `fetch`, rebinding) continua aceito ali, com a barreira
-  de servir só as máquinas do dono.
+  dele troca o motor (segurando o processo Chromium por 15 s e aguardando o `chromium-exit` anterior
+  no `spawn` para evitar corrida de `SingletonLock`, código 21). **Atualização 20/12/2026 (decisão do
+  dono):** como o canal do navegador nunca atende convidados nem pares externos (só máquinas do
+  próprio dono), os contextos remotos no Linux (`proxied_context`, tanto do usuário quanto do agente)
+  herdam os cookies externos (tudo exceto `localhost`/`127.0.0.1`/`::1`, que continuam isolados por
+  servidor) do perfil principal (incluindo os sincronizados do Ardia quando o Beta está ligado). Ao
+  trazer cookies manualmente ou via `browser login`, a gravação usa `Network.setCookies` (para cair
+  no `BrowserContext` da aba remota, não no perfil padrão como fazia `Storage.setCookies`) e espelha
+  os cookies externos no perfil em disco e nos contextos remotos ativos; o perfil escolhido no seletor
+  de cookies (`Chrome`, `Ardia`, `Firefox`…) fica salvo em `cookie-source`. Limite conhecido: WebRTC e
+  outros UDP não passam por SOCKS e podem sair pela rede do notebook. Windows e macOS seguem com a
+  conferência antiga: só o URL do `open`/`goto` e um DNS antes, e o que ela não pega (redirect,
+  `fetch`, rebinding) continua aceito ali, com a barreira de servir só as máquinas do dono.
 - **Aceito: caminho `.png` absoluto no `browser-cmd`.** O `shot` aceita um `.png` absoluto do CLI e
   o servidor grava ali, em qualquer pasta que o usuário do sistema escreve. Só o dono, pelo token,
   chega à rota, e o agente dele já escreve nessas pastas.

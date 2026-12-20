@@ -2484,6 +2484,7 @@ dependencies = [
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",
+ "hangar-managed-binary",
  "hangar-mcp-stdio",
  "hangar-memory",
  "hangar-mission",

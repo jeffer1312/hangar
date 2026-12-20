@@ -587,6 +587,9 @@ impl Engine {
     /// Sobe o Chromium das páginas da conversa na escala nativa da janela, sem esperar ele responder.
     pub fn warm_pages(scale: f32, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages, scale) }
 
+    /// Segura o processo `Kind::Panel` por um instante para sobreviver à troca de motor sem fechar e reabrir o Chromium.
+    pub fn hold_panel_briefly(cx: &App) { Browser::hold_panel_briefly(cx.foreground_executor(), cx.background_executor()); }
+
     /// Segura o processo `Kind::Pages` vivo por um intervalo curto após a última página sair.
     pub fn hold_pages_idle(cx: &App) { Browser::hold_pages_idle(cx.foreground_executor(), cx.background_executor()); }
 
@@ -685,6 +688,11 @@ impl Starter {
     async fn open(&self, browser: &Rc<Browser>, context: Context, document: Option<Document>, events: async_channel::Sender<Event>,
         downloads: Option<DownloadSink>) -> Result<Engine, String> {
         let panel = downloads.is_some();
+        // A sincronização inicial dos cookies do Ardia leva ~100 ms com chaveiro destrancado; espera até 2 s para a
+        // primeira aba já abrir logada sem travar o painel se o chaveiro estiver trancado.
+        if panel && matches!(context, Context::Profile) {
+            let _ = select(pin!(browser.ardia_sync()), pin!(self.background.timer(Duration::from_secs(2)))).await;
+        }
         let mut create = json!({"url": "about:blank", "newWindow": true});
         if let Some(id) = context.id() { create["browserContextId"] = id.into(); }
         let created = self.browser_call(browser, "Target.createTarget", create).await?;

@@ -42,6 +42,8 @@ pub(super) enum PanelEvent {
     Close { key: String },
     /// Abrir a URL atual no navegador do sistema (com túnel automático quando a sessão é de outra máquina).
     OpenOut { key: String, url: String },
+    /// Abrir no Ardia e mandar automaticamente para o agente acompanhar a aba ativa do usuário.
+    ArdiaCowatch { key: String, url: Option<String> },
     /// "Marcar antes" (`before`) ou "Comparar" (`!before`): o par de prints do dono, sem passar pelo agente.
     VisualMark { key: String, before: bool },
     /// Destacar o navegador embutido em janela própria ou encaixá-lo de volta no painel (Linux).
@@ -1607,8 +1609,12 @@ impl BrowserPanel {
         #[cfg(not(target_os = "macos"))]
         if matches!(&self.engine, Some(Err(_))) || self.engine().is_some_and(|e| !e.alive()) { self.drop_engine_in(active); }
         // Pessoa e agente remoto não dividem página: quem chega pelo outro contexto troca o motor desta aba só.
+        // Segura o processo Chromium por um instante para reaproveitá-lo em vez de fechar e reabrir (o que batia no SingletonLock).
         #[cfg(target_os = "linux")]
-        if !self.engine_in(by) { self.drop_engine_in(active); }
+        if !self.engine_in(by) {
+            crate::browser::Engine::hold_panel_briefly(cx);
+            self.drop_engine_in(active);
+        }
         if self.engine.is_some() {
             self.navigate(url, by, active, window, cx);
             #[cfg(target_os = "linux")]
@@ -1718,7 +1724,11 @@ impl BrowserPanel {
         match self.starting.take() {
             // O pedido trocou de dono enquanto o motor nascia: a página não abre no contexto do outro.
             #[cfg(target_os = "linux")]
-            Some((url, by)) if self.engine().is_some() && !self.engine_in(by) => { self.drop_engine_in(active); self.go_tab(tab, active, url, by, window, cx) }
+            Some((url, by)) if self.engine().is_some() && !self.engine_in(by) => {
+                crate::browser::Engine::hold_panel_briefly(cx);
+                self.drop_engine_in(active);
+                self.go_tab(tab, active, url, by, window, cx)
+            }
             Some((url, by)) if self.engine().is_some() => self.navigate(url, by, active, window, cx),
             Some((url, _)) => self.page.url = Some(url),
             None => {}
@@ -2519,7 +2529,7 @@ impl BrowserPanel {
     /// dependendo do diálogo.
     #[cfg(not(target_os = "macos"))]
     fn maybe_suggest_login(&mut self, cx: &mut Context<Self>) {
-        if self.page.loading { return; }
+        if self.page.loading || Self::auto_login_enabled() { return; }
         let Some(site) = self.page_site() else { return };
         if self.login_hint.as_ref().is_some_and(|hint| *hint != site) { self.login_hint = None; }
         if self.hint_checked.as_deref() == Some(site.as_str()) || !self.page.url.as_deref().is_some_and(|u| u.starts_with("https:")) {
@@ -2542,12 +2552,28 @@ impl BrowserPanel {
         }).detach();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn auto_login_enabled() -> bool {
+        let a = crate::appearance::get();
+        a.auto_browser_login || a.ardia_browser
+    }
+
     /// Pedido do agente: só a linha desenhada pelo app aprova. Clique do agente cai na página (pela depuração) e o
-    /// celular só vê a página, então nenhum dos dois alcança esta linha.
+    /// celular só vê a página, então nenhum dos dois alcança esta linha. Com o Beta do Ardia ou `auto_browser_login`
+    /// ligado, aprova direto sem mostrar a faixa de confirmação.
     #[cfg(not(target_os = "macos"))]
     pub(super) fn request_login(&mut self, site: Option<String>, reply: futures::channel::oneshot::Sender<crate::browser::control::Reply>,
         cx: &mut Context<Self>) {
         let site = site.or_else(|| self.page_site());
+        if Self::auto_login_enabled() && let Some(cdp) = self.cdp.clone() {
+            if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
+                let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+            }
+            self.import_site = site;
+            self.login_hint = None;
+            self.import_chrome_login_with(cdp, cx);
+            return;
+        }
         if let Some((_, old)) = self.login_request.replace((site, reply)) {
             let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login substituiu este".into()));
         }
@@ -2596,7 +2622,6 @@ impl BrowserPanel {
     /// disco; senão pela depuração, onde cada conexão faz o Chrome perguntar "Permitir a depuração remota?".
     #[cfg(not(target_os = "macos"))]
     fn import_chrome_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::browser::chrome_import;
         let Some(cdp) = self.cdp.clone() else {
             // Sem página aberta o motor nem existe: o botão o faz nascer e a importação segue quando ele estiver pronto.
             self.import_pending = true;
@@ -2606,11 +2631,38 @@ impl BrowserPanel {
             cx.notify();
             return;
         };
+        self.import_chrome_login_with(cdp, cx);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn import_chrome_login_with(&mut self, cdp: Rc<crate::browser::cdp::Cdp>, cx: &mut Context<Self>) {
+        use crate::browser::chrome_import;
         // No Linux o perfil em disco vem primeiro: sem diálogo no navegador da pessoa, e com ele fechado.
         #[cfg(target_os = "linux")]
         {
             let mut sources = chrome_import::disk::sources();
-            if sources.len() == 1 {
+            // Perfil salvo de uma escolha anterior (Chrome, Ardia, Firefox…): reaproveita sem perguntar toda vez.
+            if let Some(saved) = crate::appearance::cookie_source()
+                && let Some(pos) = sources.iter().position(|s| s.label == saved)
+            {
+                let chosen = sources.remove(pos);
+                self.read_disk_cookies(chosen, cx);
+                return;
+            }
+            // Quando o agente pediu `login` (aprovado manualmente ou via `auto_browser_login`), escolhe direto o
+            // perfil do Ardia (se Ardia Beta ligado) ou o primeiro perfil quando `auto_browser_login` está ligado.
+            if self.login_reply.is_some() && crate::appearance::get().ardia_browser {
+                let ardia_pos: Vec<usize> = sources.iter().enumerate()
+                    .filter(|(_, s)| s.label.starts_with("Ardia"))
+                    .map(|(i, _)| i)
+                    .collect();
+                if ardia_pos.len() == 1 {
+                    let chosen = sources.remove(ardia_pos[0]);
+                    self.read_disk_cookies(chosen, cx);
+                    return;
+                }
+            }
+            if sources.len() == 1 || (self.login_reply.is_some() && Self::auto_login_enabled() && !sources.is_empty()) {
                 self.read_disk_cookies(sources.remove(0), cx);
                 return;
             }
@@ -2641,6 +2693,10 @@ impl BrowserPanel {
     /// Lê os cookies do perfil escolhido em thread de fundo (cópia do banco e `sqlite3`).
     #[cfg(target_os = "linux")]
     fn read_disk_cookies(&mut self, source: crate::browser::chrome_import::disk::Source, cx: &mut Context<Self>) {
+        // Guarda o perfil escolhido (Chrome, Ardia, Firefox…) quando veio do seletor, para não perguntar toda vez.
+        if !self.cookie_sources.is_empty() && !source.label.is_empty() {
+            crate::appearance::remember_cookie_source(&source.label);
+        }
         self.cookie_sources.clear();
         let Some(cdp) = self.cdp.clone() else {
             let reason = tr("browser_cookies_starting");
@@ -2709,18 +2765,26 @@ impl BrowserPanel {
         }
         let site = self.import_site.clone();
         cx.spawn(async move |this, cx| {
+            // `Network.setCookies` grava no BrowserContext da própria aba (local OU contexto isolado remoto);
+            // `Storage.setCookies` numa sessão de página gravava sempre no perfil padrão e deixava a aba remota sem cookies.
             // O Chromium recusa o lote inteiro por um cookie inválido: aí vai um por um e só os recusados ficam de fora.
             let total = cookies.len();
-            let reply = match cdp.call("Storage.setCookies", serde_json::json!({"cookies": cookies})).await {
+            let reply = match cdp.call("Network.setCookies", serde_json::json!({"cookies": cookies})).await {
                 Ok(_) => Ok(total),
                 Err(e) => {
                     let mut written = 0;
                     for cookie in &cookies {
-                        if cdp.call("Storage.setCookies", serde_json::json!({"cookies": [cookie]})).await.is_ok() { written += 1; }
+                        if cdp.call("Network.setCookies", serde_json::json!({"cookies": [cookie]})).await.is_ok() { written += 1; }
                     }
                     if written > 0 { Ok(written) } else { Err(e) }
                 }
             };
+            // Persiste no perfil principal em disco e espelha nos contextos remotos ativos (exceto loopback),
+            // para os cookies trazidos não sumirem ao reiniciar o app nem ao trocar entre usuário e agente.
+            #[cfg(target_os = "linux")]
+            if reply.is_ok() {
+                cdp.browser().mirror_cookies(&cookies).await;
+            }
             let _ = this.update(cx, |this, cx| {
                 match reply {
                     Ok(count) => {
@@ -2732,7 +2796,15 @@ impl BrowserPanel {
                         let skipped = total - count + locked;
                         if skipped > 0 { done = format!("{done} {}", tr("browser_cookies_partial").replace("{n}", &skipped.to_string())); }
                         this.cookies_status = Some(done.clone());
-                        if let Some(engine) = this.engine() { engine.reload(); }
+                        if let Some(engine) = this.engine() {
+                            // Se a página já tinha redirecionado para outro host (ex.: mail.google.com → accounts.google.com)
+                            // e o login trouxe os cookies de `site`, volta direto para `https://<site>` em vez de recarregar
+                            // a tela de login.
+                            match (&site, this.page_site()) {
+                                (Some(target), Some(current)) if current != *target => engine.load(&format!("https://{target}")),
+                                _ => engine.reload(),
+                            }
+                        }
                         // Sucesso é aviso, não estado: some sozinho. Erro fica até a próxima tentativa.
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
@@ -3155,9 +3227,15 @@ impl Render for BrowserPanel {
         let copy = chrome::icon_button("browser-copy", if self.copied { IconName::Check } else { IconName::Copy }, tr("browser_copy"), cx)
             .disabled(url.is_none())
             .on_click(cx.listener({ let url = url.clone(); move |this, _, _, cx| this.copy_address(url.clone(), cx) }));
-        let open_out = chrome::icon_button("browser-open-out", IconName::ExternalLink, tr("browser_open_out"), cx)
+        let ardia_on = crate::appearance::get().ardia_browser;
+        let open_out_tip = if ardia_on { tr("browser_open_out_ardia") } else { tr("browser_open_out") };
+        let open_out = chrome::icon_button("browser-open-out", IconName::ExternalLink, open_out_tip, cx)
             .disabled(url.is_none())
-            .on_click(cx.listener(move |this, _, _, cx| if let Some(url) = &url { cx.emit(PanelEvent::OpenOut { key: this.key.clone(), url: url.clone() }); }));
+            .on_click(cx.listener({ let url = url.clone(); move |this, _, _, cx| if let Some(url) = &url { cx.emit(PanelEvent::OpenOut { key: this.key.clone(), url: url.clone() }); } }));
+        let cowatch = ardia_on.then(|| {
+            chrome::icon_button("browser-ardia-cowatch", IconName::Eye, tr("browser_ardia_cowatch"), cx)
+                .on_click(cx.listener(move |this, _, _, cx| cx.emit(PanelEvent::ArdiaCowatch { key: this.key.clone(), url: url.clone() })))
+        });
         let address = div().flex_1().min_w_0()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| { cx.stop_propagation(); this.restore_address(window, cx); }))
             .child(Input::new(&self.address).id("browser-address").small().aria_label(tr("browser_address"))
@@ -3174,7 +3252,7 @@ impl Render for BrowserPanel {
                 .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
                 .child(if self.error_count == 1 { tr("browser_errors_one") } else { tr("browser_errors_count").replace("{n}", &self.error_count.to_string()) })
                 .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))))
-            .child(copy).child(open_out)
+            .child(copy).child(open_out).children(cowatch)
             .child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::VISUAL_MARK).child(self.visual_mark_button(ready, cx)));
         #[cfg(target_os = "linux")]
         {
@@ -3430,10 +3508,21 @@ impl Hangar {
     /// Linha Navegador do menu do painel: abre o navegador na primeira vez e leva à aba dele.
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_is_remote() {
-            // O agente não usa a máquina da sessão: a aba mostra o navegador deste app, não a tela de lá.
-            let elsewhere = self.pin_place().is_some_and(|place| place != super::browser_use_view::Place::Session);
-            if elsewhere || self.remote_browser_for(window, cx).is_some() { self.show_browser_tab(window, cx); }
-            return;
+            match self.pin_place() {
+                // O navegador roda neste app: monta o painel com barra de endereço normalmente para o dono navegar.
+                Some(super::browser_use_view::Place::Here) => {}
+                Some(super::browser_use_view::Place::Other) => {
+                    self.show_browser_tab(window, cx);
+                    return;
+                }
+                Some(super::browser_use_view::Place::Session) | None => {
+                    if self.remote_browser_for(window, cx).is_some() {
+                        self.show_browser_tab(window, cx);
+                        return;
+                    }
+                    // Sem app desktop remoto na máquina da sessão: abre o painel aqui para o dono poder digitar URLs.
+                }
+            }
         }
         let Some(key) = self.browser_key() else { return };
         #[cfg(target_os = "linux")]
@@ -3656,6 +3745,7 @@ impl Hangar {
             }
             PanelEvent::Close { key } => { this.drop_browser(key, cx); }
             PanelEvent::OpenOut { key, url } => { this.open_browser_url_outside(key, url.clone(), false, window, cx); }
+            PanelEvent::ArdiaCowatch { key, url } => { this.start_ardia_cowatch(key, url.clone(), window, cx); }
             PanelEvent::VisualMark { key, before } => { this.visual_mark(browser.clone(), key, *before, window, cx); }
             #[cfg(target_os = "linux")]
             PanelEvent::TogglePopout { key } => { this.toggle_browser_popout(key, false, window, cx); }

@@ -19,6 +19,8 @@ use crate::browser::chrome_import::disk::{self, DiskError};
 /// perderia junto com a cópia.
 const CARRIED: &str = ".cookies-basic";
 const COPY: &str = "Cookies.keyring";
+/// Carimbo da última sincronização automática dos cookies do Ardia para o perfil do painel.
+const ARDIA_SYNC: &str = ".ardia-cookies-sync";
 
 /// Chave de i18n do aviso ao painel quando a regravação falha; mostrado uma vez.
 static NOTICE: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -118,6 +120,70 @@ pub async fn run(browser: Rc<Browser>, profile: PathBuf, copy: PathBuf, backgrou
     mark(&profile);
 }
 
+/// Quando o Ardia Beta está ligado e o banco `Cookies` dele mudou desde a última sincronização, devolve o caminho e o
+/// carimbo novo para sincronizar logo após o aperto de mão (sem tocar nem travar o banco vivo do Ardia).
+pub fn prepare_ardia(profile: &Path) -> Option<(PathBuf, String)> {
+    if !crate::appearance::get().ardia_browser { return None; }
+    let db = crate::browser::chrome_import::ardia_cookies_file()?;
+    prepare_ardia_from(profile, &db)
+}
+
+fn prepare_ardia_from(profile: &Path, db: &Path) -> Option<(PathBuf, String)> {
+    let stamp = ardia_stamp(db)?;
+    if std::fs::read_to_string(profile.join(ARDIA_SYNC)).ok().as_deref() == Some(stamp.as_str()) {
+        return None;
+    }
+    Some((db.to_path_buf(), stamp))
+}
+
+/// Assinatura leve (mtime + tamanho do `Cookies` e do `-wal`) para só reler quando o Ardia gravou logins novos.
+fn ardia_stamp(db: &Path) -> Option<String> {
+    let meta = |path: &Path| -> Option<(u64, u32, u64)> {
+        let m = std::fs::metadata(path).ok()?;
+        let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some((t.as_secs(), t.subsec_nanos(), m.len()))
+    };
+    let (s, ns, len) = meta(db)?;
+    let wal = meta(&side_of(db, "-wal")).map_or_else(String::new, |(ws, wns, wl)| format!("|{ws}:{wns}:{wl}"));
+    Some(format!("{s}:{ns}:{len}{wal}"))
+}
+
+/// Lê os cookies do perfil do Ardia em disco (funciona com o Ardia fechado ou aberto) e grava no perfil do painel.
+pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBuf, stamp: String, background: BackgroundExecutor) {
+    static SYNCING: AtomicBool = AtomicBool::new(false);
+    if SYNCING.swap(true, Ordering::AcqRel) { return; }
+    struct Done;
+    impl Drop for Done { fn drop(&mut self) { SYNCING.store(false, Ordering::Release); } }
+    let _done = Done;
+
+    let source = ardia_db.clone();
+    let read = background.spawn(async move { disk::read(&disk::chrome_file(source)) }).await;
+    let cookies = match read {
+        Ok(cookies) => cookies,
+        Err(e) => {
+            eprintln!("[nav] cookies do Ardia nao sincronizados ({}): {}", e.status_key(), e.detail());
+            return;
+        }
+    };
+    let total_raw = cookies.len();
+    let locked = cookies.iter().filter(|c| c.get("__locked").is_some()).count();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let lasting: Vec<Value> = cookies.into_iter()
+        .filter(|c| c.get("__locked").is_none() && c["expires"].as_f64().is_some_and(|e| e > now)).collect();
+    let fleeting = total_raw - locked - lasting.len();
+    let (total, written) = (lasting.len(), set(&browser, &lasting).await);
+    if !browser.alive() {
+        eprintln!("[nav] cookies do Ardia: o Chromium fechou durante a sincronizacao");
+        return;
+    }
+    eprintln!("[nav] cookies do Ardia: {written} de {total} sincronizados, {fleeting} de sessao ou vencidos, {locked} sem chave");
+    if total == 0 || written > 0 {
+        if let Err(e) = std::fs::create_dir_all(&profile).and_then(|_| std::fs::write(profile.join(ARDIA_SYNC), &stamp)) {
+            eprintln!("[nav] cookies do Ardia: carimbo nao gravado: {e}");
+        }
+    }
+}
+
 /// Conta a tentativa que falhou; no limite, desiste.
 fn retry_or_give_up(profile: &Path, copy: &Path, lost: bool) {
     let tries = side_of(copy, ".tries");
@@ -208,5 +274,27 @@ mod tests {
         assert_eq!(key(&host_only), Some(("s".into(), "a.com".into(), "/x".into())));
         let domain = json!({"name": "s", "domain": ".a.com", "path": "/"});
         assert_eq!(key(&domain), Some(("s".into(), ".a.com".into(), "/".into())));
+    }
+
+    #[test]
+    fn ardia_sync_detects_new_or_changed_db_and_skips_unchanged() {
+        let base = std::env::temp_dir().join(format!("hangar-ardia-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let profile = base.join("profile");
+        let ardia_db = base.join("ardia/Default/Cookies");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(ardia_db.parent().unwrap()).unwrap();
+        std::fs::write(&ardia_db, "v1").unwrap();
+
+        let (db, stamp) = prepare_ardia_from(&profile, &ardia_db).expect("primeira passada deve sincronizar");
+        assert_eq!(db, ardia_db);
+        std::fs::write(profile.join(ARDIA_SYNC), &stamp).unwrap();
+        assert!(prepare_ardia_from(&profile, &ardia_db).is_none(), "carimbo igual deve pular");
+
+        // Atualização no WAL ou no banco muda o carimbo e agenda nova sincronização.
+        std::fs::write(side_of(&ardia_db, "-wal"), "novos-logins").unwrap();
+        let (_, stamp2) = prepare_ardia_from(&profile, &ardia_db).expect("WAL novo deve resincronizar");
+        assert_ne!(stamp, stamp2);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

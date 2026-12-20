@@ -64,6 +64,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::vault::http::matches(method, path) { return true; }
     // Integrações MCP (`integrations::http`): nunca repassado.
     if crate::integrations::http::matches(method, path) { return true; }
+    // Navegador Ardia (Beta): detecção, preferência e instalação automática.
+    if crate::ardia::routes::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
     if *method == Method::POST && matches!(path, "/api/update/accept" | "/api/update/arrived/seen") { return true; }

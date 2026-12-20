@@ -2259,6 +2259,7 @@ impl Hangar {
         self.worktrees_reconnected(cx);
         self.reviews_reconnected(cx);
         self.search_reconnected(cx);
+        self.ask_ardia_status(cx);
         let open_server = self.open_server();
         if self.system_notifications.loaded_for.as_ref() != Some(&(connection, open_server)) {
             self.load_notification_preferences();
