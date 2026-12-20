@@ -22,6 +22,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
+  disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
+  rodada, o arquivo de competidores ou o rascunho com uma suíte) esconde a página na navegação e na busca dos dois apps,
+  e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
+  abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -287,6 +292,17 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Recurso de uso específico aparece só para quem usa (20/12/2026)
+
+O dono não quer a Bancada de agentes para todo mundo: ela compara agentes gastando dinheiro e horas em tarefas
+montadas à mão, e quem nunca montou uma suíte só veria mais uma página, uma dica e uma novidade sobre algo que não vai
+usar. Ela aparece para quem já usa, e "já usa" é o que fica no disco do servidor: uma rodada, o arquivo de competidores
+ou o rascunho apontando uma suíte. A leitura só olha arquivos, sem montar o placar, para caber no evento que a lista
+manda na conexão. O campo é do servidor, não do aparelho: a bancada mora no servidor, e o mesmo dono vê o mesmo nos dois
+apps. Servidor sem o campo (versão anterior) conta como sem bancada. A novidade sai no servidor, e não no app, para o
+app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE_OPEN` continua abrindo, porque quem
+chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
