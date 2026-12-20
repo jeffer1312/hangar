@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { benchMinutes, benchPct, benchUsd, configureApi, _limparEsfriamentoParaTestes, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { clearBenchFeed, setBenchFeed } from './benchFeed';
+import { clearBenchFeed, setBenchFeed, staleBenchFeed } from './benchFeed';
 import { BenchRoute } from './BenchScreen';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,6 +107,25 @@ it('o evento da bancada atualiza o andamento na hora e o fim relê a página', a
   expect(text()).not.toContain(m.native_bench_run_now());
 });
 
+it('a releitura que falha mantém o que já aparece', async () => {
+  await render();
+  expect(text()).toContain(m.native_bench_run_now());
+  routes['/api/bench/overview'] = json({ detail: 'x' }, 500);
+  const overviews = calls('/api/bench/overview');
+  await act(async () => setBenchFeed('casa', { active: null, finished: { run_id: 'r2', state: 'done' }, available: true }));
+  expect(calls('/api/bench/overview')).toBeGreaterThan(overviews);
+  expect(text()).toContain(m.bench_mobile_last_run());
+  expect(text()).not.toContain(m.orq_panel_retry());
+});
+
+it('com o stream fora, o evento guardado não esconde a rodada que a leitura traz', async () => {
+  await act(async () => setBenchFeed('casa', { active: null, finished: null, available: true }));
+  await render();
+  expect(text()).not.toContain(m.native_bench_run_now());
+  await act(async () => staleBenchFeed('casa'));
+  expect(text()).toContain(m.native_bench_run_now());
+});
+
 it('a rodada interrompida não aparece como andando: vai para a última rodada com o motivo e o aviso do desktop', async () => {
   const stuck = { ...activeRun(5), state: 'interrupted', error: 'teto de US$ 5.00 atingido (US$ 5.20 gastos até aqui)' };
   routes['/api/bench/overview'] = json({ active: null, interrupted: stuck, runs: [stuck, lastRun], suites: [] });
@@ -173,6 +192,13 @@ it('o resultado traz a frase, um cartão por competidor e só os casos que difer
   expect(text()).toContain('Frete');
 });
 
+it('o teste escondido cortado pelo servidor diz que continua', async () => {
+  routes['/api/bench/suites/case'] = json({ id: 'c3', prompt: '# P', interface: null, hidden: [{ path: 't.ts', text: 'parte', truncated: true }] });
+  nav.params = { view: 'case', suite: '/suites/toy', case: 'c3' };
+  await render();
+  expect(text()).toContain('parte\n…');
+});
+
 it('a revisão abre o caso com o pedido e o teste escondido', async () => {
   nav.params = { view: 'review', suite: '/suites/toy' };
   await render();
@@ -186,5 +212,6 @@ it('a revisão abre o caso com o pedido e o teste escondido', async () => {
   expect(container.querySelector('article')?.textContent).toBe('# Cupom que expira');
   expect(text()).toContain(m.native_bench_cases_hidden_file({ arquivo: 'tests/cupom.test.ts' }));
   expect(text()).toContain('expect(expired).toBe(true)');
+  expect(text()).not.toContain('…');
   expect(String(fetcher.mock.calls.at(-1)![0])).toBe('http://casa:8765/api/bench/suites/case?suite=%2Fsuites%2Ftoy&case=c3');
 });

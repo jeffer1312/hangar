@@ -205,7 +205,8 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
   const recorte = SCOPE[category]();
   const n = String(v.n_paired);
   const [pa, pb] = [benchPct(v.mean_a), benchPct(v.mean_b)];
-  const win = v.kind === 'win' && v.diff !== 0;
+  // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
+  const win = v.kind === 'win';
   const scores = { a, b, nota_a: pa, nota_b: pb, recorte };
   let pill: string; let head: string; let body: string; let trust: string;
   if (v.kind === 'none') {
@@ -214,7 +215,7 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
     [pill, head, body, trust] = [m.native_bench_pill_tie(), m.native_bench_verdict_exact_head(),
       m.native_bench_verdict_exact_body({ a, b, n, recorte, nota: pa }), m.native_bench_trust_exact({ n })];
   } else if (win) {
-    [pill, head, body, trust] = [m.native_bench_pill_win(), m.native_bench_verdict_win_head({ nome: v.diff > 0 ? a : b }),
+    [pill, head, body, trust] = [m.native_bench_pill_win(), m.native_bench_verdict_win_head({ nome: v.diff < 0 ? b : a }),
       m.native_bench_verdict_scores(scores), m.native_bench_trust_win()];
   } else {
     // Com menos de dois casos comparados o servidor não calcula margem.
@@ -262,7 +263,7 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
 export function benchVerdictLine(v: BenchVerdict, name: (id: string) => string): { title: string; detail: string | null } {
   const [a, b] = [name(v.a), name(v.b)];
   const detail = v.kind === 'none' ? null : m.bench_mobile_line_scores({ a, b, nota_a: benchPct(v.mean_a), nota_b: benchPct(v.mean_b) });
-  if (v.kind === 'win' && v.diff !== 0) return { title: m.bench_mobile_line_win({ nome: v.diff > 0 ? a : b }), detail };
+  if (v.kind === 'win') return { title: m.bench_mobile_line_win({ nome: v.diff < 0 ? b : a }), detail };
   if (v.kind === 'exact') return { title: m.bench_mobile_line_exact(), detail };
   if (v.kind === 'none') return { title: m.bench_mobile_line_none(), detail };
   return { title: m.bench_mobile_line_tie(), detail };
@@ -279,12 +280,30 @@ export function benchCompetitorIds(detail: BenchRunDetail): string[] {
   return ids;
 }
 
+/** As repetições de um competidor num caso numa célula só, como o relatório do servidor: a nota é a média das que têm
+ * nota, as regressões a maior, o custo a soma e o tempo a média. Uma execução só fica como veio. */
+export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor: string): BenchExec | null {
+  const runs = detail.execs.filter((e) => e.case === kase && e.competitor === competitor);
+  if (runs.length <= 1) return runs[0] ?? null;
+  const withGrade = runs.filter((e) => graded(e) !== null);
+  const costs = runs.flatMap((e) => (e.cost_usd === null ? [] : [e.cost_usd]));
+  return {
+    ...(withGrade[0] ?? runs[0]),
+    pct: mean(withGrade.map((e) => graded(e)!)), ok: null, total: null,
+    regressions: withGrade.reduce((worst, e) => Math.max(worst, e.regressions), 0),
+    cost_usd: costs.length ? costs.reduce((s, c) => s + c, 0) : null,
+    agent_s: mean(withGrade.flatMap((e) => (e.agent_s === null ? [] : [e.agent_s]))),
+  };
+}
+
 export interface BenchCompetitorCard { id: string; mean: number | null; graded: number; execs: number; cost: number | null; time: number | null }
 
-/** Um cartão por competidor: nota média, custo e tempo por caso e quantos casos tiveram nota. */
+/** Um cartão por competidor: nota média, custo e tempo por caso e quantos casos tiveram nota; as repetições de um caso
+ * contam juntas. */
 export function benchCompetitorCards(detail: BenchRunDetail): BenchCompetitorCard[] {
+  const cases = [...new Set(detail.execs.map((e) => e.case))];
   return benchCompetitorIds(detail).map((id) => {
-    const mine = detail.execs.filter((e) => e.competitor === id);
+    const mine = cases.flatMap((kase) => benchMergedExec(detail, kase, id) ?? []);
     const withGrade = mine.filter((e) => graded(e) !== null);
     return {
       id, execs: mine.length, graded: withGrade.length, mean: mean(withGrade.map((e) => graded(e)!)),
@@ -301,7 +320,7 @@ export function benchCaseRows(detail: BenchRunDetail, ids: string[]): BenchCaseR
   const cases = [...detail.cases];
   for (const e of detail.execs) if (!cases.some((c) => c.case === e.case)) cases.push({ case: e.case, title: '', repo: '', category: null });
   const rows = cases.map((info) => {
-    const cells = ids.map((id) => detail.execs.find((e) => e.case === info.case && e.competitor === id) ?? null);
+    const cells = ids.map((id) => benchMergedExec(detail, info.case, id));
     const [x, y] = [cells[0] ? graded(cells[0]) : null, cells[1] ? graded(cells[1]) : null];
     const order = x !== null && y !== null ? (x === y ? 2 : 0) : 1;
     return { order, row: { info, cells, differs: order !== 2, suspect: detail.suspect.includes(info.case) } };

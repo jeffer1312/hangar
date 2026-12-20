@@ -108,6 +108,10 @@ describe('frase do veredito, a mesma do nativo', () => {
     const text = benchVerdictText(verdict('win', -12), name);
     expect([text.win, text.pill, text.head]).toEqual([true, 'VITÓRIA', 'Vitória do Beta.']);
     expect(benchVerdictText(verdict('tie', -30), name).win).toBe(false);
+    // Vitória por diferença menor que meio décimo chega com diff 0: continua de quem está em a.
+    const small = benchVerdictText(verdict('win', 0, { margin: 0 }), name);
+    expect([small.win, small.head]).toEqual([true, 'Vitória do Alfa.']);
+    expect(benchVerdictLine(verdict('win', 0), name).title).toBe('Vitória do Alfa');
   });
 
   it('sem comparação não há frase de notas', () => {
@@ -146,6 +150,17 @@ describe('placar e casos', () => {
     const [a, b] = benchCompetitorCards(detail());
     expect([a.execs, a.graded, a.mean, a.cost, a.time]).toEqual([3, 2, 95, 1, 120]);
     expect([b.graded, b.mean, b.cost]).toEqual([3, 70, 2]);
+  });
+
+  it('as repetições de um caso contam juntas no cartão e na comparação', () => {
+    const d = detail();
+    d.execs = d.execs.filter((e) => e.case !== 'c1').concat([exec('c1', 'a', 100, 1), exec('c1', 'a', 0, 1), exec('c1', 'a', 0, 1),
+      exec('c1', 'b', 100, 1), exec('c1', 'b', 100, 1), exec('c1', 'b', null, 1)] as typeof d.execs);
+    const [a, b] = benchCompetitorCards(d);
+    expect([a.execs, a.graded, a.cost]).toEqual([3, 2, 5 / 3]);
+    expect(b.mean).toBe((50 + 60 + 100) / 3);
+    const c1 = benchCaseRows(d, ['a', 'b']).find((r) => r.info.case === 'c1')!;
+    expect([c1.cells[0]?.pct, c1.cells[0]?.cost_usd, c1.cells[1]?.pct, c1.differs]).toEqual([100 / 3, 3, 100, true]);
   });
 
   it('os que diferem vêm primeiro, depois os sem nota, por fim os iguais', () => {

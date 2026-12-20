@@ -7,7 +7,7 @@ import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
-import { clearBenchFeed, setBenchFeed } from '../features/bench/benchFeed';
+import { clearBenchFeed, dropBenchFeed, setBenchFeed, staleBenchFeed } from '../features/bench/benchFeed';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import { applyAssistantEvent } from '../features/assistant/model';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -204,7 +204,14 @@ function disconnect(id: string, abortPending = true) {
   if (!abortPending && attempt && !attempt.routing) connecting.delete(id);
   if (abortPending) attempt?.abort.abort();
   clearServerIntegrationApprovals(id);
+  forgetBenchFeed(id);
   esquecerRota(id);
+}
+
+// Sem o stream, o evento repetido da conexão seguinte tem de entrar, e a leitura HTTP passa a valer.
+function forgetBenchFeed(id: string) {
+  benchRaw.delete(id);
+  staleBenchFeed(id);
 }
 
 function mergedSnapshotSlots(): Map<string, Slot> {
@@ -1139,6 +1146,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     es.onerror = (event) => {
       if (!active()) return;
       dropIntegrationApprovals();
+      forgetBenchFeed(s.id);
       const status = (event as { xhrStatus?: number } | null)?.xhrStatus ?? 0;
       const http = Number.isInteger(status) && status >= 100 && status <= 599;
       lastFailureHttp.set(s.id, http);
@@ -1217,6 +1225,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       loginExpiringRaw.delete(s.id);
       connectHosts.delete(s.id);
       connectReads.delete(s.id);
+      dropBenchFeed(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;

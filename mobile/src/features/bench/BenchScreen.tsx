@@ -44,8 +44,9 @@ function useLoad<T>(read: (() => Promise<T>) | null, key: string, { refresh = ''
     if (!current) { setState({ key: at, load: { kind: 'loading' } }); return; }
     // Reler a mesma chave mantém o que já aparece (voltar à tela não pisca "carregando"); outra chave não herda o dado.
     setState((prev) => (prev.key === at && prev.load.kind === 'ok' ? prev : { key: at, load: { kind: 'loading' } }));
+    // Releitura que falha mantém o que já aparece; a camada da API já leva a falha ao diário.
     current().then((data) => { if (id === seq.current) setState({ key: at, load: { kind: 'ok', data } }); },
-      (e: unknown) => { if (id === seq.current) setState({ key: at, load: { kind: 'error', text: fail(e) } }); });
+      (e: unknown) => { if (id === seq.current) setState((prev) => (prev.key === at && prev.load.kind === 'ok' ? prev : { key: at, load: { kind: 'error', text: fail(e) } })); });
   }, []);
   // Ao focar e a cada `key` ou `refresh` novo: voltar à tela mostra o andamento na hora.
   useFocusEffect(useCallback(() => { run(); }, [key, refresh, run]));
@@ -208,7 +209,7 @@ export function BenchCase({ server, suite, id }: { server: Server; suite: string
     </> : null}
     {d.hidden.map((file) => <View key={file.path} style={styles.file}>
       <GroupTitle>{m.native_bench_cases_hidden_file({ arquivo: file.path })}</GroupTitle>
-      <SectionCard><View style={styles.pad}><Text selectable style={[styles.mono, { color: c.text }]}>{file.text}</Text></View></SectionCard>
+      <SectionCard><View style={styles.pad}><Text selectable style={[styles.mono, { color: c.text }]}>{file.truncated ? `${file.text}\n…` : file.text}</Text></View></SectionCard>
     </View>)}
   </>}</Status>;
 }
